@@ -970,3 +970,50 @@ fn assert_minimum_tool_surfaces(cx: &mut TestAppContext, handle: AnyWindowHandle
     })
     .expect("render the minimum-size Proofread window");
 }
+
+#[gpui_kit::test]
+fn replacing_the_comparison_invalidates_previous_plugin_work(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let (handle, view) = open(cx, &fixtures);
+    plugin_result_on(cx, handle, RECORD_COMMIT, false);
+
+    let extensions = cx.update(|cx| view.read(cx).extensions().clone());
+    let empty = Comparison::new(
+        proofread_review::ComparisonId::new("test/empty"),
+        proofread_review::Snapshot::new(proofread_review::SnapshotId::new("test/empty/a"), "A"),
+        proofread_review::Snapshot::new(proofread_review::SnapshotId::new("test/empty/b"), "B"),
+        [],
+    );
+
+    // This is the production host's public owner operation with no selected
+    // artifact: the same boundary the detail calls before its own fallible
+    // presentation work (and for a comparison with no files).
+    cx.update(|cx| {
+        extensions.update(cx, |host, cx| {
+            host.observe_comparison(&empty, None, cx);
+        });
+    });
+
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        assert!(
+            host.comparison_result().is_none(),
+            "the replaced comparison's plugin result is not retained"
+        );
+        assert!(host.comparison_error().is_none());
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-plugin-comparison").is_none(),
+            "the replaced comparison's native result is no longer displayed"
+        );
+        assert!(
+            window.find("proofread-plugin-comparison-pending").visible(),
+            "the host is loading the new comparison, not showing old work"
+        );
+    })
+    .unwrap();
+}

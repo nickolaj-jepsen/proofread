@@ -133,6 +133,12 @@ impl ReviewDetail {
         self.comparison = None;
         self.observed_file = None;
         self.unsupported.clear();
+        // Ownership starts at the comparison boundary: any request or result
+        // that belonged to the replaced comparison is invalidated before the
+        // fallible presentation work below, so a failure or an empty
+        // comparison cannot leave plugin work alive under new detail state.
+        self.extensions
+            .update(cx, |host, cx| host.observe_comparison(comparison, None, cx));
 
         let Some(tool) = self.tools.select(comparison) else {
             self.fail("No comparison tool can present these changes.", cx);
@@ -189,7 +195,7 @@ impl ReviewDetail {
         }
         self.observed_file = Some(file.clone());
         self.extensions.update(cx, |host, cx| {
-            host.observe_comparison(&comparison, &file, cx)
+            host.observe_comparison(&comparison, Some(&file), cx)
         });
     }
 

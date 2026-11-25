@@ -488,10 +488,15 @@ impl ExtensionHost {
     /// plugin tool is selected and a plugin is loaded, the prepared request is
     /// delivered by refreshing the plugin view, which materializes the
     /// comparison surface and performs the exchange.
+    ///
+    /// Passing no file invalidates the previous comparison's request and
+    /// result without preparing anything: the detail calls this before its own
+    /// fallible presentation work, so an error or an empty comparison cannot
+    /// leave a plugin result alive under a comparison it no longer describes.
     pub fn observe_comparison(
         &mut self,
         comparison: &Comparison,
-        file: &proofread_review::FileId,
+        file: Option<&proofread_review::FileId>,
         cx: &mut Context<Self>,
     ) {
         let generation = self.bridge.borrow_mut().begin_comparison();
@@ -500,8 +505,12 @@ impl ExtensionHost {
         // stay on screen while the request is prepared.
         self.refresh_loaded_view(cx);
         cx.notify();
+        let Some(file) = file.cloned() else {
+            // No explicit artifact yet; drop any in-flight preparation.
+            self.preparation = None;
+            return;
+        };
         let comparison = comparison.clone();
-        let file = file.clone();
         let preparation = cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_spawn(async move {
