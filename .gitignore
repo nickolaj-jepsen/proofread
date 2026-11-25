@@ -1,0 +1,13 @@
+# Rust build outputs
+/target
+
+# Nix build results and development shell state
+/result
+/result-*
+/.direnv
+
+# Shared agent-note links; their contents live outside this repository
+/.agents/store
+/.agents/workflows
+/.agents/tmp
+/.agents/claude-memory

@@ -1,0 +1,19 @@
+[package]
+name = "proofread-app"
+description = "Proofread desktop binary: process bootstrap around the application composition."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "proofread"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+proofread = { path = "../proofread" }
+
+[lints]
+workspace = true
