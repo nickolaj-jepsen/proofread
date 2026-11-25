@@ -38,10 +38,6 @@ pub const HOST_MODULE: &str = "proofread";
 /// [`COMPONENT`].
 pub const REGISTER_FUNCTION: &str = "register_comparison_tool";
 
-/// The module specifier the host-registered comparison surface is imported
-/// from.
-pub const COMPARISON_MODULE: &str = "proofread-comparison";
-
 /// The native component a plugin constructs with its computation callback.
 pub const COMPONENT: &str = "ComparisonSurface";
 

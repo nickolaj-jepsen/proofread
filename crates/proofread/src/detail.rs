@@ -19,9 +19,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div,
 };
 use proofread_extensions::ExtensionHost;
-use proofread_review::{
-    ChangedLines, Comparison, ComparisonId, ComparisonTools, FileId, PreparedComparison,
-};
+use proofread_review::{ChangedLines, Comparison, ComparisonTools, FileId, PreparedComparison};
 
 use crate::tools;
 
@@ -44,7 +42,6 @@ struct UnsupportedFile {
 /// The comparison currently displayed, with its selected file and change.
 #[derive(Clone, Debug)]
 struct ShownComparison {
-    id: ComparisonId,
     files: Vec<ShownFile>,
     selected_file: usize,
     selected_change: usize,
@@ -106,11 +103,6 @@ impl ReviewDetail {
         }
     }
 
-    /// Whether this region already displays `id`.
-    pub fn is_showing(&self, id: &ComparisonId) -> bool {
-        self.shown.as_ref().is_some_and(|shown| &shown.id == id)
-    }
-
     /// Whether a comparison is currently displayed.
     ///
     /// The comparison-tool choice belongs to a shown comparison; before one is
@@ -125,7 +117,11 @@ impl ReviewDetail {
     /// registered tool supports, or a patch the Diff component cannot parse,
     /// is reported instead of showing stale changes.
     pub fn show(&mut self, comparison: &Comparison, cx: &mut Context<Self>) {
-        if self.is_showing(comparison.id()) {
+        // The same identities with different content are a different
+        // comparison: a source may answer again for the same comparison id
+        // (a plugin's fixture data changed, for instance), and the detail must
+        // show what the source now supplies rather than the earlier copy.
+        if self.comparison.as_ref() == Some(comparison) {
             return;
         }
         self.shown = None;
@@ -166,7 +162,6 @@ impl ReviewDetail {
         self.comparison = Some(comparison.clone());
         self.unsupported = unsupported;
         self.shown = Some(ShownComparison {
-            id: comparison.id().clone(),
             files: shown_files,
             selected_file: 0,
             selected_change: 0,
@@ -174,6 +169,24 @@ impl ReviewDetail {
         // The host receives the comparison and the explicitly selected file:
         // it never chooses a different file on its own.
         self.observe_current_file(cx);
+        cx.notify();
+    }
+
+    /// Leave the current comparison without a replacement.
+    ///
+    /// Switching review sources discards the comparison they were showing, and
+    /// the plugin work that belonged to it: an answer for a comparison the
+    /// workspace no longer displays may not stay live.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.shown = None;
+        self.comparison = None;
+        self.observed_file = None;
+        self.unsupported.clear();
+        self.error = None;
+        self.diff
+            .update(cx, |state, cx| state.set_files(Vec::new(), cx));
+        self.extensions
+            .update(cx, |host, cx| host.clear_comparison(cx));
         cx.notify();
     }
 
@@ -499,6 +512,25 @@ impl Render for ReviewDetail {
         let Some(nav) = self.nav_state() else {
             return root;
         };
+        // A comparison with no changed files is an answer, not a missing one:
+        // say so instead of drawing an empty diff with a file counter.
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.files.is_empty())
+        {
+            return root.child(
+                div()
+                    .id("proofread-comparison-empty")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label("This comparison has no changed files.")
+                    .p_4()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("This comparison has no changed files."),
+            );
+        }
         root = root.child(self.render_nav(nav, cx));
         if !self.unsupported.is_empty() {
             root = root.child(self.render_unsupported(cx));

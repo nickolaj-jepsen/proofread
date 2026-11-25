@@ -1,0 +1,266 @@
+//! The native forge surface a plugin's review request is answered in.
+//!
+//! A forge provider contributes review data, not a view tree: the plugin
+//! constructs the host-registered [`COMPONENT`] element with its callback, and
+//! the host owns what that element becomes. The callback carries only the
+//! host's request (a generation and the provider identity); the plugin answers
+//! with versioned plain data, which the host validates and translates into
+//! common reviews. The host's own workspace displays those reviews, so the
+//! application has no forge-specific view hierarchy.
+//!
+//! This component's status region is deliberately small: it reports which
+//! forge source is selected, that reviews are being requested, or why the
+//! request failed. The reviews themselves belong to the history and detail
+//! regions the application already owns.
+
+use std::sync::Arc;
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::{
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Refineable as _,
+    RenderOnce, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    div,
+};
+use gpui_shell::{
+    ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentCallbackArgument,
+    ComponentDataCallback, ComponentDescriptor, ComponentMaterializer, ComponentPayload,
+    ComponentRegistry, ConstructorDescriptor, MaterializeRequest, RegistryError,
+};
+
+use crate::forge::{COMPONENT, ForgeBridge, ForgeRequest, ForgeStep, translate_result};
+
+/// One materialized forge surface: the provider it answers for and the load
+/// session that issued its token.
+#[derive(Clone)]
+struct ForgePayload {
+    provider: String,
+    token: u64,
+    compute: u64,
+}
+
+/// Adds the forge family's native component to the host's catalog.
+///
+/// The catalog is shared with the comparison family because the runtime mounts
+/// one component module; the families keep separate names, contracts, tokens,
+/// and state.
+pub(crate) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
+    registry.register(
+        ComponentDescriptor::new(COMPONENT, Arc::new(ForgeReviewsMaterializer))
+            .with_constructors(vec![ConstructorDescriptor::new(
+                COMPONENT,
+                vec![
+                    ArgumentDescriptor::new("provider", ArgumentSchema::String),
+                    ArgumentDescriptor::new("token", ArgumentSchema::Number),
+                    ArgumentDescriptor::new(
+                        "compute",
+                        ArgumentSchema::Callback(
+                            "(generation: number, provider: string, cx: Context) => object",
+                        ),
+                    ),
+                ],
+                |arguments| match arguments {
+                    [
+                        ComponentArgument::String(provider),
+                        ComponentArgument::Number(token),
+                        ComponentArgument::Callback(compute),
+                    ] if !provider.trim().is_empty()
+                        && token.is_finite()
+                        && token.fract() == 0.
+                        && *token >= 1. =>
+                    {
+                        Ok(ComponentPayload::new(ForgePayload {
+                            provider: provider.clone(),
+                            token: *token as u64,
+                            compute: *compute,
+                        }))
+                    }
+                    _ => Err(format!(
+                        "{COMPONENT} expects a provider id, the load token returned by \
+                         register_forge_provider, and a review function"
+                    )),
+                },
+            )])
+            .with_documentation(
+                "The host's forge source surface: pass the load token and a review \
+                 function; the host requests the selected source's reviews and validates \
+                 the answer.",
+            ),
+    )?;
+    Ok(())
+}
+
+struct ForgeReviewsMaterializer;
+
+impl ComponentMaterializer for ForgeReviewsMaterializer {
+    fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
+        let payload = request
+            .payload()
+            .downcast_ref::<ForgePayload>()
+            .ok_or_else(|| anyhow::anyhow!("{COMPONENT} received an incompatible payload"))?
+            .clone();
+        let compute =
+            request.resolve_data_callback(&ComponentArgument::Callback(payload.compute))?;
+        let style = request.take_style();
+        Ok(ForgeReviewsHost {
+            payload,
+            compute,
+            style,
+        }
+        .into_any_element())
+    }
+}
+
+#[derive(IntoElement)]
+struct ForgeReviewsHost {
+    payload: ForgePayload,
+    compute: ComponentDataCallback,
+    style: gpui_kit::StyleRefinement,
+}
+
+impl RenderOnce for ForgeReviewsHost {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let body = render_forge(&self.payload, &self.compute, window, cx);
+        // A compact status line beside the rest of the plugin's view, not a
+        // full-height region: the plugin's own content keeps its room.
+        let mut host = div().flex_shrink_0().min_h_0().child(body);
+        host.style().refine(&self.style);
+        host
+    }
+}
+
+/// What this materialization must do, read from one coherent forge snapshot.
+fn render_forge(
+    payload: &ForgePayload,
+    compute: &ComponentDataCallback,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(bridge) = ForgeBridge::state(cx) else {
+        return message(
+            "proofread-forge-surface-unavailable",
+            "The forge bridge is not installed.",
+            true,
+            cx,
+        );
+    };
+
+    let (step, title) = {
+        let state = bridge.borrow();
+        let title = state
+            .providers()
+            .iter()
+            .find(|provider| provider.id() == payload.provider)
+            .map(|provider| provider.title().to_owned())
+            .unwrap_or_else(|| payload.provider.clone());
+        (state.surface_step(&payload.provider, payload.token), title)
+    };
+
+    match step {
+        ForgeStep::Stale => message(
+            "proofread-forge-surface-stale",
+            "This forge provider belongs to a plugin that is no longer loaded.",
+            true,
+            cx,
+        ),
+        // Nothing to say when the source is not selected or the reviews are
+        // already displayed: this element is a bridge trigger, and the host's
+        // own source region presents the outcome. Occupying height here would
+        // take room from the plugin's content, including at the minimum
+        // window, where the plugin slot is already subordinate.
+        ForgeStep::Idle | ForgeStep::Ready => empty(),
+        ForgeStep::Pending => message(
+            "proofread-forge-surface-pending",
+            &format!("Requesting reviews from {title}…"),
+            false,
+            cx,
+        ),
+        ForgeStep::Error(error) => message("proofread-forge-surface-error", &error, true, cx),
+        ForgeStep::Compute(request) => {
+            // The one host→plugin call for reviews. Its input is the host's
+            // own request; its output is plain data the host validates before
+            // anything is displayed.
+            match invoke_reviews(compute, &request, window, cx) {
+                Ok(value) => match translate_result(&value, &request) {
+                    Ok(reviews) => {
+                        let stored = bridge.borrow_mut().store_result(
+                            request.generation(),
+                            request.provider(),
+                            reviews,
+                        );
+                        if !stored {
+                            return message(
+                                "proofread-forge-surface-stale",
+                                "The forge source changed while the plugin was answering; \
+                                 its reviews were discarded.",
+                                true,
+                                cx,
+                            );
+                        }
+                        // The reviews are drawn by the host's own workspace
+                        // regions, not inside this slot: ask for the frame that
+                        // shows what the plugin just supplied.
+                        cx.refresh_windows();
+                        empty()
+                    }
+                    Err(error) => {
+                        let failure = format!("The forge reviews were refused: {error}");
+                        bridge.borrow_mut().fail(failure.clone());
+                        message("proofread-forge-surface-error", &failure, true, cx)
+                    }
+                },
+                Err(error) => {
+                    let failure = format!("The forge provider failed: {error:#}");
+                    bridge.borrow_mut().fail(failure.clone());
+                    message("proofread-forge-surface-error", &failure, true, cx)
+                }
+            }
+        }
+    }
+}
+
+/// Calls the plugin's review function with the host's request.
+///
+/// Arguments are positional plain data: the generation the answer must echo,
+/// and the provider identity it must name.
+fn invoke_reviews(
+    compute: &ComponentDataCallback,
+    request: &ForgeRequest,
+    window: &mut Window,
+    cx: &mut App,
+) -> anyhow::Result<gpui_shell::ComponentDataValue> {
+    compute.snapshot_with(
+        &[
+            ComponentCallbackArgument::Number(request.generation() as f64),
+            ComponentCallbackArgument::String(request.provider().to_owned()),
+        ],
+        window,
+        cx,
+    )
+}
+
+/// A materialized bridge element with no visible content.
+fn empty() -> AnyElement {
+    div().into_any_element()
+}
+
+/// A native one-message status region, observed by the production UI tests.
+fn message(id: &'static str, text: &str, alert: bool, cx: &mut App) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .role(if alert { Role::Alert } else { Role::Status })
+        .test_support()
+        .aria_label(text.to_owned())
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .p_2()
+        .text_xs()
+        .text_color(if alert {
+            theme.danger
+        } else {
+            theme.muted_foreground
+        })
+        .child(text.to_owned())
+        .into_any_element()
+}

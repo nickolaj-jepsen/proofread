@@ -27,9 +27,9 @@ use gpui_shell::{
     FrozenComponentRegistry, MaterializeRequest, RegistryError,
 };
 
+use crate::NATIVE_MODULE;
 use crate::bridge::{
-    ActiveRequest, COMPARISON_MODULE, COMPONENT, ComparisonBridge, PluginComparisonResult,
-    validate_result,
+    ActiveRequest, COMPONENT, ComparisonBridge, PluginComparisonResult, validate_result,
 };
 
 /// One materialized surface: the contribution that asked for it, the load
@@ -47,7 +47,7 @@ struct SurfacePayload {
 /// an element; it exists so the host can receive a script callback with plain
 /// data, which the runtime otherwise offers no public path for.
 pub(crate) fn registry() -> Result<FrozenComponentRegistry, RegistryError> {
-    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, COMPARISON_MODULE)?;
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, NATIVE_MODULE)?;
     registry.register(
         ComponentDescriptor::new(COMPONENT, Arc::new(ComparisonSurfaceMaterializer))
             .with_constructors(vec![ConstructorDescriptor::new(
@@ -94,6 +94,9 @@ pub(crate) fn registry() -> Result<FrozenComponentRegistry, RegistryError> {
                  function; the host supplies the artifact and validates the result.",
             ),
     )?;
+    // The forge family's component shares this module (the runtime mounts one
+    // component module) but not its contract, token, or state.
+    crate::forge_surface::register(&mut registry)?;
     registry.freeze()
 }
 

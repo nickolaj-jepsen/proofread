@@ -7,6 +7,7 @@
 mod detail;
 mod history;
 pub mod identity;
+mod review_source;
 mod tools;
 mod view;
 

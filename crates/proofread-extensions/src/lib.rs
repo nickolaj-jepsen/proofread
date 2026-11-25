@@ -30,6 +30,18 @@
 //! unload, and on a new load, the previous plugin's contributions, selection,
 //! request, and result are discarded.
 //!
+//! # The forge bridge
+//!
+//! A plugin may also declare a forge provider from the same `init`, through
+//! `register_forge_provider`, and answer review requests with the native
+//! `ForgeReviews` element. That family is separate: its own contribution
+//! contract, load token, generation, result schema, and state. The host
+//! validates and translates the supplied reviews into the review model's
+//! common identities and comparisons, and the application displays them with
+//! the history and detail regions it already owns — there is no
+//! forge-specific view hierarchy. No network, credential, or Git access is
+//! involved.
+//!
 //! The runtime offers no public host-to-script call except a component
 //! callback, and no public way to identify the calling script view. The load
 //! token returned by `register_comparison_tool` is therefore what binds a
@@ -61,6 +73,8 @@
 mod authority;
 mod bridge;
 mod catalog;
+mod forge;
+mod forge_surface;
 mod host;
 mod slot;
 mod sources;
@@ -70,11 +84,18 @@ pub use bridge::{
     ComparisonResultRow, ComparisonToolContribution, ComparisonToolSelection,
     PluginComparisonError, PluginComparisonResult,
 };
+pub use forge::ForgeProviderContribution;
 pub use host::{DiscoveryProblem, ExtensionHost, LoadFailure, PluginEntry, PluginStatus};
 pub use slot::PluginSlot;
 pub use sources::ExtensionSources;
 
 use gpui_kit::{App, Rems, rems};
+
+/// The component module a plugin imports host-provided native elements from.
+///
+/// One module mounts per runtime, so the comparison and forge families share
+/// this specifier while keeping separate components, contracts, and state.
+pub const NATIVE_MODULE: &str = "proofread-native";
 
 /// The bounded height of the plugin slot, in rems.
 ///

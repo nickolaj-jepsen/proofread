@@ -58,6 +58,11 @@ review_id! {
 }
 
 review_id! {
+    /// One review inside a source, such as one supplied pull request.
+    ReviewId
+}
+
+review_id! {
     /// One explicit original/modified snapshot pair.
     ComparisonId
 }

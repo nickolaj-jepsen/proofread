@@ -17,16 +17,18 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, Role, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 use proofread_extensions::{ComparisonToolSelection, ExtensionHost, ExtensionSources, PluginSlot};
-use proofread_review::{ComparisonId, SourceProvenance};
+use proofread_review::{Comparison, ComparisonId, ReviewMetadata, SourceProvenance};
 use proofread_sample::{SampleCommit, SampleReview};
 
 use crate::detail::ReviewDetail;
 use crate::history;
+use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::{
     APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
     HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, SelectFirstCommit,
@@ -42,6 +44,9 @@ const SAMPLE_ACTION: &str = "Open sample review";
 
 /// The disclosure that separates the bundled sample from a real repository.
 const SAMPLE_NOTICE: &str = "Sample data";
+
+/// The disclosure that separates extension-supplied data from a repository.
+const EXTENSION_NOTICE: &str = "Extension data";
 
 const HISTORY_PANE_TITLE: &str = "History";
 const HISTORY_EMPTY_TITLE: &str = "No commits yet";
@@ -69,14 +74,18 @@ pub struct Proofread {
     detail_focus: FocusHandle,
     /// The comparison detail region and its retained Diff state.
     detail: Entity<ReviewDetail>,
-    /// The open sample review, when one has been opened.
-    review: Option<SampleReview>,
+    /// The opened built-in sample, retained while another source is shown.
+    sample: Option<SampleReview>,
+    /// The source the workspace is showing; `None` before one is opened.
+    active: Option<ActiveSource>,
     /// The persistent selected comparison, by its stable identity.
     selected: Option<ComparisonId>,
     /// Extension lifecycle and approval state.
     extensions: Entity<ExtensionHost>,
     /// The bounded region an approved plugin view draws in.
     plugin_slot: Entity<PluginSlot>,
+    /// The root re-renders when the host's forge providers or reviews change.
+    _extensions_subscription: Subscription,
 }
 
 impl Proofread {
@@ -105,15 +114,21 @@ impl Proofread {
             let extensions = extensions.clone();
             cx.new(|cx| ReviewDetail::new(extensions, cx))
         };
+        // The chrome's source selector and the history list both read the
+        // host, so the root observes it: a declared provider, an arriving
+        // review set, and an unload are all visible without another event.
+        let subscription = cx.observe(&extensions, |_, _, cx| cx.notify());
         Self {
             split: cx.new(|_| ResizableState::default()),
             history_focus,
             detail_focus,
             detail,
-            review: None,
+            sample: None,
+            active: None,
             selected: None,
             extensions,
             plugin_slot,
+            _extensions_subscription: subscription,
         }
     }
 
@@ -125,110 +140,238 @@ impl Proofread {
     /// Open the built-in sample review and select its first commit.
     ///
     /// The sample is bundled data, and its source provenance makes the chrome
-    /// say so; this never claims a repository was opened.
+    /// say so; this never claims a repository was opened. Opening it again
+    /// after another source is the built-in recovery path.
     fn open_sample(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.review.is_some() {
-            return;
-        }
-        let review = SampleReview::new();
-        let first = review
-            .commits()
-            .first()
-            .map(|commit| commit.comparison().id().clone());
-        self.review = Some(review);
-        // The command may have been activated from the keyboard: move the
-        // keyboard owner into the review, at the commit list.
-        self.history_focus.focus(window, cx);
+        let first = {
+            let review = self.sample.get_or_insert_with(SampleReview::new);
+            review
+                .commits()
+                .first()
+                .map(|commit| commit.comparison().id().clone())
+        };
+        self.enter_source(ActiveSource::Sample, window, cx);
         match first {
             Some(id) => self.select_comparison(id, cx),
             None => cx.notify(),
         }
     }
 
-    /// Select one comparison and show it in the detail region.
-    fn select_comparison(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
-        let Some(commit) = self
-            .review
-            .as_ref()
-            .and_then(|review| review.commit(&id))
-            .cloned()
-        else {
-            return;
-        };
-        if self.selected.as_ref() == Some(&id) && self.detail.read(cx).is_showing(&id) {
+    /// Switch the workspace to the built-in sample source.
+    fn select_sample_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active == Some(ActiveSource::Sample) {
             return;
         }
-        self.selected = Some(id);
-        self.detail
-            .update(cx, |detail, cx| detail.show(commit.comparison(), cx));
+        self.open_sample(window, cx);
+    }
+
+    /// Switch the workspace to a forge provider the loaded plugin declared.
+    ///
+    /// Selecting the source asks the plugin for its reviews through the forge
+    /// bridge. The previous source's comparison, and the plugin work that
+    /// belonged to it, is discarded first: an answer for another comparison
+    /// may not stay live under this one.
+    fn select_forge_source(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let declared = self
+            .extensions
+            .read(cx)
+            .forge_providers()
+            .iter()
+            .any(|entry| entry.id() == provider);
+        if !declared {
+            return;
+        }
+        self.enter_source(
+            ActiveSource::Forge {
+                provider: provider.to_owned(),
+            },
+            window,
+            cx,
+        );
+        self.extensions
+            .update(cx, |host, cx| host.request_forge_reviews(provider, cx));
         cx.notify();
     }
 
-    fn select_previous_commit(&mut self, cx: &mut Context<Self>) {
-        let Some(selected) = self.selected.clone() else {
+    /// Display `source`, clearing the comparison the previous one showed.
+    fn enter_source(&mut self, source: ActiveSource, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = Some(source);
+        self.selected = None;
+        self.detail.update(cx, |detail, cx| detail.clear(cx));
+        // The command may have been activated from the keyboard: move the
+        // keyboard owner into the review, at the comparison list.
+        self.history_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// One comparison of the active source, by its stable identity.
+    fn comparison_for(&self, id: &ComparisonId, cx: &App) -> Option<Comparison> {
+        match &self.active {
+            Some(ActiveSource::Sample) => self
+                .sample
+                .as_ref()?
+                .commit(id)
+                .map(|commit| commit.comparison().clone()),
+            Some(ActiveSource::Forge { provider }) => {
+                let host = self.extensions.read(cx);
+                if host.forge_selected().as_deref() != Some(provider.as_str()) {
+                    return None;
+                }
+                host.forge_reviews()?.comparison(id).cloned()
+            }
+            None => None,
+        }
+    }
+
+    /// Select one comparison and show it in the detail region.
+    ///
+    /// The identity is the workspace's selection parameter regardless of which
+    /// source supplied the comparison. The detail decides whether the content
+    /// it already shows is the same comparison.
+    fn select_comparison(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
+        let Some(comparison) = self.comparison_for(&id, cx) else {
             return;
         };
-        let previous = self
-            .review
+        self.selected = Some(id);
+        self.detail
+            .update(cx, |detail, cx| detail.show(&comparison, cx));
+        cx.notify();
+    }
+
+    /// The history list's sections for the active source.
+    fn sections(&self, cx: &App) -> Vec<ReviewSection> {
+        match &self.active {
+            None => Vec::new(),
+            Some(ActiveSource::Sample) => self
+                .sample
+                .as_ref()
+                .map(review_source::sample_sections)
+                .unwrap_or_default(),
+            Some(ActiveSource::Forge { provider }) => {
+                let host = self.extensions.read(cx);
+                if host.forge_selected().as_deref() != Some(provider.as_str()) {
+                    return Vec::new();
+                }
+                host.forge_reviews()
+                    .map(|reviews| review_source::forge_sections(&reviews))
+                    .unwrap_or_default()
+            }
+        }
+    }
+
+    /// The selectable comparisons of the active source, in display order.
+    fn comparison_order(&self, cx: &App) -> Vec<ComparisonId> {
+        review_source::comparison_ids(&self.sections(cx))
+    }
+
+    fn select_previous_commit(&mut self, cx: &mut Context<Self>) {
+        let order = self.comparison_order(cx);
+        let target = match self
+            .selected
             .as_ref()
-            .and_then(|review| review.commit_before(&selected))
-            .map(|commit| commit.comparison().id().clone());
-        if let Some(id) = previous {
+            .and_then(|id| order.iter().position(|candidate| candidate == id))
+        {
+            Some(index) => index.checked_sub(1).and_then(|at| order.get(at).cloned()),
+            None => order.first().cloned(),
+        };
+        if let Some(id) = target {
             self.select_comparison(id, cx);
         }
     }
 
     fn select_next_commit(&mut self, cx: &mut Context<Self>) {
-        let Some(selected) = self.selected.clone() else {
-            return;
-        };
-        let next = self
-            .review
+        let order = self.comparison_order(cx);
+        let target = match self
+            .selected
             .as_ref()
-            .and_then(|review| review.commit_after(&selected))
-            .map(|commit| commit.comparison().id().clone());
-        if let Some(id) = next {
+            .and_then(|id| order.iter().position(|candidate| candidate == id))
+        {
+            Some(index) => order.get(index + 1).cloned(),
+            None => order.first().cloned(),
+        };
+        if let Some(id) = target {
             self.select_comparison(id, cx);
         }
     }
 
     fn select_first_commit(&mut self, cx: &mut Context<Self>) {
-        let first = self
-            .review
-            .as_ref()
-            .and_then(|review| review.commits().first())
-            .map(|commit| commit.comparison().id().clone());
+        let first = self.comparison_order(cx).into_iter().next();
         if let Some(id) = first {
             self.select_comparison(id, cx);
         }
     }
 
     fn select_last_commit(&mut self, cx: &mut Context<Self>) {
-        let last = self
-            .review
-            .as_ref()
-            .and_then(|review| review.commits().last())
-            .map(|commit| commit.comparison().id().clone());
+        let last = self.comparison_order(cx).pop();
         if let Some(id) = last {
             self.select_comparison(id, cx);
         }
     }
 
-    fn selected_commit(&self) -> Option<&SampleCommit> {
-        let selected = self.selected.as_ref()?;
-        self.review.as_ref()?.commit(selected)
+    /// The comparison the detail region is showing, with its source metadata.
+    fn selected_entry(&self, cx: &App) -> Option<SelectedEntry> {
+        let id = self.selected.as_ref()?;
+        match &self.active {
+            Some(ActiveSource::Sample) => self
+                .sample
+                .as_ref()?
+                .commit(id)
+                .cloned()
+                .map(SelectedEntry::Sample),
+            Some(ActiveSource::Forge { provider }) => {
+                let host = self.extensions.read(cx);
+                if host.forge_selected().as_deref() != Some(provider.as_str()) {
+                    return None;
+                }
+                let reviews = host.forge_reviews()?;
+                review_source::review_of(&reviews, id).map(|(review, comparison)| {
+                    SelectedEntry::Forge {
+                        review: review.clone(),
+                        comparison: comparison.clone(),
+                    }
+                })
+            }
+            None => None,
+        }
+    }
+
+    /// The active source's title and provenance, for the chrome.
+    fn source_identity(&self, cx: &App) -> (String, Option<SourceProvenance>) {
+        match &self.active {
+            None => (NO_REPOSITORY.to_owned(), None),
+            Some(ActiveSource::Sample) => (
+                proofread_sample::SAMPLE_SOURCE_TITLE.to_owned(),
+                Some(SourceProvenance::Sample),
+            ),
+            Some(ActiveSource::Forge { provider }) => {
+                let title = self
+                    .extensions
+                    .read(cx)
+                    .forge_providers()
+                    .iter()
+                    .find(|entry| entry.id() == provider)
+                    .map(|entry| entry.title().to_owned());
+                match title {
+                    Some(title) => (title, Some(SourceProvenance::Extension)),
+                    None => (
+                        format!("{provider} (not loaded)"),
+                        Some(SourceProvenance::Extension),
+                    ),
+                }
+            }
+        }
     }
 
     fn render_chrome(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let context = self
-            .review
-            .as_ref()
-            .map_or(NO_REPOSITORY, |review| review.source().title());
-        let is_sample = self
-            .review
-            .as_ref()
-            .is_some_and(|review| review.source().provenance() == SourceProvenance::Sample);
+        let (context, provenance) = self.source_identity(cx);
+        let notice = match provenance {
+            Some(SourceProvenance::Sample) => Some(("proofread-sample-notice", SAMPLE_NOTICE)),
+            Some(SourceProvenance::Extension) => {
+                Some(("proofread-extension-notice", EXTENSION_NOTICE))
+            }
+            _ => None,
+        };
         div()
             .id("proofread-titlebar")
             .test_support()
@@ -262,20 +405,21 @@ impl Proofread {
                     .text_color(theme.muted_foreground)
                     .child(context.to_owned()),
             )
-            .when(is_sample, |this| {
+            .when_some(notice, |this, (id, label)| {
                 this.child(
                     div()
-                        .id("proofread-sample-notice")
+                        .id(id)
                         .role(Role::Label)
                         .test_support()
-                        .aria_label(SAMPLE_NOTICE)
+                        .aria_label(label)
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(SAMPLE_NOTICE),
+                        .child(label),
                 )
             })
+            .when_some(self.render_sources(cx), |this, sources| this.child(sources))
             .child(div().flex_1())
-            .when(self.review.is_none(), |this| {
+            .when(self.active != Some(ActiveSource::Sample), |this| {
                 this.child(
                     Button::new("proofread-open-sample")
                         .label(SAMPLE_ACTION)
@@ -295,24 +439,13 @@ impl Proofread {
             )
     }
 
-    fn render_history_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match &self.review {
-            Some(review) => div()
-                .id("proofread-history-body")
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .overflow_y_scrollbar()
-                .child(history::commit_list(
-                    review,
-                    self.selected.as_ref(),
-                    cx.listener(|this, id: &ComparisonId, _, cx| {
-                        this.select_comparison(id.clone(), cx)
-                    }),
-                    cx,
-                ))
-                .into_any_element(),
+    /// The history list for the active source, or the state that replaces it.
+    ///
+    /// Loading, empty, and error outcomes sit in this pane, beside the list
+    /// they belong to, so waiting is never mistaken for no reviews and a
+    /// failure is never mistaken for an empty source.
+    fn history_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        match &self.active {
             None => render_empty_body(
                 EmptySpec {
                     id: "proofread-history-empty",
@@ -322,7 +455,107 @@ impl Proofread {
                 },
                 "proofread-history-body",
             ),
-        };
+            Some(ActiveSource::Sample) => match &self.sample {
+                Some(review) => {
+                    self.comparison_list_body(review_source::sample_sections(review), cx)
+                }
+                None => render_empty_body(
+                    EmptySpec {
+                        id: "proofread-history-empty",
+                        icon: IconName::FolderOpen,
+                        title: HISTORY_EMPTY_TITLE,
+                        description: HISTORY_EMPTY_DESCRIPTION,
+                    },
+                    "proofread-history-body",
+                ),
+            },
+            Some(ActiveSource::Forge { provider }) => {
+                let provider = provider.clone();
+                let (declared, title, error, selected, reviews) = {
+                    let host = self.extensions.read(cx);
+                    let providers = host.forge_providers();
+                    let declared = providers.iter().find(|entry| entry.id() == provider);
+                    (
+                        declared.is_some(),
+                        declared
+                            .map(|entry| entry.title().to_owned())
+                            .unwrap_or_else(|| provider.clone()),
+                        host.forge_error(),
+                        host.forge_selected(),
+                        host.forge_reviews(),
+                    )
+                };
+                if !declared {
+                    return history_message(
+                        "proofread-forge-unloaded",
+                        &format!(
+                            "The plugin that supplied {provider} is no longer loaded. \
+                             Open the built-in sample review to continue."
+                        ),
+                        true,
+                        true,
+                        cx,
+                    );
+                }
+                if let Some(error) = error {
+                    return history_message(
+                        "proofread-forge-error",
+                        &format!("{title} could not supply reviews: {error}"),
+                        true,
+                        false,
+                        cx,
+                    );
+                }
+                if selected.as_deref() != Some(provider.as_str()) || reviews.is_none() {
+                    return history_message(
+                        "proofread-forge-loading",
+                        &format!("Requesting reviews from {title}…"),
+                        false,
+                        false,
+                        cx,
+                    );
+                }
+                let reviews = reviews.expect("checked above");
+                if reviews.is_empty() {
+                    return history_message(
+                        "proofread-forge-empty",
+                        &format!("{title} supplied no reviews."),
+                        false,
+                        false,
+                        cx,
+                    );
+                }
+                self.comparison_list_body(review_source::forge_sections(&reviews), cx)
+            }
+        }
+    }
+
+    /// The scrolling comparison list of one source.
+    fn comparison_list_body(
+        &self,
+        sections: Vec<ReviewSection>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id("proofread-history-body")
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .child(history::comparison_list(
+                &sections,
+                self.selected.as_ref(),
+                cx.listener(|this, id: &ComparisonId, _, cx| {
+                    this.select_comparison(id.clone(), cx)
+                }),
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn render_history_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.history_body(cx);
         render_pane(
             PaneSpec {
                 pane_id: "proofread-history-pane",
@@ -344,15 +577,15 @@ impl Proofread {
     }
 
     fn render_detail_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match self.selected_commit() {
-            Some(commit) => div()
+        let body = match self.selected_entry(cx) {
+            Some(entry) => div()
                 .id("proofread-detail-body")
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .child(self.render_metadata(commit, cx))
+                .child(self.render_metadata(&entry, cx))
                 .child(self.comparison_region(window))
                 // The plugin is an independent bounded region: approving one
                 // adds it below the comparison rather than replacing it.
@@ -490,8 +723,79 @@ impl Proofread {
             .child(self.detail.clone())
     }
 
-    /// The selected commit's metadata and its explicit comparison target.
-    fn render_metadata(&self, commit: &SampleCommit, cx: &App) -> impl IntoElement {
+    /// The source selector: the built-in sample plus any loaded forge
+    /// provider, activated by pointer or keyboard like every other command.
+    ///
+    /// The selector exists only when an extension contributes an alternative
+    /// source, so the workspace without a plugin looks exactly as before.
+    fn render_sources(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let providers = self.extensions.read(cx).forge_providers();
+        if providers.is_empty() {
+            return None;
+        }
+        let active_forge = match &self.active {
+            Some(ActiveSource::Forge { provider }) => Some(provider.clone()),
+            _ => None,
+        };
+        let active_sample = self.active == Some(ActiveSource::Sample);
+        let mut group = ButtonGroup::new("proofread-sources")
+            .compact()
+            .outline()
+            .child(
+                Button::new("proofread-source-sample")
+                    .xsmall()
+                    .label("Sample review")
+                    .selected(active_sample)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.select_sample_source(window, cx);
+                    })),
+            );
+        for provider in providers {
+            let id = provider.id().to_owned();
+            let selected = active_forge.as_deref() == Some(id.as_str());
+            group = group.child(
+                Button::new(format!("proofread-source-forge/{id}"))
+                    .xsmall()
+                    .label(provider.title().to_owned())
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let id = id.clone();
+                        this.select_forge_source(&id, window, cx);
+                    })),
+            );
+        }
+        Some(
+            div()
+                .id("proofread-source-selector")
+                .role(Role::Group)
+                .test_support()
+                .aria_label("Source")
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Source"),
+                )
+                .child(group)
+                .into_any_element(),
+        )
+    }
+
+    /// The selected entry's metadata band.
+    fn render_metadata(&self, entry: &SelectedEntry, cx: &App) -> AnyElement {
+        match entry {
+            SelectedEntry::Sample(commit) => self.render_sample_metadata(commit, cx),
+            SelectedEntry::Forge { review, comparison } => {
+                render_forge_metadata(review, comparison, cx)
+            }
+        }
+    }
+
+    /// The selected sample commit's metadata and its comparison target.
+    fn render_sample_metadata(&self, commit: &SampleCommit, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let metadata = commit.metadata();
         let comparison = commit.comparison();
@@ -578,6 +882,7 @@ impl Proofread {
                     .text_color(theme.muted_foreground)
                     .child(target),
             )
+            .into_any_element()
     }
 
     fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -623,6 +928,138 @@ impl Render for Proofread {
             .child(self.render_chrome(cx))
             .child(self.render_workspace(window, cx))
     }
+}
+
+/// The comparison the detail region is showing, with the metadata its source
+/// supplied for it.
+enum SelectedEntry {
+    Sample(SampleCommit),
+    Forge {
+        review: ReviewMetadata,
+        comparison: Comparison,
+    },
+}
+
+/// A review source's identity and context, above the comparison it supplied.
+///
+/// This is the common detail band for extension-supplied reviews: the review's
+/// identity, context, and the explicit snapshot pair are displayed, and the
+/// comparison below them is drawn by the same detail region as any other.
+fn render_forge_metadata(review: &ReviewMetadata, comparison: &Comparison, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let target = format!(
+        "{} → {}",
+        comparison.original().label(),
+        comparison.modified().label()
+    );
+    div()
+        .id("proofread-review-metadata")
+        .role(Role::Group)
+        .test_support()
+        .aria_label(review.title().to_owned())
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(
+                    div()
+                        .id("proofread-review-id")
+                        .test_support()
+                        .aria_label(review.id().as_str().to_owned())
+                        .child(review.id().as_str().to_owned()),
+                ),
+        )
+        .child(
+            div()
+                .id("proofread-review-title")
+                .role(Role::Heading)
+                .test_support()
+                .aria_label(review.title().to_owned())
+                .text_sm()
+                .font_medium()
+                .text_color(theme.foreground)
+                .child(review.title().to_owned()),
+        )
+        .child(
+            div()
+                .id("proofread-review-context")
+                .role(Role::Label)
+                .test_support()
+                .aria_label(review.context().to_owned())
+                .whitespace_normal()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(review.context().to_owned()),
+        )
+        .child(
+            div()
+                .id("proofread-comparison-target")
+                .role(Role::Label)
+                .test_support()
+                .aria_label(target.clone())
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(target),
+        )
+        .into_any_element()
+}
+
+/// One history-pane message: loading, empty, a failure, or recovery.
+fn history_message(
+    id: &'static str,
+    text: &str,
+    alert: bool,
+    recover: bool,
+    cx: &mut Context<Proofread>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let mut column = div()
+        .id(id)
+        .role(if alert { Role::Alert } else { Role::Status })
+        .test_support()
+        .aria_label(text.to_owned())
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .p_3()
+        .text_xs()
+        .text_color(if alert {
+            theme.danger
+        } else {
+            theme.muted_foreground
+        })
+        .child(div().min_w_0().whitespace_normal().child(text.to_owned()));
+    if recover {
+        column = column.child(
+            Button::new("proofread-forge-recover")
+                .small()
+                .outline()
+                .label(SAMPLE_ACTION)
+                .on_click(cx.listener(|this, _, window, cx| this.open_sample(window, cx))),
+        );
+    }
+    div()
+        .id("proofread-history-body")
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .child(column)
+        .into_any_element()
 }
 
 /// The identity and focus contract of one workspace pane.

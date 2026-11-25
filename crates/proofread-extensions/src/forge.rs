@@ -1,0 +1,1186 @@
+//! The host/plugin forge bridge: the provider a plugin contributes, the review
+//! request the host makes, and the common review data a plugin supplies.
+//!
+//! The forge family is separate from comparison tools and grouping providers:
+//! its own contribution contract, its own request/result state, its own native
+//! component, and its own validated result schema. Nothing here is an untyped
+//! bag of contributions.
+//!
+//! # Ownership
+//!
+//! A provider belongs to one plugin load through the load token returned by
+//! [`REGISTER_PROVIDER_FUNCTION`]. A review request belongs to one provider and
+//! one generation, and a supplied result is accepted only when it echoes that
+//! generation and names the same provider. Unloading the plugin, loading
+//! another one, or requesting again discards what the previous owner supplied,
+//! so a late result cannot be rebound to a newer request.
+//!
+//! # Boundary
+//!
+//! The result is versioned plain data. It carries review metadata, explicit
+//! snapshot pairs, and each file side as an approved media type, schema, and
+//! byte array. Every field is validated against a fixed bound, unknown fields
+//! are refused, and provider-specific identifiers are translated here into the
+//! review model's stable identities. The review core and the application shell
+//! therefore see no forge-specific objects.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gpui_kit::{App, Global};
+use gpui_shell::ComponentDataValue;
+use proofread_review::{
+    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, MAX_ARTIFACT_SIDE_BYTES,
+    Review, ReviewId, ReviewMetadata, ReviewSet, ReviewSource, ReviewSourceId, Snapshot,
+    SnapshotId, SourceProvenance,
+};
+
+/// The function a plugin calls from its view's `init` to declare its forge
+/// provider. It returns the load-session token the plugin passes to
+/// [`COMPONENT`].
+pub const REGISTER_PROVIDER_FUNCTION: &str = "register_forge_provider";
+
+/// The native component a plugin constructs with its review callback.
+pub const COMPONENT: &str = "ForgeReviews";
+
+/// The schema string a supplied review set must carry.
+pub const RESULT_SCHEMA: &str = "proofread.forge-reviews/1";
+
+/// The most forge providers one plugin load may declare.
+const MAX_PROVIDERS: usize = 2;
+
+/// The longest provider identity this contract carries.
+const MAX_PROVIDER_ID: usize = 64;
+
+/// The longest provider title this contract carries.
+const MAX_PROVIDER_TITLE: usize = 64;
+
+/// The most reviews one result may carry.
+const MAX_REVIEWS: usize = 16;
+
+/// The longest translated review identity.
+const MAX_REVIEW_ID: usize = 160;
+
+/// The longest review title this contract carries.
+const MAX_REVIEW_TITLE: usize = 120;
+
+/// The longest review context this contract carries.
+const MAX_REVIEW_CONTEXT: usize = 200;
+
+/// The most comparisons one review may carry.
+const MAX_COMPARISONS: usize = 8;
+
+/// The longest translated comparison identity.
+const MAX_COMPARISON_ID: usize = 160;
+
+/// The longest translated snapshot identity.
+const MAX_SNAPSHOT_ID: usize = 160;
+
+/// The longest snapshot label a provider may supply.
+const MAX_SNAPSHOT_LABEL: usize = 120;
+
+/// The most files one comparison may carry.
+const MAX_FILES: usize = 32;
+
+/// The longest path one file side may carry.
+const MAX_PATH: usize = 200;
+
+/// The longest media type or schema one side may declare.
+const MAX_CONTENT_IDENTITY: usize = 128;
+
+/// The most approved content bytes one result may carry in total.
+///
+/// The per-side bound keeps one artifact small; this keeps the whole envelope a
+/// known cost even when every side is at its own limit. A result over either
+/// bound is refused rather than truncated.
+const MAX_RESULT_BYTES: usize = 512 * 1024;
+
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+/// One forge provider a plugin declared while loading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgeProviderContribution {
+    id: String,
+    title: String,
+}
+
+impl ForgeProviderContribution {
+    fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+        }
+    }
+
+    /// The provider's stable identity within its plugin.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The title the source selector shows.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+}
+
+/// The review request the currently selected forge provider answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ForgeRequest {
+    generation: u64,
+    plugin: String,
+    provider: String,
+    title: String,
+}
+
+impl ForgeRequest {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn provider(&self) -> &str {
+        &self.provider
+    }
+}
+
+/// What the plugin's forge component should do for this materialization.
+pub(crate) enum ForgeStep {
+    /// This provider belongs to a load that is no longer current.
+    Stale,
+    /// The provider is declared, but its source is not selected.
+    Idle,
+    /// The selected source's reviews are being requested.
+    Pending,
+    /// The previous request failed with this message.
+    Error(String),
+    /// The request was answered and the reviews are already displayed.
+    Ready,
+    /// The host must ask the plugin for the selected source's reviews.
+    Compute(ForgeRequest),
+}
+
+/// Everything the forge bridge owns, in one place.
+#[derive(Default)]
+pub(crate) struct ForgeState {
+    session: u64,
+    loading: Option<String>,
+    plugin: Option<String>,
+    providers: Vec<ForgeProviderContribution>,
+    selected: Option<String>,
+    generation: u64,
+    request: Option<ForgeRequest>,
+    reviews: Option<ReviewSet>,
+    error: Option<String>,
+}
+
+impl ForgeState {
+    /// Starts a plugin load: the previous plugin's providers and reviews
+    /// cannot survive it.
+    pub(crate) fn begin_load(&mut self, plugin: &str) -> u64 {
+        self.clear_plugin();
+        self.session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+        self.loading = Some(plugin.to_owned());
+        self.session
+    }
+
+    /// Finishes a successful load.
+    pub(crate) fn finish_load(&mut self, plugin: &str) {
+        self.loading = None;
+        self.plugin = Some(plugin.to_owned());
+    }
+
+    /// Abandons a failed load without keeping anything it declared.
+    pub(crate) fn fail_load(&mut self) {
+        self.clear_plugin();
+    }
+
+    /// Removes the loaded plugin and everything that belonged to it.
+    pub(crate) fn unload(&mut self) {
+        self.clear_plugin();
+    }
+
+    fn clear_plugin(&mut self) {
+        self.session = 0;
+        self.plugin = None;
+        self.loading = None;
+        self.providers.clear();
+        self.selected = None;
+        self.request = None;
+        self.reviews = None;
+        self.error = None;
+    }
+
+    /// Declares one forge provider for the plugin currently loading.
+    pub(crate) fn register_provider(&mut self, id: &str, title: &str) -> Result<u64, String> {
+        let Some(plugin) = self.loading.clone() else {
+            return Err(format!(
+                "{REGISTER_PROVIDER_FUNCTION} is only available while a plugin is loading"
+            ));
+        };
+        let id = id.trim();
+        if id.is_empty() || id.len() > MAX_PROVIDER_ID || !is_identity(id) {
+            return Err(format!(
+                "a forge provider id must be at most {MAX_PROVIDER_ID} letters, digits, \
+                 `.`, `-`, `_`, `:`, `@` or `/`; got {id:?}"
+            ));
+        }
+        let title = title.trim();
+        if title.is_empty()
+            || title.chars().count() > MAX_PROVIDER_TITLE
+            || title.chars().any(char::is_control)
+        {
+            return Err(format!(
+                "a forge provider needs a title of at most {MAX_PROVIDER_TITLE} printable \
+                 characters"
+            ));
+        }
+        if self.providers.len() >= MAX_PROVIDERS {
+            return Err(format!(
+                "a plugin may declare at most {MAX_PROVIDERS} forge providers"
+            ));
+        }
+        if self.providers.iter().any(|provider| provider.id == id) {
+            return Err(format!("forge provider `{id}` is already declared"));
+        }
+        self.plugin = Some(plugin);
+        self.providers
+            .push(ForgeProviderContribution::new(id, title));
+        Ok(self.session)
+    }
+
+    /// What the loaded plugin declared, in declaration order.
+    pub(crate) fn providers(&self) -> &[ForgeProviderContribution] {
+        &self.providers
+    }
+
+    /// The session token of the currently loaded plugin.
+    #[cfg(test)]
+    pub(crate) fn session(&self) -> u64 {
+        self.session
+    }
+
+    /// The source currently selected for review requests.
+    pub(crate) fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    /// Starts a review request for a declared provider.
+    ///
+    /// A provider this load did not declare is refused: selecting a source
+    /// cannot invent a contribution.
+    pub(crate) fn request_reviews(&mut self, provider: &str) -> bool {
+        if !self.providers.iter().any(|entry| entry.id == provider) {
+            return false;
+        }
+        let Some(plugin) = self.plugin.clone() else {
+            return false;
+        };
+        let title = self
+            .providers
+            .iter()
+            .find(|entry| entry.id == provider)
+            .map(|entry| entry.title.clone())
+            .unwrap_or_default();
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.selected = Some(provider.to_owned());
+        self.request = Some(ForgeRequest {
+            generation: self.generation,
+            plugin,
+            provider: provider.to_owned(),
+            title,
+        });
+        self.reviews = None;
+        self.error = None;
+        true
+    }
+
+    /// The request the given provider's component must answer, if any.
+    pub(crate) fn request_for(&self, provider: &str) -> Option<&ForgeRequest> {
+        self.request
+            .as_ref()
+            .filter(|request| request.provider == provider)
+    }
+
+    /// What the forge component should do for one materialization.
+    pub(crate) fn surface_step(&self, provider: &str, token: u64) -> ForgeStep {
+        if self.session != token
+            || self.plugin.is_none()
+            || !self.providers.iter().any(|entry| entry.id == provider)
+        {
+            return ForgeStep::Stale;
+        }
+        if let Some(error) = &self.error {
+            return ForgeStep::Error(error.clone());
+        }
+        if self.selected.as_deref() != Some(provider) {
+            return ForgeStep::Idle;
+        }
+        if self.reviews.is_some() {
+            return ForgeStep::Ready;
+        }
+        match self.request_for(provider) {
+            Some(request) => ForgeStep::Compute(request.clone()),
+            None => ForgeStep::Pending,
+        }
+    }
+
+    /// The reviews the selected source supplied, when a result is current.
+    pub(crate) fn reviews(&self) -> Option<&ReviewSet> {
+        self.reviews.as_ref()
+    }
+
+    /// The provider whose reviews are being requested, while nothing has
+    /// answered yet.
+    #[cfg(test)]
+    pub(crate) fn loading(&self) -> Option<&str> {
+        if self.reviews.is_some() || self.error.is_some() {
+            return None;
+        }
+        self.request
+            .as_ref()
+            .map(|request| request.provider.as_str())
+    }
+
+    /// The latest request failure, if any.
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Stores a validated review set if it still answers the current request.
+    pub(crate) fn store_result(&mut self, generation: u64, provider: &str, set: ReviewSet) -> bool {
+        let Some(request) = self.request.as_ref() else {
+            return false;
+        };
+        if request.generation != generation || request.provider != provider {
+            return false;
+        }
+        self.reviews = Some(set);
+        self.error = None;
+        true
+    }
+
+    /// Records a failure that is visible near the source.
+    pub(crate) fn fail(&mut self, message: impl Into<String>) {
+        self.reviews = None;
+        self.error = Some(message.into());
+    }
+}
+
+/// Validates one supplied review set against the request it answers and
+/// translates it into the review model.
+///
+/// Every identity is validated, every string and collection is bounded, text
+/// content becomes review text, and any other content keeps its declared media
+/// type, schema, and bytes. A value that does not match the contract is refused
+/// with a message naming where it was wrong; nothing is truncated or guessed.
+pub(crate) fn translate_result(
+    value: &ComponentDataValue,
+    request: &ForgeRequest,
+) -> Result<ReviewSet, String> {
+    let fields = as_object(value, "the review set")?;
+    only(
+        fields,
+        &["schema", "request", "provider", "reviews"],
+        "the review set",
+    )?;
+
+    let schema = as_string(field(fields, "schema", "the review set")?, "schema")?;
+    if schema != RESULT_SCHEMA {
+        return Err(format!(
+            "the review set schema is `{schema}`, expected `{RESULT_SCHEMA}`"
+        ));
+    }
+
+    let generation = match field(fields, "request", "the review set")? {
+        ComponentDataValue::Number(value)
+            if value.is_finite() && value.fract() == 0. && *value >= 1. =>
+        {
+            *value as u64
+        }
+        other => {
+            return Err(format!(
+                "`request` must be a whole review generation, got {}",
+                describe(other)
+            ));
+        }
+    };
+    if generation != request.generation {
+        return Err(format!(
+            "the review set answers generation {generation}, but generation {} is current",
+            request.generation
+        ));
+    }
+
+    let provider = as_string(field(fields, "provider", "the review set")?, "provider")?;
+    if provider != request.provider {
+        return Err(format!(
+            "the review set belongs to another provider (`{provider}`, not `{}`)",
+            request.provider
+        ));
+    }
+
+    let reviews = as_array(field(fields, "reviews", "the review set")?, "reviews")?;
+    if reviews.len() > MAX_REVIEWS {
+        return Err(format!(
+            "the review set carries {} reviews; at most {MAX_REVIEWS} are accepted",
+            reviews.len()
+        ));
+    }
+
+    let mut budget = MAX_RESULT_BYTES;
+    let mut review_ids = std::collections::BTreeSet::new();
+    let mut comparison_ids = std::collections::BTreeSet::new();
+    let mut translated = Vec::with_capacity(reviews.len());
+    for (index, review) in reviews.iter().enumerate() {
+        let at = format!("review {index}");
+        let fields = as_object(review, &at)?;
+        only(fields, &["id", "title", "context", "comparisons"], &at)?;
+
+        let id = identity(field(fields, "id", &at)?, "id", &at, MAX_REVIEW_ID)?;
+        let title = text(field(fields, "title", &at)?, "title", &at, MAX_REVIEW_TITLE)?;
+        let context = text(
+            field(fields, "context", &at)?,
+            "context",
+            &at,
+            MAX_REVIEW_CONTEXT,
+        )?;
+        let review_id = format!("forge/{}/review/{id}", request.provider);
+        if review_id.chars().count() > MAX_REVIEW_ID {
+            return Err(format!("{at} id is too long once translated"));
+        }
+        if !review_ids.insert(review_id.clone()) {
+            return Err(format!("{at} id `{id}` was already supplied"));
+        }
+
+        let comparisons = as_array(
+            field(fields, "comparisons", &at)?,
+            &format!("{at} comparisons"),
+        )?;
+        if comparisons.len() > MAX_COMPARISONS {
+            return Err(format!(
+                "{at} carries {} comparisons; at most {MAX_COMPARISONS} are accepted",
+                comparisons.len()
+            ));
+        }
+        let mut list = Vec::with_capacity(comparisons.len());
+        for (position, comparison) in comparisons.iter().enumerate() {
+            let at = format!("{at} comparison {position}");
+            list.push(translate_comparison(
+                comparison,
+                &at,
+                request,
+                &mut budget,
+                &mut comparison_ids,
+            )?);
+        }
+        translated.push(Review::new(
+            ReviewMetadata::new(ReviewId::new(review_id), title, context),
+            list,
+        ));
+    }
+
+    Ok(ReviewSet::new(
+        ReviewSource::new(
+            ReviewSourceId::new(format!("forge/{}", request.provider)),
+            request.title.clone(),
+            SourceProvenance::Extension,
+        ),
+        translated,
+    ))
+}
+
+/// Translates one review's comparison, naming its place in any refusal.
+fn translate_comparison(
+    value: &ComponentDataValue,
+    at: &str,
+    request: &ForgeRequest,
+    budget: &mut usize,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> Result<Comparison, String> {
+    let fields = as_object(value, at)?;
+    only(fields, &["id", "original", "modified", "files"], at)?;
+
+    let id = identity(field(fields, "id", at)?, "id", at, MAX_COMPARISON_ID)?;
+    let comparison_id = format!("forge/{}/comparison/{id}", request.provider);
+    if comparison_id.chars().count() > MAX_COMPARISON_ID {
+        return Err(format!("{at} id is too long once translated"));
+    }
+    if !seen.insert(comparison_id.clone()) {
+        return Err(format!("{at} id `{id}` was already supplied"));
+    }
+
+    let original = translate_snapshot(
+        field(fields, "original", at)?,
+        &format!("{at} original snapshot"),
+        "original",
+        &comparison_id,
+    )?;
+    let modified = translate_snapshot(
+        field(fields, "modified", at)?,
+        &format!("{at} modified snapshot"),
+        "modified",
+        &comparison_id,
+    )?;
+
+    let files = as_array(field(fields, "files", at)?, &format!("{at} files"))?;
+    if files.len() > MAX_FILES {
+        return Err(format!(
+            "{at} carries {} files; at most {MAX_FILES} are accepted",
+            files.len()
+        ));
+    }
+    let mut changed = Vec::with_capacity(files.len());
+    for (position, file) in files.iter().enumerate() {
+        let at = format!("{at} file {position}");
+        changed.push(translate_file(file, &at, budget)?);
+    }
+
+    Ok(Comparison::new(
+        ComparisonId::new(comparison_id),
+        original,
+        modified,
+        changed,
+    ))
+}
+
+fn translate_snapshot(
+    value: &ComponentDataValue,
+    at: &str,
+    side: &str,
+    comparison: &str,
+) -> Result<Snapshot, String> {
+    let fields = as_object(value, at)?;
+    only(fields, &["id", "label"], at)?;
+    let id = identity(field(fields, "id", at)?, "id", at, MAX_SNAPSHOT_ID)?;
+    let label = text(field(fields, "label", at)?, "label", at, MAX_SNAPSHOT_LABEL)?;
+    let id = format!("{comparison}/{side}/{id}");
+    if id.chars().count() > MAX_SNAPSHOT_ID {
+        return Err(format!("{at} id is too long once translated"));
+    }
+    Ok(Snapshot::new(SnapshotId::new(id), label))
+}
+
+fn translate_file(
+    value: &ComponentDataValue,
+    at: &str,
+    budget: &mut usize,
+) -> Result<ChangedFile, String> {
+    let fields = as_object(value, at)?;
+    only(fields, &["path", "original", "modified"], at)?;
+    let path = text(field(fields, "path", at)?, "path", at, MAX_PATH)?;
+    let original = translate_side(
+        field(fields, "original", at)?,
+        &format!("{at} original"),
+        budget,
+    )?;
+    let modified = translate_side(
+        field(fields, "modified", at)?,
+        &format!("{at} modified"),
+        budget,
+    )?;
+    if original.is_none() && modified.is_none() {
+        return Err(format!(
+            "{at} path `{path}`: a changed file needs at least one side"
+        ));
+    }
+    let original = side_of(&path, original);
+    let modified = side_of(&path, modified);
+    Ok(ChangedFile::new(FileId::new(path), original, modified))
+}
+
+/// One explicit file side: present content, or an explicit missing side.
+fn side_of(path: &str, content: Option<Content>) -> FileSide {
+    match content {
+        Some(content) => FileSide::present(path, content),
+        None => FileSide::Missing,
+    }
+}
+
+/// One side's content, or `None` when the provider declared it absent.
+fn translate_side(
+    value: &ComponentDataValue,
+    at: &str,
+    budget: &mut usize,
+) -> Result<Option<Content>, String> {
+    if matches!(value, ComponentDataValue::Null) {
+        return Ok(None);
+    }
+    let fields = as_object(value, at)?;
+    only(fields, &["media", "schema", "bytes"], at)?;
+    let media = as_string(field(fields, "media", at)?, &format!("{at} media"))?;
+    let schema = as_string(field(fields, "schema", at)?, &format!("{at} schema"))?;
+    for (name, value) in [("media", media), ("schema", schema)] {
+        if value.is_empty()
+            || value.len() > MAX_CONTENT_IDENTITY
+            || !value.chars().all(|ch| {
+                ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '+' | '/' | '_' | ';' | '=')
+            })
+        {
+            return Err(format!(
+                "{at} {name} must be at most {MAX_CONTENT_IDENTITY} token characters"
+            ));
+        }
+    }
+    let bytes = content_bytes(field(fields, "bytes", at)?, at)?;
+    if bytes.len() > MAX_ARTIFACT_SIDE_BYTES {
+        return Err(format!(
+            "{at} content is {} bytes; at most {MAX_ARTIFACT_SIDE_BYTES} are accepted",
+            bytes.len()
+        ));
+    }
+    if bytes.len() > *budget {
+        return Err(format!(
+            "the review set carries more than {MAX_RESULT_BYTES} bytes of approved content"
+        ));
+    }
+    *budget -= bytes.len();
+    if media == Content::TEXT_MEDIA_TYPE && schema == Content::TEXT_SCHEMA {
+        let text = String::from_utf8(bytes)
+            .map_err(|_| format!("{at} content is declared text but is not valid UTF-8"))?;
+        return Ok(Some(Content::text(text)));
+    }
+    Ok(Some(Content::artifact(media, schema, bytes)))
+}
+
+fn as_object<'a>(
+    value: &'a ComponentDataValue,
+    at: &str,
+) -> Result<&'a [(String, ComponentDataValue)], String> {
+    match value {
+        ComponentDataValue::Object(fields) => Ok(fields.as_slice()),
+        other => Err(format!("{at} must be an object, got {}", describe(other))),
+    }
+}
+
+fn as_array<'a>(
+    value: &'a ComponentDataValue,
+    at: &str,
+) -> Result<&'a [ComponentDataValue], String> {
+    match value {
+        ComponentDataValue::Array(values) => Ok(values.as_slice()),
+        other => Err(format!("{at} must be an array, got {}", describe(other))),
+    }
+}
+
+fn as_string<'a>(value: &'a ComponentDataValue, at: &str) -> Result<&'a str, String> {
+    match value {
+        ComponentDataValue::String(value) => Ok(value.as_str()),
+        other => Err(format!("{at} must be a string, got {}", describe(other))),
+    }
+}
+
+fn only(fields: &[(String, ComponentDataValue)], allowed: &[&str], at: &str) -> Result<(), String> {
+    for (name, _) in fields {
+        if !allowed.contains(&name.as_str()) {
+            return Err(format!("{at} has unknown field `{name}`"));
+        }
+    }
+    Ok(())
+}
+
+fn field<'a>(
+    fields: &'a [(String, ComponentDataValue)],
+    name: &str,
+    at: &str,
+) -> Result<&'a ComponentDataValue, String> {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+        .ok_or_else(|| format!("{at} is missing `{name}`"))
+}
+
+fn identity(
+    value: &ComponentDataValue,
+    name: &str,
+    at: &str,
+    max: usize,
+) -> Result<String, String> {
+    let value = as_string(value, &format!("{at} {name}"))?;
+    if value.chars().count() > max || !is_identity(value) {
+        return Err(format!(
+            "{at} {name} must be a bounded identity (letters, digits, `.`, `-`, `_`, `:`, \
+             `@`, `/`, `#`, `+`); got {value:?}"
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+fn text(value: &ComponentDataValue, name: &str, at: &str, max: usize) -> Result<String, String> {
+    let value = as_string(value, &format!("{at} {name}"))?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
+        return Err(format!(
+            "{at} {name} must be a non-empty, at most {max}-character printable string"
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn content_bytes(value: &ComponentDataValue, at: &str) -> Result<Vec<u8>, String> {
+    let values = as_array(value, &format!("{at} bytes"))?;
+    let mut bytes = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        match value {
+            ComponentDataValue::Number(number)
+                if number.is_finite() && number.fract() == 0. && (0. ..=255.).contains(number) =>
+            {
+                bytes.push(*number as u8);
+            }
+            other => {
+                return Err(format!(
+                    "{at} byte {index} must be a whole number in 0..=255, got {}",
+                    describe(other)
+                ));
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn describe(value: &ComponentDataValue) -> &'static str {
+    match value {
+        ComponentDataValue::Null => "null",
+        ComponentDataValue::Boolean(_) => "a boolean",
+        ComponentDataValue::Number(_) => "a number",
+        ComponentDataValue::String(_) => "a string",
+        ComponentDataValue::Array(_) => "an array",
+        ComponentDataValue::Object(_) => "an object",
+    }
+}
+
+/// Whether `value` is an identity this contract carries.
+fn is_identity(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(ch, '.' | '-' | '_' | ':' | '@' | '/' | '#' | '+')
+        })
+        && value
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric())
+}
+
+/// The application-global holder of the forge bridge.
+pub(crate) struct ForgeBridge {
+    state: Rc<RefCell<ForgeState>>,
+}
+
+impl Global for ForgeBridge {}
+
+impl ForgeBridge {
+    /// Installs the forge bridge for this application, or reuses the existing
+    /// one.
+    pub(crate) fn install(cx: &mut App) -> Rc<RefCell<ForgeState>> {
+        if let Some(bridge) = cx.try_global::<Self>() {
+            return bridge.state.clone();
+        }
+        let state = Rc::new(RefCell::new(ForgeState::default()));
+        cx.set_global(Self {
+            state: state.clone(),
+        });
+        state
+    }
+
+    /// The bridge's state, if a host installed one.
+    pub(crate) fn state(cx: &App) -> Option<Rc<RefCell<ForgeState>>> {
+        cx.try_global::<Self>().map(|bridge| bridge.state.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object(fields: Vec<(&str, ComponentDataValue)>) -> ComponentDataValue {
+        ComponentDataValue::Object(
+            fields
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+        )
+    }
+
+    fn array(values: Vec<ComponentDataValue>) -> ComponentDataValue {
+        ComponentDataValue::Array(values)
+    }
+
+    fn string(value: &str) -> ComponentDataValue {
+        ComponentDataValue::String(value.to_owned())
+    }
+
+    fn number(value: f64) -> ComponentDataValue {
+        ComponentDataValue::Number(value)
+    }
+
+    fn bytes(value: &[u8]) -> ComponentDataValue {
+        array(value.iter().map(|byte| number(f64::from(*byte))).collect())
+    }
+
+    fn side(media: &str, schema: &str, content: &[u8]) -> ComponentDataValue {
+        object(vec![
+            ("media", string(media)),
+            ("schema", string(schema)),
+            ("bytes", bytes(content)),
+        ])
+    }
+
+    fn absent() -> ComponentDataValue {
+        ComponentDataValue::Null
+    }
+
+    fn file(
+        path: &str,
+        original: ComponentDataValue,
+        modified: ComponentDataValue,
+    ) -> ComponentDataValue {
+        object(vec![
+            ("path", string(path)),
+            ("original", original),
+            ("modified", modified),
+        ])
+    }
+
+    fn comparison(id: &str, files: Vec<ComponentDataValue>) -> ComponentDataValue {
+        object(vec![
+            ("id", string(id)),
+            (
+                "original",
+                object(vec![
+                    ("id", string("main")),
+                    ("label", string("main@1a2b3c4")),
+                ]),
+            ),
+            (
+                "modified",
+                object(vec![
+                    ("id", string("topic")),
+                    ("label", string("topic@5d6e7f8")),
+                ]),
+            ),
+            ("files", array(files)),
+        ])
+    }
+
+    fn review(id: &str, comparisons: Vec<ComponentDataValue>) -> ComponentDataValue {
+        object(vec![
+            ("id", string(id)),
+            ("title", string("Add the fixture forge reviews")),
+            ("context", string("octo/proofread · open · main ← fixture")),
+            ("comparisons", array(comparisons)),
+        ])
+    }
+
+    fn result(request: &ForgeRequest, reviews: Vec<ComponentDataValue>) -> ComponentDataValue {
+        object(vec![
+            ("schema", string(RESULT_SCHEMA)),
+            ("request", number(request.generation() as f64)),
+            ("provider", string(request.provider())),
+            ("reviews", array(reviews)),
+        ])
+    }
+
+    fn request() -> (ForgeState, ForgeRequest) {
+        let mut state = ForgeState::default();
+        state.begin_load("dev.proofread.fixture.comparison");
+        state
+            .register_provider("fixture-forge", "Fixture forge")
+            .expect("a bounded provider is declared");
+        state.finish_load("dev.proofread.fixture.comparison");
+        assert!(state.request_reviews("fixture-forge"));
+        let request = state.request_for("fixture-forge").cloned().unwrap();
+        (state, request)
+    }
+
+    fn text_side(text: &str) -> ComponentDataValue {
+        side(
+            Content::TEXT_MEDIA_TYPE,
+            Content::TEXT_SCHEMA,
+            text.as_bytes(),
+        )
+    }
+
+    fn artifact_side(content: &[u8]) -> ComponentDataValue {
+        side(
+            "application/vnd.proofread.review-record",
+            "proofread.review-record/1",
+            content,
+        )
+    }
+
+    #[test]
+    fn a_provider_can_only_be_declared_while_its_plugin_loads() {
+        let mut state = ForgeState::default();
+        assert!(
+            state
+                .register_provider("fixture-forge", "Fixture forge")
+                .is_err(),
+            "no load is in progress"
+        );
+        state.begin_load("dev.proofread.fixture.comparison");
+        let token = state
+            .register_provider("fixture-forge", "Fixture forge")
+            .expect("declared during the load");
+        assert!(token >= 1);
+        assert!(
+            state.register_provider("fixture-forge", "Again").is_err(),
+            "one provider id is declared once"
+        );
+        state.finish_load("dev.proofread.fixture.comparison");
+        assert_eq!(state.providers().len(), 1);
+        assert_eq!(state.providers()[0].title(), "Fixture forge");
+        assert!(
+            state.register_provider("late", "Late").is_err(),
+            "the load token is bound to the load that issued it"
+        );
+    }
+
+    #[test]
+    fn a_supplied_result_is_translated_into_common_reviews_and_comparisons() {
+        let (_state, request) = request();
+        let value = result(
+            &request,
+            vec![review(
+                "octo/proofread#12",
+                vec![comparison(
+                    "review-12/v1",
+                    vec![
+                        file("docs/forge.md", text_side("base\n"), text_side("head\n")),
+                        file(
+                            "fixtures/forge.record",
+                            artifact_side(b"PRR1\x01\x00\x00"),
+                            artifact_side(b"PRR1\x01\x00\x01"),
+                        ),
+                        file("docs/removed.md", text_side("gone\n"), absent()),
+                    ],
+                )],
+            )],
+        );
+        let set = translate_result(&value, &request).expect("the contract is honoured");
+
+        assert_eq!(set.source().title(), "Fixture forge");
+        assert_eq!(set.source().provenance(), SourceProvenance::Extension);
+        assert_eq!(set.reviews().len(), 1);
+        let review = &set.reviews()[0];
+        assert_eq!(
+            review.metadata().id().as_str(),
+            "forge/fixture-forge/review/octo/proofread#12"
+        );
+        assert_eq!(review.metadata().title(), "Add the fixture forge reviews");
+        assert_eq!(
+            review.metadata().context(),
+            "octo/proofread · open · main ← fixture"
+        );
+
+        let comparison = &review.comparisons()[0];
+        assert_eq!(
+            comparison.id().as_str(),
+            "forge/fixture-forge/comparison/review-12/v1"
+        );
+        assert_eq!(comparison.original().label(), "main@1a2b3c4");
+        assert_eq!(comparison.modified().label(), "topic@5d6e7f8");
+        assert_eq!(
+            comparison.original().id().as_str(),
+            "forge/fixture-forge/comparison/review-12/v1/original/main"
+        );
+        let files = comparison.files();
+        assert_eq!(files.len(), 3);
+        assert_eq!(
+            files[0].original().version().unwrap().content().as_text(),
+            Some("base\n"),
+            "declared text is review text, not an opaque artifact"
+        );
+        assert_eq!(files[0].status(), proofread_review::FileStatus::Modified);
+        assert_eq!(
+            files[1]
+                .modified()
+                .version()
+                .unwrap()
+                .content()
+                .media_type(),
+            "application/vnd.proofread.review-record"
+        );
+        assert_eq!(
+            files[1].modified().version().unwrap().content().bytes(),
+            b"PRR1\x01\x00\x01"
+        );
+        assert_eq!(files[2].status(), proofread_review::FileStatus::Deleted);
+        assert_eq!(files[2].path(), "docs/removed.md");
+    }
+
+    #[test]
+    fn an_empty_review_list_is_a_valid_empty_source() {
+        let (_state, request) = request();
+        let value = result(&request, vec![]);
+        let set = translate_result(&value, &request).expect("no reviews is a real answer");
+        assert!(set.is_empty());
+        assert_eq!(set.source().title(), "Fixture forge");
+    }
+
+    #[test]
+    fn a_result_answering_another_generation_or_provider_is_refused() {
+        let (_state, request) = request();
+        let mut stale = result(&request, vec![]);
+        if let ComponentDataValue::Object(fields) = &mut stale {
+            fields[1].1 = number(request.generation() as f64 + 1.);
+        }
+        let error = translate_result(&stale, &request).expect_err("a late answer is refused");
+        assert!(error.contains("generation"), "{error}");
+
+        let mut other = result(&request, vec![]);
+        if let ComponentDataValue::Object(fields) = &mut other {
+            fields[2].1 = string("another-forge");
+        }
+        let error = translate_result(&other, &request).expect_err("another provider is refused");
+        assert!(error.contains("another provider"), "{error}");
+
+        let mut wrong_schema = result(&request, vec![]);
+        if let ComponentDataValue::Object(fields) = &mut wrong_schema {
+            fields[0].1 = string("proofread.forge-reviews/2");
+        }
+        let error = translate_result(&wrong_schema, &request).expect_err("version is enforced");
+        assert!(error.contains(RESULT_SCHEMA), "{error}");
+    }
+
+    #[test]
+    fn malformed_or_unknown_fields_are_refused_with_their_place_named() {
+        let (_state, request) = request();
+
+        let mut unknown = result(&request, vec![]);
+        if let ComponentDataValue::Object(fields) = &mut unknown {
+            fields.push(("extra".to_owned(), ComponentDataValue::Null));
+        }
+        let error = translate_result(&unknown, &request).expect_err("unknown fields are refused");
+        assert!(error.contains("unknown field `extra`"), "{error}");
+
+        let bad_review = result(
+            &request,
+            vec![object(vec![
+                ("id", string("r1")),
+                ("title", string("Title")),
+                ("context", string("context")),
+                ("comparisons", number(1.)),
+            ])],
+        );
+        let error =
+            translate_result(&bad_review, &request).expect_err("a type mismatch is refused");
+        assert!(error.contains("comparisons"), "{error}");
+
+        let bad_byte = result(
+            &request,
+            vec![review(
+                "r1",
+                vec![comparison("c1", vec![file("a.txt", absent(), absent())])],
+            )],
+        );
+        // A file with no present side is not a change.
+        let error =
+            translate_result(&bad_byte, &request).expect_err("both sides absent is refused");
+        assert!(
+            error.contains("at least one side") || error.contains("changed"),
+            "{error}"
+        );
+
+        let control = result(
+            &request,
+            vec![object(vec![
+                ("id", string("r1")),
+                ("title", string("bad\u{7}title")),
+                ("context", string("context")),
+                ("comparisons", array(vec![])),
+            ])],
+        );
+        let error =
+            translate_result(&control, &request).expect_err("control characters are refused");
+        assert!(error.contains("title"), "{error}");
+    }
+
+    #[test]
+    fn oversized_content_is_refused_rather_than_truncated() {
+        let (_state, request) = request();
+        let oversized = vec![b'x'; MAX_ARTIFACT_SIDE_BYTES + 1];
+        let value = result(
+            &request,
+            vec![review(
+                "r1",
+                vec![comparison(
+                    "c1",
+                    vec![file(
+                        "big.txt",
+                        side("application/x-big", "x/1", &oversized),
+                        side("application/x-big", "x/1", &oversized),
+                    )],
+                )],
+            )],
+        );
+        let error = translate_result(&value, &request).expect_err("one side is bounded");
+        assert!(error.contains("bytes"), "{error}");
+    }
+
+    #[test]
+    fn provider_identities_are_namespaced_bounded_and_never_duplicated() {
+        let (_state, request) = request();
+        let duplicated = result(
+            &request,
+            vec![
+                review(
+                    "r1",
+                    vec![comparison(
+                        "same",
+                        vec![file("a.txt", text_side("old"), text_side("new"))],
+                    )],
+                ),
+                review(
+                    "r2",
+                    vec![comparison(
+                        "same",
+                        vec![file("b.txt", text_side("old"), text_side("new"))],
+                    )],
+                ),
+            ],
+        );
+        let error = translate_result(&duplicated, &request).expect_err("comparison ids are unique");
+        assert!(error.contains("already supplied"), "{error}");
+
+        let bad_id = result(&request, vec![review("has space", vec![])]);
+        let error = translate_result(&bad_id, &request).expect_err("identities are validated");
+        assert!(error.contains("review 0 id"), "{error}");
+    }
+
+    #[test]
+    fn a_request_for_an_undeclared_provider_is_refused_and_unload_clears_everything() {
+        let (mut state, request) = request();
+        assert!(!state.request_reviews("not-declared"));
+        assert_eq!(state.selected(), Some("fixture-forge"));
+        let value = result(&request, vec![]);
+        let set = translate_result(&value, &request).expect("valid");
+        assert!(state.store_result(request.generation(), "fixture-forge", set));
+        assert!(state.reviews().is_some());
+        assert!(state.loading().is_none());
+
+        state.unload();
+        assert!(state.providers().is_empty());
+        assert!(state.selected().is_none());
+        assert!(state.reviews().is_none());
+        assert_eq!(state.session(), 0);
+        assert!(!state.request_reviews("fixture-forge"));
+    }
+
+    #[test]
+    fn a_result_that_arrives_after_a_newer_request_is_not_stored() {
+        let (mut state, request) = request();
+        let old_generation = request.generation();
+        let value = result(&request, vec![]);
+        let set = translate_result(&value, &request).expect("valid for its own request");
+        assert!(
+            state.request_reviews("fixture-forge"),
+            "a second request begins"
+        );
+        assert!(
+            !state.store_result(old_generation, "fixture-forge", set),
+            "the older generation's result does not answer the current request"
+        );
+        assert!(state.reviews().is_none());
+    }
+}

@@ -21,7 +21,7 @@ use gpui_shell::plugin::{ManifestError, PluginManager, PluginManifest};
 use gpui_shell::{
     HostArguments, HostError, HostModule, HostResult, HostValue, ScriptView, ShellRuntime,
 };
-use proofread_review::{ArtifactInput, Comparison};
+use proofread_review::{ArtifactInput, Comparison, ReviewSet};
 
 use crate::authority::{RequestedAuthority, read_manifests};
 use crate::bridge::{
@@ -29,6 +29,9 @@ use crate::bridge::{
     HOST_MODULE, PluginComparisonError, PluginComparisonResult, REGISTER_FUNCTION,
 };
 use crate::catalog::PluginCatalog;
+use crate::forge::{
+    ForgeBridge, ForgeProviderContribution, ForgeState, REGISTER_PROVIDER_FUNCTION,
+};
 use crate::sources::ExtensionSources;
 use crate::surface;
 
@@ -193,6 +196,9 @@ pub struct ExtensionHost {
     /// The comparison request/result bridge, shared with the host module and
     /// the materialized comparison surface through a GPUI global.
     bridge: Rc<RefCell<BridgeState>>,
+    /// The forge provider/review bridge, a separate family with its own
+    /// contribution contract, request state, and native component.
+    forge: Rc<RefCell<ForgeState>>,
     /// The preparation in flight for the current comparison. Replacing the
     /// comparison drops it, which cancels work that can no longer apply.
     preparation: Option<Task<()>>,
@@ -227,25 +233,33 @@ impl ExtensionHost {
         // materialized comparison surface reach the same request and result
         // without either owning the other.
         let bridge = ComparisonBridge::install(cx);
+        let forge = ForgeBridge::install(cx);
 
-        // The comparison surface is the one native element a plugin may
-        // construct; it exists to receive the plugin's computation callback.
+        // The native components are the elements a plugin may construct; they
+        // exist to receive the plugin's callbacks, one family per contract.
         let components = match surface::registry() {
             Ok(components) => components,
             Err(error) => {
-                return Self::unavailable(sources, manager, entries, problems, bridge, error);
+                return Self::unavailable(
+                    sources, manager, entries, problems, bridge, forge, error,
+                );
             }
         };
 
-        // The host module is the plugin's only way to declare a comparison
-        // contribution. It records state and does not re-enter the engine.
+        // The host module is the plugin's only way to declare a contribution:
+        // a comparison tool or a forge provider, each in its own family. The
+        // functions record state and do not re-enter the engine.
         let module_bridge = bridge.clone();
+        let module_forge = forge.clone();
         let module = HostModule::new(HOST_MODULE)
             .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
                 register_contribution(&module_bridge, arguments)
             })
+            .function(REGISTER_PROVIDER_FUNCTION, move |arguments: &HostArguments| {
+                register_forge_provider(&module_forge, arguments)
+            })
             .declarations(
-                "export function register_comparison_tool(id: string, title: string, mediaType: string): number;\n",
+                "export function register_comparison_tool(id: string, title: string, mediaType: string): number;\nexport function register_forge_provider(id: string, title: string): number;\n",
             );
         let manager = match manager.with_host_module(module) {
             Ok(manager) => manager,
@@ -256,6 +270,7 @@ impl ExtensionHost {
                     entries,
                     problems,
                     bridge,
+                    forge,
                     error,
                 );
             }
@@ -279,6 +294,7 @@ impl ExtensionHost {
             loaded: None,
             failure: None,
             bridge,
+            forge,
             preparation: None,
         }
     }
@@ -291,6 +307,7 @@ impl ExtensionHost {
         entries: Vec<PluginEntry>,
         problems: Vec<DiscoveryProblem>,
         bridge: Rc<RefCell<BridgeState>>,
+        forge: Rc<RefCell<ForgeState>>,
         problem: impl std::fmt::Display,
     ) -> Self {
         Self {
@@ -304,6 +321,7 @@ impl ExtensionHost {
             loaded: None,
             failure: None,
             bridge,
+            forge,
             preparation: None,
         }
     }
@@ -399,6 +417,7 @@ impl ExtensionHost {
         // bound to; module evaluation and the view's `init` run inside
         // `PluginManager::load`, before it returns.
         self.bridge.borrow_mut().begin_load(id);
+        self.forge.borrow_mut().begin_load(id);
         let decisions = &self.decisions;
         let result = self.manager.load(
             &runtime,
@@ -411,11 +430,13 @@ impl ExtensionHost {
         match result {
             Ok(()) => {
                 self.bridge.borrow_mut().finish_load(id);
+                self.forge.borrow_mut().finish_load(id);
                 self.failure = None;
                 self.sync_loaded();
             }
             Err(error) => {
                 self.bridge.borrow_mut().fail_load();
+                self.forge.borrow_mut().fail_load();
                 self.decisions.remove(id);
                 self.sync_loaded();
                 self.failure = Some(self.failure_for(id, format!("{error:#}")));
@@ -460,6 +481,40 @@ impl ExtensionHost {
     /// The latest comparison bridge failure, when one is visible.
     pub fn comparison_error(&self) -> Option<PluginComparisonError> {
         self.bridge.borrow().error().cloned()
+    }
+
+    /// The forge providers the loaded plugin declared, in declaration order.
+    pub fn forge_providers(&self) -> Vec<ForgeProviderContribution> {
+        self.forge.borrow().providers().to_vec()
+    }
+
+    /// The forge source whose reviews are selected, when one is.
+    pub fn forge_selected(&self) -> Option<String> {
+        self.forge.borrow().selected().map(str::to_owned)
+    }
+
+    /// The reviews the selected forge source supplied, when a result is
+    /// current.
+    pub fn forge_reviews(&self) -> Option<ReviewSet> {
+        self.forge.borrow().reviews().cloned()
+    }
+
+    /// The latest forge request failure, when one is visible.
+    pub fn forge_error(&self) -> Option<String> {
+        self.forge.borrow().error().map(str::to_owned)
+    }
+
+    /// Request the selected forge source's reviews from the plugin.
+    ///
+    /// A provider the loaded plugin did not declare is ignored: the source
+    /// selector cannot invent a contribution. The request belongs to a new
+    /// generation, and only an answer that echoes it is accepted.
+    pub fn request_forge_reviews(&mut self, provider: &str, cx: &mut Context<Self>) {
+        if !self.forge.borrow_mut().request_reviews(provider) {
+            return;
+        }
+        self.refresh_loaded_view(cx);
+        cx.notify();
     }
 
     /// Select the built-in text tool or one declared plugin contribution.
@@ -523,6 +578,18 @@ impl ExtensionHost {
             });
         });
         self.preparation = Some(preparation);
+    }
+
+    /// Invalidate the current comparison's plugin work without a replacement.
+    ///
+    /// Called when the workspace leaves a comparison, such as when it selects
+    /// another review source: no request or result may outlive the comparison
+    /// it described.
+    pub fn clear_comparison(&mut self, cx: &mut Context<Self>) {
+        self.bridge.borrow_mut().begin_comparison();
+        self.preparation = None;
+        self.refresh_loaded_view(cx);
+        cx.notify();
     }
 
     /// Applies a background preparation only if its comparison is current.
@@ -589,6 +656,7 @@ impl ExtensionHost {
             self.decisions.remove(&id);
         }
         self.bridge.borrow_mut().unload();
+        self.forge.borrow_mut().unload();
         self.sync_loaded();
     }
 
@@ -648,6 +716,20 @@ fn register_contribution(
     let session = bridge
         .borrow_mut()
         .register_contribution(id, title, media_type)
+        .map_err(HostError::new)?;
+    Ok(HostValue::from(session))
+}
+
+/// The host function a plugin calls to declare its forge provider.
+fn register_forge_provider(
+    forge: &Rc<RefCell<ForgeState>>,
+    arguments: &HostArguments,
+) -> HostResult {
+    let id = arguments.string(0)?;
+    let title = arguments.string(1)?;
+    let session = forge
+        .borrow_mut()
+        .register_provider(id, title)
         .map_err(HostError::new)?;
     Ok(HostValue::from(session))
 }

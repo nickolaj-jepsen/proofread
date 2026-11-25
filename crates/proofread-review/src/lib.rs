@@ -19,6 +19,7 @@
 mod artifact;
 mod comparison;
 mod id;
+mod review;
 mod source;
 mod tool;
 
@@ -29,7 +30,8 @@ pub use artifact::{
 pub use comparison::{
     ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion, Snapshot,
 };
-pub use id::{ComparisonId, FileId, ReviewSourceId, SnapshotId};
+pub use id::{ComparisonId, FileId, ReviewId, ReviewSourceId, SnapshotId};
+pub use review::{Review, ReviewMetadata, ReviewSet};
 pub use source::{ReviewSource, SourceProvenance};
 pub use tool::{
     ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,

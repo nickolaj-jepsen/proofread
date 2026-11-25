@@ -4,6 +4,10 @@ use crate::id::ReviewSourceId;
 
 /// What kind of data a review source holds.
 ///
+/// Provenance is a fact about the source, not a decoration: the workspace uses
+/// it to say whether data is sample, extension-supplied, or read from a
+/// repository, and never presents one as another.
+///
 /// The workspace must never present sample data as an opened repository, so
 /// provenance is part of the source contract rather than a display detail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -11,6 +15,8 @@ use crate::id::ReviewSourceId;
 pub enum SourceProvenance {
     /// Deterministic data shipped with the application for review and testing.
     Sample,
+    /// Data supplied by a locally loaded extension, not read from a repository.
+    Extension,
 }
 
 /// An open review source: a stable identity, a title, and its provenance.
