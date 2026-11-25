@@ -281,11 +281,7 @@ fn invoke_compute(
 /// style, replace, or reach this view.
 fn render_result(result: &PluginComparisonResult, title: &str, cx: &mut App) -> AnyElement {
     let theme = cx.theme();
-    let changed = result
-        .rows()
-        .iter()
-        .filter(|row| row.is_changed())
-        .count();
+    let changed = result.rows().iter().filter(|row| row.is_changed()).count();
     let accessible = format!(
         "{title}: {} ({} changed of {} rows)",
         result.summary(),

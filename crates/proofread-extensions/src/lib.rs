@@ -3,12 +3,39 @@
 //! Extensions are local [GPUI Shell](gpui_shell) scripts loaded at runtime, not
 //! compiled Rust modules. This crate owns the narrow lifecycle around them:
 //! inert manifest discovery, an explicit approval decision, loading under the
-//! manifest's own capability grant, and one bounded native slot in which an
-//! approved script view is drawn.
+//! manifest's own capability grant, one bounded native slot in which an
+//! approved script view is drawn, and the comparison request/result exchange
+//! that a loaded plugin's comparison tool answers.
 //!
-//! It deliberately knows nothing about reviews, Git, or provider requests. A
-//! loaded view is a view; exchanging review data with a script is a later
-//! boundary.
+//! # The comparison bridge
+//!
+//! A plugin declares a comparison contribution from its view's `init` through
+//! the host module `proofread`, and supplies its computation as a callback to
+//! the native `ComparisonSurface` element. The host supplies the explicit
+//! original and modified artifact contents, validates the plugin's versioned
+//! plain-data result, and draws the result in a host-owned native view. The
+//! built-in text comparison remains available with or without a plugin.
+//!
+//! Requests are stamped with the comparison generation and the plugin load
+//! session; a result that does not echo the current generation is refused. On
+//! unload, and on a new load, the previous plugin's contributions, selection,
+//! request, and result are discarded.
+//!
+//! The runtime offers no public host-to-script call except a component
+//! callback, and no public way to identify the calling script view. The load
+//! token returned by `register_comparison_tool` is therefore what binds a
+//! surface to the load that declared it. This is adequate for the single
+//! approved plugin Proofread hosts; it is not an isolation boundary between
+//! several plugins in one process.
+//!
+//! # Threading and cost
+//!
+//! QuickJS is main-thread only: a plugin's computation runs inside the frame
+//! that materializes its surface, under the runtime's layout budget (2 s, with
+//! a warning past 100 ms). The host does no expensive comparison work; it
+//! prepares the bounded request on GPUI's background executor and lets the
+//! plugin compute on at most 64 KiB per artifact side. Truly large or native
+//! comparison engines need a separately designed helper boundary.
 //!
 //! # Authority
 //!

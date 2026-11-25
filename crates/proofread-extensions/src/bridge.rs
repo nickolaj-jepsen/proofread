@@ -345,7 +345,8 @@ impl BridgeState {
             return Err(format!("comparison tool `{id}` is already declared"));
         }
         self.plugin = Some(plugin);
-        self.contributions.push(ComparisonToolContribution::new(id, title));
+        self.contributions
+            .push(ComparisonToolContribution::new(id, title));
         Ok(self.session)
     }
 
@@ -362,7 +363,10 @@ impl BridgeState {
     /// Selects a presentation; a contribution that is not declared is refused.
     pub(crate) fn select(&mut self, selection: ComparisonToolSelection) -> bool {
         if let ComparisonToolSelection::Plugin { contribution } = &selection
-            && !self.contributions.iter().any(|tool| &tool.id == contribution)
+            && !self
+                .contributions
+                .iter()
+                .any(|tool| &tool.id == contribution)
         {
             return false;
         }
@@ -579,7 +583,9 @@ pub(crate) fn validate_result(
             ));
         };
         if fields.len() != 2 {
-            return Err(format!("row {index} must carry exactly `text` and `changed`"));
+            return Err(format!(
+                "row {index} must carry exactly `text` and `changed`"
+            ));
         }
         let mut text = None;
         let mut changed = None;
@@ -628,7 +634,10 @@ fn bounded_string(
     max: usize,
 ) -> Result<String, String> {
     let gpui_shell::ComponentDataValue::String(text) = value else {
-        return Err(format!("`{name}` must be a string, got {}", describe_data(value)));
+        return Err(format!(
+            "`{name}` must be a string, got {}",
+            describe_data(value)
+        ));
     };
     if text.chars().count() > max {
         return Err(format!(

@@ -16,9 +16,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{
-    AppContext as _, Context, ParentElement as _, Styled as _, Task, Window,
-};
+use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Task, Window};
 use gpui_shell::plugin::{ManifestError, PluginManager, PluginManifest};
 use gpui_shell::{
     HostArguments, HostError, HostModule, HostResult, HostValue, ScriptView, ShellRuntime,
@@ -493,6 +491,11 @@ impl ExtensionHost {
     /// comparison surface and performs the exchange.
     pub fn observe_comparison(&mut self, comparison: &Comparison, cx: &mut Context<Self>) {
         let generation = self.bridge.borrow_mut().begin_comparison();
+        // The previous result no longer answers this comparison: invalidate it
+        // now, before any new preparation completes, so a stale result cannot
+        // stay on screen while the request is prepared.
+        self.refresh_loaded_view(cx);
+        cx.notify();
         let comparison = comparison.clone();
         let preparation = cx.spawn(async move |this, cx| {
             let prepared = cx

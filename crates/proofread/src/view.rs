@@ -7,8 +7,8 @@
 //! here creates a repository or forge command that cannot work yet.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::Selectable as _;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
@@ -21,9 +21,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Pixels, Render, Role, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
-use proofread_extensions::{
-    ComparisonToolSelection, ExtensionHost, ExtensionSources, PluginSlot,
-};
+use proofread_extensions::{ComparisonToolSelection, ExtensionHost, ExtensionSources, PluginSlot};
 use proofread_review::{ComparisonId, SourceProvenance};
 use proofread_sample::{SampleCommit, SampleReview};
 
@@ -385,7 +383,11 @@ impl Proofread {
                 title: DETAIL_PANE_TITLE,
                 focus: &self.detail_focus,
                 key_context: DETAIL_KEY_CONTEXT,
-                trailing: Some(self.render_comparison_tools(cx)),
+                trailing: self
+                    .detail
+                    .read(cx)
+                    .has_comparison()
+                    .then(|| self.render_comparison_tools(cx)),
             },
             body,
             cx,

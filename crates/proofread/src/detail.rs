@@ -15,8 +15,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div,
+    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window, div,
 };
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
@@ -90,6 +90,14 @@ impl ReviewDetail {
     /// Whether this region already displays `id`.
     pub fn is_showing(&self, id: &ComparisonId) -> bool {
         self.shown.as_ref().is_some_and(|shown| &shown.id == id)
+    }
+
+    /// Whether a comparison is currently displayed.
+    ///
+    /// The comparison-tool choice belongs to a shown comparison; before one is
+    /// selected there is no object for the choice to act on.
+    pub fn has_comparison(&self) -> bool {
+        self.shown.is_some()
     }
 
     /// Display a comparison's changes, selecting its first file and change.
