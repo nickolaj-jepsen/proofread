@@ -381,9 +381,10 @@ fn open_a_native_window() -> SampleCommit {
             "4f2a1c9",
             "Empty baseline",
             [
-                modified(
+                // A root commit is compared against an empty baseline, so both
+                // of its files exist only in the modified snapshot.
+                added(
                     "Cargo.toml",
-                    "[workspace]\nmembers = [\"crates/proofread-app\"]\nresolver = \"3\"\n",
                     "[workspace]\nmembers = [\"crates/proofread\", \"crates/proofread-app\"]\nresolver = \"3\"\n",
                 ),
                 added("crates/proofread/src/lib.rs", LIB_RS_V1),
@@ -492,5 +493,14 @@ mod tests {
             assert!(!commit.comparison().original().label().is_empty());
             assert!(!commit.comparison().modified().label().is_empty());
         }
+
+        // The first comparison names an empty baseline, so nothing about it
+        // may claim a reviewable original side.
+        let root = first.commits()[0].comparison();
+        assert_eq!(root.original().label(), "Empty baseline");
+        assert!(
+            root.files().iter().all(|file| file.original().is_missing()),
+            "a root comparison against an empty baseline has only added files"
+        );
     }
 }

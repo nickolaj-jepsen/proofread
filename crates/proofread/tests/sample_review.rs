@@ -552,3 +552,45 @@ fn the_detail_scrolls_without_moving_history_or_the_selection(cx: &mut TestAppCo
     })
     .expect("render the Proofread window");
 }
+
+/// The old workspace manifest line, before the root commit introduced the
+/// review crate. It must never be shown as a reviewable original.
+const PRE_ROOT_MEMBERS_LINE: &str = "members = [\"crates/proofread-app\"]";
+/// The workspace manifest line the root commit introduces.
+const ROOT_MEMBERS_LINE: &str = "members = [\"crates/proofread\", \"crates/proofread-app\"]";
+
+#[gpui_kit::test]
+fn the_root_sample_commit_is_reviewed_against_a_genuine_empty_baseline(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+    let root = sample().commits()[0].comparison().clone();
+    assert_eq!(root.original().label(), "Empty baseline");
+
+    cx.update_window(handle, |_, window, cx| {
+        open_sample(window, cx);
+
+        // The displayed comparison target is the empty baseline, so both of
+        // the root commit's files must be presented as additions of their
+        // current content, with no original side at all.
+        assert_eq!(
+            window.find("proofread-comparison-target").label(),
+            Some("Empty baseline → 4f2a1c9")
+        );
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 2")
+        );
+        assert!(
+            visible_label(window, ROOT_MEMBERS_LINE),
+            "the root commit's manifest content is the reviewable source"
+        );
+        assert!(
+            visible_label(window, "//! Proofread's application composition boundary."),
+            "the root commit's added library file is shown"
+        );
+        assert!(
+            !visible_label(window, PRE_ROOT_MEMBERS_LINE),
+            "a supposedly empty baseline must not show earlier manifest content"
+        );
+    })
+    .expect("render the Proofread window");
+}
