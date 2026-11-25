@@ -189,6 +189,12 @@ fn render_surface(
                     .to_owned(),
                 alert: false,
             }
+        } else if let Some(error) = state.error() {
+            Step::Message {
+                id: "proofread-plugin-comparison-error",
+                text: error.message().to_owned(),
+                alert: true,
+            }
         } else if let Some(request) = state.request().cloned() {
             if request.contribution() != payload.contribution {
                 Step::Message {
