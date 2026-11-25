@@ -1,7 +1,7 @@
 //! UI integration tests: the production Proofread window renders its initial
-//! state in a headless GPUI window.
+//! workspace in a headless GPUI window.
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 
 /// Open the production window through the same entry point the application uses.
@@ -28,24 +28,76 @@ fn opens_with_the_application_title(cx: &mut TestAppContext) {
         assert_eq!(title.role(), Some(Role::Heading));
         assert_eq!(title.label(), Some("Proofread"));
         assert!(title.visible());
+
+        // The band states the workspace context instead of implying a
+        // repository is loaded.
+        let context = window.find("proofread-context");
+        assert_eq!(context.role(), Some(Role::Status));
+        assert_eq!(context.label(), Some("No repository"));
+        assert!(context.visible());
+        assert!(context.bounds().top() >= title_bar.bounds().top());
+        assert!(context.bounds().bottom() <= title_bar.bounds().bottom());
     })
     .expect("render the Proofread window");
 }
 
 #[gpui_kit::test]
-fn opens_with_no_repository_open(cx: &mut TestAppContext) {
+fn opens_with_empty_history_and_detail_panes(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
         let title_bar = window.find("proofread-titlebar");
-        let initial_state = window.find("proofread-initial-state");
-        assert_eq!(initial_state.role(), Some(Role::Group));
-        assert_eq!(initial_state.label(), Some("No repository open"));
-        assert!(initial_state.visible());
-        assert!(initial_state.bounds().size.width > px(0.));
-        assert!(initial_state.bounds().top() >= title_bar.bounds().bottom());
+        let history = window.find("proofread-history-pane");
+        assert_eq!(history.role(), Some(Role::Region));
+        assert_eq!(history.label(), Some("History"));
+        assert!(history.visible());
+        assert!(history.bounds().top() >= title_bar.bounds().bottom());
+
+        let history_empty = window.find("proofread-history-empty");
+        assert_eq!(history_empty.role(), Some(Role::Group));
+        assert_eq!(history_empty.label(), Some("No commits yet"));
+        assert!(history_empty.visible());
+        assert!(history_empty.bounds().size.width <= history.bounds().size.width);
+
+        let detail = window.find("proofread-detail-pane");
+        assert_eq!(detail.role(), Some(Role::Region));
+        assert_eq!(detail.label(), Some("Details"));
+        assert!(detail.visible());
+        assert!(detail.bounds().top() >= title_bar.bounds().bottom());
+
+        let detail_empty = window.find("proofread-detail-empty");
+        assert_eq!(detail_empty.role(), Some(Role::Group));
+        assert_eq!(detail_empty.label(), Some("No commit selected"));
+        assert!(detail_empty.visible());
+        assert!(detail_empty.bounds().size.width <= detail.bounds().size.width);
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn offers_no_repository_or_plugin_commands_that_do_nothing(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+
+        // Repository browsing, checkout, and plugin loading arrive in later
+        // milestones; nothing in this workspace pretends to offer them.
+        for role in [
+            Role::Button,
+            Role::MenuItem,
+            Role::MenuBar,
+            Role::CheckBox,
+            Role::ComboBox,
+        ] {
+            assert_eq!(
+                window.find_all_by_role(role).len(),
+                0,
+                "no {role:?} control belongs in the initial workspace"
+            );
+        }
     })
     .expect("render the Proofread window");
 }
