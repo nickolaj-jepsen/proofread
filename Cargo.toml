@@ -2,6 +2,7 @@
 members = [
     "crates/proofread",
     "crates/proofread-app",
+    "crates/proofread-extensions",
     "crates/proofread-review",
     "crates/proofread-sample",
     "crates/proofread-text-diff",
@@ -17,6 +18,10 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 gpui-kit = "=0.11.0"
+# The script runtime for independently loaded extensions. The component catalog
+# and WebView features are off: Proofread renders a plugin's own script-authored
+# view in a native slot and does not ship a component marketplace or a browser.
+gpui-shell = { version = "=0.11.0", default-features = false, features = ["quickjs"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,0 +1,7 @@
+{
+  "id": "dev.proofread.fixture.broken",
+  "name": "Broken fixture",
+  "version": "0.1.0",
+  "entry": "main.js",
+  "capabilities": {}
+}

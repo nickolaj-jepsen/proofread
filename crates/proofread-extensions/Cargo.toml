@@ -1,0 +1,18 @@
+[package]
+name = "proofread-extensions"
+description = "Extension hosting capability: inert discovery, explicit approval, and a bounded slot for a script-authored native view."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+gpui-shell.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

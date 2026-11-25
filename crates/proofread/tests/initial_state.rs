@@ -77,19 +77,27 @@ fn opens_with_empty_history_and_detail_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn offers_only_the_real_sample_review_command(cx: &mut TestAppContext) {
+fn offers_two_real_commands_and_hides_the_sample_action_once_opened(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
-        // The bundled sample review is the one command the empty workspace
-        // can honour. Repository browsing, checkout, and plugin loading arrive
-        // in later milestones; nothing here pretends to offer them.
+        // The empty workspace has exactly two commands, both able to do their
+        // work: the bundled sample review and the plugin sheet.
         let buttons = window.find_all_by_role(Role::Button);
-        assert_eq!(buttons.len(), 1, "the workspace has one real command");
-        assert_eq!(buttons[0].label(), Some("Open sample review"));
-        assert!(buttons[0].visible());
+        let mut labels: Vec<String> = buttons
+            .iter()
+            .filter(|button| button.visible())
+            .map(|button| button.label().unwrap_or_default().to_string())
+            .collect();
+        labels.sort();
+        assert_eq!(
+            labels,
+            vec!["Open sample review".to_owned(), "Plugins…".to_owned()],
+            "the empty workspace offers the sample review and the plugin sheet"
+        );
+
         for role in [
             Role::MenuItem,
             Role::MenuBar,
@@ -102,6 +110,20 @@ fn offers_only_the_real_sample_review_command(cx: &mut TestAppContext) {
                 "no {role:?} control belongs in the initial workspace"
             );
         }
+
+        // Opening the sample fills the review and retires its own command; the
+        // plugin sheet stays available beside the review.
+        window.click("proofread-open-sample", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-open-sample").is_none());
+        let remaining = window.find_all_by_role(Role::Button);
+        let remaining: Vec<String> = remaining
+            .iter()
+            .filter(|button| button.visible())
+            .map(|button| button.label().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(remaining, vec!["Plugins…".to_owned()]);
+        assert!(window.find("proofread-commit-subject").visible());
     })
     .expect("render the Proofread window");
 }

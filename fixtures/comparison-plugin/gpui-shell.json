@@ -1,0 +1,9 @@
+{
+  "id": "dev.proofread.fixture.comparison",
+  "name": "Fixture comparison",
+  "version": "0.1.0",
+  "entry": "main.js",
+  "capabilities": {
+    "storage": true
+  }
+}

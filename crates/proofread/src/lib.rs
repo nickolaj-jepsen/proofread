@@ -10,6 +10,7 @@ pub mod identity;
 mod tools;
 mod view;
 
+pub use proofread_extensions::ExtensionSources;
 pub use view::Proofread;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -77,11 +78,15 @@ pub fn min_window_size(cx: &App) -> Size<Pixels> {
     )
 }
 
-/// Initialize GPUI Kit's component facilities, theme, and Proofread's keys.
+/// Initialize GPUI Kit's component facilities and theme, the script runtime's
+/// base layer, and Proofread's keys.
 ///
 /// Call this once, before opening a window.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    // The script runtime needs its base layer and style surface before a
+    // plugin view can be instantiated.
+    proofread_extensions::init(cx);
     // One command per action, reachable by pointer and keyboard. The keys are
     // contextual, so the Diff component keeps its own arrow, page and Home/End
     // bindings while the panes own the review commands.
@@ -109,9 +114,22 @@ pub fn application() -> Application {
 
 /// Open the production window and return its handle and the application view.
 pub fn open(cx: &mut App) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
+    open_with(ExtensionSources::from_environment(), cx)
+}
+
+/// Open the production window with explicit extension sources.
+///
+/// The window, the view, and the extension host are the production ones; only
+/// where plugins are discovered from and where their data lives is supplied by
+/// the caller. A test and a packaged launch use the same composition, so the
+/// approval flow exercised is the one Proofread ships.
+pub fn open_with(
+    sources: ExtensionSources,
+    cx: &mut App,
+) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
     let options = window_options(cx);
     gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| Proofread::new(window, cx))
+        cx.new(|cx| Proofread::with_sources(sources, window, cx))
     })
 }
 

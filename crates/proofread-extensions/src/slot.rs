@@ -1,0 +1,178 @@
+//! The bounded plugin slot: the one region an approved script view draws in.
+//!
+//! The slot is deliberately small and dumb. It shows the loaded view with its
+//! plugin identity, one `Unload` command, or a load failure with the runtime's
+//! own diagnostic and a way to dismiss it. The rest of the workspace keeps
+//! working whether or not a plugin is loaded.
+
+use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    scroll::ScrollableElement as _,
+};
+use gpui_kit::{
+    ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Role, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+    div,
+};
+
+use crate::PLUGIN_SLOT_HEIGHT;
+use crate::host::ExtensionHost;
+
+/// The workspace's bounded plugin region.
+///
+/// The application embeds it in the detail pane; it renders nothing until a
+/// plugin is loaded or a load has failed.
+pub struct PluginSlot {
+    host: Entity<ExtensionHost>,
+    _host_subscription: Subscription,
+}
+
+impl PluginSlot {
+    /// Observe one extension host.
+    pub fn new(host: Entity<ExtensionHost>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&host, |_, _, cx| cx.notify());
+        Self {
+            host,
+            _host_subscription: subscription,
+        }
+    }
+}
+
+impl Render for PluginSlot {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let height = PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size());
+
+        let loaded = self
+            .host
+            .read(cx)
+            .loaded_view()
+            .map(|loaded| (loaded.id.clone(), loaded.name.clone(), loaded.view.clone()));
+        if let Some((id, name, view)) = loaded {
+            let host = self.host.clone();
+            return v_flex()
+                .id("proofread-plugin-slot")
+                .role(Role::Region)
+                .test_support()
+                .aria_label(format!("Plugin view: {name}"))
+                .flex_shrink_0()
+                .h(height)
+                .min_h_0()
+                .overflow_hidden()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .id("proofread-plugin-slot-header")
+                        .role(Role::Heading)
+                        .test_support()
+                        .aria_label(format!("Plugin view: {name}"))
+                        .flex_shrink_0()
+                        .h_8()
+                        .px_3()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .font_medium()
+                        .text_color(theme.muted_foreground)
+                        .child("Plugin view")
+                        .child(
+                            div()
+                                .id("proofread-plugin-slot-identity")
+                                .test_support()
+                                .aria_label(id)
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .truncate()
+                                .child(name),
+                        )
+                        .child(
+                            Button::new("proofread-plugin-unload")
+                                .small()
+                                .ghost()
+                                .label("Unload")
+                                .on_click(move |_: &ClickEvent, _window, cx| {
+                                    host.update(cx, |host, cx| host.unload_loaded(cx));
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("proofread-plugin-slot-body")
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(view),
+                )
+                .into_any_element();
+        }
+
+        let failure = self
+            .host
+            .read(cx)
+            .failure()
+            .map(|failure| (failure.name().to_owned(), failure.message().to_owned()));
+        if let Some((name, message)) = failure {
+            let host = self.host.clone();
+            let heading = format!("Couldn't load {name}");
+            return v_flex()
+                .id("proofread-plugin-error")
+                .role(Role::Alert)
+                .test_support()
+                .aria_label(format!("{heading}: {message}"))
+                .flex_shrink_0()
+                .max_h(height)
+                .overflow_hidden()
+                .gap_1()
+                .p_3()
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .child(
+                    div()
+                        .id("proofread-plugin-error-title")
+                        .text_sm()
+                        .font_medium()
+                        .text_color(theme.danger)
+                        .child(heading),
+                )
+                .child(
+                    // The observed element is the outer one: a scroll owner
+                    // wraps its element, so the id must not sit inside it.
+                    div()
+                        .id("proofread-plugin-error-message")
+                        .test_support()
+                        .aria_label(message.clone())
+                        .min_h_0()
+                        .child(
+                            div()
+                                .max_h_24()
+                                .overflow_y_scrollbar()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(message),
+                        ),
+                )
+                .child(
+                    h_flex().gap_2().child(
+                        Button::new("proofread-plugin-error-dismiss")
+                            .small()
+                            .outline()
+                            .label("Dismiss")
+                            .on_click(move |_: &ClickEvent, _window, cx| {
+                                host.update(cx, |host, cx| host.dismiss_failure(cx));
+                            }),
+                    ),
+                )
+                .into_any_element();
+        }
+
+        div().into_any_element()
+    }
+}

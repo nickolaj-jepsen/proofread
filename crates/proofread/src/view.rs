@@ -2,23 +2,25 @@
 //!
 //! The window is a compact review workspace: a chrome band naming the current
 //! context, a subordinate history pane, and a detail pane that receives the
-//! surplus width. Opening the built-in sample review fills both panes; nothing
-//! here creates a repository, plugin, or forge command that cannot work yet.
+//! surplus width. Opening the built-in sample review fills both panes, and an
+//! approved plugin draws in one bounded band below that comparison. Nothing
+//! here creates a repository or forge command that cannot work yet.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
-    button::Button,
+    button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, Role, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
+use proofread_extensions::{ExtensionHost, ExtensionSources, PluginSlot};
 use proofread_review::{ComparisonId, SourceProvenance};
 use proofread_sample::{SampleCommit, SampleReview};
 
@@ -53,7 +55,9 @@ const DETAIL_EMPTY_DESCRIPTION: &str =
 ///
 /// It composes, rather than owns, the review: the active source and selected
 /// comparison are workspace state, the commit list is a region of it, and the
-/// retained Diff state belongs to [`ReviewDetail`].
+/// retained Diff state belongs to [`ReviewDetail`]. It also composes the
+/// extension host without owning its runtime; an approved plugin view is one
+/// bounded region of the detail pane.
 pub struct Proofread {
     /// The retained divider position and pane sizes of the workspace split.
     split: Entity<ResizableState>,
@@ -67,16 +71,34 @@ pub struct Proofread {
     review: Option<SampleReview>,
     /// The persistent selected comparison, by its stable identity.
     selected: Option<ComparisonId>,
+    /// Extension lifecycle and approval state.
+    extensions: Entity<ExtensionHost>,
+    /// The bounded region an approved plugin view draws in.
+    plugin_slot: Entity<PluginSlot>,
 }
 
 impl Proofread {
-    /// Create the root view and give the workspace an explicit keyboard owner.
+    /// Create the root view with the production extension locations.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_sources(ExtensionSources::from_environment(), window, cx)
+    }
+
+    /// Create the root view with explicit extension sources.
+    ///
+    /// This is the composition seam [`crate::open_with`] uses; the window, the
+    /// review, and the extension host are the production ones either way.
+    pub(crate) fn with_sources(
+        sources: ExtensionSources,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let history_focus = cx.focus_handle().tab_stop(true);
         let detail_focus = cx.focus_handle().tab_stop(true);
         // Reviewing starts in the history list; the focus must be owned
         // explicitly rather than left to whichever control happens to exist.
         history_focus.focus(window, cx);
+        let extensions = cx.new(|cx| ExtensionHost::new(sources, cx));
+        let plugin_slot = cx.new(|cx| PluginSlot::new(extensions.clone(), cx));
         Self {
             split: cx.new(|_| ResizableState::default()),
             history_focus,
@@ -84,7 +106,14 @@ impl Proofread {
             detail: cx.new(ReviewDetail::new),
             review: None,
             selected: None,
+            extensions,
+            plugin_slot,
         }
+    }
+
+    /// The composed extension host, for callers that need its lifecycle state.
+    pub fn extensions(&self) -> &Entity<ExtensionHost> {
+        &self.extensions
     }
 
     /// Open the built-in sample review and select its first commit.
@@ -248,6 +277,16 @@ impl Proofread {
                         .on_click(cx.listener(|this, _, window, cx| this.open_sample(window, cx))),
                 )
             })
+            .child(
+                Button::new("proofread-plugins")
+                    .small()
+                    .ghost()
+                    .label("Plugins…")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.extensions
+                            .update(cx, |host, cx| host.open_catalog(window, cx));
+                    })),
+            )
     }
 
     fn render_history_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -308,16 +347,27 @@ impl Proofread {
                 .min_h_0()
                 .child(self.render_metadata(commit, cx))
                 .child(self.detail.clone())
+                // The plugin is an independent bounded region: approving one
+                // adds it below the comparison rather than replacing it.
+                .child(self.plugin_slot.clone())
                 .into_any_element(),
-            None => render_empty_body(
-                EmptySpec {
-                    id: "proofread-detail-empty",
-                    icon: IconName::FileText,
-                    title: DETAIL_EMPTY_TITLE,
-                    description: DETAIL_EMPTY_DESCRIPTION,
-                },
-                "proofread-detail-body",
-            ),
+            None => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(render_empty_body(
+                    EmptySpec {
+                        id: "proofread-detail-empty",
+                        icon: IconName::FileText,
+                        title: DETAIL_EMPTY_TITLE,
+                        description: DETAIL_EMPTY_DESCRIPTION,
+                    },
+                    "proofread-detail-body",
+                ))
+                .child(self.plugin_slot.clone())
+                .into_any_element(),
         };
         render_pane(
             PaneSpec {
