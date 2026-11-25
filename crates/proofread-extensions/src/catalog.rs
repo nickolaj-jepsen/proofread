@@ -3,7 +3,7 @@
 
 use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::{
@@ -33,6 +33,7 @@ impl PluginCatalog {
         let border = cx.theme().border;
         let foreground = cx.theme().foreground;
         let muted_foreground = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
         let id = entry.id().to_owned();
         let status = self.host.read(cx).status(entry.id());
         let host_for_approve = self.host.clone();
@@ -80,15 +81,33 @@ impl PluginCatalog {
                             .child(format!("{} · {}", entry.id(), entry.version())),
                     ),
             )
-            .child(
+            .child({
+                let requests = entry.request_summary();
+                let lines: Vec<String> = entry.request_lines().to_vec();
+                let known = entry.requests_are_known();
                 div()
                     .id(format!("plugin-requests-{}", entry.id()))
                     .test_support()
-                    .aria_label(entry.request_summary())
+                    .aria_label(requests)
+                    .v_flex()
+                    .gap_1()
                     .text_xs()
-                    .text_color(muted_foreground)
-                    .child(entry.request_summary()),
-            )
+                    .child(
+                        div()
+                            .text_color(muted_foreground)
+                            .child("Requests, from its own capabilities block:"),
+                    )
+                    .children(
+                        lines
+                            .into_iter()
+                            .map(|line| div().text_color(foreground).child(line)),
+                    )
+                    .when(!known, |this| {
+                        this.child(div().text_color(danger).child(
+                            "The requested authority could not be read; approval is disabled.",
+                        ))
+                    })
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -125,6 +144,7 @@ impl PluginCatalog {
                                 .small()
                                 .outline()
                                 .label("Approve and load")
+                                .disabled(!entry.requests_are_known())
                                 .on_click(move |_: &ClickEvent, window, cx| {
                                     host_for_approve.update(cx, |host, cx| {
                                         host.approve(&approve_id, window, cx);
@@ -244,10 +264,18 @@ impl Render for PluginCatalog {
             div()
                 .id("plugins-grant-note")
                 .test_support()
-                .aria_label("Approval grants exactly the plugin's own capabilities block.")
+                .aria_label(
+                    "Approval grants exactly the entries above; only non-secret session variables are ambient.",
+                )
+                .v_flex()
+                .gap_1()
                 .text_xs()
                 .text_color(muted_foreground)
-                .child("Approval grants exactly the plugin's own capabilities block."),
+                .child("Approval grants exactly the entries above. A grant that is not listed is not given.")
+                .child(
+                    "The runtime also exposes a fixed list of non-secret session variables \
+                     (home, locale, paths) to every plugin without a request.",
+                ),
         )
     }
 }

@@ -129,7 +129,7 @@ fn discovery_presents_identity_and_requests_before_anything_runs(cx: &mut TestAp
         );
         assert_eq!(
             label_of(window, "plugin-requests", FIXTURE_ID),
-            "Requests its own storage"
+            "storage: its own"
         );
         assert_eq!(label_of(window, "plugin-status", FIXTURE_ID), "Not loaded");
         assert_eq!(
@@ -340,6 +340,48 @@ fn unloading_restores_the_built_in_workspace_and_a_changed_plugin_loads_again(
         window.render_frame(cx);
         assert!(window.find("proofread-plugin-slot").visible());
         assert_eq!(label_of(window, "plugin-status", FIXTURE_ID), "Loaded");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn requested_authority_is_shown_in_full_before_any_execution(cx: &mut TestAppContext) {
+    const NETWORK: &str = "dev.proofread.fixture.network";
+    let fixtures = Fixtures::new(&["comparison-plugin", "network-plugin"]);
+    let (handle, _view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_plugins(window, cx);
+
+        // Every class the manifest asks for is named before the plugin runs:
+        // network hosts, filesystem roots, command execution, environment,
+        // clipboard and process exit.
+        let requests = label_of(window, "plugin-requests", NETWORK);
+        for expected in [
+            "network: api.example.com",
+            "reads files: ${pluginDir}/assets",
+            "runs commands: git",
+            "environment: PROOFREAD_FIXTURE_TOKEN",
+            "clipboard: read",
+            "exit requests",
+        ] {
+            assert!(
+                requests.contains(expected),
+                "the sheet must show `{expected}`; it showed: {requests}"
+            );
+        }
+        assert_eq!(label_of(window, "plugin-status", NETWORK), "Not loaded");
+        assert!(window.try_find("proofread-plugin-slot").is_none());
+
+        // Refusing it executes nothing, and no broader grant is hidden behind
+        // the summary.
+        window.click(format!("plugin-deny-{NETWORK}"), cx);
+        assert_eq!(
+            label_of(window, "plugin-status", NETWORK),
+            "Denied — no code has run"
+        );
+        assert!(window.try_find("proofread-plugin-slot").is_none());
     })
     .unwrap();
 }

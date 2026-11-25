@@ -1,0 +1,22 @@
+{
+  "id": "dev.proofread.fixture.network",
+  "name": "Network fixture",
+  "version": "0.1.0",
+  "entry": "main.js",
+  "capabilities": {
+    "fs": {
+      "read": ["${pluginDir}/assets"],
+      "execute": ["git"]
+    },
+    "network": {
+      "hosts": ["api.example.com"]
+    },
+    "process": {
+      "exit": true,
+      "env": ["PROOFREAD_FIXTURE_TOKEN"]
+    },
+    "clipboard": {
+      "read": true
+    }
+  }
+}

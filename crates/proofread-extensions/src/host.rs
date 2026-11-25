@@ -17,8 +17,9 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window};
 use gpui_shell::plugin::{ManifestError, PluginManager, PluginManifest};
-use gpui_shell::{Capabilities, ExecuteGrant, ScriptView, ShellRuntime};
+use gpui_shell::{ScriptView, ShellRuntime};
 
+use crate::authority::{RequestedAuthority, read_manifests};
 use crate::catalog::PluginCatalog;
 use crate::sources::ExtensionSources;
 
@@ -58,7 +59,9 @@ pub struct PluginEntry {
     id: String,
     name: String,
     version: String,
-    requests: Vec<&'static str>,
+    /// The manifest's requested authority, or `None` when the host could not
+    /// read it and must refuse approval.
+    requests: Option<RequestedAuthority>,
 }
 
 impl PluginEntry {
@@ -77,17 +80,33 @@ impl PluginEntry {
         &self.version
     }
 
-    /// The capability classes the manifest asks for, in a stable order.
-    pub fn requests(&self) -> &[&'static str] {
-        &self.requests
+    /// Whether the host could read what this plugin asks for.
+    ///
+    /// Approval is refused when this is `false`: loading a plugin whose
+    /// authority cannot be shown would grant unreviewed access.
+    pub fn requests_are_known(&self) -> bool {
+        self.requests.is_some()
     }
 
-    /// The approval line for what this plugin asks for.
+    /// What the plugin asks for, as approval-sheet lines.
+    ///
+    /// Every entry of the manifest's `capabilities` block is represented,
+    /// including network hosts, filesystem roots, command execution,
+    /// environment variables, clipboard and process exit; values this host does
+    /// not model are shown as JSON rather than dropped. The plugin's own
+    /// storage is listed even when the block omits it, because that grant
+    /// defaults on.
+    pub(crate) fn request_lines(&self) -> &[String] {
+        self.requests
+            .as_ref()
+            .map_or(&[], RequestedAuthority::lines)
+    }
+
+    /// The requests as one line, for the accessible label.
     pub fn request_summary(&self) -> String {
-        if self.requests.is_empty() {
-            "Requests no capabilities".to_owned()
-        } else {
-            format!("Requests {}", self.requests.join(", "))
+        match &self.requests {
+            Some(authority) => authority.summary(),
+            None => "requested authority unavailable; approval is disabled".to_owned(),
         }
     }
 }
@@ -173,11 +192,18 @@ impl ExtensionHost {
         let mut manager = PluginManager::new(vec![sources.plugin_dir().to_path_buf()])
             .with_data_home(sources.data_home().to_path_buf());
 
+        // Read every manifest's own `capabilities` block before anything is
+        // shown or run: the resolved grant cannot enumerate every requested
+        // value, and an approval sheet must not hide authority.
+        let authorities = read_manifests(sources.plugin_dir());
         let mut entries = Vec::new();
         let mut problems = Vec::new();
         for result in manager.discover() {
             match result {
-                Ok(manifest) => entries.push(entry_for(&manifest, &manager)),
+                Ok(manifest) => entries.push(entry_for(
+                    &manifest,
+                    authorities.get(manifest.id()).cloned(),
+                )),
                 Err(error) => problems.push(problem_for(&error)),
             }
         }
@@ -257,6 +283,20 @@ impl ExtensionHost {
     /// asks this host's recorded decision again before the manifest's
     /// capabilities become a policy; a denial never reaches it.
     pub fn approve(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Fail closed: without a readable description of what the manifest
+        // asks for, there is nothing to approve.
+        if self.request_lines_of(id).is_none() {
+            self.failure = Some(
+                self.failure_for(
+                    id,
+                    "the plugin's requested authority could not be read, so it was not loaded"
+                        .to_owned(),
+                ),
+            );
+            cx.notify();
+            return;
+        }
+
         let Some(runtime) = self.runtime.clone() else {
             self.failure = Some(
                 self.failure_for(
@@ -358,6 +398,15 @@ impl ExtensionHost {
         });
     }
 
+    /// The requested authority of one discovered plugin, if it was readable.
+    pub(crate) fn request_lines_of(&self, id: &str) -> Option<&[String]> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .and_then(|entry| entry.requests.as_ref())
+            .map(RequestedAuthority::lines)
+    }
+
     fn failure_for(&self, id: &str, message: String) -> LoadFailure {
         let name = self
             .entries
@@ -374,12 +423,12 @@ impl ExtensionHost {
 }
 
 /// Read one discovered manifest into the sheet's inert row.
-fn entry_for(manifest: &PluginManifest, manager: &PluginManager) -> PluginEntry {
+fn entry_for(manifest: &PluginManifest, requests: Option<RequestedAuthority>) -> PluginEntry {
     PluginEntry {
         id: manifest.id().to_owned(),
         name: manifest.name().to_owned(),
         version: manifest.version().to_owned(),
-        requests: requested_capabilities(manifest, &manager.data_dir(manifest.id())),
+        requests,
     }
 }
 
@@ -388,42 +437,4 @@ fn problem_for(error: &ManifestError) -> DiscoveryProblem {
         path: error.path().map(Path::to_path_buf),
         message: error.to_string(),
     }
-}
-
-/// The capability classes one manifest asks for.
-///
-/// The manifest is resolved against the plugin's data directory and a neutral
-/// plugin directory: this summary names classes, never the paths inside them,
-/// so the anchor only has to be a real path. gpui-shell 0.11.0 publishes
-/// readers for these classes and not for the network host list, so a manifest
-/// that asked for network access would not be named here; the sheet states
-/// that the grant is exactly the plugin's own `capabilities` block so that the
-/// display does not claim to be exhaustive.
-fn requested_capabilities(manifest: &PluginManifest, data_dir: &Path) -> Vec<&'static str> {
-    let grant: Capabilities = manifest.capabilities(Path::new("."), data_dir);
-    let mut requests = Vec::new();
-    if grant.has_read_access() {
-        requests.push("reads files");
-    }
-    if grant.has_write_access() {
-        requests.push("writes files");
-    }
-    if grant.has_storage() {
-        requests.push("its own storage");
-    }
-    match grant.execute_grant() {
-        ExecuteGrant::Denied => {}
-        ExecuteGrant::Allowed(_) => requests.push("runs commands"),
-        ExecuteGrant::Unrestricted => requests.push("runs any command"),
-    }
-    if grant.is_clipboard_readable() {
-        requests.push("reads the clipboard");
-    }
-    if grant.is_clipboard_writable() {
-        requests.push("writes the clipboard");
-    }
-    if grant.may_exit() {
-        requests.push("exit requests");
-    }
-    requests
 }

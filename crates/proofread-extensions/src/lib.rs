@@ -22,6 +22,7 @@
 //! hostile script is not sandboxed from the host the way a separate process
 //! would be.
 
+mod authority;
 mod catalog;
 mod host;
 mod slot;
