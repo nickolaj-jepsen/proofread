@@ -1,0 +1,407 @@
+//! The review detail region: one comparison's changes in GPUI Kit's Diff.
+//!
+//! The detail owns its retained [`DiffState`] outside render, selects a
+//! comparison tool through [`proofread_review::ComparisonTools`], and keeps
+//! file and change navigation in review identity terms: a file index within
+//! the comparison and a changed group within that file. The Diff component
+//! owns the viewport and its scrolling; this region asks it to reveal a file
+//! header or a changed source line.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
+    button::ButtonVariants as _, diff::Diff, diff::DiffFile, diff::DiffLinePosition,
+    diff::DiffSide, diff::DiffState,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div,
+};
+use proofread_review::{
+    ChangedLines, Comparison, ComparisonId, ComparisonTools, PreparedComparison,
+};
+
+use crate::tools;
+
+/// One file of the displayed comparison, as navigation sees it.
+#[derive(Clone, Debug)]
+struct ShownFile {
+    path: String,
+    changes: Vec<ChangedLines>,
+}
+
+/// The comparison currently displayed, with its selected file and change.
+#[derive(Clone, Debug)]
+struct ShownComparison {
+    id: ComparisonId,
+    files: Vec<ShownFile>,
+    selected_file: usize,
+    selected_change: usize,
+}
+
+/// The compact navigation state rendered in the detail's caption band.
+#[derive(Clone, Debug)]
+struct NavState {
+    file: usize,
+    file_count: usize,
+    change: usize,
+    change_count: usize,
+}
+
+/// The comparison detail region.
+pub struct ReviewDetail {
+    /// The retained Diff component state; one state shows every file of the
+    /// current comparison and owns its scrolling.
+    diff: Entity<DiffState>,
+    tools: ComparisonTools,
+    shown: Option<ShownComparison>,
+    error: Option<String>,
+}
+
+impl ReviewDetail {
+    /// Creates the detail region with an empty, split-mode Diff.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let diff = cx.new(|cx| {
+            DiffState::new(Vec::<DiffFile>::new(), cx)
+                .with_mode(gpui_kit::component::diff::DiffMode::Split)
+        });
+        Self {
+            diff,
+            tools: tools::comparison_tools(),
+            shown: None,
+            error: None,
+        }
+    }
+
+    /// Whether this region already displays `id`.
+    pub fn is_showing(&self, id: &ComparisonId) -> bool {
+        self.shown.as_ref().is_some_and(|shown| &shown.id == id)
+    }
+
+    /// Display a comparison's changes, selecting its first file and change.
+    ///
+    /// The tool is chosen through the comparison contract; a comparison no
+    /// registered tool supports, or a patch the Diff component cannot parse,
+    /// is reported instead of showing stale changes.
+    pub fn show(&mut self, comparison: &Comparison, cx: &mut Context<Self>) {
+        if self.is_showing(comparison.id()) {
+            return;
+        }
+        self.shown = None;
+        self.error = None;
+
+        let Some(tool) = self.tools.select(comparison) else {
+            self.fail("No comparison tool can present these changes.", cx);
+            return;
+        };
+        let prepared = tool.prepare(comparison);
+        let files = match diff_files(&prepared) {
+            Ok(files) => files,
+            Err(error) => {
+                self.fail(error, cx);
+                return;
+            }
+        };
+        let shown_files = prepared
+            .files()
+            .iter()
+            .map(|file| ShownFile {
+                path: file.path().to_owned(),
+                changes: file.changes().to_vec(),
+            })
+            .collect();
+        self.diff.update(cx, |state, cx| state.set_files(files, cx));
+        self.shown = Some(ShownComparison {
+            id: comparison.id().clone(),
+            files: shown_files,
+            selected_file: 0,
+            selected_change: 0,
+        });
+        cx.notify();
+    }
+
+    fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.shown = None;
+        self.error = Some(message.into());
+        self.diff
+            .update(cx, |state, cx| state.set_files(Vec::new(), cx));
+        cx.notify();
+    }
+
+    /// Reveal the next changed group, moving into the next file at its end.
+    pub fn show_next_change(&mut self, cx: &mut Context<Self>) {
+        self.step_change(1, cx);
+    }
+
+    /// Reveal the previous changed group, moving into the previous file at its
+    /// start.
+    pub fn show_previous_change(&mut self, cx: &mut Context<Self>) {
+        self.step_change(-1, cx);
+    }
+
+    /// Reveal the next file's first change.
+    pub fn show_next_file(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        if shown.selected_file + 1 >= shown.files.len() {
+            return;
+        }
+        shown.selected_file += 1;
+        shown.selected_change = 0;
+        self.reveal_file(cx);
+    }
+
+    /// Reveal the previous file's first change.
+    pub fn show_previous_file(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        if shown.selected_file == 0 {
+            return;
+        }
+        shown.selected_file -= 1;
+        shown.selected_change = 0;
+        self.reveal_file(cx);
+    }
+
+    fn step_change(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        let Some(file) = shown.files.get(shown.selected_file) else {
+            return;
+        };
+        let count = file.changes.len();
+        let target = shown.selected_change as isize + delta;
+        if (0..count as isize).contains(&target) {
+            shown.selected_change = target as usize;
+        } else if target < 0 {
+            if shown.selected_file == 0 {
+                return;
+            }
+            shown.selected_file -= 1;
+            let count = shown.files[shown.selected_file].changes.len();
+            if count == 0 {
+                return;
+            }
+            shown.selected_change = count - 1;
+        } else {
+            if shown.selected_file + 1 >= shown.files.len() {
+                return;
+            }
+            shown.selected_file += 1;
+            shown.selected_change = 0;
+        }
+        self.reveal_change(cx);
+    }
+
+    fn reveal_file(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_ref() else {
+            return;
+        };
+        if let Some(file) = shown.files.get(shown.selected_file) {
+            let path = file.path.clone();
+            self.diff
+                .update(cx, |state, cx| state.scroll_to_file(&path, cx));
+        }
+        cx.notify();
+    }
+
+    fn reveal_change(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_ref() else {
+            return;
+        };
+        let Some(file) = shown.files.get(shown.selected_file) else {
+            return;
+        };
+        let Some(change) = file.changes.get(shown.selected_change) else {
+            return;
+        };
+        // A pure insertion has no original line and a pure deletion no
+        // modified line; reveal whichever side the group actually touches.
+        let position = if !change.modified().is_empty() {
+            DiffLinePosition::new(
+                file.path.clone(),
+                DiffSide::Modified,
+                change.modified().start(),
+            )
+        } else if !change.original().is_empty() {
+            DiffLinePosition::new(
+                file.path.clone(),
+                DiffSide::Original,
+                change.original().start(),
+            )
+        } else {
+            return;
+        };
+        self.diff
+            .update(cx, |state, cx| state.scroll_to_line(position, cx));
+        cx.notify();
+    }
+
+    fn nav_state(&self) -> Option<NavState> {
+        let shown = self.shown.as_ref()?;
+        let change_count = shown
+            .files
+            .get(shown.selected_file)
+            .map_or(0, |file| file.changes.len());
+        Some(NavState {
+            file: shown.selected_file + 1,
+            file_count: shown.files.len(),
+            change: shown.selected_change + 1,
+            change_count,
+        })
+    }
+
+    fn render_nav(&self, nav: NavState, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let has_previous_file = nav.file > 1;
+        let has_next_file = nav.file < nav.file_count;
+        let has_previous_change = nav.change > 1 || nav.file > 1;
+        let has_next_change = nav.change < nav.change_count || nav.file < nav.file_count;
+        let file_label = format!("File {} of {}", nav.file, nav.file_count);
+        let change_label = if nav.change_count == 0 {
+            "No changes".to_owned()
+        } else {
+            format!("Change {} of {}", nav.change, nav.change_count)
+        };
+        div()
+            .id("proofread-detail-caption")
+            .test_support()
+            .flex_shrink_0()
+            .h_9()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(muted)
+            .child(nav_button(
+                "proofread-previous-file",
+                IconName::ChevronLeft,
+                "Previous file",
+                has_previous_file,
+                cx.listener(|this, _, _, cx| this.show_previous_file(cx)),
+            ))
+            .child(nav_button(
+                "proofread-next-file",
+                IconName::ChevronRight,
+                "Next file",
+                has_next_file,
+                cx.listener(|this, _, _, cx| this.show_next_file(cx)),
+            ))
+            .child(
+                div()
+                    .id("proofread-file-indicator")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(file_label.clone())
+                    .child(file_label),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("proofread-change-indicator")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(change_label.clone())
+                    .child(change_label),
+            )
+            .child(nav_button(
+                "proofread-previous-change",
+                IconName::ChevronUp,
+                "Previous change",
+                has_previous_change,
+                cx.listener(|this, _, _, cx| this.show_previous_change(cx)),
+            ))
+            .child(nav_button(
+                "proofread-next-change",
+                IconName::ChevronDown,
+                "Next change",
+                has_next_change,
+                cx.listener(|this, _, _, cx| this.show_next_change(cx)),
+            ))
+    }
+}
+
+/// One compact icon button with an accessible name and tooltip.
+fn nav_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .icon(Icon::new(icon))
+        .xsmall()
+        .ghost()
+        .tooltip(label)
+        .accessibility_label(label)
+        .disabled(!enabled)
+        .on_click(on_click)
+}
+
+/// Parse one patch per prepared file into the Diff component's files.
+fn diff_files(prepared: &PreparedComparison) -> Result<Vec<DiffFile>, String> {
+    let mut files = Vec::with_capacity(prepared.files().len());
+    for file in prepared.files() {
+        let mut parsed = DiffFile::parse(file.patch())
+            .map_err(|error| format!("Couldn't prepare {}: {error}", file.path()))?;
+        match parsed.len() {
+            1 => files.push(parsed.remove(0)),
+            _ => {
+                return Err(format!(
+                    "Couldn't prepare {}: the tool produced {} files",
+                    file.path(),
+                    parsed.len()
+                ));
+            }
+        }
+    }
+    Ok(files)
+}
+
+impl Render for ReviewDetail {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut root = div()
+            .id("proofread-detail-content")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .text_color(theme.foreground);
+        if let Some(error) = &self.error {
+            return root.child(
+                div()
+                    .id("proofread-detail-error")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(error.clone())
+                    .p_4()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(error.clone()),
+            );
+        }
+        let Some(nav) = self.nav_state() else {
+            return root;
+        };
+        root = root.child(self.render_nav(nav, cx));
+        root.child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(Diff::new(&self.diff)),
+        )
+    }
+}

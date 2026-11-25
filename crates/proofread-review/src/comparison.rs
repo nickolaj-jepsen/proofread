@@ -1,0 +1,254 @@
+//! Comparisons, their two snapshots, and the changed files inside them.
+
+use std::sync::Arc;
+
+use crate::id::{ComparisonId, FileId, SnapshotId};
+
+/// A named version of the reviewed artifacts, such as a parent commit or an
+/// empty baseline.
+///
+/// The label is supplied by the source for humans; identity is the
+/// [`SnapshotId`]. Both sides of a comparison are always explicit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    id: SnapshotId,
+    label: String,
+}
+
+impl Snapshot {
+    /// Creates a snapshot from its identity and human-readable label.
+    pub fn new(id: SnapshotId, label: impl Into<String>) -> Self {
+        Self {
+            id,
+            label: label.into(),
+        }
+    }
+
+    /// The stable identity of this snapshot.
+    pub fn id(&self) -> &SnapshotId {
+        &self.id
+    }
+
+    /// The label a source supplies for humans.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+/// Approved artifact content of one file side.
+///
+/// Content arrives from the owning source already approved for review. The
+/// review layer never opens a repository, index, or working file to obtain it,
+/// so a Git adapter, a plugin, or built-in sample data can supply the same
+/// shapes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Content {
+    /// Text supplied by the source.
+    Text(Arc<str>),
+}
+
+impl Content {
+    /// Wraps source-supplied text.
+    pub fn text(text: impl Into<Arc<str>>) -> Self {
+        Self::Text(text.into())
+    }
+
+    /// The text content, when this side is text.
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+        }
+    }
+}
+
+/// Where one side of a changed file lived and the content it had there.
+///
+/// The path belongs to the side, so a file that moved can report the path it
+/// had on each side without a separate rename vocabulary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileVersion {
+    path: String,
+    content: Content,
+}
+
+impl FileVersion {
+    /// Creates one side from its path and approved content.
+    pub fn new(path: impl Into<String>, content: Content) -> Self {
+        Self {
+            path: path.into(),
+            content,
+        }
+    }
+
+    /// The path this side had.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The content this side had.
+    pub fn content(&self) -> &Content {
+        &self.content
+    }
+}
+
+/// One side of a changed file.
+///
+/// A missing side is explicit: an added file has no original, a deleted file
+/// has no modified side. Presentation and tools derive that from the side
+/// itself instead of guessing it from display text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FileSide {
+    /// This side of the file does not exist in its snapshot.
+    Missing,
+    /// This side exists with a path and approved content.
+    Present(FileVersion),
+}
+
+impl FileSide {
+    /// A side that exists in its snapshot.
+    pub fn present(path: impl Into<String>, content: Content) -> Self {
+        Self::Present(FileVersion::new(path, content))
+    }
+
+    /// Whether the file is absent from this snapshot.
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Missing)
+    }
+
+    /// The side's path and content, when it exists.
+    pub fn version(&self) -> Option<&FileVersion> {
+        match self {
+            Self::Missing => None,
+            Self::Present(version) => Some(version),
+        }
+    }
+}
+
+/// How a file changed, derived from its two explicit sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FileStatus {
+    /// The file exists only in the modified snapshot.
+    Added,
+    /// The file exists only in the original snapshot.
+    Deleted,
+    /// The file exists in both snapshots.
+    Modified,
+}
+
+/// One changed file of a comparison, identified by a stable [`FileId`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    id: FileId,
+    original: FileSide,
+    modified: FileSide,
+}
+
+impl ChangedFile {
+    /// Creates a changed file from its identity and both explicit sides.
+    ///
+    /// A file missing from both sides is not a change; the debug assertion
+    /// catches a source that builds one.
+    pub fn new(id: FileId, original: FileSide, modified: FileSide) -> Self {
+        debug_assert!(
+            !(original.is_missing() && modified.is_missing()),
+            "a changed file needs at least one present side: {id}"
+        );
+        Self {
+            id,
+            original,
+            modified,
+        }
+    }
+
+    /// The stable identity of this file within its comparison.
+    pub fn id(&self) -> &FileId {
+        &self.id
+    }
+
+    /// The original side, or [`FileSide::Missing`] for an added file.
+    pub fn original(&self) -> &FileSide {
+        &self.original
+    }
+
+    /// The modified side, or [`FileSide::Missing`] for a deleted file.
+    pub fn modified(&self) -> &FileSide {
+        &self.modified
+    }
+
+    /// How this file changed, derived from its sides.
+    pub fn status(&self) -> FileStatus {
+        match (self.original.is_missing(), self.modified.is_missing()) {
+            (true, false) => FileStatus::Added,
+            (false, true) => FileStatus::Deleted,
+            _ => FileStatus::Modified,
+        }
+    }
+
+    /// The path to show for this file: the modified path, or the original path
+    /// of a deleted file.
+    pub fn path(&self) -> &str {
+        self.modified
+            .version()
+            .or_else(|| self.original.version())
+            .map_or("", FileVersion::path)
+    }
+}
+
+/// One explicit original/modified snapshot pair and its changed files.
+///
+/// A comparison is not necessarily a commit or a unified patch: stacked-PR
+/// groupings and forge reviews can supply their own snapshot pairs later. The
+/// two snapshots are always named, and the file list carries its own stable
+/// identities.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    id: ComparisonId,
+    original: Snapshot,
+    modified: Snapshot,
+    files: Vec<ChangedFile>,
+}
+
+impl Comparison {
+    /// Creates a comparison from its identity, both snapshots, and its files.
+    pub fn new(
+        id: ComparisonId,
+        original: Snapshot,
+        modified: Snapshot,
+        files: impl IntoIterator<Item = ChangedFile>,
+    ) -> Self {
+        Self {
+            id,
+            original,
+            modified,
+            files: files.into_iter().collect(),
+        }
+    }
+
+    /// The stable identity of this comparison.
+    pub fn id(&self) -> &ComparisonId {
+        &self.id
+    }
+
+    /// The original snapshot the review compares from.
+    pub fn original(&self) -> &Snapshot {
+        &self.original
+    }
+
+    /// The modified snapshot the review compares to.
+    pub fn modified(&self) -> &Snapshot {
+        &self.modified
+    }
+
+    /// The changed files, in the order the source presents them.
+    pub fn files(&self) -> &[ChangedFile] {
+        &self.files
+    }
+
+    /// One changed file by its stable identity.
+    pub fn file(&self, id: &FileId) -> Option<&ChangedFile> {
+        self.files.iter().find(|file| file.id() == id)
+    }
+}

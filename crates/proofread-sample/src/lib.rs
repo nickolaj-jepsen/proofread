@@ -1,0 +1,496 @@
+//! Proofread's built-in deterministic sample review.
+//!
+//! The sample is what the workspace opens when no repository is available: a
+//! small, fixed history of commits with real metadata and real multi-file
+//! comparisons. It is sample data, and its [`ReviewSource`] says so, so the
+//! workspace never presents it as an opened repository.
+//!
+//! The data is immutable and deterministic: the same catalog every run, no
+//! filesystem, Git, or clock input.
+
+use proofread_review::{
+    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, ReviewSource, ReviewSourceId,
+    Snapshot, SnapshotId, SourceProvenance,
+};
+
+/// The sample source's stable identity.
+pub const SAMPLE_SOURCE_ID: &str = "sample/review";
+
+/// The title the workspace shows for the sample source.
+pub const SAMPLE_SOURCE_TITLE: &str = "Sample review";
+
+/// Metadata shown with one sample commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitMetadata {
+    short_id: String,
+    author: String,
+    authored_at: String,
+    subject: String,
+    body: String,
+}
+
+impl CommitMetadata {
+    fn new(short_id: &str, author: &str, authored_at: &str, subject: &str, body: &str) -> Self {
+        Self {
+            short_id: short_id.to_owned(),
+            author: author.to_owned(),
+            authored_at: authored_at.to_owned(),
+            subject: subject.to_owned(),
+            body: body.to_owned(),
+        }
+    }
+
+    /// The abbreviated commit identity shown beside the message.
+    pub fn short_id(&self) -> &str {
+        &self.short_id
+    }
+
+    /// Who authored the commit.
+    pub fn author(&self) -> &str {
+        &self.author
+    }
+
+    /// When the commit was authored, as the source recorded it.
+    pub fn authored_at(&self) -> &str {
+        &self.authored_at
+    }
+
+    /// The commit's first line.
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    /// The commit's remaining message.
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+}
+
+/// One sample commit: its metadata and the comparison its parent review uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SampleCommit {
+    metadata: CommitMetadata,
+    comparison: Comparison,
+}
+
+impl SampleCommit {
+    /// The commit's metadata and message.
+    pub fn metadata(&self) -> &CommitMetadata {
+        &self.metadata
+    }
+
+    /// The explicit original/modified pair this commit is reviewed with.
+    pub fn comparison(&self) -> &Comparison {
+        &self.comparison
+    }
+}
+
+/// The deterministic sample review: its source identity and ordered commits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SampleReview {
+    source: ReviewSource,
+    commits: Vec<SampleCommit>,
+}
+
+impl SampleReview {
+    /// Builds the built-in sample review.
+    pub fn new() -> Self {
+        let source = ReviewSource::new(
+            ReviewSourceId::new(SAMPLE_SOURCE_ID),
+            SAMPLE_SOURCE_TITLE,
+            SourceProvenance::Sample,
+        );
+        Self {
+            source,
+            commits: vec![
+                open_a_native_window(),
+                split_the_workspace(),
+                derive_pane_minima(),
+                explain_the_sample(),
+            ],
+        }
+    }
+
+    /// The review source, which states that this data is a sample.
+    pub fn source(&self) -> &ReviewSource {
+        &self.source
+    }
+
+    /// The commits, newest last, as a local history is read.
+    pub fn commits(&self) -> &[SampleCommit] {
+        &self.commits
+    }
+
+    /// One commit by its comparison identity.
+    pub fn commit(&self, id: &ComparisonId) -> Option<&SampleCommit> {
+        self.commits
+            .iter()
+            .find(|commit| commit.comparison.id() == id)
+    }
+
+    /// The comparison that follows `id` in history order, without wrapping.
+    pub fn commit_after(&self, id: &ComparisonId) -> Option<&SampleCommit> {
+        self.index_of(id).and_then(|ix| self.commits.get(ix + 1))
+    }
+
+    /// The comparison that precedes `id` in history order, without wrapping.
+    pub fn commit_before(&self, id: &ComparisonId) -> Option<&SampleCommit> {
+        self.index_of(id)
+            .and_then(|ix| ix.checked_sub(1).and_then(|ix| self.commits.get(ix)))
+    }
+
+    fn index_of(&self, id: &ComparisonId) -> Option<usize> {
+        self.commits
+            .iter()
+            .position(|commit| commit.comparison.id() == id)
+    }
+}
+
+impl Default for SampleReview {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Builds a comparison for one sample commit, with both snapshots named.
+fn comparison(
+    short_id: &str,
+    parent_label: &str,
+    files: impl IntoIterator<Item = ChangedFile>,
+) -> Comparison {
+    Comparison::new(
+        ComparisonId::new(format!("sample/commit/{short_id}")),
+        Snapshot::new(
+            SnapshotId::new(format!("sample/commit/{short_id}/parent")),
+            parent_label,
+        ),
+        Snapshot::new(
+            SnapshotId::new(format!("sample/commit/{short_id}")),
+            short_id,
+        ),
+        files,
+    )
+}
+
+/// A file that exists only in the modified snapshot.
+fn added(path: &str, content: &str) -> ChangedFile {
+    ChangedFile::new(
+        FileId::new(path),
+        FileSide::Missing,
+        FileSide::present(path, Content::text(content)),
+    )
+}
+
+/// A file that exists only in the original snapshot.
+fn deleted(path: &str, content: &str) -> ChangedFile {
+    ChangedFile::new(
+        FileId::new(path),
+        FileSide::present(path, Content::text(content)),
+        FileSide::Missing,
+    )
+}
+
+/// A file that exists in both snapshots at the same path.
+fn modified(path: &str, original: &str, modified: &str) -> ChangedFile {
+    ChangedFile::new(
+        FileId::new(path),
+        FileSide::present(path, Content::text(original)),
+        FileSide::present(path, Content::text(modified)),
+    )
+}
+
+const LIB_RS_V1: &str = "//! Proofread's application composition boundary.
+
+use gpui_kit::{App, Application, QuitMode};
+
+pub const APP_NAME: &str = \"Proofread\";
+
+pub fn application() -> Application {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .with_quit_mode(QuitMode::Explicit)
+}
+
+pub fn launch(cx: &mut App) {
+    gpui_kit::init(cx);
+    open_window(cx).expect(\"failed to open the Proofread window\");
+}
+";
+
+const LIB_RS_V2: &str = "//! Proofread's application composition boundary.
+
+use gpui_kit::{App, Application, QuitMode, TitlebarOptions, WindowOptions};
+
+pub const APP_NAME: &str = \"Proofread\";
+
+pub fn application() -> Application {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .with_quit_mode(QuitMode::Explicit)
+}
+
+pub fn window_options() -> WindowOptions {
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_NAME.into()),
+            ..Default::default()
+        }),
+        app_id: Some(\"dev.proofread.Proofread\".into()),
+        ..Default::default()
+    }
+}
+
+pub fn launch(cx: &mut App) {
+    gpui_kit::init(cx);
+    open_window(window_options(), cx).expect(\"failed to open the Proofread window\");
+}
+";
+
+const LIB_RS_V3: &str = "//! Proofread's application composition boundary.
+
+use gpui_kit::{App, Application, QuitMode, Rems, TitlebarOptions, WindowOptions, rems};
+
+pub const APP_NAME: &str = \"Proofread\";
+
+pub const HISTORY_MIN_WIDTH: Rems = rems(15.);
+pub const DETAIL_MIN_WIDTH: Rems = rems(22.);
+
+pub fn application() -> Application {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .with_quit_mode(QuitMode::Explicit)
+}
+
+pub fn window_options() -> WindowOptions {
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_NAME.into()),
+            ..Default::default()
+        }),
+        app_id: Some(\"dev.proofread.Proofread\".into()),
+        ..Default::default()
+    }
+}
+
+pub fn launch(cx: &mut App) {
+    gpui_kit::init(cx);
+    open_window(window_options(), cx).expect(\"failed to open the Proofread window\");
+}
+";
+
+const VIEW_RS_V1: &str = "//! The production Proofread window view.
+
+use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+
+const HISTORY_TITLE: &str = \"History\";
+const DETAIL_TITLE: &str = \"Details\";
+const DETAIL_EMPTY_TITLE: &str = \"No commit selected\";
+
+pub struct Proofread {
+    history_open: bool,
+}
+
+impl Proofread {
+    fn render_history(&self) -> impl IntoElement {
+        div().child(HISTORY_TITLE)
+    }
+
+    fn render_detail(&self) -> impl IntoElement {
+        div().child(DETAIL_TITLE)
+    }
+}
+
+impl Render for Proofread {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.render_history())
+            .child(self.render_detail())
+    }
+}
+";
+
+const VIEW_RS_V2: &str = "//! The production Proofread window view.
+
+use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
+
+use crate::{DETAIL_MIN_WIDTH, HISTORY_MIN_WIDTH};
+
+const HISTORY_TITLE: &str = \"History\";
+const DETAIL_TITLE: &str = \"Details\";
+const DETAIL_EMPTY_TITLE: &str = \"No commit selected\";
+
+pub struct Proofread {
+    split: ResizableState,
+    history_open: bool,
+}
+
+impl Proofread {
+    fn render_history(&self) -> impl IntoElement {
+        div().child(HISTORY_TITLE)
+    }
+
+    fn render_detail(&self) -> impl IntoElement {
+        div().child(DETAIL_TITLE)
+    }
+}
+
+impl Render for Proofread {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let rem = window.rem_size();
+        div().flex().size_full().child(
+            h_resizable(\"proofread-split\")
+                .with_state(&self.split)
+                .child(
+                    resizable_panel()
+                        .size(HISTORY_MIN_WIDTH.to_pixels(rem))
+                        .child(self.render_history()),
+                )
+                .child(
+                    resizable_panel()
+                        .size_range(DETAIL_MIN_WIDTH.to_pixels(rem)..gpui_kit::Pixels::MAX)
+                        .child(self.render_detail()),
+                ),
+        )
+    }
+}
+";
+
+const LAYOUT_MD: &str = "# Workspace layout
+
+The workspace is a compact history pane and a detail pane.
+
+- History lists commits and owns its own scrolling.
+- Detail receives the surplus width and shows the selected commit.
+- The split's divider position is retained while the window is open.
+";
+
+fn open_a_native_window() -> SampleCommit {
+    SampleCommit {
+        metadata: CommitMetadata::new(
+            "4f2a1c9",
+            "Ada Lovelace",
+            "2024-03-04 09:12",
+            "Open a native Proofread window",
+            "Add the application bootstrap and the first window surface. The window\nopens through GPUI Kit and quits when its last window closes.",
+        ),
+        comparison: comparison(
+            "4f2a1c9",
+            "Empty baseline",
+            [
+                modified(
+                    "Cargo.toml",
+                    "[workspace]\nmembers = [\"crates/proofread-app\"]\nresolver = \"3\"\n",
+                    "[workspace]\nmembers = [\"crates/proofread\", \"crates/proofread-app\"]\nresolver = \"3\"\n",
+                ),
+                added("crates/proofread/src/lib.rs", LIB_RS_V1),
+            ],
+        ),
+    }
+}
+
+fn split_the_workspace() -> SampleCommit {
+    SampleCommit {
+        metadata: CommitMetadata::new(
+            "9b3e0d7",
+            "Grace Hopper",
+            "2024-03-05 14:40",
+            "Split the workspace into history and detail",
+            "The workspace reserves a compact history pane and gives the detail pane\nthe surplus width. Both regions own their own overflow.",
+        ),
+        comparison: comparison(
+            "9b3e0d7",
+            "Parent of 9b3e0d7",
+            [
+                modified("crates/proofread/src/lib.rs", LIB_RS_V1, LIB_RS_V2),
+                added("crates/proofread/src/view.rs", VIEW_RS_V1),
+                added("docs/layout.md", LAYOUT_MD),
+            ],
+        ),
+    }
+}
+
+fn derive_pane_minima() -> SampleCommit {
+    SampleCommit {
+        metadata: CommitMetadata::new(
+            "c81f7b2",
+            "Barbara Liskov",
+            "2024-03-06 11:05",
+            "Derive pane minima from the interface scale",
+            "Pane minima and the window minimum follow the theme's base font, so a\nzoomed interface keeps both regions readable instead of clipping them.",
+        ),
+        comparison: comparison(
+            "c81f7b2",
+            "Parent of c81f7b2",
+            [
+                modified("crates/proofread/src/lib.rs", LIB_RS_V2, LIB_RS_V3),
+                modified("crates/proofread/src/view.rs", VIEW_RS_V1, VIEW_RS_V2),
+                deleted("docs/layout.md", LAYOUT_MD),
+            ],
+        ),
+    }
+}
+
+fn explain_the_sample() -> SampleCommit {
+    SampleCommit {
+        metadata: CommitMetadata::new(
+            "e57d10a",
+            "Margaret Hamilton",
+            "2024-03-07 16:28",
+            "Explain the built-in sample review",
+            "Document that the bundled review is deterministic sample data and never\nan opened repository.",
+        ),
+        comparison: comparison(
+            "e57d10a",
+            "Parent of e57d10a",
+            [
+                added(
+                    "docs/sample-review.md",
+                    "# Sample review\n\nThe bundled review is deterministic sample data.\n\n- It is not an opened repository.\n- Selecting a commit shows its metadata and its multi-file comparison.\n",
+                ),
+                modified(
+                    "crates/proofread/src/view.rs",
+                    VIEW_RS_V2,
+                    &format!(
+                        "{VIEW_RS_V2}\n/// Shown while the workspace reads a bundled sample review.\npub const SAMPLE_NOTICE: &str = \"Sample data\";\n"
+                    ),
+                ),
+            ],
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sample_catalog_is_deterministic_and_explicit() {
+        let first = SampleReview::new();
+        let second = SampleReview::new();
+        assert_eq!(first, second, "the sample has no clock or filesystem input");
+        assert_eq!(first.source().provenance(), SourceProvenance::Sample);
+        assert_eq!(first.source().title(), SAMPLE_SOURCE_TITLE);
+
+        let files: Vec<_> = first
+            .commits()
+            .iter()
+            .flat_map(|commit| commit.comparison().files())
+            .collect();
+        assert!(
+            files.iter().any(|file| file.original().is_missing()),
+            "an added file states its missing original side"
+        );
+        assert!(
+            files.iter().any(|file| file.modified().is_missing()),
+            "a deleted file states its missing modified side"
+        );
+        for commit in first.commits() {
+            assert!(!commit.comparison().original().label().is_empty());
+            assert!(!commit.comparison().modified().label().is_empty());
+        }
+    }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "proofread-review"
+description = "Proofread's review contracts: explicit comparisons, snapshots, files, and comparison tools."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

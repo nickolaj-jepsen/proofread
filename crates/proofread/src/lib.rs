@@ -4,15 +4,41 @@
 //! desktop binary. Tests and future hosts compose the same window through
 //! [`init`] and [`open`], so the exercised view is the one Proofread ships.
 
+mod detail;
+mod history;
+pub mod identity;
+mod tools;
 mod view;
 
 pub use view::Proofread;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Application, Bounds, Entity, Pixels, QuitMode, Rems,
-    Result, Size, TitlebarOptions, WindowBounds, WindowOptions, rems, size,
+    AnyWindowHandle, App, AppContext as _, Application, Bounds, Entity, KeyBinding, Pixels,
+    QuitMode, Rems, Result, Size, TitlebarOptions, WindowBounds, WindowOptions, rems, size,
 };
+
+gpui_kit::actions!(
+    proofread,
+    [
+        /// Move the history selection to the previous comparison.
+        SelectPreviousCommit,
+        /// Move the history selection to the next comparison.
+        SelectNextCommit,
+        /// Move the history selection to the first comparison.
+        SelectFirstCommit,
+        /// Move the history selection to the last comparison.
+        SelectLastCommit,
+        /// Reveal the previous file of the displayed comparison.
+        ShowPreviousFile,
+        /// Reveal the next file of the displayed comparison.
+        ShowNextFile,
+        /// Reveal the previous changed group of the displayed comparison.
+        ShowPreviousChange,
+        /// Reveal the next changed group of the displayed comparison.
+        ShowNextChange,
+    ]
+);
 
 /// The window title, also shown in the application's title band.
 pub const APP_NAME: &str = "Proofread";
@@ -36,6 +62,12 @@ pub const HISTORY_MIN_WIDTH: Rems = rems(15.);
 /// The narrowest detail pane that still fits a side-by-side comparison.
 pub const DETAIL_MIN_WIDTH: Rems = rems(22.);
 
+/// The key context in which history navigation is bound.
+const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
+
+/// The key context in which file and change navigation is bound.
+const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
+
 /// Resolve [`MIN_WINDOW_SIZE`] against the application's current base font.
 pub fn min_window_size(cx: &App) -> Size<Pixels> {
     let rem = cx.theme().font_size;
@@ -45,11 +77,24 @@ pub fn min_window_size(cx: &App) -> Size<Pixels> {
     )
 }
 
-/// Initialize GPUI Kit's component facilities and theme.
+/// Initialize GPUI Kit's component facilities, theme, and Proofread's keys.
 ///
 /// Call this once, before opening a window.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    // One command per action, reachable by pointer and keyboard. The keys are
+    // contextual, so the Diff component keeps its own arrow, page and Home/End
+    // bindings while the panes own the review commands.
+    cx.bind_keys([
+        KeyBinding::new("up", SelectPreviousCommit, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("down", SelectNextCommit, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("home", SelectFirstCommit, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("end", SelectLastCommit, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("[", ShowPreviousFile, Some(DETAIL_KEY_CONTEXT)),
+        KeyBinding::new("]", ShowNextFile, Some(DETAIL_KEY_CONTEXT)),
+        KeyBinding::new("p", ShowPreviousChange, Some(DETAIL_KEY_CONTEXT)),
+        KeyBinding::new("n", ShowNextChange, Some(DETAIL_KEY_CONTEXT)),
+    ]);
 }
 
 /// The production application: GPUI Kit's assets and explicit quit on close.

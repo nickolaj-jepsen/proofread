@@ -1,0 +1,340 @@
+//! Proofread's built-in text comparison tool.
+//!
+//! The review model hands this tool both explicit sides of every changed file.
+//! It computes a unified patch per file, which the workspace renders with GPUI
+//! Kit's `Diff` component in split mode. Nothing here depends on GPUI or Git:
+//! another tool can replace or precede it through
+//! [`proofread_review::ComparisonTools`].
+
+use proofread_review::{
+    ChangedFile, ChangedLines, Comparison, ComparisonTool, FileSide, LineSpan, PreparedComparison,
+    PreparedFile,
+};
+
+/// Computes a text patch from the two sides of each changed file.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TextComparisonTool;
+
+impl TextComparisonTool {
+    /// Creates the built-in text tool.
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl ComparisonTool for TextComparisonTool {
+    fn supports(&self, comparison: &Comparison) -> bool {
+        comparison.files().iter().all(|file| {
+            [file.original(), file.modified()].into_iter().all(|side| {
+                side.version()
+                    .is_none_or(|version| version.content().as_text().is_some())
+            })
+        })
+    }
+
+    fn prepare(&self, comparison: &Comparison) -> PreparedComparison {
+        PreparedComparison::new(comparison.files().iter().map(prepare_file))
+    }
+}
+
+/// Text lines longer than this product are compared as a whole replacement
+/// rather than a minimal diff, keeping the built-in tool's memory bounded.
+const MAX_LCS_CELLS: usize = 4_000_000;
+
+/// Lines of context around each changed group.
+const CONTEXT_LINES: usize = 3;
+
+fn prepare_file(file: &ChangedFile) -> PreparedFile {
+    let original = side_text(file.original());
+    let modified = side_text(file.modified());
+    let original_path = file.original().version().map(|version| version.path());
+    let modified_path = file.modified().version().map(|version| version.path());
+    let (patch, changes) = unified_patch(original_path, modified_path, original, modified);
+    PreparedFile::new(file.id().clone(), file.path().to_owned(), patch, changes)
+}
+
+fn side_text(side: &FileSide) -> &str {
+    side.version()
+        .and_then(|version| version.content().as_text())
+        .unwrap_or("")
+}
+
+/// A unified patch for one file, with `/dev/null` for a missing side, and the
+/// changed groups its hunks cover.
+fn unified_patch(
+    original_path: Option<&str>,
+    modified_path: Option<&str>,
+    original: &str,
+    modified: &str,
+) -> (String, Vec<ChangedLines>) {
+    let path = modified_path.or(original_path).unwrap_or("");
+    let original_label =
+        original_path.map_or_else(|| "/dev/null".to_owned(), |path| format!("a/{path}"));
+    let modified_label =
+        modified_path.map_or_else(|| "/dev/null".to_owned(), |path| format!("b/{path}"));
+    let mut patch = format!("diff --git a/{path} b/{path}\n");
+    patch.push_str(&format!("--- {original_label}\n+++ {modified_label}\n"));
+
+    let original_lines = split_lines(original);
+    let modified_lines = split_lines(modified);
+    let mut changes = Vec::new();
+    for hunk in hunks(diff_script(&original_lines, &modified_lines)) {
+        patch.push_str(&hunk.header);
+        patch.push('\n');
+        for line in &hunk.lines {
+            patch.push_str(line);
+            patch.push('\n');
+        }
+        changes.push(hunk.changed);
+    }
+    (patch, changes)
+}
+
+/// One source line and whether the file terminates it with a newline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Line<'a> {
+    text: &'a str,
+    terminated: bool,
+}
+
+fn split_lines(text: &str) -> Vec<Line<'_>> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (ix, character) in text.char_indices() {
+        if character == '\n' {
+            lines.push(Line {
+                text: &text[start..ix],
+                terminated: true,
+            });
+            start = ix + 1;
+        }
+    }
+    if start < text.len() {
+        lines.push(Line {
+            text: &text[start..],
+            terminated: false,
+        });
+    }
+    lines
+}
+
+/// One step of the line comparison, in output order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step<'a> {
+    Equal(Line<'a>),
+    Delete(Line<'a>),
+    Insert(Line<'a>),
+}
+
+impl Step<'_> {
+    fn is_change(&self) -> bool {
+        !matches!(self, Self::Equal(_))
+    }
+}
+
+/// Longest-common-subsequence line comparison of both sides.
+///
+/// Above [`MAX_LCS_CELLS`] the sides are compared as a whole replacement, so
+/// the tool never allocates an unbounded table.
+fn diff_script<'a>(original: &[Line<'a>], modified: &[Line<'a>]) -> Vec<Step<'a>> {
+    if original.len().saturating_mul(modified.len()) > MAX_LCS_CELLS {
+        let mut steps = Vec::with_capacity(original.len() + modified.len());
+        steps.extend(original.iter().copied().map(Step::Delete));
+        steps.extend(modified.iter().copied().map(Step::Insert));
+        return steps;
+    }
+
+    let width = modified.len() + 1;
+    let mut common = vec![0u32; (original.len() + 1) * width];
+    for old in (0..original.len()).rev() {
+        for new in (0..modified.len()).rev() {
+            let here = old * width + new;
+            common[here] = if original[old] == modified[new] {
+                common[(old + 1) * width + new + 1] + 1
+            } else {
+                common[(old + 1) * width + new].max(common[old * width + new + 1])
+            };
+        }
+    }
+
+    let mut steps = Vec::with_capacity(original.len() + modified.len());
+    let (mut old, mut new) = (0, 0);
+    while old < original.len() && new < modified.len() {
+        if original[old] == modified[new] {
+            steps.push(Step::Equal(original[old]));
+            old += 1;
+            new += 1;
+        } else if common[(old + 1) * width + new] >= common[old * width + new + 1] {
+            steps.push(Step::Delete(original[old]));
+            old += 1;
+        } else {
+            steps.push(Step::Insert(modified[new]));
+            new += 1;
+        }
+    }
+    steps.extend(original[old..].iter().copied().map(Step::Delete));
+    steps.extend(modified[new..].iter().copied().map(Step::Insert));
+    steps
+}
+
+/// One emitted hunk: its `@@` header, its body lines, and the changed group
+/// its header describes.
+struct Hunk {
+    header: String,
+    lines: Vec<String>,
+    changed: ChangedLines,
+}
+
+/// Groups changes into hunks with surrounding context, as a unified diff does.
+fn hunks(steps: Vec<Step<'_>>) -> Vec<Hunk> {
+    let changes: Vec<usize> = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step.is_change())
+        .map(|(ix, _)| ix)
+        .collect();
+    let Some(&first) = changes.first() else {
+        return Vec::new();
+    };
+
+    let mut ranges = Vec::new();
+    let (mut start, mut last) = (first, first);
+    for &change in &changes[1..] {
+        if change - last <= 2 * CONTEXT_LINES + 1 {
+            last = change;
+        } else {
+            ranges.push((
+                start.saturating_sub(CONTEXT_LINES),
+                last + CONTEXT_LINES + 1,
+            ));
+            (start, last) = (change, change);
+        }
+    }
+    ranges.push((
+        start.saturating_sub(CONTEXT_LINES),
+        (last + CONTEXT_LINES + 1).min(steps.len()),
+    ));
+
+    ranges
+        .into_iter()
+        .map(|(start, end)| {
+            let mut old_before = 0;
+            let mut new_before = 0;
+            for step in &steps[..start] {
+                match step {
+                    Step::Equal(_) => {
+                        old_before += 1;
+                        new_before += 1;
+                    }
+                    Step::Delete(_) => old_before += 1,
+                    Step::Insert(_) => new_before += 1,
+                }
+            }
+            let mut old_count = 0;
+            let mut new_count = 0;
+            let mut lines = Vec::new();
+            for step in &steps[start..end] {
+                match step {
+                    Step::Equal(line) => {
+                        old_count += 1;
+                        new_count += 1;
+                        push_line(&mut lines, ' ', *line);
+                    }
+                    Step::Delete(line) => {
+                        old_count += 1;
+                        push_line(&mut lines, '-', *line);
+                    }
+                    Step::Insert(line) => {
+                        new_count += 1;
+                        push_line(&mut lines, '+', *line);
+                    }
+                }
+            }
+            let old_start = if old_count == 0 {
+                old_before
+            } else {
+                old_before + 1
+            };
+            let new_start = if new_count == 0 {
+                new_before
+            } else {
+                new_before + 1
+            };
+            Hunk {
+                header: format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@"),
+                lines,
+                changed: ChangedLines::new(
+                    LineSpan::new(old_start, old_count),
+                    LineSpan::new(new_start, new_count),
+                ),
+            }
+        })
+        .collect()
+}
+
+/// Writes one patch body line and, when the source line lacks a final newline,
+/// the marker Git uses to say so.
+fn push_line(lines: &mut Vec<String>, sign: char, line: Line<'_>) {
+    lines.push(format!("{sign}{}", line.text));
+    if !line.terminated {
+        lines.push("\\ No newline at end of file".to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofread_review::{ChangedFile, ComparisonId, Content, FileId, Snapshot, SnapshotId};
+
+    /// One comparison whose single file has the given two sides.
+    fn comparison(original: Option<&str>, modified: Option<&str>) -> Comparison {
+        let side = |text: Option<&str>| match text {
+            Some(text) => FileSide::present("notes.txt", Content::text(text)),
+            None => FileSide::Missing,
+        };
+        Comparison::new(
+            ComparisonId::new("test/comparison"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("notes.txt"),
+                side(original),
+                side(modified),
+            )],
+        )
+    }
+
+    #[test]
+    fn an_added_file_patches_from_the_empty_baseline() {
+        let prepared = TextComparisonTool.prepare(&comparison(None, Some("alpha\nbeta\n")));
+        let file = &prepared.files()[0];
+        assert_eq!(
+            file.patch(),
+            "diff --git a/notes.txt b/notes.txt\n--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1,2 @@\n+alpha\n+beta\n"
+        );
+        assert_eq!(file.changes().len(), 1);
+        assert!(file.changes()[0].original().is_empty());
+        assert_eq!(file.changes()[0].modified().start(), 1);
+        assert_eq!(file.changes()[0].modified().len(), 2);
+    }
+
+    #[test]
+    fn a_deleted_file_patches_to_the_empty_baseline() {
+        let prepared = TextComparisonTool.prepare(&comparison(Some("gone\n"), None));
+        let file = &prepared.files()[0];
+        assert_eq!(
+            file.patch(),
+            "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-gone\n"
+        );
+        assert!(file.changes()[0].modified().is_empty());
+    }
+
+    #[test]
+    fn a_missing_final_newline_is_reported_on_the_side_that_lacks_it() {
+        let prepared = TextComparisonTool.prepare(&comparison(Some("old"), Some("new")));
+        assert_eq!(
+            prepared.files()[0].patch(),
+            "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1,1 +1,1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n"
+        );
+    }
+}

@@ -77,16 +77,20 @@ fn opens_with_empty_history_and_detail_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn offers_no_repository_or_plugin_commands_that_do_nothing(cx: &mut TestAppContext) {
+fn offers_only_the_real_sample_review_command(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
-        // Repository browsing, checkout, and plugin loading arrive in later
-        // milestones; nothing in this workspace pretends to offer them.
+        // The bundled sample review is the one command the empty workspace
+        // can honour. Repository browsing, checkout, and plugin loading arrive
+        // in later milestones; nothing here pretends to offer them.
+        let buttons = window.find_all_by_role(Role::Button);
+        assert_eq!(buttons.len(), 1, "the workspace has one real command");
+        assert_eq!(buttons[0].label(), Some("Open sample review"));
+        assert!(buttons[0].visible());
         for role in [
-            Role::Button,
             Role::MenuItem,
             Role::MenuBar,
             Role::CheckBox,

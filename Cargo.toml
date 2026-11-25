@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/proofread", "crates/proofread-app"]
+members = [
+    "crates/proofread",
+    "crates/proofread-app",
+    "crates/proofread-review",
+    "crates/proofread-sample",
+    "crates/proofread-text-diff",
+]
 resolver = "3"
 
 [workspace.package]

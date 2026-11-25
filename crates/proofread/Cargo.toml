@@ -9,6 +9,9 @@ license.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
+proofread-review = { path = "../proofread-review" }
+proofread-sample = { path = "../proofread-sample" }
+proofread-text-diff = { path = "../proofread-text-diff" }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

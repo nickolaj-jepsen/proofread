@@ -1,13 +1,15 @@
 //! The production Proofread window view.
 //!
 //! The window is a compact review workspace: a chrome band naming the current
-//! context, and the two regions the review task is built from — a subordinate
-//! history pane and a detail pane that receives the surplus width.
+//! context, a subordinate history pane, and a detail pane that receives the
+//! surplus width. Opening the built-in sample review fills both panes; nothing
+//! here creates a repository, plugin, or forge command that cannot work yet.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon,
+    ActiveTheme as _, Sizable as _,
+    button::Button,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
@@ -15,17 +17,32 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+};
+use proofread_review::{ComparisonId, SourceProvenance};
+use proofread_sample::{SampleCommit, SampleReview};
+
+use crate::detail::ReviewDetail;
+use crate::history;
+use crate::{
+    APP_NAME, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
+    HISTORY_MIN_WIDTH, SelectFirstCommit, SelectLastCommit, SelectNextCommit, SelectPreviousCommit,
+    ShowNextChange, ShowNextFile, ShowPreviousChange, ShowPreviousFile,
 };
 
-use crate::{APP_NAME, DETAIL_MIN_WIDTH, HISTORY_INITIAL_WIDTH, HISTORY_MIN_WIDTH};
-
-/// The workspace context shown while no repository is open.
+/// The workspace context shown while no review source is open.
 const NO_REPOSITORY: &str = "No repository";
+
+/// The one production action in an empty workspace.
+const SAMPLE_ACTION: &str = "Open sample review";
+
+/// The disclosure that separates the bundled sample from a real repository.
+const SAMPLE_NOTICE: &str = "Sample data";
 
 const HISTORY_PANE_TITLE: &str = "History";
 const HISTORY_EMPTY_TITLE: &str = "No commits yet";
-const HISTORY_EMPTY_DESCRIPTION: &str = "Commit history appears here once a repository is open.";
+const HISTORY_EMPTY_DESCRIPTION: &str =
+    "Open the sample review to explore the workspace with sample commits.";
 
 const DETAIL_PANE_TITLE: &str = "Details";
 const DETAIL_EMPTY_TITLE: &str = "No commit selected";
@@ -34,10 +51,9 @@ const DETAIL_EMPTY_DESCRIPTION: &str =
 
 /// The application's root view.
 ///
-/// It owns the review workspace's presentation: the chrome band and the two
-/// panes, each with its own overflow. Git data arrives in later milestones;
-/// until then both panes state what is missing instead of offering commands
-/// that cannot work yet.
+/// It composes, rather than owns, the review: the active source and selected
+/// comparison are workspace state, the commit list is a region of it, and the
+/// retained Diff state belongs to [`ReviewDetail`].
 pub struct Proofread {
     /// The retained divider position and pane sizes of the workspace split.
     split: Entity<ResizableState>,
@@ -45,6 +61,12 @@ pub struct Proofread {
     history_focus: FocusHandle,
     /// Keyboard ownership of the detail pane.
     detail_focus: FocusHandle,
+    /// The comparison detail region and its retained Diff state.
+    detail: Entity<ReviewDetail>,
+    /// The open sample review, when one has been opened.
+    review: Option<SampleReview>,
+    /// The persistent selected comparison, by its stable identity.
+    selected: Option<ComparisonId>,
 }
 
 impl Proofread {
@@ -59,11 +81,119 @@ impl Proofread {
             split: cx.new(|_| ResizableState::default()),
             history_focus,
             detail_focus,
+            detail: cx.new(ReviewDetail::new),
+            review: None,
+            selected: None,
         }
     }
 
-    fn render_chrome(&self, cx: &App) -> impl IntoElement {
+    /// Open the built-in sample review and select its first commit.
+    ///
+    /// The sample is bundled data, and its source provenance makes the chrome
+    /// say so; this never claims a repository was opened.
+    fn open_sample(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review.is_some() {
+            return;
+        }
+        let review = SampleReview::new();
+        let first = review
+            .commits()
+            .first()
+            .map(|commit| commit.comparison().id().clone());
+        self.review = Some(review);
+        // The command may have been activated from the keyboard: move the
+        // keyboard owner into the review, at the commit list.
+        self.history_focus.focus(window, cx);
+        match first {
+            Some(id) => self.select_comparison(id, cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// Select one comparison and show it in the detail region.
+    fn select_comparison(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
+        let Some(commit) = self
+            .review
+            .as_ref()
+            .and_then(|review| review.commit(&id))
+            .cloned()
+        else {
+            return;
+        };
+        if self.selected.as_ref() == Some(&id) && self.detail.read(cx).is_showing(&id) {
+            return;
+        }
+        self.selected = Some(id);
+        self.detail
+            .update(cx, |detail, cx| detail.show(commit.comparison(), cx));
+        cx.notify();
+    }
+
+    fn select_previous_commit(&mut self, cx: &mut Context<Self>) {
+        let Some(selected) = self.selected.clone() else {
+            return;
+        };
+        let previous = self
+            .review
+            .as_ref()
+            .and_then(|review| review.commit_before(&selected))
+            .map(|commit| commit.comparison().id().clone());
+        if let Some(id) = previous {
+            self.select_comparison(id, cx);
+        }
+    }
+
+    fn select_next_commit(&mut self, cx: &mut Context<Self>) {
+        let Some(selected) = self.selected.clone() else {
+            return;
+        };
+        let next = self
+            .review
+            .as_ref()
+            .and_then(|review| review.commit_after(&selected))
+            .map(|commit| commit.comparison().id().clone());
+        if let Some(id) = next {
+            self.select_comparison(id, cx);
+        }
+    }
+
+    fn select_first_commit(&mut self, cx: &mut Context<Self>) {
+        let first = self
+            .review
+            .as_ref()
+            .and_then(|review| review.commits().first())
+            .map(|commit| commit.comparison().id().clone());
+        if let Some(id) = first {
+            self.select_comparison(id, cx);
+        }
+    }
+
+    fn select_last_commit(&mut self, cx: &mut Context<Self>) {
+        let last = self
+            .review
+            .as_ref()
+            .and_then(|review| review.commits().last())
+            .map(|commit| commit.comparison().id().clone());
+        if let Some(id) = last {
+            self.select_comparison(id, cx);
+        }
+    }
+
+    fn selected_commit(&self) -> Option<&SampleCommit> {
+        let selected = self.selected.as_ref()?;
+        self.review.as_ref()?.commit(selected)
+    }
+
+    fn render_chrome(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let context = self
+            .review
+            .as_ref()
+            .map_or(NO_REPOSITORY, |review| review.source().title());
+        let is_sample = self
+            .review
+            .as_ref()
+            .is_some_and(|review| review.source().provenance() == SourceProvenance::Sample);
         div()
             .id("proofread-titlebar")
             .test_support()
@@ -92,14 +222,223 @@ impl Proofread {
                     .id("proofread-context")
                     .role(Role::Status)
                     .test_support()
-                    .aria_label(NO_REPOSITORY)
+                    .aria_label(context.to_owned())
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(NO_REPOSITORY),
+                    .child(context.to_owned()),
+            )
+            .when(is_sample, |this| {
+                this.child(
+                    div()
+                        .id("proofread-sample-notice")
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(SAMPLE_NOTICE)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(SAMPLE_NOTICE),
+                )
+            })
+            .child(div().flex_1())
+            .when(self.review.is_none(), |this| {
+                this.child(
+                    Button::new("proofread-open-sample")
+                        .label(SAMPLE_ACTION)
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| this.open_sample(window, cx))),
+                )
+            })
+    }
+
+    fn render_history_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match &self.review {
+            Some(review) => div()
+                .id("proofread-history-body")
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(history::commit_list(
+                    review,
+                    self.selected.as_ref(),
+                    cx.listener(|this, id: &ComparisonId, _, cx| {
+                        this.select_comparison(id.clone(), cx)
+                    }),
+                    cx,
+                ))
+                .into_any_element(),
+            None => render_empty_body(
+                EmptySpec {
+                    id: "proofread-history-empty",
+                    icon: IconName::FolderOpen,
+                    title: HISTORY_EMPTY_TITLE,
+                    description: HISTORY_EMPTY_DESCRIPTION,
+                },
+                "proofread-history-body",
+            ),
+        };
+        render_pane(
+            PaneSpec {
+                pane_id: "proofread-history-pane",
+                header_id: "proofread-history-header",
+                title: HISTORY_PANE_TITLE,
+                focus: &self.history_focus,
+                key_context: HISTORY_KEY_CONTEXT,
+            },
+            body,
+            cx,
+        )
+        .on_action(
+            cx.listener(|this, _: &SelectPreviousCommit, _, cx| this.select_previous_commit(cx)),
+        )
+        .on_action(cx.listener(|this, _: &SelectNextCommit, _, cx| this.select_next_commit(cx)))
+        .on_action(cx.listener(|this, _: &SelectFirstCommit, _, cx| this.select_first_commit(cx)))
+        .on_action(cx.listener(|this, _: &SelectLastCommit, _, cx| this.select_last_commit(cx)))
+    }
+
+    fn render_detail_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = match self.selected_commit() {
+            Some(commit) => div()
+                .id("proofread-detail-body")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(self.render_metadata(commit, cx))
+                .child(self.detail.clone())
+                .into_any_element(),
+            None => render_empty_body(
+                EmptySpec {
+                    id: "proofread-detail-empty",
+                    icon: IconName::FileText,
+                    title: DETAIL_EMPTY_TITLE,
+                    description: DETAIL_EMPTY_DESCRIPTION,
+                },
+                "proofread-detail-body",
+            ),
+        };
+        render_pane(
+            PaneSpec {
+                pane_id: "proofread-detail-pane",
+                header_id: "proofread-detail-header",
+                title: DETAIL_PANE_TITLE,
+                focus: &self.detail_focus,
+                key_context: DETAIL_KEY_CONTEXT,
+            },
+            body,
+            cx,
+        )
+        .on_action(cx.listener(|this, _: &ShowPreviousFile, _, cx| {
+            this.detail
+                .update(cx, |detail, cx| detail.show_previous_file(cx))
+        }))
+        .on_action(cx.listener(|this, _: &ShowNextFile, _, cx| {
+            this.detail
+                .update(cx, |detail, cx| detail.show_next_file(cx))
+        }))
+        .on_action(cx.listener(|this, _: &ShowPreviousChange, _, cx| {
+            this.detail
+                .update(cx, |detail, cx| detail.show_previous_change(cx))
+        }))
+        .on_action(cx.listener(|this, _: &ShowNextChange, _, cx| {
+            this.detail
+                .update(cx, |detail, cx| detail.show_next_change(cx))
+        }))
+    }
+
+    /// The selected commit's metadata and its explicit comparison target.
+    fn render_metadata(&self, commit: &SampleCommit, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        let metadata = commit.metadata();
+        let comparison = commit.comparison();
+        let target = format!(
+            "{} → {}",
+            comparison.original().label(),
+            comparison.modified().label()
+        );
+        div()
+            .id("proofread-commit-metadata")
+            .role(Role::Group)
+            .test_support()
+            .aria_label(metadata.subject().to_owned())
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        div()
+                            .id("proofread-commit-id")
+                            .test_support()
+                            .aria_label(metadata.short_id().to_owned())
+                            .child(metadata.short_id().to_owned()),
+                    )
+                    .child(
+                        div()
+                            .id("proofread-commit-attribution")
+                            .test_support()
+                            .aria_label(format!(
+                                "{} · {}",
+                                metadata.author(),
+                                metadata.authored_at()
+                            ))
+                            .child(format!(
+                                "{} · {}",
+                                metadata.author(),
+                                metadata.authored_at()
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .id("proofread-commit-subject")
+                    .role(Role::Heading)
+                    .test_support()
+                    .aria_label(metadata.subject().to_owned())
+                    .text_sm()
+                    .font_medium()
+                    .text_color(theme.foreground)
+                    .child(metadata.subject().to_owned()),
+            )
+            .child(
+                div()
+                    .id("proofread-commit-message")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(metadata.body().to_owned())
+                    .whitespace_normal()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(metadata.body().to_owned()),
+            )
+            .child(
+                div()
+                    .id("proofread-comparison-target")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(target.clone())
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(target),
             )
     }
 
-    fn render_workspace(&self, window: &Window, cx: &App) -> impl IntoElement {
+    fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Pane geometry is expressed in rems so it follows the application's
         // base font; the split itself owns clamping and distribution.
         let rem = window.rem_size();
@@ -118,38 +457,12 @@ impl Proofread {
                         resizable_panel()
                             .size(HISTORY_INITIAL_WIDTH.to_pixels(rem))
                             .size_range(HISTORY_MIN_WIDTH.to_pixels(rem)..Pixels::MAX)
-                            .child(render_pane(
-                                PaneSpec {
-                                    pane_id: "proofread-history-pane",
-                                    header_id: "proofread-history-header",
-                                    body_id: "proofread-history-body",
-                                    empty_id: "proofread-history-empty",
-                                    title: HISTORY_PANE_TITLE,
-                                    icon: IconName::FolderOpen,
-                                    empty_title: HISTORY_EMPTY_TITLE,
-                                    empty_description: HISTORY_EMPTY_DESCRIPTION,
-                                    focus: &self.history_focus,
-                                },
-                                cx,
-                            )),
+                            .child(self.render_history_pane(cx)),
                     )
                     .child(
                         resizable_panel()
                             .size_range(DETAIL_MIN_WIDTH.to_pixels(rem)..Pixels::MAX)
-                            .child(render_pane(
-                                PaneSpec {
-                                    pane_id: "proofread-detail-pane",
-                                    header_id: "proofread-detail-header",
-                                    body_id: "proofread-detail-body",
-                                    empty_id: "proofread-detail-empty",
-                                    title: DETAIL_PANE_TITLE,
-                                    icon: IconName::FileText,
-                                    empty_title: DETAIL_EMPTY_TITLE,
-                                    empty_description: DETAIL_EMPTY_DESCRIPTION,
-                                    focus: &self.detail_focus,
-                                },
-                                cx,
-                            )),
+                            .child(self.render_detail_pane(cx)),
                     ),
             )
     }
@@ -170,22 +483,23 @@ impl Render for Proofread {
     }
 }
 
-/// The identity, labels, and empty state of one workspace pane.
+/// The identity and focus contract of one workspace pane.
 struct PaneSpec<'a> {
     pane_id: &'static str,
     header_id: &'static str,
-    body_id: &'static str,
-    empty_id: &'static str,
     title: &'static str,
-    icon: IconName,
-    empty_title: &'static str,
-    empty_description: &'static str,
     /// The focus handle this pane owns as a tab stop.
     focus: &'a FocusHandle,
+    /// The key context the pane's commands dispatch in.
+    key_context: &'static str,
 }
 
-/// One pane: a heading band and a body that owns its own overflow.
-fn render_pane(spec: PaneSpec<'_>, cx: &App) -> impl IntoElement {
+/// One pane: a heading band and a body owned by `body`.
+fn render_pane(
+    spec: PaneSpec<'_>,
+    body: impl IntoElement,
+    cx: &App,
+) -> impl gpui_kit::StatefulInteractiveElement + IntoElement {
     let theme = cx.theme();
     div()
         .id(spec.pane_id)
@@ -197,6 +511,7 @@ fn render_pane(spec: PaneSpec<'_>, cx: &App) -> impl IntoElement {
         // inset, so focusing never shifts a pane's content and no ancestor
         // can clip it the way it would clip an outward ring.
         .focus(|style| style.bg(theme.muted))
+        .key_context(spec.key_context)
         .aria_label(spec.title)
         .flex()
         .flex_col()
@@ -223,37 +538,46 @@ fn render_pane(spec: PaneSpec<'_>, cx: &App) -> impl IntoElement {
                 .text_color(theme.muted_foreground)
                 .child(div().min_w_0().truncate().child(spec.title)),
         )
+        .child(body)
+}
+
+/// The identity and copy of one pane's empty state.
+struct EmptySpec {
+    id: &'static str,
+    icon: IconName,
+    title: &'static str,
+    description: &'static str,
+}
+
+/// One pane body holding only its centred empty state.
+fn render_empty_body(spec: EmptySpec, body_id: &'static str) -> gpui_kit::AnyElement {
+    div()
+        .id(body_id)
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
         .child(
             div()
-                .id(spec.body_id)
+                .id(spec.id)
+                .role(Role::Group)
+                .test_support()
+                .aria_label(spec.title)
                 .flex()
                 .flex_1()
                 .min_w_0()
-                .min_h_0()
-                .overflow_y_scrollbar()
                 .child(
-                    div()
-                        .id(spec.empty_id)
-                        .role(Role::Group)
-                        .test_support()
-                        .aria_label(spec.empty_title)
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            Empty::new().header(
-                                EmptyHeader::new()
-                                    .media(
-                                        EmptyMedia::new()
-                                            .with_variant(EmptyMediaVariant::Icon)
-                                            .child(Icon::new(spec.icon)),
-                                    )
-                                    .title(EmptyTitle::new().child(spec.empty_title))
-                                    .description(
-                                        EmptyDescription::new().child(spec.empty_description),
-                                    ),
-                            ),
-                        ),
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .media(
+                                EmptyMedia::new()
+                                    .with_variant(EmptyMediaVariant::Icon)
+                                    .child(gpui_kit::component::Icon::new(spec.icon)),
+                            )
+                            .title(EmptyTitle::new().child(spec.title))
+                            .description(EmptyDescription::new().child(spec.description)),
+                    ),
                 ),
         )
+        .into_any_element()
 }

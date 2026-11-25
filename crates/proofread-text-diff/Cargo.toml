@@ -1,0 +1,17 @@
+[package]
+name = "proofread-text-diff"
+description = "Proofread's built-in text comparison tool: unified patches from both explicit sides."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+proofread-review = { path = "../proofread-review" }
+
+[dev-dependencies]
+proofread-sample = { path = "../proofread-sample" }
+
+[lints]
+workspace = true

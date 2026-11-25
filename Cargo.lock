@@ -5487,6 +5487,9 @@ name = "proofread"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "proofread-review",
+ "proofread-sample",
+ "proofread-text-diff",
 ]
 
 [[package]]
@@ -5495,6 +5498,25 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "proofread",
+]
+
+[[package]]
+name = "proofread-review"
+version = "0.1.0"
+
+[[package]]
+name = "proofread-sample"
+version = "0.1.0"
+dependencies = [
+ "proofread-review",
+]
+
+[[package]]
+name = "proofread-text-diff"
+version = "0.1.0"
+dependencies = [
+ "proofread-review",
+ "proofread-sample",
 ]
 
 [[package]]
