@@ -11,7 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
     button::ButtonVariants as _, diff::Diff, diff::DiffFile, diff::DiffLinePosition,
-    diff::DiffSide, diff::DiffState,
+    diff::DiffSide, diff::DiffState, scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
-    ChangedLines, Comparison, ComparisonId, ComparisonTools, PreparedComparison,
+    ChangedLines, Comparison, ComparisonId, ComparisonTools, FileId, PreparedComparison,
 };
 
 use crate::tools;
@@ -28,8 +28,17 @@ use crate::tools;
 /// One file of the displayed comparison, as navigation sees it.
 #[derive(Clone, Debug)]
 struct ShownFile {
+    file: FileId,
     path: String,
     changes: Vec<ChangedLines>,
+    unsupported: Option<String>,
+}
+
+/// One file of the displayed comparison the built-in text tool cannot show.
+#[derive(Clone, Debug)]
+struct UnsupportedFile {
+    file: FileId,
+    summary: String,
 }
 
 /// The comparison currently displayed, with its selected file and change.
@@ -61,6 +70,13 @@ pub struct ReviewDetail {
     /// the request, and the result.
     extensions: Entity<ExtensionHost>,
     _extensions_subscription: Subscription,
+    /// The comparison currently displayed, retained so file navigation can
+    /// tell the host which explicitly selected artifact it is comparing.
+    comparison: Option<Comparison>,
+    /// The file the host has already been told about; navigating within one
+    /// file must not start a new plugin request.
+    observed_file: Option<FileId>,
+    unsupported: Vec<UnsupportedFile>,
     shown: Option<ShownComparison>,
     error: Option<String>,
 }
@@ -82,6 +98,9 @@ impl ReviewDetail {
             tools: tools::comparison_tools(),
             extensions,
             _extensions_subscription: subscription,
+            comparison: None,
+            observed_file: None,
+            unsupported: Vec::new(),
             shown: None,
             error: None,
         }
@@ -111,18 +130,16 @@ impl ReviewDetail {
         }
         self.shown = None;
         self.error = None;
-        // The comparison context is the host's request input: it is prepared
-        // off the UI thread and only the newest comparison may become the
-        // request a plugin tool answers.
-        self.extensions
-            .update(cx, |host, cx| host.observe_comparison(comparison, cx));
+        self.comparison = None;
+        self.observed_file = None;
+        self.unsupported.clear();
 
         let Some(tool) = self.tools.select(comparison) else {
             self.fail("No comparison tool can present these changes.", cx);
             return;
         };
         let prepared = tool.prepare(comparison);
-        let files = match diff_files(&prepared) {
+        let (files, unsupported) = match diff_files(&prepared) {
             Ok(files) => files,
             Err(error) => {
                 self.fail(error, cx);
@@ -133,22 +150,54 @@ impl ReviewDetail {
             .files()
             .iter()
             .map(|file| ShownFile {
+                file: file.file().clone(),
                 path: file.path().to_owned(),
                 changes: file.changes().to_vec(),
+                unsupported: file.unsupported_summary().map(str::to_owned),
             })
             .collect();
         self.diff.update(cx, |state, cx| state.set_files(files, cx));
+        self.comparison = Some(comparison.clone());
+        self.unsupported = unsupported;
         self.shown = Some(ShownComparison {
             id: comparison.id().clone(),
             files: shown_files,
             selected_file: 0,
             selected_change: 0,
         });
+        // The host receives the comparison and the explicitly selected file:
+        // it never chooses a different file on its own.
+        self.observe_current_file(cx);
         cx.notify();
+    }
+
+    /// Tell the host which comparison and explicit file the detail is showing.
+    fn observe_current_file(&mut self, cx: &mut Context<Self>) {
+        let Some(comparison) = self.comparison.clone() else {
+            return;
+        };
+        let Some(file) = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.files.get(shown.selected_file))
+            .map(|file| file.file.clone())
+        else {
+            return;
+        };
+        if self.observed_file.as_ref() == Some(&file) {
+            return;
+        }
+        self.observed_file = Some(file.clone());
+        self.extensions.update(cx, |host, cx| {
+            host.observe_comparison(&comparison, &file, cx)
+        });
     }
 
     fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.shown = None;
+        self.comparison = None;
+        self.observed_file = None;
+        self.unsupported.clear();
         self.error = Some(message.into());
         self.diff
             .update(cx, |state, cx| state.set_files(Vec::new(), cx));
@@ -227,11 +276,14 @@ impl ReviewDetail {
         let Some(shown) = self.shown.as_ref() else {
             return;
         };
-        if let Some(file) = shown.files.get(shown.selected_file) {
+        if let Some(file) = shown.files.get(shown.selected_file)
+            && file.unsupported.is_none()
+        {
             let path = file.path.clone();
             self.diff
                 .update(cx, |state, cx| state.scroll_to_file(&path, cx));
         }
+        self.observe_current_file(cx);
         cx.notify();
     }
 
@@ -264,6 +316,8 @@ impl ReviewDetail {
         };
         self.diff
             .update(cx, |state, cx| state.scroll_to_line(position, cx));
+        // Moving to another file is an explicit artifact selection too.
+        self.observe_current_file(cx);
         cx.notify();
     }
 
@@ -289,7 +343,14 @@ impl ReviewDetail {
         let has_previous_change = nav.change > 1 || nav.file > 1;
         let has_next_change = nav.change < nav.change_count || nav.file < nav.file_count;
         let file_label = format!("File {} of {}", nav.file, nav.file_count);
-        let change_label = if nav.change_count == 0 {
+        let selected_unsupported = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.files.get(shown.selected_file))
+            .is_some_and(|file| file.unsupported.is_some());
+        let change_label = if selected_unsupported {
+            "Not shown as text".to_owned()
+        } else if nav.change_count == 0 {
             "No changes".to_owned()
         } else {
             format!("Change {} of {}", nav.change, nav.change_count)
@@ -373,10 +434,20 @@ fn nav_button(
         .on_click(on_click)
 }
 
-/// Parse one patch per prepared file into the Diff component's files.
-fn diff_files(prepared: &PreparedComparison) -> Result<Vec<DiffFile>, String> {
+/// Parse each text presentation and collect the ones another tool must show.
+fn diff_files(
+    prepared: &PreparedComparison,
+) -> Result<(Vec<DiffFile>, Vec<UnsupportedFile>), String> {
     let mut files = Vec::with_capacity(prepared.files().len());
+    let mut unsupported = Vec::new();
     for file in prepared.files() {
+        if let Some(summary) = file.unsupported_summary() {
+            unsupported.push(UnsupportedFile {
+                file: file.file().clone(),
+                summary: summary.to_owned(),
+            });
+            continue;
+        }
         let mut parsed = DiffFile::parse(file.patch())
             .map_err(|error| format!("Couldn't prepare {}: {error}", file.path()))?;
         match parsed.len() {
@@ -390,7 +461,7 @@ fn diff_files(prepared: &PreparedComparison) -> Result<Vec<DiffFile>, String> {
             }
         }
     }
-    Ok(files)
+    Ok((files, unsupported))
 }
 
 impl Render for ReviewDetail {
@@ -421,6 +492,9 @@ impl Render for ReviewDetail {
             return root;
         };
         root = root.child(self.render_nav(nav, cx));
+        if !self.unsupported.is_empty() {
+            root = root.child(self.render_unsupported(cx));
+        }
         root.child(
             div()
                 .flex()
@@ -429,5 +503,49 @@ impl Render for ReviewDetail {
                 .min_h_0()
                 .child(Diff::new(&self.diff)),
         )
+    }
+}
+
+impl ReviewDetail {
+    /// A bounded band naming each file the built-in text comparison cannot
+    /// show. It is a fact about the artifact, not an empty or unchanged diff.
+    fn render_unsupported(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut rows = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .max_h_20()
+            .overflow_y_scrollbar();
+        for unsupported in &self.unsupported {
+            rows = rows.child(
+                div()
+                    .id(format!(
+                        "proofread-unsupported-artifact/{}",
+                        unsupported.file.as_str()
+                    ))
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(unsupported.summary.clone())
+                    .child(unsupported.summary.clone()),
+            );
+        }
+        // The observed element is the band itself: a scroll owner wraps its
+        // element, so the band's id must not sit inside it.
+        div()
+            .id("proofread-unsupported-artifacts")
+            .role(Role::Group)
+            .test_support()
+            .aria_label("Artifacts not shown as text")
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(rows)
     }
 }

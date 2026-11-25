@@ -23,13 +23,11 @@ impl TextComparisonTool {
 }
 
 impl ComparisonTool for TextComparisonTool {
-    fn supports(&self, comparison: &Comparison) -> bool {
-        comparison.files().iter().all(|file| {
-            [file.original(), file.modified()].into_iter().all(|side| {
-                side.version()
-                    .is_none_or(|version| version.content().as_text().is_some())
-            })
-        })
+    /// The built-in tool is the fallback presentation: it accepts every
+    /// comparison and reports a file it cannot show as text instead of hiding
+    /// that file or claiming it has no changes.
+    fn supports(&self, _comparison: &Comparison) -> bool {
+        true
     }
 
     fn prepare(&self, comparison: &Comparison) -> PreparedComparison {
@@ -45,12 +43,51 @@ const MAX_LCS_CELLS: usize = 4_000_000;
 const CONTEXT_LINES: usize = 3;
 
 fn prepare_file(file: &ChangedFile) -> PreparedFile {
+    if !side_is_text(file.original()) || !side_is_text(file.modified()) {
+        return PreparedFile::unsupported(
+            file.id().clone(),
+            file.path().to_owned(),
+            unsupported_summary(file),
+        );
+    }
     let original = side_text(file.original());
     let modified = side_text(file.modified());
     let original_path = file.original().version().map(|version| version.path());
     let modified_path = file.modified().version().map(|version| version.path());
     let (patch, changes) = unified_patch(original_path, modified_path, original, modified);
     PreparedFile::new(file.id().clone(), file.path().to_owned(), patch, changes)
+}
+
+fn side_is_text(side: &FileSide) -> bool {
+    side.version()
+        .is_none_or(|version| version.content().as_text().is_some())
+}
+
+/// An accurate one-line description of a file this tool cannot show as text.
+fn unsupported_summary(file: &ChangedFile) -> String {
+    format!(
+        "{} · original: {} · modified: {} — the built-in text comparison does not \
+         present this artifact",
+        file.path(),
+        describe_side(file.original()),
+        describe_side(file.modified())
+    )
+}
+
+fn describe_side(side: &FileSide) -> String {
+    let Some(version) = side.version() else {
+        return "absent".to_owned();
+    };
+    let content = version.content();
+    match content.as_artifact() {
+        Some(artifact) => format!(
+            "{} ({}, {} bytes)",
+            artifact.media_type(),
+            artifact.schema(),
+            artifact.len()
+        ),
+        None => format!("text, {} bytes", content.bytes().len()),
+    }
 }
 
 fn side_text(side: &FileSide) -> &str {
@@ -327,6 +364,47 @@ mod tests {
             "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-gone\n"
         );
         assert!(file.changes()[0].modified().is_empty());
+    }
+
+    #[test]
+    fn an_artifact_is_named_instead_of_patched_as_an_empty_text_change() {
+        let content = Content::artifact(
+            "application/vnd.test.record",
+            "test.record/1",
+            [0x50u8, 0x52, 0x52, 0x31],
+        );
+        let comparison = Comparison::new(
+            ComparisonId::new("test/artifact"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("record.bin"),
+                FileSide::present("record.bin", content.clone()),
+                FileSide::present("record.bin", content),
+            )],
+        );
+        assert!(
+            TextComparisonTool.supports(&comparison),
+            "the built-in tool remains the fallback presentation"
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
+        let file = &prepared.files()[0];
+        assert!(file.is_unsupported());
+        assert_eq!(file.patch(), "", "no text patch is invented");
+        assert!(file.changes().is_empty());
+        let summary = file.unsupported_summary().expect("a named summary");
+        for expected in [
+            "record.bin",
+            "application/vnd.test.record",
+            "test.record/1",
+            "4 bytes",
+            "does not present this artifact",
+        ] {
+            assert!(
+                summary.contains(expected),
+                "the summary names `{expected}`: {summary}"
+            );
+        }
     }
 
     #[test]

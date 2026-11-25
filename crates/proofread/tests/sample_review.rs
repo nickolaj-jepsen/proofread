@@ -222,10 +222,11 @@ fn keyboard_navigation_moves_the_persistent_commit_selection(cx: &mut TestAppCon
         );
 
         window.press("end", cx);
-        assert_eq!(window.find(row(3)).selected(), Some(true));
+        let last = sample.commits().len() - 1;
+        assert_eq!(window.find(row(last)).selected(), Some(true));
         assert_eq!(
             window.find("proofread-commit-subject").label(),
-            Some(subject(3))
+            Some(subject(last))
         );
 
         window.press("home", cx);
@@ -241,7 +242,7 @@ fn keyboard_navigation_moves_the_persistent_commit_selection(cx: &mut TestAppCon
         assert_eq!(window.find(row(0)).selected(), Some(true));
         window.press("end", cx);
         window.press("down", cx);
-        assert_eq!(window.find(row(3)).selected(), Some(true));
+        assert_eq!(window.find(row(last)).selected(), Some(true));
 
         // A pointer selection is the starting point for the next key, so the
         // two input paths share one persistent selection.

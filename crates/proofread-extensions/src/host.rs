@@ -245,8 +245,7 @@ impl ExtensionHost {
                 register_contribution(&module_bridge, arguments)
             })
             .declarations(
-                "export function register_comparison_tool(id: string, title: string): number;
-",
+                "export function register_comparison_tool(id: string, title: string, mediaType: string): number;\n",
             );
         let manager = match manager.with_host_module(module) {
             Ok(manager) => manager,
@@ -489,7 +488,12 @@ impl ExtensionHost {
     /// plugin tool is selected and a plugin is loaded, the prepared request is
     /// delivered by refreshing the plugin view, which materializes the
     /// comparison surface and performs the exchange.
-    pub fn observe_comparison(&mut self, comparison: &Comparison, cx: &mut Context<Self>) {
+    pub fn observe_comparison(
+        &mut self,
+        comparison: &Comparison,
+        file: &proofread_review::FileId,
+        cx: &mut Context<Self>,
+    ) {
         let generation = self.bridge.borrow_mut().begin_comparison();
         // The previous result no longer answers this comparison: invalidate it
         // now, before any new preparation completes, so a stale result cannot
@@ -497,9 +501,13 @@ impl ExtensionHost {
         self.refresh_loaded_view(cx);
         cx.notify();
         let comparison = comparison.clone();
+        let file = file.clone();
         let preparation = cx.spawn(async move |this, cx| {
             let prepared = cx
-                .background_spawn(async move { ArtifactInput::from_comparison(&comparison) })
+                .background_spawn(async move {
+                    ArtifactInput::for_file(&comparison, &file)
+                        .map_err(|problem| problem.summary().to_owned())
+                })
                 .await;
             let _ = this.update(cx, |host, cx| {
                 host.apply_preparation(generation, prepared, cx);
@@ -512,7 +520,7 @@ impl ExtensionHost {
     fn apply_preparation(
         &mut self,
         generation: u64,
-        prepared: Option<ArtifactInput>,
+        prepared: Result<ArtifactInput, String>,
         cx: &mut Context<Self>,
     ) {
         let applied = self
@@ -627,9 +635,10 @@ fn register_contribution(
 ) -> HostResult {
     let id = arguments.string(0)?;
     let title = arguments.string(1)?;
+    let media_type = arguments.string(2)?;
     let session = bridge
         .borrow_mut()
-        .register_contribution(id, title)
+        .register_contribution(id, title, media_type)
         .map_err(HostError::new)?;
     Ok(HostValue::from(session))
 }

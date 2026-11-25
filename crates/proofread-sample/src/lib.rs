@@ -19,6 +19,19 @@ pub const SAMPLE_SOURCE_ID: &str = "sample/review";
 /// The title the workspace shows for the sample source.
 pub const SAMPLE_SOURCE_TITLE: &str = "Sample review";
 
+/// The path of the sample's structured review record.
+///
+/// This is deliberately not a text file: the built-in text comparison says so,
+/// and a specialized plugin tool parses its opaque bytes through the approved
+/// content contract.
+pub const REVIEW_RECORD_PATH: &str = "fixtures/review.record";
+
+/// The media type the sample declares for the review record bytes.
+pub const REVIEW_RECORD_MEDIA: &str = "application/vnd.proofread.review-record";
+
+/// The schema the sample declares for the review record bytes.
+pub const REVIEW_RECORD_SCHEMA: &str = "proofread.review-record/1";
+
 /// Metadata shown with one sample commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitMetadata {
@@ -107,6 +120,9 @@ impl SampleReview {
                 split_the_workspace(),
                 derive_pane_minima(),
                 explain_the_sample(),
+                add_the_review_record(),
+                update_the_review_record(),
+                revise_the_review_record(),
             ],
         }
     }
@@ -198,6 +214,73 @@ fn modified(path: &str, original: &str, modified: &str) -> ChangedFile {
         FileSide::present(path, Content::text(modified)),
     )
 }
+
+/// A structured artifact that exists only in the modified snapshot.
+fn added_record(path: &str, bytes: Vec<u8>) -> ChangedFile {
+    ChangedFile::new(
+        FileId::new(path),
+        FileSide::Missing,
+        FileSide::present(
+            path,
+            Content::artifact(REVIEW_RECORD_MEDIA, REVIEW_RECORD_SCHEMA, bytes),
+        ),
+    )
+}
+
+/// A structured artifact that exists in both snapshots at the same path.
+fn modified_record(path: &str, original: Vec<u8>, modified: Vec<u8>) -> ChangedFile {
+    ChangedFile::new(
+        FileId::new(path),
+        FileSide::present(
+            path,
+            Content::artifact(REVIEW_RECORD_MEDIA, REVIEW_RECORD_SCHEMA, original),
+        ),
+        FileSide::present(
+            path,
+            Content::artifact(REVIEW_RECORD_MEDIA, REVIEW_RECORD_SCHEMA, modified),
+        ),
+    )
+}
+
+/// The sample's deliberately small custom record format, written literally.
+///
+/// The bytes are opaque to the host: only the fixture plugin knows that this
+/// format is `PRR1`, a version byte, a little-endian field count, and
+/// length-prefixed UTF-8 fields. The host never parses or compares them.
+fn review_record(fields: &[(&str, &str)]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"PRR1");
+    bytes.push(1);
+    bytes.extend_from_slice(&(fields.len() as u16).to_le_bytes());
+    for (key, value) in fields {
+        bytes.push(key.len() as u8);
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.extend_from_slice(&(value.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(value.as_bytes());
+    }
+    bytes
+}
+
+const RECORD_V1: &[(&str, &str)] = &[
+    ("title", "Proofread review record"),
+    ("status", "draft"),
+    ("reviewers", "2"),
+];
+
+const RECORD_V2: &[(&str, &str)] = &[
+    ("title", "Proofread review record"),
+    ("status", "review"),
+    ("reviewers", "3"),
+    ("owner", "grace"),
+];
+
+const RECORD_V3: &[(&str, &str)] = &[
+    ("title", "Proofread review record"),
+    ("status", "approved"),
+    ("reviewers", "4"),
+    ("owner", "grace"),
+    ("note", "bounds confirmed"),
+];
 
 const LIB_RS_V1: &str = "//! Proofread's application composition boundary.
 
@@ -368,6 +451,10 @@ The workspace is a compact history pane and a detail pane.
 - The split's divider position is retained while the window is open.
 ";
 
+const SAMPLE_REVIEW_MD: &str = "# Sample review\n\nThe bundled review is deterministic sample data.\n\n- It is not an opened repository.\n- Selecting a commit shows its metadata and its multi-file comparison.\n";
+
+const SAMPLE_REVIEW_MD_V2: &str = "# Sample review\n\nThe bundled review is deterministic sample data.\n\n- It is not an opened repository.\n- Selecting a commit shows its metadata and its multi-file comparison.\n- Structured fixture artifacts are compared by an approved tool.\n";
+
 fn open_a_native_window() -> SampleCommit {
     SampleCommit {
         metadata: CommitMetadata::new(
@@ -448,10 +535,7 @@ fn explain_the_sample() -> SampleCommit {
             "e57d10a",
             "Parent of e57d10a",
             [
-                added(
-                    "docs/sample-review.md",
-                    "# Sample review\n\nThe bundled review is deterministic sample data.\n\n- It is not an opened repository.\n- Selecting a commit shows its metadata and its multi-file comparison.\n",
-                ),
+                added("docs/sample-review.md", SAMPLE_REVIEW_MD),
                 modified(
                     "crates/proofread/src/view.rs",
                     VIEW_RS_V2,
@@ -460,6 +544,72 @@ fn explain_the_sample() -> SampleCommit {
                     ),
                 ),
             ],
+        ),
+    }
+}
+
+fn add_the_review_record() -> SampleCommit {
+    SampleCommit {
+        metadata: CommitMetadata::new(
+            "6f1a2b3",
+            "Frances Allen",
+            "2024-03-08 10:14",
+            "Add the review record fixture",
+            "Introduce a deliberately small structured review record whose bytes are\nopaque to the host and compared only by a specialized tool.",
+        ),
+        comparison: comparison(
+            "6f1a2b3",
+            "Parent of 6f1a2b3",
+            [added_record(REVIEW_RECORD_PATH, review_record(RECORD_V1))],
+        ),
+    }
+}
+
+fn update_the_review_record() -> SampleCommit {
+    SampleCommit {
+        metadata: CommitMetadata::new(
+            "7a2b3c4",
+            "Frances Allen",
+            "2024-03-09 09:30",
+            "Update the review record",
+            "Move the record status forward and add its owner, beside an ordinary\ntext change in the same commit.",
+        ),
+        comparison: comparison(
+            "7a2b3c4",
+            "Parent of 7a2b3c4",
+            [
+                modified(
+                    "docs/sample-review.md",
+                    SAMPLE_REVIEW_MD,
+                    SAMPLE_REVIEW_MD_V2,
+                ),
+                modified_record(
+                    REVIEW_RECORD_PATH,
+                    review_record(RECORD_V1),
+                    review_record(RECORD_V2),
+                ),
+            ],
+        ),
+    }
+}
+
+fn revise_the_review_record() -> SampleCommit {
+    SampleCommit {
+        metadata: CommitMetadata::new(
+            "8b3c4d5",
+            "Frances Allen",
+            "2024-03-10 15:02",
+            "Revise the review record",
+            "Record the approval and the bounds check in the structured review\nrecord. This comparison carries only the artifact.",
+        ),
+        comparison: comparison(
+            "8b3c4d5",
+            "Parent of 8b3c4d5",
+            [modified_record(
+                REVIEW_RECORD_PATH,
+                review_record(RECORD_V2),
+                review_record(RECORD_V3),
+            )],
         ),
     }
 }

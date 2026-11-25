@@ -10,11 +10,20 @@
 //! # The comparison bridge
 //!
 //! A plugin declares a comparison contribution from its view's `init` through
-//! the host module `proofread`, and supplies its computation as a callback to
-//! the native `ComparisonSurface` element. The host supplies the explicit
-//! original and modified artifact contents, validates the plugin's versioned
-//! plain-data result, and draws the result in a host-owned native view. The
-//! built-in text comparison remains available with or without a plugin.
+//! the host module `proofread`, naming the artifact media type it compares, and
+//! supplies its computation as a callback to the native `ComparisonSurface`
+//! element. The host supplies the explicitly selected file's original and
+//! modified sides — declared media type, schema, and approved bytes — and never
+//! interprets the bytes. The plugin parses its own format and returns versioned
+//! plain data; the host validates it and draws the result in a host-owned
+//! native view. The built-in text comparison remains available with or without
+//! a plugin and names an artifact it cannot show rather than presenting it as
+//! empty changes.
+//!
+//! The host never substitutes one file for another: it carries the file the
+//! detail has selected, refuses an artifact whose media type differs from the
+//! tool's with both named, and treats a comparison still being prepared as
+//! loading rather than unsupported.
 //!
 //! Requests are stamped with the comparison generation and the plugin load
 //! session; a result that does not echo the current generation is refused. On
@@ -32,10 +41,10 @@
 //!
 //! QuickJS is main-thread only: a plugin's computation runs inside the frame
 //! that materializes its surface, under the runtime's layout budget (2 s, with
-//! a warning past 100 ms). The host does no expensive comparison work; it
-//! prepares the bounded request on GPUI's background executor and lets the
-//! plugin compute on at most 64 KiB per artifact side. Truly large or native
-//! comparison engines need a separately designed helper boundary.
+//! a warning past 100 ms). The host does no comparison work; it prepares the
+//! bounded request on GPUI's background executor and lets the plugin compute on
+//! at most 64 KiB per artifact side. Truly large or native comparison engines
+//! need a separately designed helper boundary.
 //!
 //! # Authority
 //!

@@ -57,6 +57,9 @@ const MAX_CONTRIBUTION_ID: usize = 64;
 /// The longest contribution title this contract carries.
 const MAX_CONTRIBUTION_TITLE: usize = 64;
 
+/// The longest media type a contribution may declare.
+const MAX_MEDIA_TYPE: usize = 128;
+
 /// The most rows a comparison result may carry.
 const MAX_RESULT_ROWS: usize = 128;
 
@@ -80,13 +83,15 @@ static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 pub struct ComparisonToolContribution {
     id: String,
     title: String,
+    media_type: String,
 }
 
 impl ComparisonToolContribution {
-    fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+    fn new(id: impl Into<String>, title: impl Into<String>, media_type: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
+            media_type: media_type.into(),
         }
     }
 
@@ -98,6 +103,15 @@ impl ComparisonToolContribution {
     /// The title the tool selector shows.
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// The artifact media type this tool compares.
+    ///
+    /// Selecting the tool on an artifact with another media type is refused
+    /// with the selected file and media named; the host never substitutes an
+    /// artifact that happens to match.
+    pub fn media_type(&self) -> &str {
+        &self.media_type
     }
 }
 
@@ -225,6 +239,14 @@ impl PluginComparisonError {
     }
 }
 
+/// What preparation of the selected comparison produced.
+pub(crate) enum Prepared {
+    /// The comparison has an artifact this boundary can carry.
+    Ready(Box<ArtifactInput>),
+    /// The comparison cannot be carried, with a summary naming why.
+    Unsupported(String),
+}
+
 /// The request the currently selected tool answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActiveRequest {
@@ -257,11 +279,11 @@ pub(crate) struct BridgeState {
     contributions: Vec<ComparisonToolContribution>,
     selection: ComparisonToolSelection,
     generation: u64,
-    /// The comparison's prepared artifact, independent of which plugin (if
-    /// any) is loaded. A request is built from it once a plugin tool is
-    /// selected, so loading or unloading a plugin does not discard the
-    /// comparison context.
-    prepared: Option<ArtifactInput>,
+    /// The comparison's preparation, independent of which plugin (if any) is
+    /// loaded. `None` means it is still being prepared; a request is built
+    /// from a ready artifact once a plugin tool is selected, so loading or
+    /// unloading a plugin does not discard the comparison context.
+    prepared: Option<Prepared>,
     request: Option<ActiveRequest>,
     result: Option<PluginComparisonResult>,
     error: Option<PluginComparisonError>,
@@ -308,7 +330,12 @@ impl BridgeState {
     ///
     /// Only state is recorded: a host function may not re-enter the engine, and
     /// the host is notified by the load that is already in progress.
-    pub(crate) fn register_contribution(&mut self, id: &str, title: &str) -> Result<u64, String> {
+    pub(crate) fn register_contribution(
+        &mut self,
+        id: &str,
+        title: &str,
+        media_type: &str,
+    ) -> Result<u64, String> {
         let Some(plugin) = self.loading.clone() else {
             return Err(format!(
                 "{REGISTER_FUNCTION} is only available while a plugin is loading"
@@ -336,6 +363,18 @@ impl BridgeState {
                 "a comparison tool needs a title of at most {MAX_CONTRIBUTION_TITLE} characters"
             ));
         }
+        let media_type = media_type.trim();
+        if media_type.is_empty()
+            || media_type.len() > MAX_MEDIA_TYPE
+            || !media_type
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '+' | '/' | '_'))
+        {
+            return Err(format!(
+                "a comparison tool needs an artifact media type of at most {MAX_MEDIA_TYPE} \
+                 token characters; got {media_type:?}"
+            ));
+        }
         if self.contributions.len() >= MAX_CONTRIBUTIONS {
             return Err(format!(
                 "a plugin may declare at most {MAX_CONTRIBUTIONS} comparison tools"
@@ -346,7 +385,7 @@ impl BridgeState {
         }
         self.plugin = Some(plugin);
         self.contributions
-            .push(ComparisonToolContribution::new(id, title));
+            .push(ComparisonToolContribution::new(id, title, media_type));
         Ok(self.session)
     }
 
@@ -395,12 +434,15 @@ impl BridgeState {
     pub(crate) fn apply_prepared(
         &mut self,
         generation: u64,
-        prepared: Option<ArtifactInput>,
+        prepared: Result<ArtifactInput, String>,
     ) -> bool {
         if generation != self.generation {
             return false;
         }
-        self.prepared = prepared;
+        self.prepared = Some(match prepared {
+            Ok(input) => Prepared::Ready(Box::new(input)),
+            Err(summary) => Prepared::Unsupported(summary),
+        });
         self.rebuild_request();
         self.result = None;
         true
@@ -409,19 +451,43 @@ impl BridgeState {
     /// Builds the active request from the current artifact, if a plugin tool
     /// is selected and a plugin is loaded.
     fn rebuild_request(&mut self) {
+        // A request is built (or refused) afresh: a failure from an earlier
+        // comparison or selection never survives into a current valid one, and
+        // preparation that has not finished is loading, not unsupported.
         self.request = None;
+        self.error = None;
         let Some(contribution) = self.selection.contribution().map(str::to_owned) else {
             return;
         };
         let Some(plugin) = self.plugin.clone() else {
             return;
         };
-        let Some(input) = self.prepared.clone() else {
-            self.error = Some(PluginComparisonError::new(
-                "This comparison has no artifact the selected tool can compare.",
-            ));
+        let Some(prepared) = self.prepared.as_ref() else {
             return;
         };
+        let input = match prepared {
+            Prepared::Ready(input) => (**input).clone(),
+            Prepared::Unsupported(summary) => {
+                self.error = Some(PluginComparisonError::new(summary.clone()));
+                return;
+            }
+        };
+        let selected_media = input.original().media_type();
+        let tool_media = self
+            .contributions
+            .iter()
+            .find(|tool| tool.id == contribution)
+            .map(|tool| tool.media_type.clone())
+            .unwrap_or_default();
+        if selected_media != tool_media || input.modified().media_type() != tool_media {
+            self.error = Some(PluginComparisonError::new(format!(
+                "{}: the selected artifact is `{}`, but this comparison tool compares `{}`.",
+                input.path(),
+                selected_media,
+                tool_media
+            )));
+            return;
+        }
         self.request = Some(ActiveRequest {
             generation: self.generation,
             plugin,

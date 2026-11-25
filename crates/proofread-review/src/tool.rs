@@ -140,20 +140,21 @@ impl ChangedLines {
 
 /// One file's prepared presentation.
 ///
-/// `patch` is a unified diff for that file. It is complete enough to show both
-/// sides of every change, including an added or deleted file, so a file never
-/// looks unchanged merely because its text could not be shown. `changes`
-/// locates each changed group for navigation.
+/// A text file carries a unified diff complete enough to show both sides of
+/// every change, including an added or deleted file. A file this tool cannot
+/// present as text carries an accurate one-line summary instead, so it never
+/// looks unchanged merely because its representation is unsupported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedFile {
     file: FileId,
     path: String,
     patch: String,
     changes: Vec<ChangedLines>,
+    unsupported: Option<String>,
 }
 
 impl PreparedFile {
-    /// Creates one file's presentation.
+    /// Creates one text file's presentation.
     pub fn new(
         file: FileId,
         path: impl Into<String>,
@@ -165,6 +166,20 @@ impl PreparedFile {
             path: path.into(),
             patch: patch.into(),
             changes: changes.into_iter().collect(),
+            unsupported: None,
+        }
+    }
+
+    /// Creates a presentation for a file this tool cannot show as text.
+    ///
+    /// The summary states what the file is, not merely that nothing changed.
+    pub fn unsupported(file: FileId, path: impl Into<String>, summary: impl Into<String>) -> Self {
+        Self {
+            file,
+            path: path.into(),
+            patch: String::new(),
+            changes: Vec::new(),
+            unsupported: Some(summary.into()),
         }
     }
 
@@ -178,14 +193,25 @@ impl PreparedFile {
         &self.path
     }
 
-    /// The file's unified patch.
+    /// The file's unified patch, empty for an unsupported presentation.
     pub fn patch(&self) -> &str {
         &self.patch
     }
 
-    /// The file's changed groups, in source order.
+    /// The file's changed groups, empty for an unsupported presentation.
     pub fn changes(&self) -> &[ChangedLines] {
         &self.changes
+    }
+
+    /// Whether this file could not be presented as text.
+    pub fn is_unsupported(&self) -> bool {
+        self.unsupported.is_some()
+    }
+
+    /// Why this file is not shown as text, when it is supported by another
+    /// presentation.
+    pub fn unsupported_summary(&self) -> Option<&str> {
+        self.unsupported.as_deref()
     }
 }
 

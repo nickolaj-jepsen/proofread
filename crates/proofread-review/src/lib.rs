@@ -5,7 +5,10 @@
 //! content, and a [`ComparisonTool`] turns that data into a presentation. The
 //! model never reads a repository, index, or file path to obtain content, so
 //! another comparison source can supply the same shapes without going through
-//! Git.
+//! Git. Content is either text or opaque artifact bytes with the media type and
+//! schema their source declares; a specialized tool can carry both sides of an
+//! explicitly selected artifact through [`ArtifactInput`] without the review
+//! layer interpreting the bytes.
 //!
 //! Identities are explicit and domain-derived: a [`ReviewSourceId`] identifies
 //! where a review came from, a [`ComparisonId`] an original/modified snapshot
@@ -19,9 +22,12 @@ mod id;
 mod source;
 mod tool;
 
-pub use artifact::{ARTIFACT_CONTRACT_VERSION, ArtifactInput, MAX_ARTIFACT_SIDE_BYTES};
+pub use artifact::{
+    ARTIFACT_CONTRACT_VERSION, ArtifactInput, ArtifactProblem, ArtifactSide,
+    MAX_ARTIFACT_SIDE_BYTES,
+};
 pub use comparison::{
-    ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion, Snapshot,
+    ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion, Snapshot,
 };
 pub use id::{ComparisonId, FileId, ReviewSourceId, SnapshotId};
 pub use source::{ReviewSource, SourceProvenance};

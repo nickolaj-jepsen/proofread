@@ -2,15 +2,16 @@
 //!
 //! A specialized tool receives both versions of one changed artifact, not a
 //! unified text patch and not a path it may open. This module is the review
-//! side of that contract: it selects the artifact from an approved
-//! [`Comparison`] and carries the two contents as plain text, with a hard size
-//! bound so a plugin request has a known cost.
+//! side of that contract: it carries the explicitly selected artifact from an
+//! approved [`Comparison`] as opaque bytes with the media type and schema the
+//! source declares, and refuses a selection it cannot carry with a named
+//! reason instead of substituting another file.
 //!
 //! The contract is versioned. The version belongs to the request/result pair a
 //! host and a tool exchange, so a tool loaded later cannot be fed a shape it
 //! does not understand.
 
-use crate::comparison::{ChangedFile, Comparison};
+use crate::comparison::{ChangedFile, Comparison, Content, FileVersion};
 use crate::id::{ComparisonId, FileId, SnapshotId};
 
 /// The version of the artifact request/result contract.
@@ -22,16 +23,48 @@ pub const ARTIFACT_CONTRACT_VERSION: u32 = 1;
 /// The most bytes one artifact side may carry.
 ///
 /// The bound keeps a request a known, small cost: the proof is for a synthetic
-/// artifact, not for whole binaries. A comparison whose facing artifact is
-/// larger is not supported by this contract rather than silently truncated.
+/// artifact, not for whole binaries or media. A side over the bound is refused
+/// rather than silently truncated.
 pub const MAX_ARTIFACT_SIDE_BYTES: usize = 64 * 1024;
 
-/// Both versions of one changed artifact, as the explicit input to a tool.
+/// One side of the selected artifact, as plain data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactSide {
+    media_type: String,
+    schema: String,
+    bytes: Vec<u8>,
+}
+
+impl ArtifactSide {
+    fn from_content(content: &Content) -> Self {
+        Self {
+            media_type: content.media_type().to_owned(),
+            schema: content.schema().to_owned(),
+            bytes: content.bytes().to_vec(),
+        }
+    }
+
+    /// The media type the supplying source declares.
+    pub fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
+    /// The schema the supplying source declares.
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    /// The approved bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// Both versions of one explicitly selected changed artifact.
 ///
-/// Every side is text this contract can carry; a side that is missing, is not
-/// text, or exceeds [`MAX_ARTIFACT_SIDE_BYTES`] makes the comparison
-/// unsupported by this contract. The artifact is identified by stable review
-/// identities and by the file's own path, never by a list position.
+/// The artifact is identified by stable review identities and by its own path,
+/// never by a list position or by whichever file happened to qualify first. A
+/// selection that cannot be carried has an [`ArtifactProblem`] instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtifactInput {
     contract: u32,
@@ -40,43 +73,49 @@ pub struct ArtifactInput {
     modified_snapshot: SnapshotId,
     file: FileId,
     path: String,
-    original: String,
-    modified: String,
+    original: ArtifactSide,
+    modified: ArtifactSide,
 }
 
 impl ArtifactInput {
-    /// Selects the first artifact of `comparison` this contract can carry.
+    /// Carries `file` from `comparison`, or names why it cannot.
     ///
-    /// Only a file present on both sides with text content within the bound is
-    /// eligible: an added or deleted file has no pair to compare, and this
-    /// proof does not invent one. Files are considered in the comparison's own
-    /// order, so the choice is deterministic.
-    pub fn from_comparison(comparison: &Comparison) -> Option<Self> {
-        comparison
-            .files()
-            .iter()
-            .find_map(|file| Self::from_file(comparison, file))
+    /// Only a file present on both sides, within [`MAX_ARTIFACT_SIDE_BYTES`]
+    /// per side, is eligible. The caller names the file; this function never
+    /// substitutes another one.
+    pub fn for_file(comparison: &Comparison, file: &FileId) -> Result<Self, ArtifactProblem> {
+        let Some(changed) = comparison.file(file) else {
+            return Err(ArtifactProblem::new(format!(
+                "The selected file `{}` is not part of this comparison.",
+                file.as_str()
+            )));
+        };
+        Self::from_file(comparison, changed)
     }
 
-    fn from_file(comparison: &Comparison, file: &ChangedFile) -> Option<Self> {
-        let original = file.original().version()?;
-        let modified = file.modified().version()?;
-        let original_text = original.content().as_text()?;
-        let modified_text = modified.content().as_text()?;
-        if original_text.len() > MAX_ARTIFACT_SIDE_BYTES
-            || modified_text.len() > MAX_ARTIFACT_SIDE_BYTES
-        {
-            return None;
-        }
-        Some(Self {
+    fn from_file(comparison: &Comparison, file: &ChangedFile) -> Result<Self, ArtifactProblem> {
+        let path = file.path().to_owned();
+        let Some(original) = file.original().version() else {
+            return Err(ArtifactProblem::new(format!(
+                "{path}: this comparison has no original side, so there is nothing to compare."
+            )));
+        };
+        let Some(modified) = file.modified().version() else {
+            return Err(ArtifactProblem::new(format!(
+                "{path}: this comparison has no modified side, so there is nothing to compare."
+            )));
+        };
+        ensure_bound(&path, "original", original)?;
+        ensure_bound(&path, "modified", modified)?;
+        Ok(Self {
             contract: ARTIFACT_CONTRACT_VERSION,
             comparison: comparison.id().clone(),
             original_snapshot: comparison.original().id().clone(),
             modified_snapshot: comparison.modified().id().clone(),
             file: file.id().clone(),
-            path: file.path().to_owned(),
-            original: original_text.to_owned(),
-            modified: modified_text.to_owned(),
+            path,
+            original: ArtifactSide::from_content(original.content()),
+            modified: ArtifactSide::from_content(modified.content()),
         })
     }
 
@@ -110,21 +149,51 @@ impl ArtifactInput {
         &self.path
     }
 
-    /// The original side's text.
-    pub fn original(&self) -> &str {
+    /// The original side's declared identity and bytes.
+    pub fn original(&self) -> &ArtifactSide {
         &self.original
     }
 
-    /// The modified side's text.
-    pub fn modified(&self) -> &str {
+    /// The modified side's declared identity and bytes.
+    pub fn modified(&self) -> &ArtifactSide {
         &self.modified
     }
+}
+
+/// Why one explicitly selected artifact cannot cross the boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactProblem {
+    summary: String,
+}
+
+impl ArtifactProblem {
+    fn new(summary: impl Into<String>) -> Self {
+        Self {
+            summary: summary.into(),
+        }
+    }
+
+    /// The one-line reason shown near the comparison.
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+}
+
+fn ensure_bound(path: &str, side: &str, version: &FileVersion) -> Result<(), ArtifactProblem> {
+    let len = version.content().bytes().len();
+    if len > MAX_ARTIFACT_SIDE_BYTES {
+        return Err(ArtifactProblem::new(format!(
+            "{path}: the {side} side is {len} bytes; this boundary carries at most \
+             {MAX_ARTIFACT_SIDE_BYTES} bytes per side."
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comparison::{Comparison, Content, FileSide, Snapshot};
+    use crate::comparison::{ChangedFile, Comparison, Content, FileSide, Snapshot};
 
     fn comparison(files: impl IntoIterator<Item = ChangedFile>) -> Comparison {
         Comparison::new(
@@ -140,64 +209,107 @@ mod tests {
     }
 
     #[test]
-    fn the_first_pair_present_artifact_is_carried_with_both_sides() {
+    fn the_explicitly_selected_artifact_is_carried_with_both_sides_and_identity() {
         let id = FileId::new("notes.txt");
-        let input = ArtifactInput::from_comparison(&comparison([ChangedFile::new(
-            id.clone(),
-            present("notes.txt", "alpha\nbeta\n"),
-            present("notes.txt", "alpha\nBETA\n"),
-        )]))
+        let input = ArtifactInput::for_file(
+            &comparison([ChangedFile::new(
+                id.clone(),
+                present("notes.txt", "alpha\nbeta\n"),
+                present("notes.txt", "alpha\nBETA\n"),
+            )]),
+            &id,
+        )
         .expect("a text file present on both sides is supported");
 
         assert_eq!(input.contract(), ARTIFACT_CONTRACT_VERSION);
         assert_eq!(input.file(), &id);
         assert_eq!(input.path(), "notes.txt");
-        assert_eq!(input.original(), "alpha\nbeta\n");
-        assert_eq!(input.modified(), "alpha\nBETA\n");
+        assert_eq!(input.original().media_type(), Content::TEXT_MEDIA_TYPE);
+        assert_eq!(input.original().schema(), Content::TEXT_SCHEMA);
+        assert_eq!(input.original().bytes(), b"alpha\nbeta\n");
+        assert_eq!(input.modified().bytes(), b"alpha\nBETA\n");
     }
 
     #[test]
-    fn an_artifact_with_a_missing_side_is_not_carried() {
-        let input = ArtifactInput::from_comparison(&comparison([
-            ChangedFile::new(
-                FileId::new("added.txt"),
-                FileSide::Missing,
-                present("added.txt", "new"),
-            ),
+    fn an_explicit_artifact_carries_its_declared_media_schema_and_opaque_bytes() {
+        let id = FileId::new("review.record");
+        let bytes = [0x50, 0x52, 0x52, 0x31, 0x00, 0x01];
+        let input = ArtifactInput::for_file(
+            &comparison([ChangedFile::new(
+                id.clone(),
+                FileSide::present(
+                    "review.record",
+                    Content::artifact("application/vnd.test.record", "test.record/1", bytes),
+                ),
+                FileSide::present(
+                    "review.record",
+                    Content::artifact("application/vnd.test.record", "test.record/1", bytes),
+                ),
+            )]),
+            &id,
+        )
+        .expect("a bounded artifact is carried");
+
+        assert_eq!(input.original().media_type(), "application/vnd.test.record");
+        assert_eq!(input.original().schema(), "test.record/1");
+        assert_eq!(input.original().bytes(), &bytes);
+    }
+
+    #[test]
+    fn a_selection_without_one_side_is_refused_instead_of_substituting_another_file() {
+        let selected = FileId::new("added.txt");
+        let comparison = comparison([
             ChangedFile::new(
                 FileId::new("paired.txt"),
                 present("paired.txt", "old"),
                 present("paired.txt", "new"),
             ),
-        ]))
-        .expect("the paired file is eligible");
-
-        assert_eq!(input.path(), "paired.txt");
-    }
-
-    #[test]
-    fn an_artifact_over_the_bound_is_not_carried() {
-        let oversized = "x".repeat(MAX_ARTIFACT_SIDE_BYTES + 1);
+            ChangedFile::new(
+                selected.clone(),
+                FileSide::Missing,
+                present("added.txt", "new"),
+            ),
+        ]);
+        let problem = ArtifactInput::for_file(&comparison, &selected)
+            .expect_err("an added file cannot be compared");
         assert!(
-            ArtifactInput::from_comparison(&comparison([ChangedFile::new(
-                FileId::new("large.txt"),
-                present("large.txt", &oversized),
-                present("large.txt", "small"),
-            )]))
-            .is_none(),
-            "an oversized side is not silently truncated"
+            problem.summary().contains("added.txt")
+                && problem.summary().contains("no original side"),
+            "the refusal names the selected file: {}",
+            problem.summary()
         );
     }
 
     #[test]
-    fn a_comparison_without_an_eligible_artifact_is_unsupported() {
+    fn a_selection_not_in_the_comparison_is_refused() {
+        let problem = ArtifactInput::for_file(
+            &comparison([ChangedFile::new(
+                FileId::new("notes.txt"),
+                present("notes.txt", "old"),
+                present("notes.txt", "new"),
+            )]),
+            &FileId::new("other.txt"),
+        )
+        .expect_err("an unrelated file is not a selection");
+        assert!(problem.summary().contains("other.txt"));
+    }
+
+    #[test]
+    fn a_side_over_the_bound_is_refused_rather_than_truncated() {
+        let oversized = "x".repeat(MAX_ARTIFACT_SIDE_BYTES + 1);
+        let problem = ArtifactInput::for_file(
+            &comparison([ChangedFile::new(
+                FileId::new("large.txt"),
+                present("large.txt", &oversized),
+                present("large.txt", "small"),
+            )]),
+            &FileId::new("large.txt"),
+        )
+        .expect_err("an oversized side is refused");
         assert!(
-            ArtifactInput::from_comparison(&comparison([ChangedFile::new(
-                FileId::new("added.txt"),
-                FileSide::Missing,
-                present("added.txt", "new"),
-            )]))
-            .is_none()
+            problem.summary().contains("original side") && problem.summary().contains("bytes"),
+            "the refusal states the bound: {}",
+            problem.summary()
         );
     }
 }

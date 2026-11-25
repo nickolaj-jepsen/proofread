@@ -58,9 +58,12 @@ pub(crate) fn registry() -> Result<FrozenComponentRegistry, RegistryError> {
                     ArgumentDescriptor::new(
                         "compute",
                         ArgumentSchema::Callback(
-                            "(generation: number, comparison: string, originalSnapshot: string, \
-                             modifiedSnapshot: string, path: string, original: string, \
-                             modified: string, cx: Context) => object",
+                            "(generation: number, contract: number, comparison: string, \
+                             originalSnapshot: string, modifiedSnapshot: string, path: string, \
+                             originalMedia: string, originalSchema: string, \
+                             originalBytes: number[], modifiedMedia: string, \
+                             modifiedSchema: string, modifiedBytes: number[], \
+                             cx: Context) => object",
                         ),
                     ),
                 ],
@@ -269,7 +272,8 @@ fn render_surface(
 ///
 /// Arguments are positional because the runtime's callback boundary carries
 /// plain scalars and arrays, not records: generation, comparison, both
-/// snapshot identities, the path, and both artifact contents.
+/// snapshot identities, the path, and each side's declared media type, schema
+/// and approved bytes. The host never interprets the bytes.
 fn invoke_compute(
     compute: &ComponentDataCallback,
     request: &ActiveRequest,
@@ -277,14 +281,33 @@ fn invoke_compute(
     cx: &mut App,
 ) -> anyhow::Result<ComponentDataValue> {
     let input = request.input();
+    let side = |side: &proofread_review::ArtifactSide| {
+        [
+            ComponentCallbackArgument::String(side.media_type().to_owned()),
+            ComponentCallbackArgument::String(side.schema().to_owned()),
+            ComponentCallbackArgument::Array(
+                side.bytes()
+                    .iter()
+                    .map(|byte| ComponentCallbackArgument::Number(f64::from(*byte)))
+                    .collect(),
+            ),
+        ]
+    };
+    let original = side(input.original());
+    let modified = side(input.modified());
     let arguments = [
         ComponentCallbackArgument::Number(request.generation() as f64),
+        ComponentCallbackArgument::Number(f64::from(input.contract())),
         ComponentCallbackArgument::String(input.comparison().as_str().to_owned()),
         ComponentCallbackArgument::String(input.original_snapshot().as_str().to_owned()),
         ComponentCallbackArgument::String(input.modified_snapshot().as_str().to_owned()),
         ComponentCallbackArgument::String(input.path().to_owned()),
-        ComponentCallbackArgument::String(input.original().to_owned()),
-        ComponentCallbackArgument::String(input.modified().to_owned()),
+        original[0].clone(),
+        original[1].clone(),
+        original[2].clone(),
+        modified[0].clone(),
+        modified[1].clone(),
+        modified[2].clone(),
     ];
     compute.snapshot_with(&arguments, window, cx)
 }

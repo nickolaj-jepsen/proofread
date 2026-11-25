@@ -1,22 +1,35 @@
 //! UI integration tests: select the fixture plugin's comparison tool through
-//! the production surface and observe the result its own logic computes.
+//! the production surface and observe the result its own logic computes over a
+//! genuinely structured artifact.
 //!
 //! The plugin is separately supplied from the repository's fixture directory
 //! into a temporary plugin directory; nothing is embedded in the host. The
-//! production window, plugin sheet, tool selector, sample review, and native
-//! comparison surface are the ones the application ships.
+//! production window, plugin sheet, tool selector, sample review, artifact
+//! file navigation, and native comparison surface are the ones the application
+//! ships.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ComparisonToolSelection;
 use proofread_extensions::ExtensionSources;
+use proofread_review::Comparison;
+use proofread_sample::{REVIEW_RECORD_PATH, SampleCommit, SampleReview};
 
 const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
 const CONTRIBUTION: &str = "artifact-diff";
+
+const RECORD_MEDIA: &str = proofread_sample::REVIEW_RECORD_MEDIA;
+const RECORD_SCHEMA: &str = proofread_sample::REVIEW_RECORD_SCHEMA;
+
+/// The sample commit whose comparison contains a text file first and the
+/// structured record second.
+const MIXED_COMMIT: usize = 5;
+/// The sample commit whose comparison carries only the structured record.
+const RECORD_COMMIT: usize = 6;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -43,6 +56,10 @@ impl Fixtures {
 
     fn sources(&self) -> ExtensionSources {
         ExtensionSources::at(self.base.join("plugins"), self.base.join("data"))
+    }
+
+    fn entry(&self) -> PathBuf {
+        self.base.join("plugins/comparison-plugin/main.js")
     }
 }
 
@@ -81,11 +98,66 @@ fn open(
         .expect("open the production Proofread window")
 }
 
+fn sample() -> SampleReview {
+    SampleReview::new()
+}
+
+fn sample_commit(index: usize) -> SampleCommit {
+    sample().commits()[index].clone()
+}
+
+/// Both sides' bytes of the sample's structured record in one comparison.
+fn record_bytes(comparison: &Comparison) -> (Vec<u8>, Vec<u8>) {
+    let file = comparison
+        .files()
+        .iter()
+        .find(|file| file.path() == REVIEW_RECORD_PATH)
+        .expect("the sample comparison carries the record");
+    let side = |side: &proofread_review::FileSide| {
+        side.version()
+            .expect("both record sides exist")
+            .content()
+            .bytes()
+            .to_vec()
+    };
+    (side(file.original()), side(file.modified()))
+}
+
+/// FNV-1a over bytes, the digest the fixture documents, computed here
+/// independently of the bridge so the assertion does not reuse host code.
+fn fnv1a_hex(bytes: &[u8]) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in bytes {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("{hash:08x}")
+}
+
 /// Open the sample review through its production command.
 fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.click("proofread-open-sample", cx);
     window.render_frame(cx);
     window.render_frame(cx);
+}
+
+/// Select one sample commit through its production history row, and move to
+/// the structured record when the comparison has a text file before it.
+fn open_commit(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    index: usize,
+    to_record: bool,
+) {
+    let id = sample().commits()[index].comparison().id().clone();
+    window.click(format!("proofread-commit-row/{id}"), cx);
+    window.render_frame(cx);
+    window.render_frame(cx);
+    if to_record {
+        window.click("proofread-next-file", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    }
 }
 
 /// Approve the fixture through the production plugin sheet and dismiss it.
@@ -95,6 +167,49 @@ fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
     window.render_frame(cx);
     window.click("plugins-close", cx);
+    window.render_frame(cx);
+}
+
+/// Open the sample on a comparison, approve the fixture, select its tool, and
+/// leave the computed result on screen.
+fn plugin_result_on(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    index: usize,
+    to_record: bool,
+) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_sample(window, cx);
+        open_commit(window, cx, index, to_record);
+        approve_fixture(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+/// Unload the fixture, rewrite its separately supplied entry, approve it again
+/// with the same host, and select its tool.
+fn reload_fixture(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    fixtures: &Fixtures,
+    change: impl FnOnce(&str) -> String,
+) {
+    window.click("proofread-plugin-unload", cx);
+    window.render_frame(cx);
+    let path = fixtures.entry();
+    let source = fs::read_to_string(&path).expect("read the fixture entry");
+    fs::write(&path, change(&source)).expect("rewrite the fixture entry");
+    approve_fixture(window, cx);
+    window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
+    window.render_frame(cx);
     window.render_frame(cx);
 }
 
@@ -108,6 +223,7 @@ fn approving_the_fixture_offers_its_comparison_tool_beside_the_built_in_text_too
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         open_sample(window, cx);
+        open_commit(window, cx, RECORD_COMMIT, false);
 
         let text = window.find("proofread-comparison-tool-text");
         assert!(text.visible());
@@ -115,7 +231,7 @@ fn approving_the_fixture_offers_its_comparison_tool_beside_the_built_in_text_too
         assert_eq!(
             text.checked(),
             Some(true),
-            "the built-in text presentation is the default (segmented buttons expose their selected state as pressed)"
+            "the built-in text presentation is the default"
         );
         assert!(
             window
@@ -147,77 +263,27 @@ fn approving_the_fixture_offers_its_comparison_tool_beside_the_built_in_text_too
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].id(), CONTRIBUTION);
         assert_eq!(tools[0].title(), "Fixture artifact comparison");
+        assert_eq!(tools[0].media_type(), RECORD_MEDIA);
         assert_eq!(host.comparison_selection(), ComparisonToolSelection::Text);
         assert!(host.comparison_result().is_none());
     });
 }
 
-/// FNV-1a over UTF-16 code units, the digest the fixture documents, computed
-/// here independently of the bridge so the assertion does not reuse host code.
-fn fnv1a_hex(text: &str) -> String {
-    let mut hash: u32 = 0x811c_9dc5;
-    for unit in text.encode_utf16() {
-        hash ^= u32::from(unit);
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    format!("{hash:08x}")
-}
-
-/// The first artifact of the sample's first comparison this contract carries.
-fn first_artifact(comparison: &proofread_review::Comparison) -> (&str, &str, &str) {
-    for file in comparison.files() {
-        let (Some(original), Some(modified)) =
-            (file.original().version(), file.modified().version())
-        else {
-            continue;
-        };
-        let (Some(original), Some(modified)) =
-            (original.content().as_text(), modified.content().as_text())
-        else {
-            continue;
-        };
-        return (file.path(), original, modified);
-    }
-    panic!("the sample's first comparison has a text artifact");
-}
-
 #[gpui_kit::test]
-fn selecting_the_plugin_tool_displays_the_result_its_logic_computed(cx: &mut TestAppContext) {
+fn selecting_the_plugin_tool_parses_the_selected_artifact_and_displays_its_computation(
+    cx: &mut TestAppContext,
+) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
     let (handle, view) = open(cx, &fixtures);
+    plugin_result_on(cx, handle, RECORD_COMMIT, false);
 
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        open_sample(window, cx);
-        // The first sample comparison is an added-only baseline; select the
-        // second commit, whose comparison has both sides of a changed file.
-        let second = proofread_sample::SampleReview::new().commits()[1]
-            .comparison()
-            .id()
-            .clone();
-        window.click(format!("proofread-commit-row/{second}"), cx);
-        window.render_frame(cx);
-        approve_fixture(window, cx);
-    })
-    .unwrap();
-    // The comparison is prepared on a background task; the request is only
-    // delivered after it completes.
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .unwrap();
+    let comparison = sample_commit(RECORD_COMMIT).comparison().clone();
+    let (original, modified) = record_bytes(&comparison);
 
-    cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
-
+    cx.update_window(handle, |_, window, _| {
         let result = window.find("proofread-plugin-comparison");
         assert_eq!(result.role(), Some(Role::Region));
         assert!(result.visible(), "the plugin's comparison result is drawn");
-
-        let sample = proofread_sample::SampleReview::new();
-        let comparison = sample.commits()[1].comparison();
-        let (path, original, modified) = first_artifact(comparison);
 
         let summary = window
             .find("proofread-plugin-comparison-summary")
@@ -225,12 +291,12 @@ fn selecting_the_plugin_tool_displays_the_result_its_logic_computed(cx: &mut Tes
             .expect("the plugin's summary is shown")
             .to_string();
         assert!(
-            summary.contains("revision 1") && summary.contains(path),
+            summary.contains("revision 1") && summary.contains(REVIEW_RECORD_PATH),
             "the summary is the plugin's own: {summary}"
         );
         assert!(
-            summary.contains("changed lines"),
-            "the plugin computed a comparison summary: {summary}"
+            summary.contains("changed fields"),
+            "the plugin parsed fields from the structured artifact: {summary}"
         );
 
         let digests = window
@@ -242,10 +308,10 @@ fn selecting_the_plugin_tool_displays_the_result_its_logic_computed(cx: &mut Tes
             digests,
             format!(
                 "original {} · modified {}",
-                fnv1a_hex(original),
-                fnv1a_hex(modified)
+                fnv1a_hex(&original),
+                fnv1a_hex(&modified)
             ),
-            "the plugin's result is computed from the exact supplied contents"
+            "the plugin's result is computed from the exact supplied bytes"
         );
 
         let tool_title = window
@@ -257,6 +323,15 @@ fn selecting_the_plugin_tool_displays_the_result_its_logic_computed(cx: &mut Tes
         assert!(
             window.find("proofread-comparison-tool-text").visible(),
             "the built-in comparison route stays available"
+        );
+
+        // A field the fixture's parser found: status moved review → approved.
+        assert!(
+            window
+                .find_all_by_label("status: review → approved")
+                .iter()
+                .any(|row| row.visible()),
+            "the plugin compared the record's fields, not a text patch"
         );
     })
     .unwrap();
@@ -272,26 +347,268 @@ fn selecting_the_plugin_tool_displays_the_result_its_logic_computed(cx: &mut Tes
         let result = host.comparison_result().expect("a validated result");
         assert_eq!(result.plugin(), FIXTURE_ID);
         assert_eq!(result.contribution(), CONTRIBUTION);
-        assert!(result.summary().contains("revision 1"));
+        assert_eq!(result.path(), REVIEW_RECORD_PATH);
         assert!(!result.rows().is_empty());
-        assert!(result.original_digest() != result.modified_digest());
+        assert_eq!(result.original_digest(), fnv1a_hex(&original));
+        assert_eq!(result.modified_digest(), fnv1a_hex(&modified));
         assert!(host.comparison_error().is_none());
     });
 }
 
-/// Open the sample, approve the fixture, and select its tool on the second
-/// commit, leaving the prepared request and the first computed result in place.
-fn plugin_result_on_second_commit(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+#[gpui_kit::test]
+fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_changes(
+    cx: &mut TestAppContext,
+) {
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let (handle, _view) = open(cx, &fixtures);
+
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         open_sample(window, cx);
-        let second = proofread_sample::SampleReview::new().commits()[1]
-            .comparison()
-            .id()
-            .clone();
-        window.click(format!("proofread-commit-row/{second}"), cx);
+        open_commit(window, cx, MIXED_COMMIT, false);
+
+        // The comparison's text file is still a real text diff…
+        assert!(window.find("proofread-file-indicator").visible());
+        // …and the structured artifact is named accurately.
+        let band = window.find("proofread-unsupported-artifacts");
+        assert_eq!(band.role(), Some(Role::Group));
+        let summary = window
+            .find(format!(
+                "proofread-unsupported-artifact/{REVIEW_RECORD_PATH}"
+            ))
+            .label()
+            .expect("the artifact is named")
+            .to_string();
+        for expected in [
+            REVIEW_RECORD_PATH,
+            RECORD_MEDIA,
+            RECORD_SCHEMA,
+            "bytes",
+            "built-in text comparison does not present",
+        ] {
+            assert!(
+                summary.contains(expected),
+                "the unsupported summary names `{expected}`: {summary}"
+            );
+        }
+
+        // Selecting the artifact file says so in the caption too.
+        window.click("proofread-next-file", cx);
         window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-change-indicator").label(),
+            Some("Not shown as text")
+        );
+
+        // An artifact-only comparison is not an empty or unchanged diff.
+        open_commit(window, cx, RECORD_COMMIT, false);
+        assert!(
+            window
+                .find(format!(
+                    "proofread-unsupported-artifact/{REVIEW_RECORD_PATH}"
+                ))
+                .visible()
+        );
+        assert_eq!(
+            window.find("proofread-change-indicator").label(),
+            Some("Not shown as text")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_selected_file_is_the_one_compared_and_a_mismatch_is_named(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let (handle, view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_sample(window, cx);
+        open_commit(window, cx, MIXED_COMMIT, false);
         approve_fixture(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        // The first file of this comparison is text. Selecting the artifact
+        // tool must refuse it explicitly and must not quietly compare another
+        // file from the same comparison.
+        window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let error = window.find("proofread-plugin-comparison-error");
+        let message = error.label().unwrap_or_default().to_string();
+        assert!(
+            message.contains("docs/sample-review.md") && message.contains("text/plain"),
+            "the selected file and its media are named: {message}"
+        );
+        assert!(window.try_find("proofread-plugin-comparison").is_none());
+
+        // Selecting the structured artifact is an explicit user action, and it
+        // changes both the built-in presentation and the plugin request.
+        window.click("proofread-next-file", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-plugin-comparison-error")
+                .is_none()
+        );
+        assert!(window.find("proofread-plugin-comparison").visible());
+        let result = window
+            .find("proofread-plugin-comparison-summary")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            result.contains(REVIEW_RECORD_PATH),
+            "the result names the explicitly selected artifact: {result}"
+        );
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        let result = host.comparison_result().expect("the artifact's result");
+        assert_eq!(result.path(), REVIEW_RECORD_PATH);
+        assert!(host.comparison_error().is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn changing_the_selected_artifact_recomputes_and_never_shows_the_old_result(
+    cx: &mut TestAppContext,
+) {
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let (handle, view) = open(cx, &fixtures);
+    plugin_result_on(cx, handle, RECORD_COMMIT, false);
+
+    let first = cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        host.comparison_result().expect("the first result")
+    });
+
+    // Select the mixed commit and immediately choose the artifact file.
+    cx.update_window(handle, |_, window, cx| {
+        let mixed = sample_commit(MIXED_COMMIT).comparison().id().clone();
+        window.click(format!("proofread-commit-row/{mixed}"), cx);
+        window.click("proofread-next-file", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-plugin-comparison").is_none(),
+            "the previous artifact's result is not displayed under the new selection"
+        );
+        assert!(window.find("proofread-plugin-comparison-pending").visible());
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let digests = window
+            .find("proofread-plugin-comparison-digests")
+            .label()
+            .expect("the new selection's result is displayed")
+            .to_string();
+        assert_ne!(
+            digests,
+            format!(
+                "original {} · modified {}",
+                first.original_digest(),
+                first.modified_digest()
+            ),
+            "the plugin computed on the newly selected artifact's bytes"
+        );
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        let result = host.comparison_result().expect("the new result");
+        assert!(result.request() > first.request());
+        let (original, modified) = record_bytes(sample_commit(MIXED_COMMIT).comparison());
+        assert_eq!(result.path(), REVIEW_RECORD_PATH);
+        assert_eq!(result.original_digest(), fnv1a_hex(&original));
+        assert_eq!(result.modified_digest(), fnv1a_hex(&modified));
+        assert!(result.original_digest() != result.modified_digest());
+    });
+}
+
+#[gpui_kit::test]
+fn selecting_the_tool_while_the_next_artifact_prepares_is_loading_not_unsupported(
+    cx: &mut TestAppContext,
+) {
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let (handle, view) = open(cx, &fixtures);
+    plugin_result_on(cx, handle, MIXED_COMMIT, true);
+
+    let next = sample_commit(RECORD_COMMIT).comparison().id().clone();
+    cx.update_window(handle, |_, window, cx| {
+        // Select the next comparison and immediately choose the already
+        // selected tool, before its bytes can be prepared.
+        window.click(format!("proofread-commit-row/{next}"), cx);
+        window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
+        window.render_frame(cx);
+
+        assert!(
+            window
+                .try_find("proofread-plugin-comparison-error")
+                .is_none(),
+            "a comparison whose preparation is still pending is not unsupported"
+        );
+        assert!(
+            window.find("proofread-plugin-comparison-pending").visible(),
+            "the plugin region reports that the comparison is being prepared"
+        );
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-plugin-comparison-error")
+                .is_none(),
+            "the valid prepared request clears any earlier failure"
+        );
+        assert!(window.find("proofread-plugin-comparison").visible());
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        assert!(host.comparison_error().is_none());
+        assert!(host.comparison_result().is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn only_the_newest_prepared_artifact_becomes_the_request(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let (handle, view) = open(cx, &fixtures);
+
+    let mixed = sample_commit(MIXED_COMMIT).comparison().id().clone();
+    let record = sample_commit(RECORD_COMMIT).comparison().clone();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_sample(window, cx);
+        approve_fixture(window, cx);
+        // Two comparisons are selected before either preparation can run: the
+        // first preparation finishes late and must not become the request.
+        window.click(format!("proofread-commit-row/{mixed}"), cx);
+        window.click(format!("proofread-commit-row/{}", record.id()), cx);
+        window.render_frame(cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -301,104 +618,26 @@ fn plugin_result_on_second_commit(cx: &mut TestAppContext, handle: AnyWindowHand
         window.render_frame(cx);
     })
     .unwrap();
-}
-
-#[gpui_kit::test]
-fn changing_the_comparison_recomputes_the_plugin_result_and_never_shows_the_old_one(
-    cx: &mut TestAppContext,
-) {
-    let fixtures = Fixtures::new(&["comparison-plugin"]);
-    let (handle, view) = open(cx, &fixtures);
-    plugin_result_on_second_commit(cx, handle);
-
-    let first = cx.update(|cx| {
-        let host = view.read(cx).extensions().read(cx);
-        host.comparison_result().expect("the first result")
-    });
-
-    // Select the third sample commit: a different explicit comparison.
-    let third = proofread_sample::SampleReview::new().commits()[2]
-        .comparison()
-        .clone();
-    cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-commit-row/{}", third.id()), cx);
-        // The comparison changed synchronously; the result that belonged to the
-        // previous comparison must not remain displayed while the new request
-        // is prepared.
-        window.render_frame(cx);
-        assert!(
-            window.try_find("proofread-plugin-comparison").is_none(),
-            "the previous comparison's result is not displayed under the new comparison"
-        );
-        assert!(
-            window.find("proofread-plugin-comparison-pending").visible(),
-            "the plugin region reports that the new comparison is being prepared"
-        );
-    })
-    .unwrap();
-
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.render_frame(cx);
-        let second = window
-            .find("proofread-plugin-comparison-digests")
-            .label()
-            .expect("the new comparison's result is displayed")
-            .to_string();
-        assert_ne!(
-            second,
-            format!(
-                "original {} · modified {}",
-                first.original_digest(),
-                first.modified_digest()
-            ),
-            "the plugin computed on the new comparison's contents"
-        );
-    })
-    .unwrap();
 
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
-        let result = host.comparison_result().expect("the new result");
-        assert!(
-            result.request() > first.request(),
-            "the result answers the new comparison generation"
-        );
-        let (path, original, modified) = first_artifact(&third);
-        assert_eq!(result.path(), path);
-        assert_eq!(result.original_digest(), fnv1a_hex(original));
-        assert_eq!(result.modified_digest(), fnv1a_hex(modified));
-        assert!(result.plugin() == FIXTURE_ID);
+        let result = host
+            .comparison_result()
+            .expect("the newest artifact's result");
+        assert_eq!(result.path(), REVIEW_RECORD_PATH);
+        let (original, modified) = record_bytes(&record);
+        assert_eq!(result.original_digest(), fnv1a_hex(&original));
+        assert_eq!(result.modified_digest(), fnv1a_hex(&modified));
     });
 }
 
-/// Unload the fixture, rewrite its separately supplied entry, approve it again
-/// with the same host, and select its tool.
-fn reload_fixture(
-    window: &mut gpui_kit::Window,
-    cx: &mut gpui_kit::App,
-    fixtures: &Fixtures,
-    change: impl FnOnce(&str) -> String,
-) {
-    window.click("proofread-plugin-unload", cx);
-    window.render_frame(cx);
-    let path = fixtures.base.join("plugins/comparison-plugin/main.js");
-    let source = fs::read_to_string(&path).expect("read the fixture entry");
-    fs::write(&path, change(&source)).expect("rewrite the fixture entry");
-    approve_fixture(window, cx);
-    window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
-    window.render_frame(cx);
-    window.render_frame(cx);
-}
-
 #[gpui_kit::test]
-fn the_same_input_recomputes_when_the_separately_supplied_plugin_logic_changes(
+fn the_same_bytes_recompute_when_the_separately_supplied_plugin_logic_changes(
     cx: &mut TestAppContext,
 ) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
     let (handle, view) = open(cx, &fixtures);
-    plugin_result_on_second_commit(cx, handle);
+    plugin_result_on(cx, handle, RECORD_COMMIT, false);
 
     let before = cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
@@ -434,7 +673,7 @@ fn the_same_input_recomputes_when_the_separately_supplied_plugin_logic_changes(
                 before.original_digest(),
                 before.modified_digest()
             ),
-            "the supplied contents did not change, only the plugin's computation"
+            "the supplied bytes did not change, only the plugin's computation"
         );
     })
     .unwrap();
@@ -452,7 +691,7 @@ fn the_same_input_recomputes_when_the_separately_supplied_plugin_logic_changes(
 fn an_invalid_result_is_refused_and_the_built_in_route_remains_usable(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
     let (handle, view) = open(cx, &fixtures);
-    plugin_result_on_second_commit(cx, handle);
+    plugin_result_on(cx, handle, RECORD_COMMIT, false);
 
     cx.update_window(handle, |_, window, cx| {
         reload_fixture(window, cx, &fixtures, |source| {
@@ -472,7 +711,6 @@ fn an_invalid_result_is_refused_and_the_built_in_route_remains_usable(cx: &mut T
             "an invalid result is not displayed as a comparison"
         );
 
-        // The built-in comparison remains the workspace's usable route.
         assert!(window.find("proofread-comparison-tool-text").visible());
         assert!(window.find("proofread-file-indicator").visible());
         window.click("proofread-comparison-tool-text", cx);
@@ -499,16 +737,16 @@ fn an_invalid_result_is_refused_and_the_built_in_route_remains_usable(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn a_failing_plugin_computation_is_surfaced_without_taking_the_host_down(cx: &mut TestAppContext) {
+fn a_failing_artifact_parser_is_surfaced_without_taking_the_host_down(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
     let (handle, view) = open(cx, &fixtures);
-    plugin_result_on_second_commit(cx, handle);
+    plugin_result_on(cx, handle, RECORD_COMMIT, false);
 
     cx.update_window(handle, |_, window, cx| {
         reload_fixture(window, cx, &fixtures, |source| {
             source.replace(
-                "  const before = original.split(\"\\n\");",
-                "  throw new Error(\"fixture computation refused\");",
+                "  const before = parseRecord(originalBytes, originalMedia, originalSchema, \"original\");",
+                "  throw new Error(\"fixture artifact parser refused\");",
             )
         });
 
@@ -516,7 +754,7 @@ fn a_failing_plugin_computation_is_surfaced_without_taking_the_host_down(cx: &mu
         assert_eq!(error.role(), Some(Role::Alert));
         let message = error.label().unwrap_or_default().to_string();
         assert!(
-            message.contains("fixture computation refused"),
+            message.contains("fixture artifact parser refused"),
             "the plugin's own failure reaches the region: {message}"
         );
         assert!(window.find("proofread-history-pane").visible());
@@ -527,10 +765,7 @@ fn a_failing_plugin_computation_is_surfaced_without_taking_the_host_down(cx: &mu
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
         assert!(host.comparison_error().is_some());
-        assert!(
-            host.loaded().is_some(),
-            "a failed computation is not an unload"
-        );
+        assert!(host.loaded().is_some(), "a failed parse is not an unload");
     });
 }
 
@@ -538,7 +773,7 @@ fn a_failing_plugin_computation_is_surfaced_without_taking_the_host_down(cx: &mu
 fn an_oversized_result_is_refused_at_the_boundary(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
     let (handle, view) = open(cx, &fixtures);
-    plugin_result_on_second_commit(cx, handle);
+    plugin_result_on(cx, handle, RECORD_COMMIT, false);
 
     cx.update_window(handle, |_, window, cx| {
         reload_fixture(window, cx, &fixtures, |source| {
@@ -566,12 +801,12 @@ fn an_oversized_result_is_refused_at_the_boundary(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn unloading_removes_the_contribution_and_its_result_while_the_comparison_stays(
+fn unloading_removes_the_contribution_and_its_result_while_the_artifact_stays(
     cx: &mut TestAppContext,
 ) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
     let (handle, view) = open(cx, &fixtures);
-    plugin_result_on_second_commit(cx, handle);
+    plugin_result_on(cx, handle, RECORD_COMMIT, false);
 
     cx.update_window(handle, |_, window, cx| {
         assert!(window.find("proofread-plugin-comparison").visible());
@@ -593,10 +828,11 @@ fn unloading_removes_the_contribution_and_its_result_while_the_comparison_stays(
         );
         assert!(window.try_find("proofread-plugin-comparison").is_none());
         assert!(window.find("proofread-file-indicator").visible());
-        assert!(window.find("proofread-commit-subject").visible());
+        assert!(
+            window.find("proofread-unsupported-artifacts").visible(),
+            "the built-in route still names the structured artifact"
+        );
 
-        // Loading the unchanged fixture again offers and computes it again with
-        // the same host: nothing from the previous load survives.
         approve_fixture(window, cx);
         assert!(
             window
@@ -618,123 +854,15 @@ fn unloading_removes_the_contribution_and_its_result_while_the_comparison_stays(
 }
 
 #[gpui_kit::test]
-fn only_the_newest_prepared_comparison_becomes_the_request(cx: &mut TestAppContext) {
-    let fixtures = Fixtures::new(&["comparison-plugin"]);
-    let (handle, view) = open(cx, &fixtures);
-
-    let sample = proofread_sample::SampleReview::new();
-    let second = sample.commits()[1].comparison().id().clone();
-    let third = sample.commits()[2].comparison().clone();
-
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        open_sample(window, cx);
-        approve_fixture(window, cx);
-        // Two comparisons are selected before either preparation can run: the
-        // first preparation finishes late and must not become the request.
-        window.click(format!("proofread-commit-row/{second}"), cx);
-        window.click(format!("proofread-commit-row/{}", third.id()), cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-
-    cx.update(|cx| {
-        let host = view.read(cx).extensions().read(cx);
-        let result = host
-            .comparison_result()
-            .expect("the newest comparison's result");
-        assert_eq!(result.path(), first_artifact(&third).0);
-        let digests = format!(
-            "original {} · modified {}",
-            fnv1a_hex(first_artifact(&third).1),
-            fnv1a_hex(first_artifact(&third).2)
-        );
-        assert_eq!(
-            format!(
-                "original {} · modified {}",
-                result.original_digest(),
-                result.modified_digest()
-            ),
-            digests,
-            "the late preparation for the replaced comparison never answered"
-        );
-    });
-}
-
-#[gpui_kit::test]
-fn a_comparison_without_a_supported_artifact_is_reported_not_invented(cx: &mut TestAppContext) {
-    let fixtures = Fixtures::new(&["comparison-plugin"]);
-    let (handle, view) = open(cx, &fixtures);
-
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        // The first sample comparison is an added-only baseline: it has no
-        // original side, so this contract cannot carry it.
-        open_sample(window, cx);
-        approve_fixture(window, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
-
-        let error = window.find("proofread-plugin-comparison-error");
-        assert_eq!(error.role(), Some(Role::Alert));
-        let message = error.label().unwrap_or_default().to_string();
-        assert!(
-            message.contains("no artifact the selected tool can compare"),
-            "the unsupported comparison is named: {message}"
-        );
-        assert!(window.find("proofread-file-indicator").visible());
-
-        // Selecting a comparison with both sides recovers the plugin tool.
-        let third = proofread_sample::SampleReview::new().commits()[2]
-            .comparison()
-            .id()
-            .clone();
-        window.click(format!("proofread-commit-row/{third}"), cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.render_frame(cx);
-        assert!(window.find("proofread-plugin-comparison").visible());
-        assert!(
-            window
-                .try_find("proofread-plugin-comparison-error")
-                .is_none()
-        );
-    })
-    .unwrap();
-
-    cx.update(|cx| {
-        let host = view.read(cx).extensions().read(cx);
-        assert!(host.comparison_result().is_some());
-        assert!(host.comparison_error().is_none());
-    });
-}
-
-#[gpui_kit::test]
 fn a_malformed_contribution_fails_the_load_and_a_fixed_fixture_recovers(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
-    let path = fixtures.base.join("plugins/comparison-plugin/main.js");
+    let path = fixtures.entry();
     let source = fs::read_to_string(&path).expect("read the fixture entry");
     fs::write(
         &path,
         source.replace(
-            "register_comparison_tool(\"artifact-diff\",",
-            "register_comparison_tool(\"Bad Id\",",
+            "const MEDIA = \"application/vnd.proofread.review-record\";",
+            "const MEDIA = \"bad media\";",
         ),
     )
     .expect("rewrite the fixture entry");
@@ -743,6 +871,7 @@ fn a_malformed_contribution_fails_the_load_and_a_fixed_fixture_recovers(cx: &mut
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         open_sample(window, cx);
+        open_commit(window, cx, RECORD_COMMIT, false);
         window.click("proofread-plugins", cx);
         window.render_frame(cx);
         window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
@@ -757,7 +886,7 @@ fn a_malformed_contribution_fails_the_load_and_a_fixed_fixture_recovers(cx: &mut
         let error = window.find("proofread-plugin-error");
         let message = error.label().unwrap_or_default().to_string();
         assert!(
-            message.contains("comparison tool id"),
+            message.contains("artifact media type"),
             "the refused contribution is named: {message}"
         );
         assert!(
@@ -766,14 +895,12 @@ fn a_malformed_contribution_fails_the_load_and_a_fixed_fixture_recovers(cx: &mut
                 .is_none()
         );
 
-        // Fix the separately supplied fixture and load it again in the same
-        // host: the previous failure leaves nothing behind.
         let source = fs::read_to_string(&path).expect("read the fixture entry");
         fs::write(
             &path,
             source.replace(
-                "register_comparison_tool(\"Bad Id\",",
-                "register_comparison_tool(\"artifact-diff\",",
+                "const MEDIA = \"bad media\";",
+                "const MEDIA = \"application/vnd.proofread.review-record\";",
             ),
         )
         .expect("rewrite the fixture entry");
@@ -791,7 +918,7 @@ fn a_malformed_contribution_fails_the_load_and_a_fixed_fixture_recovers(cx: &mut
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
         assert_eq!(host.loaded().map(|(id, _)| id), Some(FIXTURE_ID));
-        assert!(host.comparison_tools().len() == 1);
+        assert_eq!(host.comparison_tools().len(), 1);
     });
 }
 
@@ -799,7 +926,7 @@ fn a_malformed_contribution_fails_the_load_and_a_fixed_fixture_recovers(cx: &mut
 fn the_tool_routes_stay_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
     let (handle, _view) = open(cx, &fixtures);
-    plugin_result_on_second_commit(cx, handle);
+    plugin_result_on(cx, handle, RECORD_COMMIT, false);
 
     assert_minimum_tool_surfaces(cx, handle);
 
@@ -832,7 +959,10 @@ fn assert_minimum_tool_surfaces(cx: &mut TestAppContext, handle: AnyWindowHandle
             "the tool choice stays inside its heading band"
         );
         assert!(window.find("proofread-plugin-comparison").visible());
-        assert!(window.find("proofread-file-indicator").visible());
+        assert!(
+            window.find("proofread-unsupported-artifacts").visible()
+                || window.find("proofread-file-indicator").visible()
+        );
     })
     .expect("render the minimum-size Proofread window");
 }

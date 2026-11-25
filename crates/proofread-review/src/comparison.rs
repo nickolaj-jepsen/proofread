@@ -35,6 +35,59 @@ impl Snapshot {
     }
 }
 
+/// Approved non-text artifact content of one file side.
+///
+/// The bytes are opaque to the review layer: a source supplies them already
+/// approved, together with the media type and schema its owner declares. No
+/// part of the host interprets or compares them; a specialized tool receives
+/// them and parses its own format.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactContent {
+    media_type: Arc<str>,
+    schema: Arc<str>,
+    bytes: Arc<[u8]>,
+}
+
+impl ArtifactContent {
+    /// Creates approved artifact content with its declared identity.
+    pub fn new(
+        media_type: impl Into<Arc<str>>,
+        schema: impl Into<Arc<str>>,
+        bytes: impl Into<Arc<[u8]>>,
+    ) -> Self {
+        Self {
+            media_type: media_type.into(),
+            schema: schema.into(),
+            bytes: bytes.into(),
+        }
+    }
+
+    /// The media type the source declares for these bytes.
+    pub fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
+    /// The schema the source declares for these bytes.
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    /// The approved bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// How many bytes this artifact carries.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Whether this artifact carries no bytes.
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+}
+
 /// Approved artifact content of one file side.
 ///
 /// Content arrives from the owning source already approved for review. The
@@ -46,18 +99,68 @@ impl Snapshot {
 pub enum Content {
     /// Text supplied by the source.
     Text(Arc<str>),
+    /// Opaque structured or binary artifact bytes with a declared identity.
+    Artifact(ArtifactContent),
 }
 
 impl Content {
+    /// The media type of source-supplied text.
+    pub const TEXT_MEDIA_TYPE: &'static str = "text/plain";
+
+    /// The schema of source-supplied text.
+    pub const TEXT_SCHEMA: &'static str = "text/plain";
+
     /// Wraps source-supplied text.
     pub fn text(text: impl Into<Arc<str>>) -> Self {
         Self::Text(text.into())
+    }
+
+    /// Wraps approved artifact bytes with the identity their source declares.
+    pub fn artifact(
+        media_type: impl Into<Arc<str>>,
+        schema: impl Into<Arc<str>>,
+        bytes: impl Into<Arc<[u8]>>,
+    ) -> Self {
+        Self::Artifact(ArtifactContent::new(media_type, schema, bytes))
     }
 
     /// The text content, when this side is text.
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
+            Self::Artifact(_) => None,
+        }
+    }
+
+    /// The artifact, when this side is a non-text artifact.
+    pub fn as_artifact(&self) -> Option<&ArtifactContent> {
+        match self {
+            Self::Text(_) => None,
+            Self::Artifact(artifact) => Some(artifact),
+        }
+    }
+
+    /// The media type this side declares.
+    pub fn media_type(&self) -> &str {
+        match self {
+            Self::Text(_) => Self::TEXT_MEDIA_TYPE,
+            Self::Artifact(artifact) => artifact.media_type(),
+        }
+    }
+
+    /// The schema this side declares.
+    pub fn schema(&self) -> &str {
+        match self {
+            Self::Text(_) => Self::TEXT_SCHEMA,
+            Self::Artifact(artifact) => artifact.schema(),
+        }
+    }
+
+    /// The approved bytes of this side.
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Artifact(artifact) => artifact.bytes(),
         }
     }
 }
