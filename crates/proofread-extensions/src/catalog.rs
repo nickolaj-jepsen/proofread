@@ -109,7 +109,6 @@ impl PluginCatalog {
                     .child(div().flex_1())
                     .when(status == PluginStatus::Loaded, |row| {
                         let host = host_for_unload.clone();
-                        let id = unload_id.clone();
                         row.child(
                             Button::new(format!("plugin-unload-{}", unload_id))
                                 .small()
