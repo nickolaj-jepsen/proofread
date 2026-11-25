@@ -392,10 +392,14 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
             );
         }
 
-        // Selecting the artifact file says so in the caption too.
-        window.click("proofread-next-file", cx);
+        // Change navigation into the artifact file says so in the caption too.
+        window.click("proofread-next-change", cx);
         window.render_frame(cx);
         window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 2 of 2")
+        );
         assert_eq!(
             window.find("proofread-change-indicator").label(),
             Some("Not shown as text")

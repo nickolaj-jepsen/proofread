@@ -258,10 +258,7 @@ impl ReviewDetail {
             }
             shown.selected_file -= 1;
             let count = shown.files[shown.selected_file].changes.len();
-            if count == 0 {
-                return;
-            }
-            shown.selected_change = count - 1;
+            shown.selected_change = count.saturating_sub(1);
         } else {
             if shown.selected_file + 1 >= shown.files.len() {
                 return;
@@ -294,28 +291,33 @@ impl ReviewDetail {
         let Some(file) = shown.files.get(shown.selected_file) else {
             return;
         };
-        let Some(change) = file.changes.get(shown.selected_change) else {
-            return;
-        };
-        // A pure insertion has no original line and a pure deletion no
-        // modified line; reveal whichever side the group actually touches.
-        let position = if !change.modified().is_empty() {
-            DiffLinePosition::new(
-                file.path.clone(),
-                DiffSide::Modified,
-                change.modified().start(),
-            )
-        } else if !change.original().is_empty() {
-            DiffLinePosition::new(
-                file.path.clone(),
-                DiffSide::Original,
-                change.original().start(),
-            )
-        } else {
-            return;
-        };
-        self.diff
-            .update(cx, |state, cx| state.scroll_to_line(position, cx));
+        // A file with no changed group (an artifact the text presentation
+        // cannot show) has nothing to scroll to, but selecting it is still a
+        // real navigation step: the caption and the explicit artifact the host
+        // carries must follow it.
+        if let Some(change) = file.changes.get(shown.selected_change) {
+            // A pure insertion has no original line and a pure deletion no
+            // modified line; reveal whichever side the group actually touches.
+            let position = if !change.modified().is_empty() {
+                Some(DiffLinePosition::new(
+                    file.path.clone(),
+                    DiffSide::Modified,
+                    change.modified().start(),
+                ))
+            } else if !change.original().is_empty() {
+                Some(DiffLinePosition::new(
+                    file.path.clone(),
+                    DiffSide::Original,
+                    change.original().start(),
+                ))
+            } else {
+                None
+            };
+            if let Some(position) = position {
+                self.diff
+                    .update(cx, |state, cx| state.scroll_to_line(position, cx));
+            }
+        }
         // Moving to another file is an explicit artifact selection too.
         self.observe_current_file(cx);
         cx.notify();
