@@ -266,6 +266,14 @@ fn the_sample_action_is_reachable_from_the_keyboard_and_moves_focus_into_the_rev
         let button = window.find("proofread-open-sample");
         assert_eq!(button.label(), Some("Open sample review"));
 
+        // The chrome offers two commands; Shift-Tab from the review reaches the
+        // trailing one (the plugin sheet) and then the sample action.
+        window.press("shift-tab", cx);
+        assert_eq!(
+            window.find("proofread-plugins").focused(),
+            Some(true),
+            "Shift-Tab reaches the trailing chrome command"
+        );
         window.press("shift-tab", cx);
         assert_eq!(
             window.find("proofread-open-sample").focused(),

@@ -116,13 +116,11 @@ fn offers_two_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Tes
         window.click("proofread-open-sample", cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-open-sample").is_none());
-        let remaining = window.find_all_by_role(Role::Button);
-        let remaining: Vec<String> = remaining
-            .iter()
-            .filter(|button| button.visible())
-            .map(|button| button.label().unwrap_or_default().to_string())
-            .collect();
-        assert_eq!(remaining, vec!["Plugins…".to_owned()]);
+        // The review's own controls (Diff file navigation, line selection) are
+        // part of the opened comparison, so the chrome command is asserted by
+        // identity rather than by counting every button in the window.
+        assert!(window.find("proofread-plugins").visible());
+        assert_eq!(window.find("proofread-plugins").label(), Some("Plugins…"));
         assert!(window.find("proofread-commit-subject").visible());
     })
     .expect("render the Proofread window");

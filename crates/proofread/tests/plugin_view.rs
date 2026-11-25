@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::ElementSnapshot;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
 use proofread_extensions::{ExtensionHost, PLUGIN_SLOT_HEIGHT, PluginStatus};
@@ -384,4 +385,172 @@ fn requested_authority_is_shown_in_full_before_any_execution(cx: &mut TestAppCon
         assert!(window.try_find("proofread-plugin-slot").is_none());
     })
     .unwrap();
+}
+
+/// Whether any rendered element with this accessible label is visible.
+///
+/// Split mode renders a line once per side, so a source line can have more
+/// than one registration.
+fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
+    window
+        .find_all_by_label(label)
+        .iter()
+        .any(|element| element.visible())
+}
+
+/// Click one observed element without knowing its id: its own identity is the
+/// last element of the registered path.
+fn click_observed(
+    window: &mut gpui_kit::Window,
+    element: &ElementSnapshot,
+    cx: &mut gpui_kit::App,
+) {
+    let id = element
+        .path()
+        .last()
+        .expect("an observed element has an identity")
+        .clone();
+    window.click(id, cx);
+}
+
+#[gpui_kit::test]
+fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppContext) {
+    /// A source line added by the sample's second commit, from the ticket-03
+    /// review tests: unique in the sample.
+    const CHANGED_LINE: &str =
+        "use gpui_kit::{App, Application, QuitMode, TitlebarOptions, WindowOptions};";
+
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let (handle, view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+
+        // Open the sample through its production command and select its second
+        // commit, so the detail is a real metadata + split-source comparison.
+        window.click("proofread-open-sample", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let rows: Vec<ElementSnapshot> = window
+            .find_all_by_role(Role::ListItem)
+            .into_iter()
+            .filter(ElementSnapshot::visible)
+            .collect();
+        assert!(rows.len() >= 2, "the sample lists its commits");
+        click_observed(window, &rows[1], cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let subject = window
+            .find("proofread-commit-subject")
+            .label()
+            .expect("the selected commit has a subject")
+            .to_string();
+        let files = window
+            .find("proofread-file-indicator")
+            .label()
+            .expect("the comparison indicates its file")
+            .to_string();
+        assert!(window.find("proofread-commit-metadata").visible());
+        assert!(
+            visible_label(window, CHANGED_LINE),
+            "the selected comparison's split source is rendered"
+        );
+
+        // Approve the plugin through the production sheet, then close it.
+        open_plugins(window, cx);
+        window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
+        window.render_frame(cx);
+        window.click("plugins-close", cx);
+        window.render_frame(cx);
+
+        // The sample comparison is untouched: metadata, source, file position
+        // and the persistent selection all stay, and the plugin adds a bounded
+        // region below the comparison rather than replacing it.
+        assert_eq!(
+            window.find("proofread-context").label(),
+            Some("Sample review")
+        );
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some(subject.as_str())
+        );
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some(files.as_str())
+        );
+        assert!(visible_label(window, CHANGED_LINE));
+        let comparison = window.find("proofread-file-indicator");
+        assert!(comparison.visible());
+        let slot = window.find("proofread-plugin-slot");
+        assert!(slot.visible());
+        assert_eq!(
+            slot.bounds().size.height,
+            PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size()),
+            "the plugin region stays bounded beside a real comparison"
+        );
+        assert!(
+            slot.bounds().top() >= window.find("proofread-commit-metadata").bounds().bottom(),
+            "the plugin region sits below the comparison's own surfaces"
+        );
+        let detail = window.find("proofread-detail-pane");
+        assert!(slot.bounds().bottom() <= detail.bounds().bottom());
+        assert!(
+            window
+                .try_find(format!("plugin-row-{FIXTURE_ID}"))
+                .is_none(),
+            "the sheet is closed; its rows are gone"
+        );
+
+        // The sheet is dismissed and the sample is still open: its own command
+        // stays retired while the plugin command remains.
+        assert!(window.try_find("dialog").is_none());
+        assert!(window.try_find("proofread-open-sample").is_none());
+        assert!(window.find("proofread-plugins").visible());
+
+        // Unloading the plugin restores the full sample detail; the comparison,
+        // its selection and its navigation still work.
+        window.click("proofread-plugin-unload", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-plugin-slot").is_none());
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some(subject.as_str())
+        );
+        assert!(visible_label(window, CHANGED_LINE));
+        assert_eq!(
+            window
+                .find_all_by_role(Role::ListItem)
+                .into_iter()
+                .filter(ElementSnapshot::visible)
+                .nth(1)
+                .and_then(|row| row.selected()),
+            Some(true),
+            "the persistent selection survives the plugin lifecycle"
+        );
+
+        // Sample keyboard navigation still works after the plugin lifecycle:
+        // the history context moves the persistent selection with `up`.
+        click_observed(window, &rows[0], cx);
+        window.render_frame(cx);
+        window.click("proofread-history-pane", cx);
+        window.press("up", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_ne!(
+            window.find("proofread-commit-subject").label(),
+            Some(subject.as_str()),
+            "the history command moved to another comparison"
+        );
+        assert!(
+            !visible_label(window, CHANGED_LINE),
+            "the selected comparison's own source is what remains visible"
+        );
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let host: &ExtensionHost = view.read(cx).extensions().read(cx);
+        assert!(host.loaded().is_none(), "unload freed the plugin view");
+    });
 }
