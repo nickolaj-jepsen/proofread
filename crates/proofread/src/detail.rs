@@ -16,8 +16,9 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div,
+    Subscription, TestSupportExt as _, Window, div,
 };
+use proofread_extensions::ExtensionHost;
 use proofread_review::{
     ChangedLines, Comparison, ComparisonId, ComparisonTools, PreparedComparison,
 };
@@ -55,20 +56,32 @@ pub struct ReviewDetail {
     /// current comparison and owns its scrolling.
     diff: Entity<DiffState>,
     tools: ComparisonTools,
+    /// The plugin lifecycle and comparison bridge. The detail owns which
+    /// presentation is selected; the host owns the contribution inventory,
+    /// the request, and the result.
+    extensions: Entity<ExtensionHost>,
+    _extensions_subscription: Subscription,
     shown: Option<ShownComparison>,
     error: Option<String>,
 }
 
 impl ReviewDetail {
     /// Creates the detail region with an empty, split-mode Diff.
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    ///
+    /// The extension host is composed in rather than owned: this region asks
+    /// it which plugin tools exist and records the user's selection, while the
+    /// host keeps the plugin lifecycle and the comparison request.
+    pub fn new(extensions: Entity<ExtensionHost>, cx: &mut Context<Self>) -> Self {
         let diff = cx.new(|cx| {
             DiffState::new(Vec::<DiffFile>::new(), cx)
                 .with_mode(gpui_kit::component::diff::DiffMode::Split)
         });
+        let subscription = cx.observe(&extensions, |_, _, cx| cx.notify());
         Self {
             diff,
             tools: tools::comparison_tools(),
+            extensions,
+            _extensions_subscription: subscription,
             shown: None,
             error: None,
         }
@@ -90,6 +103,11 @@ impl ReviewDetail {
         }
         self.shown = None;
         self.error = None;
+        // The comparison context is the host's request input: it is prepared
+        // off the UI thread and only the newest comparison may become the
+        // request a plugin tool answers.
+        self.extensions
+            .update(cx, |host, cx| host.observe_comparison(comparison, cx));
 
         let Some(tool) = self.tools.select(comparison) else {
             self.fail("No comparison tool can present these changes.", cx);

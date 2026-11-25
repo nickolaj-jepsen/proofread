@@ -8,9 +8,10 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::Selectable as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonGroup, ButtonVariants as _},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
@@ -20,7 +21,9 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Pixels, Render, Role, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
-use proofread_extensions::{ExtensionHost, ExtensionSources, PluginSlot};
+use proofread_extensions::{
+    ComparisonToolSelection, ExtensionHost, ExtensionSources, PluginSlot,
+};
 use proofread_review::{ComparisonId, SourceProvenance};
 use proofread_sample::{SampleCommit, SampleReview};
 
@@ -100,11 +103,15 @@ impl Proofread {
         history_focus.focus(window, cx);
         let extensions = cx.new(|cx| ExtensionHost::new(sources, cx));
         let plugin_slot = cx.new(|cx| PluginSlot::new(extensions.clone(), cx));
+        let detail = {
+            let extensions = extensions.clone();
+            cx.new(|cx| ReviewDetail::new(extensions, cx))
+        };
         Self {
             split: cx.new(|_| ResizableState::default()),
             history_focus,
             detail_focus,
-            detail: cx.new(ReviewDetail::new),
+            detail,
             review: None,
             selected: None,
             extensions,
@@ -325,6 +332,7 @@ impl Proofread {
                 title: HISTORY_PANE_TITLE,
                 focus: &self.history_focus,
                 key_context: HISTORY_KEY_CONTEXT,
+                trailing: None,
             },
             body,
             cx,
@@ -377,6 +385,7 @@ impl Proofread {
                 title: DETAIL_PANE_TITLE,
                 focus: &self.detail_focus,
                 key_context: DETAIL_KEY_CONTEXT,
+                trailing: Some(self.render_comparison_tools(cx)),
             },
             body,
             cx,
@@ -397,6 +406,69 @@ impl Proofread {
             this.detail
                 .update(cx, |detail, cx| detail.show_next_change(cx))
         }))
+    }
+
+    /// The comparison-tool selection surface in the detail header.
+    ///
+    /// The built-in text tool is always present, so the workspace works with no
+    /// plugin. A loaded plugin's contributions appear beside it and are
+    /// selected explicitly; choosing one asks the host to compute the current
+    /// comparison, and choosing text returns to the built-in presentation.
+    fn render_comparison_tools(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let (tools, selection) = {
+            let host = self.extensions.read(cx);
+            (host.comparison_tools(), host.comparison_selection())
+        };
+
+        let mut group = ButtonGroup::new("proofread-comparison-tools")
+            .compact()
+            .outline()
+            .child(
+                Button::new("proofread-comparison-tool-text")
+                    .xsmall()
+                    .label("Text")
+                    .selected(selection == ComparisonToolSelection::Text)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.extensions.update(cx, |host, cx| {
+                            host.select_comparison_tool(ComparisonToolSelection::Text, cx)
+                        });
+                    })),
+            );
+        for tool in tools {
+            let id = tool.id().to_owned();
+            let selected = selection.contribution() == Some(tool.id());
+            group = group.child(
+                Button::new(format!("proofread-comparison-tool/{id}"))
+                    .xsmall()
+                    .label(tool.title().to_owned())
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let id = id.clone();
+                        this.extensions.update(cx, |host, cx| {
+                            host.select_comparison_tool(
+                                ComparisonToolSelection::Plugin { contribution: id },
+                                cx,
+                            )
+                        });
+                    })),
+            );
+        }
+        div()
+            .id("proofread-comparison-tool-selector")
+            .role(Role::Group)
+            .test_support()
+            .aria_label("Comparison tool")
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Compare"),
+            )
+            .child(group)
+            .into_any_element()
     }
 
     /// The comparison region, with the height floor it keeps when a plugin
@@ -560,6 +632,8 @@ struct PaneSpec<'a> {
     focus: &'a FocusHandle,
     /// The key context the pane's commands dispatch in.
     key_context: &'static str,
+    /// A region-owned control bank at the trailing edge of the heading band.
+    trailing: Option<gpui_kit::AnyElement>,
 }
 
 /// One pane: a heading band and a body owned by `body`.
@@ -604,7 +678,9 @@ fn render_pane(
                 .text_sm()
                 .font_medium()
                 .text_color(theme.muted_foreground)
-                .child(div().min_w_0().truncate().child(spec.title)),
+                .child(div().min_w_0().truncate().child(spec.title))
+                .child(div().flex_1())
+                .when_some(spec.trailing, |this, trailing| this.child(trailing)),
         )
         .child(body)
 }

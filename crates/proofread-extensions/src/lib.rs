@@ -23,11 +23,17 @@
 //! would be.
 
 mod authority;
+mod bridge;
 mod catalog;
 mod host;
 mod slot;
 mod sources;
+mod surface;
 
+pub use bridge::{
+    ComparisonResultRow, ComparisonToolContribution, ComparisonToolSelection,
+    PluginComparisonError, PluginComparisonResult,
+};
 pub use host::{DiscoveryProblem, ExtensionHost, LoadFailure, PluginEntry, PluginStatus};
 pub use slot::PluginSlot;
 pub use sources::ExtensionSources;

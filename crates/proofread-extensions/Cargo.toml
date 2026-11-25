@@ -8,8 +8,10 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow = "1"
 gpui-kit.workspace = true
 gpui-shell.workspace = true
+proofread-review = { path = "../proofread-review" }
 serde_json = "1"
 
 [dev-dependencies]

@@ -10,18 +10,29 @@
 //! fixture is granted its own storage and nothing else: no network, no
 //! subprocess, no raw repository filesystem and no checkout.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window};
+use gpui_kit::{
+    AppContext as _, Context, ParentElement as _, Styled as _, Task, Window,
+};
 use gpui_shell::plugin::{ManifestError, PluginManager, PluginManifest};
-use gpui_shell::{ScriptView, ShellRuntime};
+use gpui_shell::{
+    HostArguments, HostError, HostModule, HostResult, HostValue, ScriptView, ShellRuntime,
+};
+use proofread_review::{ArtifactInput, Comparison};
 
 use crate::authority::{RequestedAuthority, read_manifests};
+use crate::bridge::{
+    BridgeState, ComparisonBridge, ComparisonToolContribution, ComparisonToolSelection,
+    HOST_MODULE, PluginComparisonError, PluginComparisonResult, REGISTER_FUNCTION,
+};
 use crate::catalog::PluginCatalog;
 use crate::sources::ExtensionSources;
+use crate::surface;
 
 /// How far one discovered plugin has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +192,12 @@ pub struct ExtensionHost {
     decisions: BTreeMap<String, Decision>,
     loaded: Option<LoadedView>,
     failure: Option<LoadFailure>,
+    /// The comparison request/result bridge, shared with the host module and
+    /// the materialized comparison surface through a GPUI global.
+    bridge: Rc<RefCell<BridgeState>>,
+    /// The preparation in flight for the current comparison. Replacing the
+    /// comparison drops it, which cancels work that can no longer apply.
+    preparation: Option<Task<()>>,
 }
 
 impl ExtensionHost {
@@ -208,9 +225,48 @@ impl ExtensionHost {
             }
         }
 
+        // One bridge per application: a GPUI global lets the host module and a
+        // materialized comparison surface reach the same request and result
+        // without either owning the other.
+        let bridge = ComparisonBridge::install(cx);
+
+        // The comparison surface is the one native element a plugin may
+        // construct; it exists to receive the plugin's computation callback.
+        let components = match surface::registry() {
+            Ok(components) => components,
+            Err(error) => {
+                return Self::unavailable(sources, manager, entries, problems, bridge, error);
+            }
+        };
+
+        // The host module is the plugin's only way to declare a comparison
+        // contribution. It records state and does not re-enter the engine.
+        let module_bridge = bridge.clone();
+        let module = HostModule::new(HOST_MODULE)
+            .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
+                register_contribution(&module_bridge, arguments)
+            })
+            .declarations(
+                "export function register_comparison_tool(id: string, title: string): number;
+",
+            );
+        let manager = match manager.with_host_module(module) {
+            Ok(manager) => manager,
+            Err(error) => {
+                return Self::unavailable(
+                    sources,
+                    PluginManager::new(Vec::new()),
+                    entries,
+                    problems,
+                    bridge,
+                    error,
+                );
+            }
+        };
+
         // One runtime per application: it owns the VM and script views find it
         // without the host threading a handle through every view.
-        let (runtime, runtime_problem) = match ShellRuntime::new(cx) {
+        let (runtime, runtime_problem) = match ShellRuntime::new_with_components(cx, components) {
             Ok(runtime) => (Some(runtime), None),
             Err(error) => (None, Some(format!("{error:#}"))),
         };
@@ -225,6 +281,33 @@ impl ExtensionHost {
             decisions: BTreeMap::new(),
             loaded: None,
             failure: None,
+            bridge,
+            preparation: None,
+        }
+    }
+
+    /// A host whose comparison boundary could not be built still discovers and
+    /// reports plugins, and reports the boundary's own problem.
+    fn unavailable(
+        sources: ExtensionSources,
+        manager: PluginManager,
+        entries: Vec<PluginEntry>,
+        problems: Vec<DiscoveryProblem>,
+        bridge: Rc<RefCell<BridgeState>>,
+        problem: impl std::fmt::Display,
+    ) -> Self {
+        Self {
+            sources,
+            runtime: None,
+            runtime_problem: Some(format!("{problem:#}")),
+            manager,
+            entries,
+            problems,
+            decisions: BTreeMap::new(),
+            loaded: None,
+            failure: None,
+            bridge,
+            preparation: None,
         }
     }
 
@@ -315,6 +398,10 @@ impl ExtensionHost {
         self.unload_all();
 
         self.decisions.insert(id.to_owned(), Decision::Approved);
+        // The load session is what a contribution declared during this load is
+        // bound to; module evaluation and the view's `init` run inside
+        // `PluginManager::load`, before it returns.
+        self.bridge.borrow_mut().begin_load(id);
         let decisions = &self.decisions;
         let result = self.manager.load(
             &runtime,
@@ -326,10 +413,12 @@ impl ExtensionHost {
 
         match result {
             Ok(()) => {
+                self.bridge.borrow_mut().finish_load(id);
                 self.failure = None;
                 self.sync_loaded();
             }
             Err(error) => {
+                self.bridge.borrow_mut().fail_load();
                 self.decisions.remove(id);
                 self.sync_loaded();
                 self.failure = Some(self.failure_for(id, format!("{error:#}")));
@@ -345,9 +434,101 @@ impl ExtensionHost {
     }
 
     /// Remove the plugin view from the slot and free it.
+    ///
+    /// Everything the plugin owned — its view, its declared contributions, the
+    /// selected tool, and any request or result — is dropped with it. The
+    /// comparison context remains, and the built-in text tool is selectable
+    /// again.
     pub fn unload_loaded(&mut self, cx: &mut Context<Self>) {
         self.unload_all();
         cx.notify();
+    }
+
+    /// What the loaded plugin declared, in declaration order.
+    pub fn comparison_tools(&self) -> Vec<ComparisonToolContribution> {
+        self.bridge.borrow().contributions().to_vec()
+    }
+
+    /// Which comparison presentation the workspace is showing.
+    pub fn comparison_selection(&self) -> ComparisonToolSelection {
+        self.bridge.borrow().selection().clone()
+    }
+
+    /// The plugin-computed result for the current comparison, when one was
+    /// accepted.
+    pub fn comparison_result(&self) -> Option<PluginComparisonResult> {
+        self.bridge.borrow().result().cloned()
+    }
+
+    /// The latest comparison bridge failure, when one is visible.
+    pub fn comparison_error(&self) -> Option<PluginComparisonError> {
+        self.bridge.borrow().error().cloned()
+    }
+
+    /// Select the built-in text tool or one declared plugin contribution.
+    ///
+    /// A contribution that is not declared is ignored: the selection surface
+    /// cannot invent a tool. Selecting a plugin tool re-runs its computation
+    /// for the current comparison; selecting text leaves the built-in
+    /// comparison in place and clears any plugin result.
+    pub fn select_comparison_tool(
+        &mut self,
+        selection: ComparisonToolSelection,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bridge.borrow_mut().select(selection) {
+            return;
+        }
+        self.refresh_loaded_view(cx);
+        cx.notify();
+    }
+
+    /// Provide the comparison the workspace is reviewing.
+    ///
+    /// The comparison is copied to bounded plain data on a background task;
+    /// only the newest comparison's preparation is applied, so a late
+    /// preparation for a replaced comparison cannot become the request. When a
+    /// plugin tool is selected and a plugin is loaded, the prepared request is
+    /// delivered by refreshing the plugin view, which materializes the
+    /// comparison surface and performs the exchange.
+    pub fn observe_comparison(&mut self, comparison: &Comparison, cx: &mut Context<Self>) {
+        let generation = self.bridge.borrow_mut().begin_comparison();
+        let comparison = comparison.clone();
+        let preparation = cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_spawn(async move { ArtifactInput::from_comparison(&comparison) })
+                .await;
+            let _ = this.update(cx, |host, cx| {
+                host.apply_preparation(generation, prepared, cx);
+            });
+        });
+        self.preparation = Some(preparation);
+    }
+
+    /// Applies a background preparation only if its comparison is current.
+    fn apply_preparation(
+        &mut self,
+        generation: u64,
+        prepared: Option<ArtifactInput>,
+        cx: &mut Context<Self>,
+    ) {
+        let applied = self
+            .bridge
+            .borrow_mut()
+            .apply_prepared(generation, prepared);
+        if !applied {
+            return;
+        }
+        self.refresh_loaded_view(cx);
+        cx.notify();
+    }
+
+    /// Ask the loaded view to rebuild, re-running its computation when its
+    /// contribution is selected.
+    fn refresh_loaded_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.loaded.as_ref().map(|loaded| loaded.view.clone()) {
+            view.update(cx, |view, cx| view.refresh(cx));
+        }
     }
 
     /// Clear the reported load failure and restore the empty slot.
@@ -387,6 +568,7 @@ impl ExtensionHost {
             self.manager.unload(&id);
             self.decisions.remove(&id);
         }
+        self.bridge.borrow_mut().unload();
         self.sync_loaded();
     }
 
@@ -430,6 +612,23 @@ fn entry_for(manifest: &PluginManifest, requests: Option<RequestedAuthority>) ->
         version: manifest.version().to_owned(),
         requests,
     }
+}
+
+/// The host function a plugin calls to declare its comparison tool.
+///
+/// It only records state: a host function may not re-enter the script engine,
+/// and the load that is already in progress notifies the host when it returns.
+fn register_contribution(
+    bridge: &Rc<RefCell<BridgeState>>,
+    arguments: &HostArguments,
+) -> HostResult {
+    let id = arguments.string(0)?;
+    let title = arguments.string(1)?;
+    let session = bridge
+        .borrow_mut()
+        .register_contribution(id, title)
+        .map_err(HostError::new)?;
+    Ok(HostValue::from(session))
 }
 
 fn problem_for(error: &ManifestError) -> DiscoveryProblem {

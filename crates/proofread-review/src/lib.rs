@@ -13,11 +13,13 @@
 //! are stable values rather than list positions, so selection and navigation
 //! survive reordering and re-rendering.
 
+mod artifact;
 mod comparison;
 mod id;
 mod source;
 mod tool;
 
+pub use artifact::{ARTIFACT_CONTRACT_VERSION, ArtifactInput, MAX_ARTIFACT_SIDE_BYTES};
 pub use comparison::{
     ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion, Snapshot,
 };

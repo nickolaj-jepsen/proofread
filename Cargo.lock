@@ -6534,8 +6534,10 @@ dependencies = [
 name = "proofread-extensions"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "gpui-kit",
  "gpui-shell",
+ "proofread-review",
  "serde_json",
 ]
 

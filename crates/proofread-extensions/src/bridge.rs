@@ -1,0 +1,697 @@
+//! The host/plugin comparison bridge: the request a host sends, the result a
+//! plugin computes, and who owns either of them.
+//!
+//! The bridge is plain data with an explicit, versioned shape. It knows the
+//! review model's [`ArtifactInput`] (both versions of one artifact) but nothing
+//! about GPUI views or the script runtime's values; [`crate::surface`] maps
+//! those to and from the runtime.
+//!
+//! # Ownership
+//!
+//! A request belongs to one plugin load (its session token), one selected
+//! contribution, and one comparison generation. A result is accepted only when
+//! it echoes the current generation, so a result computed for an older
+//! comparison, an unloaded plugin, or another contribution is refused instead
+//! of displayed. The bridge is emptied on unload and on a new load.
+//!
+//! # Versioned boundary
+//!
+//! Both directions are bounded plain data. The request's contract version is
+//! [`proofread_review::ARTIFACT_CONTRACT_VERSION`]; the result names its own
+//! schema and must echo the request generation. Every accepted field is
+//! validated against a fixed bound before it reaches a view, so a plugin
+//! cannot return an unbounded or ill-typed value.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gpui_kit::{App, Global};
+use proofread_review::ArtifactInput;
+
+/// The `HostModule` a plugin imports to declare a comparison contribution.
+pub const HOST_MODULE: &str = "proofread";
+
+/// The function a plugin calls from its view's `init` to declare its
+/// comparison tool. It returns the load-session token the plugin must pass to
+/// [`COMPONENT`].
+pub const REGISTER_FUNCTION: &str = "register_comparison_tool";
+
+/// The module specifier the host-registered comparison surface is imported
+/// from.
+pub const COMPARISON_MODULE: &str = "proofread-comparison";
+
+/// The native component a plugin constructs with its computation callback.
+pub const COMPONENT: &str = "ComparisonSurface";
+
+/// The schema string a comparison result must carry.
+pub const RESULT_SCHEMA: &str = "proofread.comparison-result/1";
+
+/// The most comparison contributions one plugin load may declare.
+const MAX_CONTRIBUTIONS: usize = 4;
+
+/// The longest contribution id this contract carries.
+const MAX_CONTRIBUTION_ID: usize = 64;
+
+/// The longest contribution title this contract carries.
+const MAX_CONTRIBUTION_TITLE: usize = 64;
+
+/// The most rows a comparison result may carry.
+const MAX_RESULT_ROWS: usize = 128;
+
+/// The longest one result row may be.
+const MAX_RESULT_ROW_TEXT: usize = 256;
+
+/// The longest result summary may be.
+const MAX_RESULT_SUMMARY: usize = 256;
+
+/// The longest content digest may be.
+const MAX_RESULT_DIGEST: usize = 64;
+
+/// The shortest content digest may be; eight lowercase hex characters is a
+/// 32-bit digest written out.
+const MIN_RESULT_DIGEST: usize = 8;
+
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+/// One comparison contribution a plugin declared while loading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComparisonToolContribution {
+    id: String,
+    title: String,
+}
+
+impl ComparisonToolContribution {
+    fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+        }
+    }
+
+    /// The contribution's stable identity within its plugin.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The title the tool selector shows.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+}
+
+/// Which comparison presentation the workspace is showing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ComparisonToolSelection {
+    /// The built-in text comparison, available with or without a plugin.
+    #[default]
+    Text,
+    /// A contribution declared by the loaded plugin.
+    Plugin {
+        /// The selected contribution's stable identity.
+        contribution: String,
+    },
+}
+
+impl ComparisonToolSelection {
+    /// The selected contribution id, when a plugin tool is selected.
+    pub fn contribution(&self) -> Option<&str> {
+        match self {
+            Self::Text => None,
+            Self::Plugin { contribution } => Some(contribution),
+        }
+    }
+}
+
+/// One row of a plugin-computed comparison.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComparisonResultRow {
+    text: String,
+    changed: bool,
+}
+
+impl ComparisonResultRow {
+    fn new(text: impl Into<String>, changed: bool) -> Self {
+        Self {
+            text: text.into(),
+            changed,
+        }
+    }
+
+    /// The row's plain text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Whether the plugin marked this row as a change.
+    pub fn is_changed(&self) -> bool {
+        self.changed
+    }
+}
+
+/// A comparison result that crossed the boundary and was validated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginComparisonResult {
+    plugin: String,
+    contribution: String,
+    request: u64,
+    path: String,
+    summary: String,
+    original_digest: String,
+    modified_digest: String,
+    rows: Vec<ComparisonResultRow>,
+}
+
+impl PluginComparisonResult {
+    /// The plugin whose logic computed this result.
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
+    /// The contribution whose computation produced this result.
+    pub fn contribution(&self) -> &str {
+        &self.contribution
+    }
+
+    /// The comparison generation this result answers.
+    pub fn request(&self) -> u64 {
+        self.request
+    }
+
+    /// The artifact path the result was computed for.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The plugin's one-line summary.
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    /// The plugin's digest of the supplied original side.
+    pub fn original_digest(&self) -> &str {
+        &self.original_digest
+    }
+
+    /// The plugin's digest of the supplied modified side.
+    pub fn modified_digest(&self) -> &str {
+        &self.modified_digest
+    }
+
+    /// The plugin's comparison rows, in its own order.
+    pub fn rows(&self) -> &[ComparisonResultRow] {
+        &self.rows
+    }
+}
+
+/// A bridge failure worth showing: an invalid result, a refused callback, or a
+/// computation the runtime could not complete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginComparisonError {
+    message: String,
+}
+
+impl PluginComparisonError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    /// The diagnostic the plugin region shows.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// The request the currently selected tool answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveRequest {
+    generation: u64,
+    plugin: String,
+    contribution: String,
+    input: ArtifactInput,
+}
+
+impl ActiveRequest {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn contribution(&self) -> &str {
+        &self.contribution
+    }
+
+    pub(crate) fn input(&self) -> &ArtifactInput {
+        &self.input
+    }
+}
+
+/// Everything the bridge owns, in one place.
+#[derive(Default)]
+pub(crate) struct BridgeState {
+    session: u64,
+    plugin: Option<String>,
+    loading: Option<String>,
+    contributions: Vec<ComparisonToolContribution>,
+    selection: ComparisonToolSelection,
+    generation: u64,
+    /// The comparison's prepared artifact, independent of which plugin (if
+    /// any) is loaded. A request is built from it once a plugin tool is
+    /// selected, so loading or unloading a plugin does not discard the
+    /// comparison context.
+    prepared: Option<ArtifactInput>,
+    request: Option<ActiveRequest>,
+    result: Option<PluginComparisonResult>,
+    error: Option<PluginComparisonError>,
+}
+
+impl BridgeState {
+    /// Starts a plugin load: the previous plugin's contributions and results
+    /// cannot survive it.
+    pub(crate) fn begin_load(&mut self, plugin: &str) -> u64 {
+        self.clear_plugin();
+        self.session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+        self.loading = Some(plugin.to_owned());
+        self.session
+    }
+
+    /// Finishes a successful load.
+    pub(crate) fn finish_load(&mut self, plugin: &str) {
+        self.loading = None;
+        self.plugin = Some(plugin.to_owned());
+    }
+
+    /// Abandons a failed load without keeping anything it declared.
+    pub(crate) fn fail_load(&mut self) {
+        self.clear_plugin();
+    }
+
+    /// Removes the loaded plugin and everything that belonged to it.
+    pub(crate) fn unload(&mut self) {
+        self.clear_plugin();
+    }
+
+    fn clear_plugin(&mut self) {
+        self.session = 0;
+        self.plugin = None;
+        self.loading = None;
+        self.contributions.clear();
+        self.selection = ComparisonToolSelection::Text;
+        self.request = None;
+        self.result = None;
+        self.error = None;
+    }
+
+    /// Declares one contribution for the plugin currently loading.
+    ///
+    /// Only state is recorded: a host function may not re-enter the engine, and
+    /// the host is notified by the load that is already in progress.
+    pub(crate) fn register_contribution(&mut self, id: &str, title: &str) -> Result<u64, String> {
+        let Some(plugin) = self.loading.clone() else {
+            return Err(format!(
+                "{REGISTER_FUNCTION} is only available while a plugin is loading"
+            ));
+        };
+        let id = id.trim();
+        if id.is_empty()
+            || id.len() > MAX_CONTRIBUTION_ID
+            || !id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+            || !id
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+        {
+            return Err(format!(
+                "a comparison tool id must be at most {MAX_CONTRIBUTION_ID} lowercase \
+                 letters, digits, `.`, `-` or `_`, and start with a letter or digit; got {id:?}"
+            ));
+        }
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > MAX_CONTRIBUTION_TITLE {
+            return Err(format!(
+                "a comparison tool needs a title of at most {MAX_CONTRIBUTION_TITLE} characters"
+            ));
+        }
+        if self.contributions.len() >= MAX_CONTRIBUTIONS {
+            return Err(format!(
+                "a plugin may declare at most {MAX_CONTRIBUTIONS} comparison tools"
+            ));
+        }
+        if self.contributions.iter().any(|tool| tool.id == id) {
+            return Err(format!("comparison tool `{id}` is already declared"));
+        }
+        self.plugin = Some(plugin);
+        self.contributions.push(ComparisonToolContribution::new(id, title));
+        Ok(self.session)
+    }
+
+    /// What the loaded plugin declared, in declaration order.
+    pub(crate) fn contributions(&self) -> &[ComparisonToolContribution] {
+        &self.contributions
+    }
+
+    /// Which presentation the workspace selected.
+    pub(crate) fn selection(&self) -> &ComparisonToolSelection {
+        &self.selection
+    }
+
+    /// Selects a presentation; a contribution that is not declared is refused.
+    pub(crate) fn select(&mut self, selection: ComparisonToolSelection) -> bool {
+        if let ComparisonToolSelection::Plugin { contribution } = &selection
+            && !self.contributions.iter().any(|tool| &tool.id == contribution)
+        {
+            return false;
+        }
+        self.selection = selection;
+        self.result = None;
+        self.error = None;
+        self.rebuild_request();
+        true
+    }
+
+    /// Starts a new comparison context and returns its generation.
+    pub(crate) fn begin_comparison(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.prepared = None;
+        self.request = None;
+        self.result = None;
+        self.error = None;
+        self.generation
+    }
+
+    /// Applies a prepared artifact only if its comparison is still current.
+    ///
+    /// A `None` artifact means the comparison has nothing this contract can
+    /// carry; when a plugin tool is selected that is reported rather than
+    /// silently drawing nothing.
+    pub(crate) fn apply_prepared(
+        &mut self,
+        generation: u64,
+        prepared: Option<ArtifactInput>,
+    ) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.prepared = prepared;
+        self.rebuild_request();
+        self.result = None;
+        true
+    }
+
+    /// Builds the active request from the current artifact, if a plugin tool
+    /// is selected and a plugin is loaded.
+    fn rebuild_request(&mut self) {
+        self.request = None;
+        let Some(contribution) = self.selection.contribution().map(str::to_owned) else {
+            return;
+        };
+        let Some(plugin) = self.plugin.clone() else {
+            return;
+        };
+        let Some(input) = self.prepared.clone() else {
+            self.error = Some(PluginComparisonError::new(
+                "This comparison has no artifact the selected tool can compare.",
+            ));
+            return;
+        };
+        self.request = Some(ActiveRequest {
+            generation: self.generation,
+            plugin,
+            contribution,
+            input,
+        });
+    }
+
+    /// The current request, for the plugin surface to answer.
+    pub(crate) fn request(&self) -> Option<&ActiveRequest> {
+        self.request.as_ref()
+    }
+
+    /// The session token of the currently loaded plugin.
+    pub(crate) fn session(&self) -> u64 {
+        self.session
+    }
+
+    /// The loaded plugin's id.
+    pub(crate) fn plugin(&self) -> Option<&str> {
+        self.plugin.as_deref()
+    }
+
+    /// The validated result, when it answers the current request.
+    pub(crate) fn result(&self) -> Option<&PluginComparisonResult> {
+        self.result.as_ref()
+    }
+
+    /// The latest bridge failure, if any.
+    pub(crate) fn error(&self) -> Option<&PluginComparisonError> {
+        self.error.as_ref()
+    }
+
+    /// Stores a validated result if it still answers the current request.
+    pub(crate) fn store_result(&mut self, result: PluginComparisonResult) -> bool {
+        let Some(request) = self.request.as_ref() else {
+            return false;
+        };
+        if result.request != request.generation
+            || result.contribution != request.contribution
+            || result.plugin != request.plugin
+        {
+            return false;
+        }
+        self.result = Some(result);
+        self.error = None;
+        true
+    }
+
+    /// Records a failure that is visible in the plugin region.
+    pub(crate) fn fail(&mut self, message: impl Into<String>) {
+        self.result = None;
+        self.error = Some(PluginComparisonError::new(message));
+    }
+}
+
+/// Validates one plugin result against the request it answers.
+///
+/// The value is the runtime's plain-data result. Unknown fields, a different
+/// schema, a mismatched generation, or any value over its bound is refused
+/// with a message the plugin region shows.
+pub(crate) fn validate_result(
+    value: &gpui_shell::ComponentDataValue,
+    request: &ActiveRequest,
+) -> Result<PluginComparisonResult, String> {
+    use gpui_shell::ComponentDataValue;
+
+    let ComponentDataValue::Object(fields) = value else {
+        return Err(format!(
+            "the comparison result must be an object, got {}",
+            describe_data(value)
+        ));
+    };
+    let allowed = BTreeSet::from([
+        "schema",
+        "request",
+        "summary",
+        "original_digest",
+        "modified_digest",
+        "rows",
+    ]);
+    for (name, _) in fields {
+        if !allowed.contains(name.as_str()) {
+            return Err(format!("the comparison result has unknown field `{name}`"));
+        }
+    }
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+            .ok_or_else(|| format!("the comparison result is missing `{name}`"))
+    };
+
+    let schema = match field("schema")? {
+        ComponentDataValue::String(schema) => schema,
+        other => {
+            return Err(format!(
+                "`schema` must be a string, got {}",
+                describe_data(other)
+            ));
+        }
+    };
+    if schema != RESULT_SCHEMA {
+        return Err(format!(
+            "the comparison result schema is `{schema}`, expected `{RESULT_SCHEMA}`"
+        ));
+    }
+
+    let request_id = match field("request")? {
+        ComponentDataValue::Number(value)
+            if value.is_finite() && value.fract() == 0. && *value >= 1. =>
+        {
+            *value as u64
+        }
+        other => {
+            return Err(format!(
+                "`request` must be a whole comparison generation, got {}",
+                describe_data(other)
+            ));
+        }
+    };
+    if request_id != request.generation {
+        return Err(format!(
+            "the comparison result answers generation {request_id}, \
+             but generation {} is current",
+            request.generation
+        ));
+    }
+
+    let summary = bounded_string(field("summary")?, "summary", MAX_RESULT_SUMMARY)?;
+    if summary.is_empty() {
+        return Err("`summary` must not be empty".to_owned());
+    }
+    let original_digest = digest(field("original_digest")?, "original_digest")?;
+    let modified_digest = digest(field("modified_digest")?, "modified_digest")?;
+
+    let rows = match field("rows")? {
+        ComponentDataValue::Array(rows) => rows,
+        other => {
+            return Err(format!(
+                "`rows` must be an array, got {}",
+                describe_data(other)
+            ));
+        }
+    };
+    if rows.len() > MAX_RESULT_ROWS {
+        return Err(format!(
+            "`rows` carries {} rows; at most {MAX_RESULT_ROWS} are accepted",
+            rows.len()
+        ));
+    }
+    let mut validated = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let ComponentDataValue::Object(fields) = row else {
+            return Err(format!(
+                "row {index} must be an object, got {}",
+                describe_data(row)
+            ));
+        };
+        if fields.len() != 2 {
+            return Err(format!("row {index} must carry exactly `text` and `changed`"));
+        }
+        let mut text = None;
+        let mut changed = None;
+        for (name, value) in fields {
+            match name.as_str() {
+                "text" => {
+                    text = Some(bounded_string(
+                        value,
+                        &format!("row {index} text"),
+                        MAX_RESULT_ROW_TEXT,
+                    )?)
+                }
+                "changed" => match value {
+                    ComponentDataValue::Boolean(flag) => changed = Some(*flag),
+                    other => {
+                        return Err(format!(
+                            "row {index} `changed` must be a boolean, got {}",
+                            describe_data(other)
+                        ));
+                    }
+                },
+                other => return Err(format!("row {index} has unknown field `{other}`")),
+            }
+        }
+        validated.push(ComparisonResultRow::new(
+            text.ok_or_else(|| format!("row {index} is missing `text`"))?,
+            changed.ok_or_else(|| format!("row {index} is missing `changed`"))?,
+        ));
+    }
+
+    Ok(PluginComparisonResult {
+        plugin: request.plugin.clone(),
+        contribution: request.contribution.clone(),
+        request: request_id,
+        path: request.input.path().to_owned(),
+        summary,
+        original_digest,
+        modified_digest,
+        rows: validated,
+    })
+}
+
+fn bounded_string(
+    value: &gpui_shell::ComponentDataValue,
+    name: &str,
+    max: usize,
+) -> Result<String, String> {
+    let gpui_shell::ComponentDataValue::String(text) = value else {
+        return Err(format!("`{name}` must be a string, got {}", describe_data(value)));
+    };
+    if text.chars().count() > max {
+        return Err(format!(
+            "`{name}` carries {} characters; at most {max} are accepted",
+            text.chars().count()
+        ));
+    }
+    Ok(text.clone())
+}
+
+fn digest(value: &gpui_shell::ComponentDataValue, name: &str) -> Result<String, String> {
+    let digest = bounded_string(value, name, MAX_RESULT_DIGEST)?;
+    if digest.len() < MIN_RESULT_DIGEST
+        || !digest
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())
+    {
+        return Err(format!(
+            "`{name}` must be {MIN_RESULT_DIGEST}..={MAX_RESULT_DIGEST} lowercase hex characters"
+        ));
+    }
+    Ok(digest)
+}
+
+fn describe_data(value: &gpui_shell::ComponentDataValue) -> &'static str {
+    use gpui_shell::ComponentDataValue;
+    match value {
+        ComponentDataValue::Null => "null",
+        ComponentDataValue::Boolean(_) => "a boolean",
+        ComponentDataValue::Number(_) => "a number",
+        ComponentDataValue::String(_) => "a string",
+        ComponentDataValue::Array(_) => "an array",
+        ComponentDataValue::Object(_) => "an object",
+    }
+}
+
+/// The application-global holder of the bridge.
+///
+/// A GPUI global is shared application state, and both the `HostModule`
+/// functions and a materialized component can read it from the `App` they are
+/// given. Another host in the same `App` replaces it, which matches the
+/// production single-window composition.
+pub(crate) struct ComparisonBridge {
+    state: Rc<RefCell<BridgeState>>,
+}
+
+impl Global for ComparisonBridge {}
+
+impl ComparisonBridge {
+    /// Installs the bridge for this application, or reuses the existing one.
+    pub(crate) fn install(cx: &mut App) -> Rc<RefCell<BridgeState>> {
+        if let Some(bridge) = cx.try_global::<Self>() {
+            return bridge.state.clone();
+        }
+        let state = Rc::new(RefCell::new(BridgeState::default()));
+        cx.set_global(Self {
+            state: state.clone(),
+        });
+        state
+    }
+
+    /// The bridge's state, if a host installed one.
+    pub(crate) fn state(cx: &App) -> Option<Rc<RefCell<BridgeState>>> {
+        cx.try_global::<Self>().map(|bridge| bridge.state.clone())
+    }
+}
