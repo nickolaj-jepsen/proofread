@@ -234,8 +234,20 @@ fn render_surface(
             match invoke_compute(compute, &request, window, cx) {
                 Ok(value) => match validate_result(&value, &request) {
                     Ok(result) => {
-                        bridge.borrow_mut().store_result(result.clone());
-                        render_result(&result, &title, cx)
+                        // Only a result that still answers the current request
+                        // may update the view; a failure here means the
+                        // comparison moved on during the call.
+                        if bridge.borrow_mut().store_result(result.clone()) {
+                            render_result(&result, &title, cx)
+                        } else {
+                            message(
+                                "proofread-plugin-comparison-stale",
+                                "The comparison changed while the plugin was computing; \
+                                 its result was discarded.",
+                                true,
+                                cx,
+                            )
+                        }
                     }
                     Err(error) => {
                         let failure = format!("The comparison result was refused: {error}");
