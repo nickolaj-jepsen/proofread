@@ -452,6 +452,18 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
             .expect("the comparison indicates its file")
             .to_string();
         assert!(window.find("proofread-commit-metadata").visible());
+        println!(
+            "normal: metadata {:?} comparison {:?} file {:?} labels {}",
+            window.find("proofread-commit-metadata").bounds(),
+            window.find("proofread-comparison-region").bounds(),
+            window.find("proofread-file-indicator").bounds(),
+            window
+                .find_all_by_label(CHANGED_LINE)
+                .iter()
+                .map(|element| (element.bounds(), element.visible()))
+                .collect::<Vec<_>>()
+                .len()
+        );
         assert!(
             visible_label(window, CHANGED_LINE),
             "the selected comparison's split source is rendered"
@@ -553,4 +565,130 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
         let host: &ExtensionHost = view.read(cx).extensions().read(cx);
         assert!(host.loaded().is_none(), "unload freed the plugin view");
     });
+}
+
+#[gpui_kit::test]
+fn a_plugin_stays_subordinate_at_the_minimum_window_with_a_sample_comparison(
+    cx: &mut TestAppContext,
+) {
+    /// The first source line of the sample's second comparison, which stays on
+    /// screen at the minimum window; changed lines below it are reached through
+    /// the comparison's own region scrolling.
+    const FIRST_FILE_LINE: &str = "//! Proofread's application composition boundary.";
+
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let (handle, _view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_sample_and_second_commit(window, cx);
+        approve_fixture(window, cx);
+        window.render_frame(cx);
+        assert!(visible_label(window, FIRST_FILE_LINE));
+    })
+    .unwrap();
+
+    // The declared production minimum, with a plugin loaded: metadata, file
+    // navigation and real source stay visible, and the slot gives up height
+    // before the comparison does.
+    assert_minimum_coexistence(cx, handle, FIRST_FILE_LINE);
+
+    // The same contract at a representative zoom, where the minimum window and
+    // every minimum height scale with the 20 px base font.
+    let zoomed_minimum = cx.update(|cx| {
+        gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.));
+        proofread::min_window_size(cx)
+    });
+    assert_eq!(zoomed_minimum.width, gpui_kit::px(800.));
+    assert_eq!(zoomed_minimum.height, gpui_kit::px(600.));
+    assert_minimum_coexistence(cx, handle, FIRST_FILE_LINE);
+}
+
+/// Open the sample and select its second commit, whose first file has changed
+/// source lines to keep on screen.
+fn open_sample_and_second_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    window.click("proofread-open-sample", cx);
+    window.render_frame(cx);
+    window.render_frame(cx);
+    let rows: Vec<ElementSnapshot> = window
+        .find_all_by_role(Role::ListItem)
+        .into_iter()
+        .filter(ElementSnapshot::visible)
+        .collect();
+    click_observed(window, &rows[1], cx);
+    window.render_frame(cx);
+    window.render_frame(cx);
+}
+
+/// Approve the fixture plugin through the sheet and dismiss it.
+fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    open_plugins(window, cx);
+    window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
+    window.render_frame(cx);
+    window.click("plugins-close", cx);
+    window.render_frame(cx);
+    // The Diff records its viewport on a paint and lays its rows out again;
+    // give the uncovered comparison its frames back.
+    window.render_frame(cx);
+}
+
+/// Assert the sample comparison and the plugin coexist at the current minimum
+/// window, with every rem-based minimum resolved at `scale`.
+fn assert_minimum_coexistence(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    first_file_line: &str,
+) {
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    cx.simulate_window_resize(handle, minimum);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let rem = window.rem_size();
+        let metadata = window.find("proofread-commit-metadata");
+        let slot = window.find("proofread-plugin-slot");
+        let detail = window.find("proofread-detail-pane");
+        let comparison = window.find("proofread-comparison-region");
+        let expected_slot_min = gpui_kit::rems(6.).to_pixels(rem);
+        let expected_comparison_min = gpui_kit::rems(8.).to_pixels(rem);
+
+        assert_eq!(window.viewport_size(), minimum);
+        assert!(metadata.visible(), "commit metadata stays visible");
+        assert!(window.find("proofread-detail-header").visible());
+        assert!(window.find("proofread-file-indicator").visible());
+        assert!(
+            window.find("proofread-next-file").visible(),
+            "file navigation stays usable"
+        );
+        assert!(
+            visible_label(window, first_file_line),
+            "the comparison's actual source stays visible at the minimum window"
+        );
+
+        assert!(comparison.visible(), "the comparison keeps its region");
+        assert!(
+            comparison.bounds().size.height >= expected_comparison_min - gpui_kit::px(1.),
+            "the comparison keeps its height floor: {:?} < {:?}",
+            comparison.bounds().size.height,
+            expected_comparison_min
+        );
+        assert!(slot.visible(), "the plugin region stays on screen");
+        assert!(
+            slot.bounds().top() >= metadata.bounds().bottom() - gpui_kit::px(1.),
+            "the slot stays below the comparison's metadata"
+        );
+        assert!(slot.bounds().bottom() <= detail.bounds().bottom() + gpui_kit::px(1.));
+        assert!(
+            slot.bounds().size.height <= gpui_kit::rems(18.).to_pixels(rem) + gpui_kit::px(1.),
+            "the plugin region stays bounded"
+        );
+        assert!(
+            slot.bounds().size.height >= expected_slot_min - gpui_kit::px(1.),
+            "the plugin region keeps a usable minimum: {:?} < {:?}",
+            slot.bounds().size.height,
+            expected_slot_min
+        );
+    })
+    .expect("render the minimum-size Proofread window");
 }

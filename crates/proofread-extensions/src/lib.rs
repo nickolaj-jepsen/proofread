@@ -40,6 +40,13 @@ use gpui_kit::{App, Rems, rems};
 /// defined region below the review content and cannot take over the workspace.
 pub const PLUGIN_SLOT_HEIGHT: Rems = rems(18.);
 
+/// The shortest the plugin slot may become before the main comparison keeps
+/// its own minimum.
+///
+/// The slot is subordinate: when the window is too short for both, it gives up
+/// height first rather than pushing the comparison out of view.
+pub const PLUGIN_SLOT_MIN_HEIGHT: Rems = rems(6.);
+
 /// Initialize the script runtime's base layer and style surface.
 ///
 /// Call this once at application startup, before creating an

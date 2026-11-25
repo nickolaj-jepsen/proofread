@@ -27,9 +27,10 @@ use proofread_sample::{SampleCommit, SampleReview};
 use crate::detail::ReviewDetail;
 use crate::history;
 use crate::{
-    APP_NAME, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
-    HISTORY_MIN_WIDTH, SelectFirstCommit, SelectLastCommit, SelectNextCommit, SelectPreviousCommit,
-    ShowNextChange, ShowNextFile, ShowPreviousChange, ShowPreviousFile,
+    APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
+    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, SelectFirstCommit,
+    SelectLastCommit, SelectNextCommit, SelectPreviousCommit, ShowNextChange, ShowNextFile,
+    ShowPreviousChange, ShowPreviousFile,
 };
 
 /// The workspace context shown while no review source is open.
@@ -336,7 +337,7 @@ impl Proofread {
         .on_action(cx.listener(|this, _: &SelectLastCommit, _, cx| this.select_last_commit(cx)))
     }
 
-    fn render_detail_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_detail_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.selected_commit() {
             Some(commit) => div()
                 .id("proofread-detail-body")
@@ -346,7 +347,7 @@ impl Proofread {
                 .min_w_0()
                 .min_h_0()
                 .child(self.render_metadata(commit, cx))
-                .child(self.detail.clone())
+                .child(self.comparison_region(window))
                 // The plugin is an independent bounded region: approving one
                 // adds it below the comparison rather than replacing it.
                 .child(self.plugin_slot.clone())
@@ -396,6 +397,23 @@ impl Proofread {
             this.detail
                 .update(cx, |detail, cx| detail.show_next_change(cx))
         }))
+    }
+
+    /// The comparison region, with the height floor it keeps when a plugin
+    /// slot shares the detail pane.
+    fn comparison_region(&self, window: &Window) -> impl IntoElement {
+        let _ = window;
+        div()
+            .id("proofread-comparison-region")
+            .test_support()
+            .flex()
+            .flex_col()
+            .flex_grow_1()
+            .flex_shrink_0()
+            .flex_basis(DETAIL_COMPARISON_MIN_HEIGHT)
+            .min_h_0()
+            .overflow_hidden()
+            .child(self.detail.clone())
     }
 
     /// The selected commit's metadata and its explicit comparison target.
@@ -512,7 +530,7 @@ impl Proofread {
                     .child(
                         resizable_panel()
                             .size_range(DETAIL_MIN_WIDTH.to_pixels(rem)..Pixels::MAX)
-                            .child(self.render_detail_pane(cx)),
+                            .child(self.render_detail_pane(window, cx)),
                     ),
             )
     }

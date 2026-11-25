@@ -63,6 +63,13 @@ pub const HISTORY_MIN_WIDTH: Rems = rems(15.);
 /// The narrowest detail pane that still fits a side-by-side comparison.
 pub const DETAIL_MIN_WIDTH: Rems = rems(22.);
 
+/// The shortest height the comparison keeps when another region shares the
+/// detail pane.
+///
+/// A plugin slot gives up its own height first; this is the floor that keeps
+/// the commit's source, not just its metadata, on screen at the minimum window.
+pub const DETAIL_COMPARISON_MIN_HEIGHT: Rems = rems(8.);
+
 /// The key context in which history navigation is bound.
 const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
 

@@ -17,8 +17,8 @@ use gpui_kit::{
     div,
 };
 
-use crate::PLUGIN_SLOT_HEIGHT;
 use crate::host::ExtensionHost;
+use crate::{PLUGIN_SLOT_HEIGHT, PLUGIN_SLOT_MIN_HEIGHT};
 
 /// The workspace's bounded plugin region.
 ///
@@ -41,9 +41,8 @@ impl PluginSlot {
 }
 
 impl Render for PluginSlot {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let height = PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size());
 
         let loaded = self
             .host
@@ -57,9 +56,11 @@ impl Render for PluginSlot {
                 .role(Role::Region)
                 .test_support()
                 .aria_label(format!("Plugin view: {name}"))
-                .flex_shrink_0()
-                .h(height)
-                .min_h_0()
+                // Preferred height, but subordinate: it shrinks to its own
+                // minimum before the comparison loses its content.
+                .h(PLUGIN_SLOT_HEIGHT)
+                .min_h(PLUGIN_SLOT_MIN_HEIGHT)
+                .flex_shrink_1()
                 .overflow_hidden()
                 .border_t_1()
                 .border_color(theme.border)
@@ -126,8 +127,8 @@ impl Render for PluginSlot {
                 .role(Role::Alert)
                 .test_support()
                 .aria_label(format!("{heading}: {message}"))
-                .flex_shrink_0()
-                .max_h(height)
+                .max_h(PLUGIN_SLOT_HEIGHT)
+                .flex_shrink_1()
                 .overflow_hidden()
                 .gap_1()
                 .p_3()
