@@ -125,7 +125,7 @@ impl Proofread {
                                     body_id: "proofread-history-body",
                                     empty_id: "proofread-history-empty",
                                     title: HISTORY_PANE_TITLE,
-                                    icon: IconName::GitGraph,
+                                    icon: IconName::FolderOpen,
                                     empty_title: HISTORY_EMPTY_TITLE,
                                     empty_description: HISTORY_EMPTY_DESCRIPTION,
                                     focus: &self.history_focus,
@@ -143,7 +143,7 @@ impl Proofread {
                                     body_id: "proofread-detail-body",
                                     empty_id: "proofread-detail-empty",
                                     title: DETAIL_PANE_TITLE,
-                                    icon: IconName::GitCommitHorizontal,
+                                    icon: IconName::FileText,
                                     empty_title: DETAIL_EMPTY_TITLE,
                                     empty_description: DETAIL_EMPTY_DESCRIPTION,
                                     focus: &self.detail_focus,
@@ -193,6 +193,10 @@ fn render_pane(spec: PaneSpec<'_>, cx: &App) -> impl IntoElement {
         .test_support()
         .track_focus(spec.focus)
         .tab_stop(true)
+        // Own the visible focus on the pane surface itself: a tint needs no
+        // inset, so focusing never shifts a pane's content and no ancestor
+        // can clip it the way it would clip an outward ring.
+        .focus(|style| style.bg(theme.muted))
         .aria_label(spec.title)
         .flex()
         .flex_col()
@@ -213,11 +217,6 @@ fn render_pane(spec: PaneSpec<'_>, cx: &App) -> impl IntoElement {
                 .px_3()
                 .border_b_1()
                 .border_color(theme.border)
-                // The pane owns the focus; its heading band shows it. A tint
-                // and an accented underline need no inset, so focusing never
-                // shifts the pane's content and the ring cannot be clipped by
-                // the neighbouring pane.
-                .in_focus(|style| style.bg(theme.muted).border_color(theme.ring))
                 .font_family(theme.font_family.clone())
                 .text_sm()
                 .font_medium()
