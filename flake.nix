@@ -45,14 +45,43 @@
 
           buildInputs = nativeLibraries pkgs ++ (with pkgs; [ wayland-protocols ]);
 
-          # Wayland and Vulkan are opened by soname at runtime, and the bundled
-          # font gives the packaged application a UI face independent of the
-          # host's font packages.
-          postInstall = ''
-            wrapProgram $out/bin/proofread \
-              --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (nativeLibraries pkgs)} \
-              --prefix XDG_DATA_DIRS : ${pkgs.dejavu_fonts}/share
-          '';
+          # Wayland and Vulkan are opened by soname at runtime. The bundled
+          # font is a fallback for hosts without a usable UI face; the host's
+          # system and user font configuration still applies.
+          postInstall =
+            let
+              bundledFonts = pkgs.dejavu_fonts;
+            in
+            ''
+              mkdir -p $out/etc/fonts
+
+              # Fontconfig reads this file instead of the compiled default. It
+              # keeps the host's system and per-user configuration when they
+              # exist and adds the bundled face as a fallback, so a host with
+              # no UI font still renders text.
+              cat > $out/etc/fonts/fonts.conf <<EOF
+              <?xml version="1.0"?>
+              <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+              <fontconfig>
+                <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+                <include ignore_missing="yes" prefix="xdg">fontconfig/fonts.conf</include>
+                <include ignore_missing="yes">$out/etc/fonts/proofread-fonts.conf</include>
+              </fontconfig>
+              EOF
+
+              cat > $out/etc/fonts/proofread-fonts.conf <<EOF
+              <?xml version="1.0"?>
+              <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+              <fontconfig>
+                <dir>${bundledFonts}/share/fonts</dir>
+              </fontconfig>
+              EOF
+
+              wrapProgram $out/bin/proofread \
+                --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (nativeLibraries pkgs)} \
+                --prefix XDG_DATA_DIRS : ${bundledFonts}/share \
+                --set-default FONTCONFIG_FILE "$out/etc/fonts/fonts.conf"
+            '';
 
           meta = {
             description = "Native review application for local Git changes";
