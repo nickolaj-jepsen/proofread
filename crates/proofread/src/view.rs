@@ -22,18 +22,24 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _,
 };
-use proofread_extensions::{ComparisonToolSelection, ExtensionHost, ExtensionSources, PluginSlot};
-use proofread_review::{Comparison, ComparisonId, ReviewMetadata, SourceProvenance};
+use proofread_extensions::{
+    ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
+};
+use proofread_review::{
+    Comparison, ComparisonId, FileId, GroupId, ReviewMetadata, ReviewSet, SourceProvenance,
+};
 use proofread_sample::{SampleCommit, SampleReview};
 
 use crate::detail::ReviewDetail;
+use crate::groups::{self, GroupsSpec};
 use crate::history;
 use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::{
     APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
     HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, SelectFirstCommit,
-    SelectLastCommit, SelectNextCommit, SelectPreviousCommit, ShowNextChange, ShowNextFile,
-    ShowPreviousChange, ShowPreviousFile,
+    SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit, SelectNextGroup,
+    SelectPreviousCommit, SelectPreviousGroup, ShowNextChange, ShowNextFile, ShowPreviousChange,
+    ShowPreviousFile,
 };
 
 /// The workspace context shown while no review source is open.
@@ -57,6 +63,30 @@ const DETAIL_PANE_TITLE: &str = "Details";
 const DETAIL_EMPTY_TITLE: &str = "No commit selected";
 const DETAIL_EMPTY_DESCRIPTION: &str =
     "Select a commit in History to review its message and changes.";
+
+/// One group destination resolved against the active source.
+struct ResolvedGroupMember {
+    comparison: ComparisonId,
+    file: Option<FileId>,
+}
+
+/// A fingerprint of one review, so the grouping provider is asked again only
+/// when the source or its comparisons actually change.
+fn groups_fingerprint(
+    source: &proofread_review::ReviewSource,
+    comparisons: &[Comparison],
+) -> String {
+    let mut fingerprint = source.id().as_str().to_owned();
+    for comparison in comparisons {
+        fingerprint.push('|');
+        fingerprint.push_str(comparison.id().as_str());
+        fingerprint.push(':');
+        fingerprint.push_str(comparison.original().id().as_str());
+        fingerprint.push('>');
+        fingerprint.push_str(comparison.modified().id().as_str());
+    }
+    fingerprint
+}
 
 /// The application's root view.
 ///
@@ -86,6 +116,16 @@ pub struct Proofread {
     plugin_slot: Entity<PluginSlot>,
     /// The root re-renders when the host's forge providers or reviews change.
     _extensions_subscription: Subscription,
+    /// Keyboard ownership of the review outline.
+    groups_focus: FocusHandle,
+    /// The review group the user selected, by its stable identity.
+    selected_group: Option<GroupId>,
+    /// A group whose reference no longer resolves, with the outcome.
+    group_problem: Option<String>,
+    /// The review the grouping provider was last asked about, so a host
+    /// notification that changed nothing about the review does not re-request
+    /// groups.
+    observed_groups_for: Option<String>,
 }
 
 impl Proofread {
@@ -105,6 +145,7 @@ impl Proofread {
     ) -> Self {
         let history_focus = cx.focus_handle().tab_stop(true);
         let detail_focus = cx.focus_handle().tab_stop(true);
+        let groups_focus = cx.focus_handle().tab_stop(true);
         // Reviewing starts in the history list; the focus must be owned
         // explicitly rather than left to whichever control happens to exist.
         history_focus.focus(window, cx);
@@ -117,7 +158,14 @@ impl Proofread {
         // The chrome's source selector and the history list both read the
         // host, so the root observes it: a declared provider, an arriving
         // review set, and an unload are all visible without another event.
-        let subscription = cx.observe(&extensions, |_, _, cx| cx.notify());
+        // A host change can replace the outline's data (a load, an unload, a
+        // forge answer), so the refusal about the previous outline no longer
+        // holds and the active review's groups are re-offered if it changed.
+        let subscription = cx.observe(&extensions, |this, _, cx| {
+            this.group_problem = None;
+            this.sync_review_groups(cx);
+            cx.notify();
+        });
         Self {
             split: cx.new(|_| ResizableState::default()),
             history_focus,
@@ -129,6 +177,10 @@ impl Proofread {
             extensions,
             plugin_slot,
             _extensions_subscription: subscription,
+            groups_focus,
+            selected_group: None,
+            group_problem: None,
+            observed_groups_for: None,
         }
     }
 
@@ -197,11 +249,88 @@ impl Proofread {
     fn enter_source(&mut self, source: ActiveSource, window: &mut Window, cx: &mut Context<Self>) {
         self.active = Some(source);
         self.selected = None;
+        self.selected_group = None;
+        self.group_problem = None;
+        // The outline described the previous source. It is suspended until the
+        // new source has data, so an old group can never navigate content the
+        // workspace no longer shows.
+        self.observed_groups_for = None;
+        self.suspend_groups(cx);
         self.detail.update(cx, |detail, cx| detail.clear(cx));
         // The command may have been activated from the keyboard: move the
         // keyboard owner into the review, at the comparison list.
         self.history_focus.focus(window, cx);
+        self.sync_review_groups(cx);
         cx.notify();
+    }
+
+    /// Offer the active review to the loaded grouping provider.
+    ///
+    /// The provider organizes whichever source the workspace shows — the
+    /// built-in sample or a forge provider's current review set — so groups
+    /// always describe the data on screen. A source that is still loading is
+    /// suspended rather than grouped: an answer for another review must not
+    /// stay live, and an obsolete group reference is refused when it is
+    /// selected.
+    fn sync_review_groups(&mut self, cx: &mut Context<Self>) {
+        let (source, comparisons, fingerprint) = match &self.active {
+            None => {
+                self.suspend_groups(cx);
+                return;
+            }
+            Some(ActiveSource::Sample) => {
+                let Some(sample) = self.sample.as_ref() else {
+                    return;
+                };
+                let comparisons: Vec<Comparison> = sample
+                    .commits()
+                    .iter()
+                    .map(|commit| commit.comparison().clone())
+                    .collect();
+                let source = sample.source().clone();
+                let fingerprint = groups_fingerprint(&source, &comparisons);
+                (source, comparisons, fingerprint)
+            }
+            Some(ActiveSource::Forge { provider }) => {
+                let host = self.extensions.read(cx);
+                let ready = host.forge_selected().as_deref() == Some(provider.as_str())
+                    && host.forge_reviews().is_some();
+                let reviews: Option<ReviewSet> = ready.then(|| host.forge_reviews()).flatten();
+                drop(host);
+                let Some(reviews) = reviews else {
+                    self.suspend_groups(cx);
+                    return;
+                };
+                let comparisons: Vec<Comparison> = reviews
+                    .reviews()
+                    .iter()
+                    .flat_map(|review| review.comparisons().iter().cloned())
+                    .collect();
+                let source = reviews.source().clone();
+                let fingerprint = groups_fingerprint(&source, &comparisons);
+                (source, comparisons, fingerprint)
+            }
+        };
+        if self.observed_groups_for.as_deref() == Some(fingerprint.as_str()) {
+            return;
+        }
+        self.observed_groups_for = Some(fingerprint);
+        self.extensions.update(cx, |host, cx| {
+            host.observe_review(&source, comparisons.iter(), cx)
+        });
+    }
+
+    /// Suspend the outline until a source supplies a review.
+    ///
+    /// The empty fingerprint means "already suspended": a host notification
+    /// cannot make the workspace suspend the same review twice.
+    fn suspend_groups(&mut self, cx: &mut Context<Self>) {
+        if self.observed_groups_for.as_deref() == Some("") {
+            return;
+        }
+        self.observed_groups_for = Some(String::new());
+        self.extensions
+            .update(cx, |host, cx| host.suspend_review(cx));
     }
 
     /// One comparison of the active source, by its stable identity.
@@ -233,9 +362,146 @@ impl Proofread {
             return;
         };
         self.selected = Some(id);
+        // The comparison changed: a group that described the previous one is no
+        // longer the outline's selection. Group navigation re-establishes its
+        // own selection after this call.
+        self.selected_group = None;
         self.detail
             .update(cx, |detail, cx| detail.show(&comparison, cx));
         cx.notify();
+    }
+
+    /// Resolve one of a group's references against the active source.
+    ///
+    /// The comparison, its snapshot pair, and the selected file are checked
+    /// against the source the workspace is showing, whichever source that is.
+    /// A reference that no longer resolves is refused with a named reason
+    /// instead of being rebound to other content.
+    fn resolve_group_member(
+        &self,
+        group: &proofread_review::ReviewGroup,
+        cx: &App,
+    ) -> Result<ResolvedGroupMember, String> {
+        let Some(reference) = group.first_reference() else {
+            return Err(format!(
+                "The group “{}” does not refer to any comparison.",
+                group.title()
+            ));
+        };
+        let comparison_id = reference.comparison().clone();
+        let Some(comparison) = self.comparison_for(&comparison_id, cx) else {
+            return Err(format!(
+                "The group “{}” refers to a comparison that is not part of this review.",
+                group.title()
+            ));
+        };
+        if !reference.matches(&comparison) {
+            return Err(format!(
+                "The group “{}” was organized around different versions of this comparison; \
+                 it was not applied.",
+                group.title()
+            ));
+        }
+        let file = reference.first_file().cloned();
+        if let Some(file) = file.as_ref()
+            && comparison.file(file).is_none()
+        {
+            return Err(format!(
+                "The group “{}” refers to a file this comparison no longer contains.",
+                group.title()
+            ));
+        }
+        Ok(ResolvedGroupMember {
+            comparison: comparison_id,
+            file,
+        })
+    }
+
+    /// Select one review group and show the comparison and file it names.
+    ///
+    /// The group's own stable identity is stored for the outline; its reference
+    /// is resolved by comparison, snapshot, and file identity against the
+    /// active source. A reference that no longer resolves leaves the current
+    /// selection untouched and states a recoverable outcome, so a selected
+    /// group can never silently land on other content.
+    fn select_group(&mut self, id: &GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        let group = match self.extensions.read(cx).grouping_state() {
+            GroupingState::Ready { groups, .. } => groups.group(id).cloned(),
+            _ => None,
+        };
+        let Some(group) = group else {
+            self.group_problem =
+                Some("This group is no longer part of the loaded plugin's outline.".to_owned());
+            cx.notify();
+            return;
+        };
+        let resolved = match self.resolve_group_member(&group, cx) {
+            Ok(resolved) => resolved,
+            Err(problem) => {
+                self.group_problem = Some(problem);
+                cx.notify();
+                return;
+            }
+        };
+        self.group_problem = None;
+        self.select_comparison(resolved.comparison, cx);
+        // Selecting a group is what makes it the outline's selection; showing
+        // another comparison from the history or a key binding clears it,
+        // because the outline must not claim a group the content no longer
+        // matches.
+        self.selected_group = Some(group.id().clone());
+        self.groups_focus.focus(window, cx);
+        if let Some(file) = resolved.file {
+            self.detail
+                .update(cx, |detail, cx| detail.select_file(&file, cx));
+        }
+        cx.notify();
+    }
+
+    /// Move the outline selection by `delta` groups and show the group.
+    fn step_group(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = match self.extensions.read(cx).grouping_state() {
+            GroupingState::Ready { groups, .. } => groups
+                .groups()
+                .iter()
+                .map(|group| group.id().clone())
+                .collect::<Vec<_>>(),
+            _ => return,
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let current = self
+            .selected_group
+            .as_ref()
+            .and_then(|selected| ids.iter().position(|id| id == selected));
+        let target = match (current, delta) {
+            (Some(index), delta) => {
+                (index as isize + delta).clamp(0, ids.len() as isize - 1) as usize
+            }
+            (None, delta) if delta < 0 => ids.len() - 1,
+            (None, _) => 0,
+        };
+        let id = ids[target].clone();
+        self.select_group(&id, window, cx);
+    }
+
+    /// Show the first or last group of the outline.
+    fn select_edge_group(&mut self, last: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let id = match self.extensions.read(cx).grouping_state() {
+            GroupingState::Ready { groups, .. } => {
+                let groups = groups.groups();
+                if last {
+                    groups.last().map(|group| group.id().clone())
+                } else {
+                    groups.first().map(|group| group.id().clone())
+                }
+            }
+            _ => None,
+        };
+        if let Some(id) = id {
+            self.select_group(&id, window, cx);
+        }
     }
 
     /// The history list's sections for the active source.
@@ -536,21 +802,44 @@ impl Proofread {
         sections: Vec<ReviewSection>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let grouping = self.extensions.read(cx).grouping_state();
         div()
             .id("proofread-history-body")
             .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scrollbar()
-            .child(history::comparison_list(
-                &sections,
-                self.selected.as_ref(),
-                cx.listener(|this, id: &ComparisonId, _, cx| {
-                    this.select_comparison(id.clone(), cx)
-                }),
-                cx,
-            ))
+            .when(grouping.is_available(), |this| {
+                this.child(groups::review_groups(
+                    GroupsSpec {
+                        state: &grouping,
+                        selected: self.selected_group.as_ref(),
+                        problem: self.group_problem.as_deref(),
+                        focus: &self.groups_focus,
+                    },
+                    cx.listener(|this, id: &GroupId, window, cx| this.select_group(id, window, cx)),
+                    cx,
+                ))
+            })
+            .child(
+                div()
+                    .id("proofread-history-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(history::comparison_list(
+                        &sections,
+                        self.selected.as_ref(),
+                        cx.listener(|this, id: &ComparisonId, _, cx| {
+                            this.select_comparison(id.clone(), cx)
+                        }),
+                        cx,
+                    )),
+            )
             .into_any_element()
     }
 
@@ -574,6 +863,20 @@ impl Proofread {
         .on_action(cx.listener(|this, _: &SelectNextCommit, _, cx| this.select_next_commit(cx)))
         .on_action(cx.listener(|this, _: &SelectFirstCommit, _, cx| this.select_first_commit(cx)))
         .on_action(cx.listener(|this, _: &SelectLastCommit, _, cx| this.select_last_commit(cx)))
+        .on_action(
+            cx.listener(|this, _: &SelectPreviousGroup, window, cx| {
+                this.step_group(-1, window, cx)
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &SelectNextGroup, window, cx| this.step_group(1, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &SelectFirstGroup, window, cx| {
+            this.select_edge_group(false, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &SelectLastGroup, window, cx| {
+            this.select_edge_group(true, window, cx)
+        }))
     }
 
     fn render_detail_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

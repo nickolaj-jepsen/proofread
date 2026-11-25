@@ -1,0 +1,242 @@
+//! The review outline: the ordered groups a grouping provider supplied.
+//!
+//! This band is host-owned navigation, not plugin presentation. It shows the
+//! provider's groups in the provider's order with their titles and the selected
+//! group's explanation, and it requests the same domain navigation a commit row
+//! or a key binding does. The band owns its own keyboard scope, so moving among
+//! groups never competes with commit selection.
+
+use std::rc::Rc;
+
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, div, prelude::FluentBuilder as _,
+};
+use proofread_extensions::GroupingState;
+use proofread_review::GroupId;
+
+use crate::identity;
+use crate::{GROUPS_KEY_CONTEXT, GROUPS_MAX_HEIGHT};
+
+/// A request from a group row to select one group.
+type SelectHandler = Rc<dyn Fn(&GroupId, &mut Window, &mut App)>;
+
+/// What the outline shows for one render.
+pub struct GroupsSpec<'a> {
+    /// The loaded grouping provider's state for the current review.
+    pub state: &'a GroupingState,
+    /// The group the user selected, by its stable identity.
+    pub selected: Option<&'a GroupId>,
+    /// A group whose reference no longer resolves, with the outcome.
+    pub problem: Option<&'a str>,
+    /// Keyboard ownership of the outline.
+    pub focus: &'a FocusHandle,
+}
+
+/// The review outline region.
+///
+/// Its heading is always present once a grouping provider is loaded, so the
+/// outline's loading, empty, and refused states are visible near the object
+/// they describe rather than appearing as an unexplained absence.
+pub fn review_groups(
+    spec: GroupsSpec<'_>,
+    on_select: impl Fn(&GroupId, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let on_select: SelectHandler = Rc::new(on_select);
+    let mut band = div()
+        .id("proofread-groups")
+        .role(Role::Region)
+        .test_support()
+        .aria_label("Review groups")
+        .track_focus(spec.focus)
+        .tab_stop(true)
+        .focus(|style| style.bg(theme.muted))
+        .key_context(GROUPS_KEY_CONTEXT)
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .min_w_0()
+        .border_b_1()
+        .border_color(theme.border);
+
+    let count = match spec.state {
+        GroupingState::Ready { groups, .. } => Some(format!("{} groups", groups.len())),
+        _ => None,
+    };
+    band = band.child(
+        div()
+            .id("proofread-groups-header")
+            .role(Role::Heading)
+            .test_support()
+            .aria_label("Review groups")
+            .flex()
+            .items_center()
+            .gap_2()
+            .h_7()
+            .px_3()
+            .text_xs()
+            .font_medium()
+            .text_color(theme.muted_foreground)
+            .child("Review groups")
+            .child(div().flex_1())
+            .when_some(count, |this, count| {
+                this.child(
+                    div()
+                        .id("proofread-groups-count")
+                        .test_support()
+                        .aria_label(count.clone())
+                        .child(count),
+                )
+            }),
+    );
+
+    if let Some(problem) = spec.problem {
+        band = band.child(
+            div()
+                .id("proofread-groups-problem")
+                .role(Role::Alert)
+                .test_support()
+                .aria_label(problem.to_owned())
+                .px_3()
+                .py_2()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(problem.to_owned()),
+        );
+    }
+
+    match spec.state {
+        GroupingState::Unavailable => band.into_any_element(),
+        GroupingState::Failed { message, .. } => band
+            .child(
+                div()
+                    .id("proofread-groups-error")
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(message.clone())
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(message.clone()),
+            )
+            .child(
+                div()
+                    .id("proofread-groups-recovery")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label("Fix the plugin's groups or unload it to review without them.")
+                    .px_3()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Fix the plugin's groups, or unload it to review without them."),
+            )
+            .into_any_element(),
+        GroupingState::Loading { .. } => band
+            .child(
+                div()
+                    .id("proofread-groups-loading")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label("Loading review groups…")
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Loading review groups…"),
+            )
+            .into_any_element(),
+        GroupingState::Empty { .. } => band
+            .child(
+                div()
+                    .id("proofread-groups-empty")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label("This plugin supplied no review groups for this review.")
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("This plugin supplied no review groups for this review."),
+            )
+            .into_any_element(),
+        GroupingState::Ready { groups, .. } => {
+            // The scroll owner wraps its element, so it carries no observed
+            // identity of its own; the bounded list around it does.
+            let mut rows = div().flex().flex_col().min_w_0();
+            for group in groups.groups() {
+                let selected = spec.selected == Some(group.id());
+                let id = group.id().clone();
+                let handler = on_select.clone();
+                rows = rows.child(
+                    div()
+                        .id(identity::group_row(group.id()))
+                        .role(Role::ListItem)
+                        .test_support()
+                        .aria_label(group.title().to_owned())
+                        .aria_selected(selected)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .px_3()
+                        .py_2()
+                        .when(selected, |this| {
+                            this.bg(theme.list_active).text_color(theme.foreground)
+                        })
+                        .when(!selected, |this| {
+                            this.hover(|style| style.bg(theme.list_hover))
+                                .text_color(theme.foreground)
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .child(group.title().to_owned()),
+                        )
+                        .when(selected, |this| {
+                            this.when_some(group.explanation(), |this, explanation| {
+                                this.child(
+                                    div()
+                                        .id("proofread-group-explanation")
+                                        .role(Role::Label)
+                                        .test_support()
+                                        .aria_label(explanation.to_owned())
+                                        .whitespace_normal()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(explanation.to_owned()),
+                                )
+                            })
+                        })
+                        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            handler(&id, window, cx);
+                        }),
+                );
+            }
+            band.child(
+                div()
+                    .id("proofread-groups-list")
+                    .role(Role::Group)
+                    .test_support()
+                    .aria_label("Review groups")
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .max_h(GROUPS_MAX_HEIGHT)
+                    .child(div().overflow_y_scrollbar().child(rows)),
+            )
+            .into_any_element()
+        }
+        // A state this build does not know is drawn as its heading alone
+        // rather than as another state's content.
+        _ => band.into_any_element(),
+    }
+}

@@ -5,6 +5,7 @@
 //! [`init`] and [`open`], so the exercised view is the one Proofread ships.
 
 mod detail;
+mod groups;
 mod history;
 pub mod identity;
 mod review_source;
@@ -39,6 +40,14 @@ gpui_kit::actions!(
         ShowPreviousChange,
         /// Reveal the next changed group of the displayed comparison.
         ShowNextChange,
+        /// Move the review outline to the previous group and show it.
+        SelectPreviousGroup,
+        /// Move the review outline to the next group and show it.
+        SelectNextGroup,
+        /// Move the review outline to the first group and show it.
+        SelectFirstGroup,
+        /// Move the review outline to the last group and show it.
+        SelectLastGroup,
     ]
 );
 
@@ -77,6 +86,16 @@ const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
 /// The key context in which file and change navigation is bound.
 const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
 
+/// The key context in which review-outline navigation is bound.
+const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";
+
+/// The tallest the review outline grows before its own list scrolls.
+///
+/// The outline is navigation metadata: four groups with the selected one's
+/// explanation fit, and beyond that its own list scrolls rather than pushing
+/// the commit list out of the history pane.
+pub const GROUPS_MAX_HEIGHT: Rems = rems(12.);
+
 /// Resolve [`MIN_WINDOW_SIZE`] against the application's current base font.
 pub fn min_window_size(cx: &App) -> Size<Pixels> {
     let rem = cx.theme().font_size;
@@ -107,6 +126,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("]", ShowNextFile, Some(DETAIL_KEY_CONTEXT)),
         KeyBinding::new("p", ShowPreviousChange, Some(DETAIL_KEY_CONTEXT)),
         KeyBinding::new("n", ShowNextChange, Some(DETAIL_KEY_CONTEXT)),
+        KeyBinding::new("up", SelectPreviousGroup, Some(GROUPS_KEY_CONTEXT)),
+        KeyBinding::new("down", SelectNextGroup, Some(GROUPS_KEY_CONTEXT)),
+        KeyBinding::new("home", SelectFirstGroup, Some(GROUPS_KEY_CONTEXT)),
+        KeyBinding::new("end", SelectLastGroup, Some(GROUPS_KEY_CONTEXT)),
     ]);
 }
 

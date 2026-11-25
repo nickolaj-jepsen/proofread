@@ -247,6 +247,25 @@ impl ReviewDetail {
         self.reveal_file(cx);
     }
 
+    /// Reveal one changed file selected by its stable identity.
+    ///
+    /// Group navigation resolves a file by identity, so a reference to a file
+    /// this comparison no longer contains is refused rather than clamped to
+    /// whichever file now sits at that position. Returns whether the file is
+    /// part of the displayed comparison.
+    pub fn select_file(&mut self, file: &FileId, cx: &mut Context<Self>) -> bool {
+        let Some(shown) = self.shown.as_mut() else {
+            return false;
+        };
+        let Some(index) = shown.files.iter().position(|held| &held.file == file) else {
+            return false;
+        };
+        shown.selected_file = index;
+        shown.selected_change = 0;
+        self.reveal_file(cx);
+        true
+    }
+
     /// Reveal the previous file's first change.
     pub fn show_previous_file(&mut self, cx: &mut Context<Self>) {
         let Some(shown) = self.shown.as_mut() else {

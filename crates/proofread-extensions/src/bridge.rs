@@ -27,6 +27,8 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::group::{GroupContext, GroupRequest, GroupState, GroupingState};
+
 use gpui_kit::{App, Global};
 use proofread_review::ArtifactInput;
 
@@ -283,6 +285,11 @@ pub(crate) struct BridgeState {
     request: Option<ActiveRequest>,
     result: Option<PluginComparisonResult>,
     error: Option<PluginComparisonError>,
+    /// The separate grouping family: its own provider, review context,
+    /// request, validated groups, and failure. It shares the load session so
+    /// one unload removes both capabilities without either borrowing the
+    /// other's result.
+    groups: GroupState,
 }
 
 impl BridgeState {
@@ -320,6 +327,7 @@ impl BridgeState {
         self.request = None;
         self.result = None;
         self.error = None;
+        self.groups.clear();
     }
 
     /// Declares one contribution for the plugin currently loading.
@@ -537,6 +545,75 @@ impl BridgeState {
     pub(crate) fn fail(&mut self, message: impl Into<String>) {
         self.result = None;
         self.error = Some(PluginComparisonError::new(message));
+    }
+
+    /// Declares the grouping provider for the plugin currently loading.
+    ///
+    /// A grouping provider belongs to the same load session as a comparison
+    /// tool, so one unload removes both and a late group result can never
+    /// answer a later load.
+    pub(crate) fn register_group_provider(&mut self, id: &str, title: &str) -> Result<u64, String> {
+        if self.loading.is_none() {
+            return Err(format!(
+                "{} is only available while a plugin is loading",
+                crate::group::GROUPING_HOST_FUNCTION
+            ));
+        }
+        self.groups.register_provider(id, title, self.session)
+    }
+
+    /// Starts a new review context for the grouping provider and returns its
+    /// generation. The context is kept even before a plugin is loaded, so a
+    /// provider approved later computes from the review already open.
+    pub(crate) fn begin_group_review(&mut self, context: GroupContext) -> u64 {
+        self.groups.begin_review(context)
+    }
+
+    /// The grouping provider the loaded plugin declared, if any.
+    pub(crate) fn group_provider(&self) -> Option<&crate::group::GroupingProviderContribution> {
+        self.groups.provider()
+    }
+
+    /// Suspends grouping while a source is being selected or loaded.
+    pub(crate) fn suspend_group_review(&mut self) {
+        self.groups.suspend_review();
+    }
+
+    /// Records a review the grouping boundary could not describe.
+    pub(crate) fn fail_group_review(&mut self, message: String) {
+        self.groups.fail_review(message);
+    }
+
+    /// The grouping request the plugin's surface must answer, if any.
+    pub(crate) fn group_request(&self) -> Option<&GroupRequest> {
+        self.groups.request()
+    }
+
+    /// The groups stored for a request, when that request is still current.
+    pub(crate) fn groups_for(
+        &self,
+        request: &GroupRequest,
+    ) -> Option<&proofread_review::ReviewGroups> {
+        self.groups.groups_for(request)
+    }
+
+    /// Stores validated groups only if they still answer the current request.
+    pub(crate) fn store_groups(
+        &mut self,
+        generation: u64,
+        groups: proofread_review::ReviewGroups,
+    ) -> bool {
+        self.groups.store_groups(generation, groups)
+    }
+
+    /// Records a grouping refusal worth showing.
+    pub(crate) fn fail_groups(&mut self, message: impl Into<String>) {
+        self.groups.fail(message);
+    }
+
+    /// What the review outline should show for the current plugin and review.
+    pub(crate) fn grouping_state(&self) -> GroupingState {
+        self.groups.state(self.plugin.is_some())
     }
 }
 

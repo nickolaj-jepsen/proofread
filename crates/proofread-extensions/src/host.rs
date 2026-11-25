@@ -32,6 +32,8 @@ use crate::catalog::PluginCatalog;
 use crate::forge::{
     ForgeBridge, ForgeProviderContribution, ForgeState, REGISTER_PROVIDER_FUNCTION,
 };
+use crate::group;
+use crate::group::{GroupContext, GroupingState};
 use crate::sources::ExtensionSources;
 use crate::surface;
 
@@ -251,6 +253,7 @@ impl ExtensionHost {
         // functions record state and do not re-enter the engine.
         let module_bridge = bridge.clone();
         let module_forge = forge.clone();
+        let module_group = bridge.clone();
         let module = HostModule::new(HOST_MODULE)
             .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
                 register_contribution(&module_bridge, arguments)
@@ -258,8 +261,14 @@ impl ExtensionHost {
             .function(REGISTER_PROVIDER_FUNCTION, move |arguments: &HostArguments| {
                 register_forge_provider(&module_forge, arguments)
             })
+            .function(
+                group::GROUPING_HOST_FUNCTION,
+                move |arguments: &HostArguments| group::register_provider(&module_group, arguments),
+            )
             .declarations(
-                "export function register_comparison_tool(id: string, title: string, mediaType: string): number;\nexport function register_forge_provider(id: string, title: string): number;\n",
+                "export function register_comparison_tool(id: string, title: string, mediaType: string): number;\n\
+                 export function register_forge_provider(id: string, title: string): number;\n\
+                 export function register_grouping_provider(id: string, title: string): number;\n",
             );
         let manager = match manager.with_host_module(module) {
             Ok(manager) => manager,
@@ -481,6 +490,51 @@ impl ExtensionHost {
     /// The latest comparison bridge failure, when one is visible.
     pub fn comparison_error(&self) -> Option<PluginComparisonError> {
         self.bridge.borrow().error().cloned()
+    }
+
+    /// What the loaded grouping provider supplied for the active review.
+    ///
+    /// This is review metadata, not comparison presentation: the outline reads
+    /// it, and navigating a group never recomputes a comparison by itself.
+    pub fn grouping_state(&self) -> GroupingState {
+        self.bridge.borrow().grouping_state()
+    }
+
+    /// Provide the review a grouping provider organizes.
+    ///
+    /// The review is described as bounded plain data (source identity, then
+    /// each comparison's identity, snapshot pair and changed files) and copied
+    /// before any plugin runs, so a provider computes from the review that was
+    /// actually open and its result is validated against that same description.
+    /// A review the boundary cannot describe is reported in the outline rather
+    /// than truncated.
+    pub fn observe_review<'a>(
+        &mut self,
+        source: &proofread_review::ReviewSource,
+        comparisons: impl IntoIterator<Item = &'a Comparison>,
+        cx: &mut Context<Self>,
+    ) {
+        match GroupContext::from_review(source, comparisons) {
+            Ok(context) => {
+                self.bridge.borrow_mut().begin_group_review(context);
+            }
+            Err(problem) => {
+                self.bridge.borrow_mut().fail_group_review(problem);
+            }
+        }
+        self.refresh_loaded_view(cx);
+        cx.notify();
+    }
+
+    /// Suspend the outline while no review is being shown.
+    ///
+    /// The provider stays registered; the previous review's groups, request,
+    /// and refusal are discarded, so a group from another source cannot stay
+    /// live and a late result can never answer the next review.
+    pub fn suspend_review(&mut self, cx: &mut Context<Self>) {
+        self.bridge.borrow_mut().suspend_group_review();
+        self.refresh_loaded_view(cx);
+        cx.notify();
     }
 
     /// The forge providers the loaded plugin declared, in declaration order.

@@ -76,3 +76,8 @@ review_id! {
     /// A changed file inside a comparison, stable across reordering.
     FileId
 }
+
+review_id! {
+    /// One provider-supplied review group, stable across reordering.
+    GroupId
+}

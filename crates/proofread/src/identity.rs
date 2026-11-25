@@ -7,7 +7,7 @@
 //! integration tests.
 
 use gpui_kit::ElementId;
-use proofread_review::ComparisonId;
+use proofread_review::{ComparisonId, GroupId};
 
 /// The identity of the history row for one comparison.
 pub fn commit_row(id: &ComparisonId) -> ElementId {
@@ -27,4 +27,13 @@ pub fn review_title(key: &str) -> ElementId {
 /// The identity of one review's identity and context inside its group.
 pub fn review_context(key: &str) -> ElementId {
     ElementId::Name(format!("proofread-review-context/{key}").into())
+}
+
+/// The identity of the review-outline row for one group.
+///
+/// The provider's group identity, never its position, so reordering the
+/// outline or re-rendering it keeps selection and keyboard state on the same
+/// group.
+pub fn group_row(id: &GroupId) -> ElementId {
+    ElementId::Name(format!("proofread-group-row/{}", id.as_str()).into())
 }

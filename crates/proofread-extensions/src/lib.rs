@@ -42,6 +42,20 @@
 //! forge-specific view hierarchy. No network, credential, or Git access is
 //! involved.
 //!
+//! # The grouping bridge
+//!
+//! Grouping is a third, separate family with its own host function
+//! (`register_grouping_provider`) and its own native `GroupingSurface`
+//! element. The host describes the open review — whichever source supplied it —
+//! as bounded plain data: source identity, then each comparison's identity,
+//! snapshot pair, and changed files. The plugin derives ordered groups, and the
+//! host validates every group and every destination against that same
+//! description before storing it. A group names explicit comparison, snapshot,
+//! and file identities; the host never resolves a destination by list position,
+//! and an obsolete result or an unknown reference is refused with the offending
+//! group named. The application's own review outline presents and navigates the
+//! groups, so grouping data stays separate from comparison presentation.
+//!
 //! The runtime offers no public host-to-script call except a component
 //! callback, and no public way to identify the calling script view. The load
 //! token returned by `register_comparison_tool` is therefore what binds a
@@ -75,6 +89,8 @@ mod bridge;
 mod catalog;
 mod forge;
 mod forge_surface;
+mod group;
+mod group_surface;
 mod host;
 mod slot;
 mod sources;
@@ -85,6 +101,10 @@ pub use bridge::{
     PluginComparisonError, PluginComparisonResult,
 };
 pub use forge::ForgeProviderContribution;
+pub use group::{
+    GROUPING_COMPONENT, GROUPING_HOST_FUNCTION, GroupingProviderContribution, GroupingState,
+    PluginGroupError,
+};
 pub use host::{DiscoveryProblem, ExtensionHost, LoadFailure, PluginEntry, PluginStatus};
 pub use slot::PluginSlot;
 pub use sources::ExtensionSources;
