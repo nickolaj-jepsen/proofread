@@ -53,12 +53,15 @@
 //! reflog entry, libgit2's own occupancy refusal, and one small, well-defined
 //! step whose failure is reportable. What it costs is the ability to fail
 //! *before* the working tree moves when something prevents the publication
-//! itself: a `HEAD` lock another process holds is not visible to any public
-//! preflight, so the tree and the index are already written when publication
-//! fails. That window is detected here and reported as [`CheckoutOutcome::Failed`]
+//! itself: neither the SAFE checkout's own action planning nor `set_head`'s
+//! write looks for a `HEAD` lock another process holds, so the tree and the
+//! index are already written when publication fails. A `HEAD` transaction that
+//! locked `HEAD` for itself (and published through `set_symbolic_target` rather
+//! than `set_head`) would notice that lock; that is a different design with its
+//! own trade-offs, and this module does not claim it is impossible. The window
+//! this design leaves is detected and reported as [`CheckoutOutcome::Failed`]
 //! with the state actually read back, never retried with a force or undone with
-//! a reset, and this module makes no atomicity promise across processes or
-//! against a crash.
+//! a reset, and no atomicity is promised across processes or against a crash.
 //!
 //! Ownership is therefore decided here, before the first write, for every
 //! recorded checkout including the main one, read straight from the shared Git

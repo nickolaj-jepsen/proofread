@@ -595,14 +595,57 @@ impl Proofread {
                 cx.notify();
             }
             LocalGitEvent::CheckoutFinished => {
-                // The owner re-reads the repository either way. Treating its
-                // next answer as a new context is what invalidates the review
-                // that described the checkout before the attempt: the
-                // repository and ref scope may be unchanged while `HEAD` and
-                // every working file are not, so identity alone cannot notice.
-                self.observed_repository = None;
-                self.inspected_ref = None;
+                // The owner read this checkout's actual state back. The branch
+                // label, the status and the rows are the real ones now; what the
+                // reviewer was reading is theirs to keep where it still resolves,
+                // and is dropped where it does not.
+                let identity = self.local.read(cx).context_key();
+                let still_listed = self.selected.as_ref().is_some_and(|selected| {
+                    self.local
+                        .read(cx)
+                        .history_entries()
+                        .iter()
+                        .any(|entry| &entry.comparison_id() == selected)
+                });
+                // This context has been observed at its current identity, so the
+                // re-read below is not treated as a new repository that would
+                // re-enter the source (and drop the reviewer's own scope).
+                self.observed_repository = identity;
                 self.pending_ref_tip = None;
+                if let Some(selected) = self.selected.clone() {
+                    if still_listed {
+                        // The selection is still a commit of the rows shown. The
+                        // owner dropped the prepared comparison with the old
+                        // context, so it is requested again from the actual
+                        // repository instead of being cleared.
+                        self.local_review = None;
+                        self.detail
+                            .update(cx, |detail, cx| detail.begin_comparison(&selected, cx));
+                        let started = self
+                            .local
+                            .update(cx, |local, cx| local.request_commit(&selected, cx));
+                        if let Err(problem) = started {
+                            self.detail
+                                .update(cx, |detail, cx| detail.show_problem(problem, cx));
+                        }
+                    } else {
+                        // The rows no longer contain what was selected, so the
+                        // comparison no longer describes anything on screen.
+                        self.local_review = None;
+                        self.selected = None;
+                        self.selected_group = None;
+                        self.group_member = 0;
+                        self.group_problem = None;
+                        self.observed_groups_for = None;
+                        self.suspend_groups(cx);
+                        self.detail.update(cx, |detail, cx| detail.clear(cx));
+                        if self.active == Some(ActiveSource::Local)
+                            && let Some(first) = self.comparison_order(cx).into_iter().next()
+                        {
+                            self.select_comparison(first, cx);
+                        }
+                    }
+                }
                 self.history_notice = None;
                 cx.notify();
             }

@@ -112,7 +112,10 @@ struct PreviousContext {
 }
 
 /// The checkout that is running, for the workspace to name while it waits.
+#[derive(Clone)]
 struct RunningCheckout {
+    /// The shared repository the checkout belongs to.
+    repository: RepositoryId,
     /// The checkout the write belongs to.
     ///
     /// The browsing context can be replaced while the write runs, so the write
@@ -133,6 +136,7 @@ struct RunningCheckout {
 /// It is tied to the checkout it describes, so a reason from one repository or
 /// worktree is never shown beside another.
 struct CheckoutNotice {
+    repository: RepositoryId,
     path: PathBuf,
     message: String,
 }
@@ -250,6 +254,12 @@ pub(crate) struct LocalGit {
     checkout_task: Option<Task<()>>,
     /// What the last checkout could not do, or what it is waiting on.
     checkout_notice: Option<CheckoutNotice>,
+    /// The read that makes a written checkout's state current again.
+    ///
+    /// It is deliberately outside the request generation: a newer browse read
+    /// may supersede its rows, but the checkout's actual `HEAD` is a fact that
+    /// still has to reach the workspace.
+    refresh_task: Option<Task<()>>,
     /// Incremented whenever the user asks for a different context.
     ///
     /// A checkout outcome is applied to the context it belongs to, which is not
@@ -284,6 +294,7 @@ impl LocalGit {
             checkout: None,
             checkout_task: None,
             checkout_notice: None,
+            refresh_task: None,
             intent: 0,
             open_task: None,
             page_in_flight: false,
@@ -536,6 +547,7 @@ impl LocalGit {
         );
         let branch = tip.display();
         self.checkout = Some(RunningCheckout {
+            repository: summary.id().clone(),
             path: summary.path().to_path_buf(),
             branch: branch.clone(),
             intent: self.intent,
@@ -555,9 +567,10 @@ impl LocalGit {
 
     /// Record why a checkout could not even be started, and return the reason.
     fn refuse(&mut self, reason: String, cx: &mut Context<Self>) -> String {
-        if let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) {
+        if let Some(summary) = self.summary() {
             self.checkout_notice = Some(CheckoutNotice {
-                path,
+                repository: summary.id().clone(),
+                path: summary.path().to_path_buf(),
                 message: reason.clone(),
             });
         }
@@ -575,7 +588,7 @@ impl LocalGit {
     /// checkout on screen.
     pub(crate) fn checkout_branch(&self) -> Option<&str> {
         let running = self.checkout.as_ref()?;
-        self.is_shown_checkout(&running.path)
+        self.shows_checkout(&running.repository, &running.path)
             .then_some(running.branch.as_str())
     }
 
@@ -583,13 +596,19 @@ impl LocalGit {
     /// it is about the checkout on screen.
     pub(crate) fn checkout_notice(&self) -> Option<&str> {
         let notice = self.checkout_notice.as_ref()?;
-        self.is_shown_checkout(&notice.path)
+        self.shows_checkout(&notice.repository, &notice.path)
             .then_some(notice.message.as_str())
     }
 
-    /// Whether `path` is the checkout the workspace is showing.
-    fn is_shown_checkout(&self, path: &std::path::Path) -> bool {
-        self.summary().is_some_and(|summary| summary.path() == path)
+    /// Whether the workspace is showing exactly this checkout.
+    ///
+    /// It is the shared repository *and* the checkout directory, which is what a
+    /// checkout answer belongs to. It is deliberately not the browse intent:
+    /// inspecting another ref in the same checkout does not make that
+    /// checkout's own state somebody else's answer.
+    fn shows_checkout(&self, repository: &RepositoryId, path: &std::path::Path) -> bool {
+        self.summary()
+            .is_some_and(|summary| summary.id() == repository && summary.path() == path)
     }
 
     /// Stop a window close while a checkout is running.
@@ -603,6 +622,7 @@ impl LocalGit {
             return false;
         };
         self.checkout_notice = Some(CheckoutNotice {
+            repository: running.repository.clone(),
             path: running.path.clone(),
             message: format!(
                 "Checking out `{}` is still running. The window stays open until it finishes.",
@@ -619,60 +639,215 @@ impl LocalGit {
             return;
         };
         self.checkout_task = None;
-        // The write always finishes; what it may do to the workspace is another
-        // question. An outcome belongs to the checkout it was requested for and
-        // to the navigation intent that requested it, so a reviewer who opened
-        // another repository or worktree meanhwhile keeps the context they
-        // chose.
-        let same_context = self.is_shown_checkout(&written.path) && self.intent == written.intent;
-        // Everything on screen described the checkout as it was before the
-        // attempt: the selected comparison, the inspected scope, and any
-        // prepared plugin result are invalidated before the actual repository is
-        // read again. That is true of the context the write belongs to; another
-        // context was read after the write started and is already its own.
-        if same_context {
-            cx.emit(LocalGitEvent::CheckoutFinished);
-        }
+        // Two different questions, asked separately. "Is this the checkout the
+        // answer belongs to?" decides whether the workspace may be told anything
+        // at all. "Did the reviewer ask for something newer?" decides only
+        // whether this answer may *navigate* them; it never suppresses the truth
+        // about the checkout they are still looking at.
+        let same_checkout = self.shows_checkout(&written.repository, &written.path);
+        let same_intent = self.intent == written.intent;
         let occupied = match &outcome {
             CheckoutOutcome::Occupied { path, name, .. } => Some((path.clone(), name.clone())),
             _ => None,
         };
-        if let Some((path, name)) = occupied {
-            // Opening the checkout that owns the branch is navigation, so it is
-            // only performed when the request that asked for it is still the
-            // context on screen.
-            if same_context {
-                self.switch_worktree(path.clone(), name, cx);
-                // The explanation belongs to the checkout the reviewer is now
-                // in: it says why that checkout was opened instead of switching
-                // this one.
-                self.checkout_notice = self.notice_for(&path, outcome.explanation());
+        if let Some((owner, name)) = occupied {
+            if same_checkout {
+                if same_intent {
+                    // Nobody has asked for anything else, so the checkout that
+                    // owns the branch is opened — a read-only navigation that
+                    // happens before any working-tree gate.
+                    self.switch_worktree(owner.clone(), name, cx);
+                    self.checkout_notice =
+                        self.notice_for(&written.repository, &owner, outcome.explanation());
+                } else {
+                    // The reviewer is reading something else in this same
+                    // checkout. Overriding that would be the hijack this guard
+                    // exists to prevent, but the explicit command must not
+                    // vanish without an answer either.
+                    self.checkout_notice = self.notice_for(
+                        &written.repository,
+                        &written.path,
+                        Some(format!(
+                            "`{}` is already checked out in `{name}`, so nothing was switched. \
+                             That checkout was not opened because you are inspecting something \
+                             else here; open it from the worktree picker when you are ready.",
+                            written.branch
+                        )),
+                    );
+                }
             }
             cx.emit(LocalGitEvent::CheckoutStatusChanged);
             return;
         }
-        // Success or failure, the workspace shows what the repository actually
-        // contains now — never a label it hoped for.
-        if same_context {
-            self.open(written.path.clone(), cx);
+        // Success or failure, the checkout's own state is read back and shown —
+        // in the checkout it belongs to, whatever ref scope the reviewer has
+        // chosen since, and never by taking over another context.
+        if same_checkout {
+            self.refresh_checkout(written.clone(), cx);
         }
-        // The re-read (and any navigation) clears the status line; what the
-        // checkout could not do is stated afterwards, tied to its own checkout so
-        // it is only shown beside the state it describes.
-        self.checkout_notice = self.notice_for(&written.path, outcome.explanation());
+        // The re-read clears the status line; what the checkout could not do is
+        // stated afterwards, tied to its own checkout so it is only shown beside
+        // the state it describes.
+        self.checkout_notice =
+            self.notice_for(&written.repository, &written.path, outcome.explanation());
         cx.emit(LocalGitEvent::CheckoutStatusChanged);
     }
 
-    /// A status line for `path`, when there is something to say about it.
+    /// A status line about one checkout, when there is something to say.
     fn notice_for(
         &self,
+        repository: &RepositoryId,
         path: &std::path::Path,
         message: Option<String>,
     ) -> Option<CheckoutNotice> {
         message.map(|message| CheckoutNotice {
+            repository: repository.clone(),
             path: path.to_path_buf(),
             message,
         })
+    }
+
+    /// Read a written checkout's actual state back into the workspace.
+    ///
+    /// The write changed this checkout's `HEAD`, index, and working files, so
+    /// every fact derived from them is stale: the branch label, the working-tree
+    /// status, and the rows of the scope being read. The reviewer's own browse
+    /// intent is *not* stale, so the scope they chose is what is read again
+    /// instead of being reset, and the selection and scroll position are left to
+    /// the workspace to keep when they still resolve.
+    ///
+    /// Any read already in flight describes the checkout before the write. It is
+    /// superseded here rather than raced: the refresh reads the same scope from
+    /// the state on disk, so its rows are the current ones.
+    fn refresh_checkout(&mut self, written: RunningCheckout, cx: &mut Context<Self>) {
+        let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
+            return;
+        };
+        let scope = self.target.clone();
+        self.begin_request();
+        let generation = self.generation;
+        let repository = written.repository.clone();
+        let written_path = written.path.clone();
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            let (opened, page) = cx
+                .background_spawn(async move {
+                    let opened = proofread_git::open(&path);
+                    // A checkout whose `HEAD` cannot be read has nothing to list;
+                    // the caller reports why instead of inventing rows.
+                    let page = match &opened {
+                        RepositoryOpen::Ready(_) | RepositoryOpen::Unborn(_) => {
+                            Some(proofread_git::read_history_at(
+                                &path,
+                                scope.as_deref(),
+                                None,
+                                HISTORY_PAGE_SIZE,
+                            ))
+                        }
+                        _ => None,
+                    };
+                    (opened, page)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.finish_refresh(generation, repository, written_path, opened, page, cx)
+            })
+            .ok();
+        }));
+    }
+
+    fn finish_refresh(
+        &mut self,
+        generation: u64,
+        repository: RepositoryId,
+        path: PathBuf,
+        opened: RepositoryOpen,
+        page: Option<Result<proofread_git::HistoryPage, proofread_git::Problem>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_task = None;
+        // The reviewer moved to another repository or checkout: its context was
+        // read after the write started and is already its own.
+        if !self.shows_checkout(&repository, &path) {
+            return;
+        }
+        let summary = match opened {
+            RepositoryOpen::Ready(summary) | RepositoryOpen::Unborn(summary) => summary,
+            RepositoryOpen::Unusable { path, problem } => {
+                self.state = LocalRepositoryState::Failed { path, problem };
+                self.target = None;
+                self.catalog = None;
+                self.catalog_problem = None;
+                self.notice = None;
+                cx.emit(LocalGitEvent::CheckoutFinished);
+                cx.emit(LocalGitEvent::RepositoryChanged);
+                cx.notify();
+                return;
+            }
+            _ => return,
+        };
+        let superseded = generation != self.generation;
+        if superseded {
+            // A newer browse read owns the rows now. The checkout's own `HEAD`
+            // is still this refresh's fact, so it is applied on its own.
+            if let LocalRepositoryState::Open { summary: shown, .. } = &mut self.state {
+                *shown = Box::new(summary);
+            }
+            cx.emit(LocalGitEvent::CheckoutStatusChanged);
+            cx.notify();
+            return;
+        }
+        let (history, graph, lanes, ref_tips, has_more, problem) = match page {
+            Some(Ok(page)) => {
+                let mut history = Vec::new();
+                let mut graph = Vec::new();
+                let mut lanes = GraphLanes::new();
+                for entry in page.entries() {
+                    graph.push(lanes.push(entry.oid(), entry.parents()));
+                    history.push(entry.clone());
+                }
+                (
+                    history,
+                    graph,
+                    lanes,
+                    page.ref_tips().to_vec(),
+                    page.has_more(),
+                    None,
+                )
+            }
+            Some(Err(failure)) => (
+                Vec::new(),
+                Vec::new(),
+                GraphLanes::new(),
+                Vec::new(),
+                false,
+                Some(failure.message().to_owned()),
+            ),
+            None => (
+                Vec::new(),
+                Vec::new(),
+                GraphLanes::new(),
+                Vec::new(),
+                false,
+                None,
+            ),
+        };
+        self.state = LocalRepositoryState::Open {
+            summary: Box::new(summary),
+            history,
+            graph,
+            lanes,
+            ref_tips,
+            has_more,
+            problem,
+        };
+        // The checkout list describes this checkout's own `HEAD` too, so it is
+        // re-read rather than left describing the branch that was checked out
+        // before.
+        self.cancel_catalog();
+        cx.emit(LocalGitEvent::CheckoutFinished);
+        cx.emit(LocalGitEvent::RepositoryChanged);
+        self.load_catalog(cx);
+        cx.notify();
     }
 
     /// Record that the user asked for a different context.
