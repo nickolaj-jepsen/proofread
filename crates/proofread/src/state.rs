@@ -13,6 +13,7 @@
 //! by design — a missing, unreadable, oversized, malformed, or newer-versioned
 //! file means "nothing saved", never a failed start.
 
+use std::ffi::OsStr;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,8 +53,12 @@ const MAX_SANE_HISTORY_WIDTH_REM: f32 = 200.;
 ///
 /// The path is supplied by the composition: the desktop bootstrap resolves the
 /// standard per-user location, and a test root supplies its own temporary one.
-/// A store is a plain location, not a configuration format, and it never points
-/// inside a repository.
+/// A store is a plain location, not a configuration format, and this owner
+/// writes only that one file: it reads no repository through it and discovers no
+/// other path. It also does not police the location — a host that named a
+/// directory inside a repository would get exactly that — so the trustworthy
+/// location is the resolved standard one ([`Self::from_environment`]) or one the
+/// host chose deliberately.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateStore {
     path: PathBuf,
@@ -68,20 +73,15 @@ impl StateStore {
     /// The standard per-user location:
     /// `${XDG_STATE_HOME:-$HOME/.local/state}/proofread/workspace.json`.
     ///
-    /// A host with no usable state directory still runs; it simply has nowhere
-    /// to remember anything, rather than writing into the working directory.
+    /// Only an absolute `XDG_STATE_HOME` or `HOME` is used, so the file cannot
+    /// land beside whatever directory the process was started in. A host with no
+    /// usable state directory still runs; it simply has nowhere to remember
+    /// anything, rather than writing into the working directory.
     pub fn from_environment() -> Option<Self> {
-        let state_home = std::env::var_os("XDG_STATE_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|value| !value.is_empty())
-                    .map(|home| Path::new(&home).join(".local/state"))
-            })?;
-        Some(Self::at(
-            state_home.join("proofread").join("workspace.json"),
-        ))
+        let state_home = std::env::var_os("XDG_STATE_HOME");
+        let home = std::env::var_os("HOME");
+        let directory = state_directory(state_home.as_deref(), home.as_deref())?;
+        Some(Self::at(directory.join("proofread").join("workspace.json")))
     }
 
     /// The state file this store reads and replaces.
@@ -131,6 +131,31 @@ impl StateStore {
         }
         replace_atomically(&self.path, text.as_bytes())
     }
+}
+
+/// The standard state directory from explicit environment values.
+///
+/// `XDG_STATE_HOME` wins when it names an absolute directory; otherwise
+/// `$HOME/.local/state` is used when `HOME` is absolute. Empty and relative
+/// values are ignored, as the base-directory specification requires: a relative
+/// value resolves against the working directory, and a reviewer who started the
+/// application from inside a repository would then get an application-owned
+/// file inside it. When neither variable names an absolute directory this host
+/// keeps no state at all.
+fn state_directory(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    fn absolute(value: Option<&OsStr>) -> Option<&Path> {
+        let value = value?;
+        if value.is_empty() {
+            return None;
+        }
+        let path = Path::new(value);
+        path.is_absolute().then_some(path)
+    }
+
+    if let Some(state_home) = absolute(xdg_state_home) {
+        return Some(state_home.to_path_buf());
+    }
+    absolute(home).map(|home| home.join(".local/state"))
 }
 
 /// Write `bytes` over `path` without ever leaving it half written.
@@ -430,6 +455,72 @@ mod tests {
             )),
             Some(31.5),
         )
+    }
+
+    /// The state directory is chosen only from absolute, non-empty values.
+    ///
+    /// A relative `XDG_STATE_HOME` (or `HOME`) would place an
+    /// application-owned file relative to whatever directory the process was
+    /// started in — the reviewer's repository, for a `cargo run` inside one —
+    /// which is exactly what the base-directory specification forbids and what
+    /// this resolver must refuse.
+    #[test]
+    fn the_standard_state_directory_accepts_only_absolute_locations() {
+        let value = |text: &str| std::ffi::OsString::from(text);
+        let resolve = |state: Option<&str>, home: Option<&str>| {
+            state_directory(state.map(value).as_deref(), home.map(value).as_deref())
+        };
+
+        assert_eq!(
+            resolve(Some("/var/state"), Some("/home/reviewer")),
+            Some(PathBuf::from("/var/state")),
+            "an absolute XDG_STATE_HOME wins"
+        );
+        assert_eq!(
+            resolve(Some(""), Some("/home/reviewer")),
+            Some(PathBuf::from("/home/reviewer/.local/state")),
+            "an empty XDG_STATE_HOME falls back to an absolute HOME"
+        );
+        assert_eq!(
+            resolve(Some(".local/state"), Some("/home/reviewer")),
+            Some(PathBuf::from("/home/reviewer/.local/state")),
+            "a relative XDG_STATE_HOME is ignored, as the XDG specification requires"
+        );
+        assert_eq!(
+            resolve(Some("state"), None),
+            None,
+            "a relative XDG_STATE_HOME with no HOME resolves to nothing"
+        );
+        assert_eq!(
+            resolve(None, Some("home/reviewer")),
+            None,
+            "a relative HOME resolves to nothing"
+        );
+        assert_eq!(resolve(None, Some("")), None, "an empty HOME is nothing");
+        assert_eq!(resolve(None, None), None, "no environment is nothing");
+        assert_eq!(
+            resolve(Some("."), Some(".")),
+            None,
+            "the working directory is never the state directory"
+        );
+    }
+
+    /// The resolver behind [`StateStore::from_environment`] can only produce an
+    /// absolute path, whatever this host's own environment holds.
+    #[test]
+    fn the_environment_store_is_absolute_when_it_exists() {
+        if let Some(store) = StateStore::from_environment() {
+            assert!(
+                store.path().is_absolute(),
+                "a resolved store is never relative: {:?}",
+                store.path()
+            );
+            assert!(
+                store.path().ends_with("proofread/workspace.json"),
+                "the resolved store keeps its standard file name: {:?}",
+                store.path()
+            );
+        }
     }
 
     /// Supplemental codec invariant (the production UI seam covers restoration).
