@@ -489,6 +489,13 @@ fn choose_checkout(cx: &mut TestAppContext, handle: AnyWindowHandle, branch: &st
     .expect("render the running checkout");
 }
 
+fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
+    window
+        .find_all_by_label(label)
+        .iter()
+        .any(|element| element.visible())
+}
+
 /// The explanation the workspace shows for the last checkout attempt.
 fn checkout_notice(window: &gpui_kit::Window) -> Option<String> {
     window
@@ -1755,9 +1762,9 @@ fn a_recorded_checkout_replaced_by_another_repository_refuses(cx: &mut TestAppCo
 fn a_head_lock_that_stops_the_publish_reports_the_state_it_left(cx: &mut TestAppContext) {
     let (fixture, root, head) = checkout_fixture();
     let before = fixture.snapshot(fixture.path());
-    // Another process holds the `HEAD` lock, which no public preflight can
-    // see: the working tree and the index move, publication cannot, and the
-    // workspace must report what is actually there.
+    // Another process holds the `HEAD` lock. Neither the SAFE checkout's action
+    // planning nor `set_head` looks for it, so the working tree and the index
+    // move, publication cannot, and the workspace must report what is there.
     let lock = fixture.repository.path().join("HEAD.lock");
     std::fs::write(&lock, b"").expect("a HEAD lock");
 
@@ -2034,4 +2041,201 @@ fn a_late_checkout_outcome_does_not_replace_a_newer_repository_context(cx: &mut 
         "the repository the reviewer opened is untouched"
     );
     let _ = head;
+}
+
+/// Inspect `refs/heads/<branch>` through the production ref picker, without
+/// letting queued work run first, so it can interleave with a running write.
+fn inspect_ref_now(cx: &mut TestAppContext, handle: AnyWindowHandle, branch: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-b", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the ref picker");
+    let row = format!("proofread-ref/refs/heads/{branch}");
+    cx.update_window(handle, |_, window, cx| {
+        window.click(row, cx);
+    })
+    .expect("inspect the ref");
+}
+
+#[gpui_kit::test]
+fn a_finished_checkout_refreshes_the_branch_beneath_a_newer_inspected_scope(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, root, _head) = checkout_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    // The checkout is requested, and while it is still running the reviewer
+    // asks to inspect a different branch of the *same* checkout.
+    choose_checkout(cx, handle, "review");
+    inspect_ref_now(cx, handle, "review");
+
+    // The branch label must be the actual one, and the rows must be the scope
+    // the reviewer chose — re-read from the state on disk after the write.
+    settle_until(cx, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch review")
+            && row_count(window) == 1
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch review"),
+            "the label is what is on disk, not what was on disk when the write started"
+        );
+        let inspected = window
+            .find("proofread-repository-inspected")
+            .label()
+            .expect("the inspected scope is still named")
+            .to_owned();
+        assert!(
+            inspected.contains("review"),
+            "the reviewer's own scope survived the checkout: {inspected}"
+        );
+        assert_eq!(
+            row_count(window),
+            1,
+            "the rows are the inspected scope's, re-read after the write"
+        );
+        assert_eq!(
+            window
+                .find(proofread::identity::commit_row(
+                    &proofread_review::ComparisonId::new(format!("git/{root}"))
+                ))
+                .selected(),
+            Some(true),
+            "the only commit of the re-read scope is the one selected"
+        );
+        assert!(
+            !visible_label(window, "beta"),
+            "no comparison from the abandoned rows is on screen"
+        );
+        assert!(
+            visible_label(window, "alpha"),
+            "the selected commit's actual content is shown"
+        );
+    })
+    .expect("the refreshed workspace");
+
+    // And nothing was left claiming the repository changed outside Proofread:
+    // the next genuine checkout still works.
+    choose_checkout(cx, handle, "main");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch main")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        if let Some(notice) = checkout_notice(window) {
+            assert!(
+                !notice.contains("changed outside Proofread"),
+                "no spurious external-change claim: {notice}"
+            );
+        }
+    })
+    .expect("the second checkout");
+    assert_eq!(
+        fixture.head_name(fixture.path()).as_deref(),
+        Some("refs/heads/main"),
+        "the second checkout really did happen"
+    );
+}
+
+#[gpui_kit::test]
+fn a_late_occupied_answer_explains_itself_without_navigating_away(cx: &mut TestAppContext) {
+    let (fixture, _root, head) = checkout_fixture();
+    let (_checkout, linked) = fixture.link_worktree("owner", head);
+    let main_before = fixture.snapshot(fixture.path());
+    let linked_before = fixture.snapshot(&linked);
+
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    // The occupying answer arrives after the reviewer asked for a different
+    // scope in this same checkout.
+    choose_checkout(cx, handle, "owner");
+    inspect_ref_now(cx, handle, "main");
+
+    settle_until(cx, handle, |window| checkout_notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let notice = checkout_notice(window).expect("the answer is explained");
+        assert!(
+            notice.contains("already checked out in `owner`"),
+            "the answer names the checkout that owns the branch: {notice}"
+        );
+        assert!(
+            notice.contains("not opened"),
+            "it says why that checkout was not opened: {notice}"
+        );
+        assert_eq!(
+            window.find("proofread-crumb-worktree").label(),
+            Some(fixture.display_name().as_str()),
+            "the reviewer was not navigated away from what they chose"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main"),
+            "the label describes the checkout on screen"
+        );
+    })
+    .expect("the answered request");
+    assert_eq!(
+        fixture.snapshot(fixture.path()),
+        main_before,
+        "the checkout that asked is untouched"
+    );
+    assert_eq!(
+        fixture.snapshot(&linked),
+        linked_before,
+        "the checkout that owns the branch is untouched"
+    );
+}
+
+#[gpui_kit::test]
+fn a_finished_checkout_does_not_take_over_the_sample_source(cx: &mut TestAppContext) {
+    let (fixture, _root, _head) = checkout_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    // The reviewer leaves the repository for the built-in sample while the
+    // checkout is still running.
+    choose_checkout(cx, handle, "review");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-open-sample", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the sample review");
+
+    // The write finishes in its own checkout; the source on screen stays the
+    // reviewer's choice.
+    settle_until(cx, handle, |_| {
+        fixture.head_name(fixture.path()).as_deref() == Some("refs/heads/review")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-source-sample").checked(),
+            Some(true),
+            "the built-in sample is still the source on screen"
+        );
+        assert_eq!(
+            window.find("proofread-source-repository").checked(),
+            Some(false),
+            "the finished checkout did not switch the source back"
+        );
+    })
+    .expect("the sample source after the write");
 }

@@ -790,7 +790,7 @@ impl LocalGit {
             // A newer browse read owns the rows now. The checkout's own `HEAD`
             // is still this refresh's fact, so it is applied on its own.
             if let LocalRepositoryState::Open { summary: shown, .. } = &mut self.state {
-                *shown = Box::new(summary);
+                **shown = summary;
             }
             cx.emit(LocalGitEvent::CheckoutStatusChanged);
             cx.notify();
