@@ -33,6 +33,8 @@ pub enum Change {
     OwnedText(&'static str, String),
     /// Delete a file.
     Delete(&'static str),
+    /// Mark a working file executable, so its staged entry carries mode 100755.
+    Executable(&'static str),
 }
 
 /// A temporary repository on disk.
@@ -85,6 +87,7 @@ impl Fixture {
                 Change::Delete(path) => {
                     std::fs::remove_file(self.path().join(path)).expect("delete a fixture file");
                 }
+                Change::Executable(path) => self.make_executable(path),
             }
         }
         self.stage_all();
@@ -272,6 +275,15 @@ impl Fixture {
             &Time::new(AUTHORED_SECONDS, AUTHORED_OFFSET_MINUTES),
         )
         .expect("a fixture signature")
+    }
+
+    /// Mark `path` executable in the working tree; staging records the mode.
+    fn make_executable(&self, path: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let full = self.path().join(path);
+        let permissions = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(full, permissions).expect("make a fixture file executable");
     }
 
     fn write(&self, path: &str, bytes: &[u8]) {

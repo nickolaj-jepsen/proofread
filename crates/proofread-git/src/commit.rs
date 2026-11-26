@@ -9,7 +9,8 @@
 use std::path::Path;
 
 use proofread_review::{
-    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, Snapshot, SnapshotId,
+    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, MAX_ARTIFACT_SIDE_BYTES,
+    SideFacts, Snapshot, SnapshotId,
 };
 
 use crate::history::message_text;
@@ -353,12 +354,20 @@ pub fn read_commit_based(
         let original = if matches!(status, git2::Delta::Added) {
             FileSide::Missing
         } else {
-            FileSide::present(side_path(&old, &path), side_content(&repository, &old))
+            FileSide::present_with(
+                side_path(&old, &path),
+                side_content(&repository, &old),
+                side_facts(&old),
+            )
         };
         let modified = if matches!(status, git2::Delta::Deleted) {
             FileSide::Missing
         } else {
-            FileSide::present(side_path(&new, &path), side_content(&repository, &new))
+            FileSide::present_with(
+                side_path(&new, &path),
+                side_content(&repository, &new),
+                side_facts(&new),
+            )
         };
         files.push(ChangedFile::new(FileId::new(path), original, modified));
     }
@@ -496,6 +505,25 @@ fn side_path(file: &git2::DiffFile<'_>, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
+/// What the tree declares about one side besides its content: the object id it
+/// holds and the file mode it is stored with.
+///
+/// These are the facts a presentation needs to describe a change Git records
+/// without a textual hunk — a pure rename, a mode-only change, a submodule
+/// pointer — instead of drawing an empty diff. They stay opaque tokens outside
+/// this crate: the review model and the built-in tool only display them.
+fn side_facts(file: &git2::DiffFile<'_>) -> SideFacts {
+    SideFacts::new()
+        .with_identity(file.id().to_string())
+        .with_mode(mode_text(file.mode()))
+}
+
+/// A Git file mode as the octal text a patch header uses (`100644`, `100755`,
+/// `120000`, `160000`).
+fn mode_text(mode: git2::FileMode) -> String {
+    format!("{:06o}", i32::from(mode))
+}
+
 /// One side's approved content: text when it is UTF-8 within the read cap, and
 /// an honest description of the content otherwise.
 ///
@@ -504,13 +532,17 @@ fn side_path(file: &git2::DiffFile<'_>, fallback: &str) -> String {
 /// materialized, so trusting it would let a large blob be loaded in full. The
 /// loaded blob's size is checked once more afterwards.
 ///
-/// A binary blob, a side over [`MAX_TEXT_SIDE_BYTES`], a submodule pointer, or
-/// an object that cannot be read is never presented as an empty text change.
+/// A small binary blob is carried as [`Content::Artifact`]: its exact bytes
+/// with the one generic, source-neutral media type this adapter declares. The
+/// adapter never guesses what the bytes mean — a specialized tool declares that
+/// it accepts this source media and validates its own format. A larger binary,
+/// a side over [`MAX_TEXT_SIDE_BYTES`], a submodule pointer, or an object that
+/// cannot be read is never presented as an empty text change.
 fn side_content(repository: &git2::Repository, file: &git2::DiffFile<'_>) -> Content {
     if matches!(file.mode(), git2::FileMode::Commit) {
         // A submodule entry is a pointer to a commit in another repository: it
         // has no blob here and no size this repository can report.
-        return Content::unloaded_unknown_size("application/vnd.git.submodule", "git/submodule");
+        return Content::unloaded_unknown_size(SUBMODULE_MEDIA, SUBMODULE_SCHEMA);
     }
     let oid = file.id();
     let Ok(odb) = repository.odb() else {
@@ -521,28 +553,55 @@ fn side_content(repository: &git2::Repository, file: &git2::DiffFile<'_>) -> Con
     };
     let size = size as u64;
     if size > MAX_TEXT_SIDE_BYTES as u64 {
-        return Content::unloaded("application/octet-stream", "git/blob", size);
+        return Content::unloaded(OPAQUE_MEDIA, OPAQUE_SCHEMA, size);
     }
     let Ok(blob) = repository.find_blob(oid) else {
         return unreadable_object();
     };
     let loaded = blob.size() as u64;
     if loaded > MAX_TEXT_SIDE_BYTES as u64 {
-        return Content::unloaded("application/octet-stream", "git/blob", loaded);
+        return Content::unloaded(OPAQUE_MEDIA, OPAQUE_SCHEMA, loaded);
     }
+    let bytes = blob.content();
     if blob.is_binary() {
-        return Content::unloaded("application/octet-stream", "git/blob", loaded);
+        return bounded_artifact(loaded, bytes);
     }
-    match std::str::from_utf8(blob.content()) {
+    match std::str::from_utf8(bytes) {
         Ok(text) => Content::text(text),
-        Err(_) => Content::unloaded("application/octet-stream", "git/blob", loaded),
+        Err(_) => bounded_artifact(loaded, bytes),
     }
 }
 
+/// A non-text blob as approved opaque bytes, or a description with its real
+/// size when it is over [`MAX_ARTIFACT_SIDE_BYTES`] and therefore too large to
+/// carry to a comparison tool.
+fn bounded_artifact(loaded: u64, bytes: &[u8]) -> Content {
+    if loaded <= MAX_ARTIFACT_SIDE_BYTES as u64 {
+        return Content::artifact(OPAQUE_MEDIA, OPAQUE_SCHEMA, bytes);
+    }
+    Content::unloaded(OPAQUE_MEDIA, OPAQUE_SCHEMA, loaded)
+}
+
+/// The one generic media type this adapter declares for binary content.
+///
+/// It says only “opaque bytes”: the adapter does not parse, sniff, or name a
+/// format, and a tool that wants to interpret them declares that it accepts
+/// this source media and validates the format itself.
+const OPAQUE_MEDIA: &str = "application/octet-stream";
+
+/// The schema of an uninterpreted repository blob.
+const OPAQUE_SCHEMA: &str = "git/blob";
+
+/// The media type of a submodule pointer, which has no blob in this repository.
+const SUBMODULE_MEDIA: &str = "application/vnd.git.submodule";
+
+/// The schema of a submodule pointer.
+const SUBMODULE_SCHEMA: &str = "git/submodule";
+
 /// A side whose object exists but cannot be read.
 ///
-/// No size is claimed: reporting "0 bytes" would describe an empty file, which
+/// No size is claimed: reporting “0 bytes” would describe an empty file, which
 /// is a different fact from an object nobody could read.
 fn unreadable_object() -> Content {
-    Content::unloaded_unknown_size("application/octet-stream", "git/blob/unreadable")
+    Content::unloaded_unknown_size(OPAQUE_MEDIA, "git/blob/unreadable")
 }

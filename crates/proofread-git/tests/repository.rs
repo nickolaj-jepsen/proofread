@@ -332,18 +332,26 @@ fn a_commit_is_compared_with_its_parent_and_presents_every_changed_file() {
     assert!(deleted.modified().is_missing());
 
     // A binary file is a real change that no text tool may present as empty:
-    // both sides are described with their declared size and no loaded bytes.
+    // both sides carry their exact bytes as bounded opaque artifacts.
     let binary = file("image.bin");
     assert_eq!(binary.status(), FileStatus::Modified);
     // The fixture wrote 7 bytes to the parent and 6 to the commit.
-    for (side, size) in [(binary.original(), 7), (binary.modified(), 6)] {
-        let content = side.version().expect("a present side").content();
-        let unloaded = content
-            .as_unloaded()
-            .expect("binary content is described, not loaded");
-        assert_eq!(unloaded.media_type(), "application/octet-stream");
-        assert_eq!(unloaded.schema(), "git/blob");
-        assert_eq!(unloaded.size(), Some(size));
+    for (side, expected) in [
+        (
+            binary.original(),
+            &[0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02][..],
+        ),
+        (binary.modified(), &[0x89, 0x50, 0x4e, 0x47, 0x00, 0x03][..]),
+    ] {
+        let version = side.version().expect("a present side");
+        let content = version.content();
+        let artifact = content
+            .as_artifact()
+            .expect("a small binary side is carried as opaque bytes");
+        assert_eq!(artifact.media_type(), "application/octet-stream");
+        assert_eq!(artifact.schema(), "git/blob");
+        assert_eq!(artifact.bytes(), expected);
+        assert_eq!(version.mode(), Some("100644"));
         assert!(
             content.as_text().is_none(),
             "binary bytes are never presented as text"
@@ -810,13 +818,194 @@ fn a_renamed_file_shows_the_path_it_had_on_each_side() {
     );
     assert_eq!(
         file.status(),
-        FileStatus::Modified,
+        FileStatus::Renamed,
         "a rename is a change with two different paths, not an unrelated pair"
     );
     assert!(matches!(
         file.original().version().unwrap().content(),
         Content::Text(_)
     ));
+}
+
+/// A pure rename keeps each side's declared content identity and mode, so a
+/// presentation can say the content is unchanged instead of drawing an empty
+/// diff.
+#[test]
+fn a_pure_rename_keeps_the_identity_and_mode_of_each_side() {
+    let fixture = Fixture::empty();
+    let first = fixture.commit(
+        "Open the workspace",
+        &[Change::Text("notes.txt", "alpha\nbeta\n")],
+    );
+    let moved = fixture.commit(
+        "Rename the notes",
+        &[
+            Change::Delete("notes.txt"),
+            Change::Text("journal.txt", "alpha\nbeta\n"),
+        ],
+    );
+
+    let review = read_commit(fixture.path(), &moved.to_string()).expect("the rename commit");
+    let file = review
+        .comparison()
+        .files()
+        .iter()
+        .find(|file| file.path() == "journal.txt")
+        .expect("the renamed file is presented under its new path");
+    assert_eq!(file.status(), FileStatus::Renamed);
+    let original = file.original().version().expect("the parent side");
+    let modified = file.modified().version().expect("the commit side");
+    assert_eq!(original.path(), "notes.txt");
+    assert_eq!(modified.path(), "journal.txt");
+    assert_eq!(original.mode(), Some("100644"));
+    assert_eq!(modified.mode(), Some("100644"));
+    assert_eq!(
+        original.identity(),
+        modified.identity(),
+        "a pure rename keeps the blob's identity on both sides"
+    );
+    assert_eq!(
+        original.identity(),
+        Some(blob_id(&fixture, first, "notes.txt").as_str()),
+        "the identity is the blob object the parent tree holds"
+    );
+}
+
+/// A small binary blob is an approved opaque artifact: its exact bytes are
+/// carried with the generic source media the adapter declares, so a
+/// specialized tool can parse its own format from real repository content.
+#[test]
+fn a_small_binary_blob_is_carried_as_opaque_approved_bytes() {
+    let fixture = Fixture::empty();
+    // PRR1 version 1 with two length-prefixed fields: a NUL byte makes Git treat
+    // it as binary, exactly like the fixture's own record format.
+    let original: &[u8] = b"PRR1\x01\x02\x00\x03one\x01\x00";
+    let modified: &[u8] = b"PRR1\x01\x02\x00\x03one\x01\x02two";
+    fixture.commit(
+        "Add the record",
+        &[Change::Bytes("fixtures/state.record", original)],
+    );
+    let second = fixture.commit(
+        "Update the record",
+        &[Change::Bytes("fixtures/state.record", modified)],
+    );
+
+    let review = read_commit(fixture.path(), &second.to_string()).expect("the record commit");
+    let file = review
+        .comparison()
+        .files()
+        .iter()
+        .find(|file| file.path() == "fixtures/state.record")
+        .expect("the record is a changed file");
+    assert_eq!(file.status(), FileStatus::Modified);
+    for (side, expected) in [(file.original(), original), (file.modified(), modified)] {
+        let version = side.version().expect("a present side");
+        let artifact = version
+            .content()
+            .as_artifact()
+            .expect("a small binary blob is carried as opaque bytes");
+        assert_eq!(artifact.media_type(), "application/octet-stream");
+        assert_eq!(artifact.schema(), "git/blob");
+        assert_eq!(artifact.bytes(), expected, "the exact repository bytes");
+        assert_eq!(version.mode(), Some("100644"));
+    }
+    assert_ne!(
+        file.original().version().unwrap().identity(),
+        file.modified().version().unwrap().identity(),
+        "the two recorded blobs are different objects"
+    );
+}
+
+/// A binary blob over the artifact bound is described with its real size
+/// instead of being carried as bytes no tool could be given.
+#[test]
+fn a_binary_blob_over_the_artifact_bound_is_described_with_its_real_size() {
+    let fixture = Fixture::empty();
+    let big: &'static [u8] = Box::leak(
+        std::iter::repeat_n(0u8, proofread_review::MAX_ARTIFACT_SIDE_BYTES + 1)
+            .collect::<Vec<u8>>()
+            .into_boxed_slice(),
+    );
+    let second = fixture.commit("Add a binary", &[Change::Bytes("image.bin", big)]);
+
+    let review = read_commit(fixture.path(), &second.to_string()).expect("the binary commit");
+    let file = review
+        .comparison()
+        .files()
+        .iter()
+        .find(|file| file.path() == "image.bin")
+        .expect("the binary is a changed file");
+    let content = file
+        .modified()
+        .version()
+        .expect("the commit side")
+        .content();
+    let unloaded = content
+        .as_unloaded()
+        .expect("a binary over the artifact bound is described, not carried");
+    assert_eq!(
+        unloaded.size(),
+        Some(big.len() as u64),
+        "the description reports the object's real size"
+    );
+    assert!(content.as_artifact().is_none(), "no truncated bytes");
+}
+
+/// The object id of `path` in `commit`'s tree.
+fn blob_id(fixture: &Fixture, commit: git2::Oid, path: &str) -> String {
+    fixture
+        .repository()
+        .find_commit(commit)
+        .expect("a fixture commit")
+        .tree()
+        .expect("a fixture tree")
+        .get_path(std::path::Path::new(path))
+        .expect("the fixture path")
+        .id()
+        .to_string()
+}
+
+/// A commit that changes only a file's mode is a real change, not a file that
+/// did not change: the two sides hold the same blob and differ in the mode the
+/// tree records.
+#[test]
+fn a_mode_only_change_keeps_the_content_and_reports_both_modes() {
+    let fixture = Fixture::empty();
+    fixture.commit(
+        "Open the workspace",
+        &[Change::Text("tool.sh", "#!/bin/sh\necho hi\n")],
+    );
+    let second = fixture.commit("Make the tool executable", &[Change::Executable("tool.sh")]);
+
+    let review = read_commit(fixture.path(), &second.to_string()).expect("the mode commit");
+    let file = review
+        .comparison()
+        .files()
+        .iter()
+        .find(|file| file.path() == "tool.sh")
+        .unwrap_or_else(|| {
+            panic!(
+                "a mode-only change is a changed file; present: {:?}",
+                review
+                    .comparison()
+                    .files()
+                    .iter()
+                    .map(|file| file.path().to_owned())
+                    .collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(file.status(), FileStatus::ModeChanged);
+    let original = file.original().version().expect("the parent side");
+    let modified = file.modified().version().expect("the commit side");
+    assert_eq!(original.mode(), Some("100644"));
+    assert_eq!(modified.mode(), Some("100755"));
+    assert_eq!(
+        original.identity(),
+        modified.identity(),
+        "the same blob is recorded on both sides"
+    );
+    assert_eq!(original.content().as_text(), Some("#!/bin/sh\necho hi\n"));
+    assert_eq!(modified.content().as_text(), Some("#!/bin/sh\necho hi\n"));
 }
 
 /// A large text file whose size the delta itself does not report yet.

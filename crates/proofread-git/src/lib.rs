@@ -33,11 +33,22 @@
 //! # What a file side means
 //!
 //! A text side within [`MAX_TEXT_SIDE_BYTES`] carries its UTF-8 content as
-//! [`Content::Text`]. Anything else — a binary blob, a side whose bytes are
-//! larger than the adapter loads, a submodule pointer — is
-//! [`Content::Unloaded`]: the side exists with a declared media type and size,
-//! and the built-in text tool reports that it cannot present it instead of
-//! showing an empty change.
+//! [`Content::Text`]. A binary blob within
+//! [`proofread_review::MAX_ARTIFACT_SIDE_BYTES`] is [`Content::Artifact`]: its
+//! exact bytes under the one generic, source-neutral media type this adapter
+//! declares (`application/octet-stream`, schema `git/blob`). The adapter never
+//! guesses what those bytes mean; a comparison tool that accepts that source
+//! media validates the format itself. Anything the adapter does not load — a
+//! binary side over the artifact bound, a side whose bytes are larger than the
+//! adapter reads, a submodule pointer, an unreadable object — is
+//! [`Content::Unloaded`]: the side exists with a declared media type and its
+//! real size (or no size when nobody could read it), and the built-in text tool
+//! reports that it cannot present it instead of showing an empty change.
+//!
+//! Every present side also carries what the tree declares about it: the object
+//! id it holds and its file mode. A presentation uses those to describe a
+//! change Git records without a textual hunk — a pure rename, a mode-only
+//! change, a submodule pointer — instead of drawing it as an empty diff.
 
 mod commit;
 mod history;
