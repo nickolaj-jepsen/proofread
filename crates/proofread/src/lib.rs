@@ -69,6 +69,8 @@ gpui_kit::actions!(
         ChooseWorktree,
         /// Inspect a local branch or cached remote-tracking ref.
         InspectRef,
+        /// Check out an existing local branch in the active checkout.
+        CheckoutBranch,
         /// Read the next page of the open repository's history.
         LoadMoreHistory,
     ]
@@ -170,6 +172,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-o", OpenRepository, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-w", ChooseWorktree, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", InspectRef, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-c", CheckoutBranch, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
     ]);
 }

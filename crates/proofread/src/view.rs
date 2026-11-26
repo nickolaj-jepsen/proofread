@@ -13,7 +13,7 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     command::{Command, CommandItem, CommandState},
     dialog::Dialog,
@@ -48,13 +48,13 @@ use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
 use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::tools;
 use crate::{
-    APP_NAME, ChooseWorktree, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
-    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory,
-    OpenRepository, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
-    SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip, SelectPreviousCommit,
-    SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip, ShowNextChange, ShowNextFile,
-    ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
-    WORKSPACE_KEY_CONTEXT,
+    APP_NAME, CheckoutBranch, ChooseWorktree, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT,
+    DETAIL_MIN_WIDTH, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, InspectRef,
+    LoadMoreHistory, OpenRepository, SelectFirstCommit, SelectFirstGroup, SelectLastCommit,
+    SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip,
+    SelectPreviousCommit, SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip,
+    ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile,
+    ShowPreviousGroupMember, WORKSPACE_KEY_CONTEXT,
 };
 
 /// The workspace context shown while no review source is open.
@@ -105,6 +105,8 @@ enum PickerKind {
     Worktree,
     /// Local branches and locally cached remote-tracking refs.
     Ref,
+    /// The local branches this checkout can switch to.
+    Checkout,
 }
 
 impl PickerKind {
@@ -113,6 +115,7 @@ impl PickerKind {
             Self::Repository => "Repository",
             Self::Worktree => "Worktree",
             Self::Ref => "Inspect ref",
+            Self::Checkout => "Check out branch",
         }
     }
 
@@ -121,6 +124,7 @@ impl PickerKind {
             Self::Repository => "Search visited repositories, or type a repository path",
             Self::Worktree => "Search existing worktrees",
             Self::Ref => "Search local branches and cached remote refs",
+            Self::Checkout => "Search the local branches of this checkout",
         }
     }
 }
@@ -155,6 +159,8 @@ enum PickerChoice {
     },
     /// Inspect this ref's history; `None` returns to the default history.
     Ref(Option<proofread_git::RefTip>),
+    /// Check this existing local branch out in the active checkout.
+    Checkout(proofread_git::RefTip),
 }
 
 struct ResolvedGroupMember {
@@ -289,6 +295,17 @@ impl Proofread {
             cx.new(|cx| ReviewDetail::new(extensions, tools, cx))
         };
         let local = cx.new(|cx| LocalGit::new(tools, cx));
+        // A checkout that has started writing must not lose the window it
+        // belongs to. The normal close is the one close an application can
+        // intercept, so it is vetoed while the write is running and the
+        // workspace says why instead of closing silently. Forced quit, a crash,
+        // or power loss remain outside what this can promise.
+        let closing_local = local.downgrade();
+        window.on_window_should_close(cx, move |_window, cx| {
+            closing_local
+                .update(cx, |local, cx| !local.close_blocked_by_checkout(cx))
+                .unwrap_or(true)
+        });
         // The chrome's source selector and the history list both read the
         // host, so the root observes it: a declared provider, an arriving
         // review set, and an unload are all visible without another event.
@@ -565,6 +582,23 @@ impl Proofread {
                 self.detail.update(cx, |detail, cx| {
                     detail.show_prepared(&shown, *presentation, cx)
                 });
+                cx.notify();
+            }
+            LocalGitEvent::CheckoutStatusChanged => {
+                // The status line and the running command changed; what the
+                // workspace displays is untouched until the checkout reports.
+                cx.notify();
+            }
+            LocalGitEvent::CheckoutFinished => {
+                // The owner re-reads the repository either way. Treating its
+                // next answer as a new context is what invalidates the review
+                // that described the checkout before the attempt: the
+                // repository and ref scope may be unchanged while `HEAD` and
+                // every working file are not, so identity alone cannot notice.
+                self.observed_repository = None;
+                self.inspected_ref = None;
+                self.pending_ref_tip = None;
+                self.history_notice = None;
                 cx.notify();
             }
             LocalGitEvent::PreparationFailed {
@@ -1562,6 +1596,32 @@ impl Proofread {
             }
             None => {}
         }
+        if can_inspect {
+            // The one command that may change the repository is named for what
+            // it does and is separate from inspecting a ref: Enter in the ref
+            // picker keeps inspecting, and this one switches branches.
+            let (busy, label) = {
+                let local = self.local.read(cx);
+                (
+                    local.checkout_in_flight(),
+                    local.checkout_branch().map_or_else(
+                        || "Check out…".to_owned(),
+                        |branch| format!("Checking out {branch}…"),
+                    ),
+                )
+            };
+            context = context.child(
+                Button::new("proofread-checkout-branch")
+                    .xsmall()
+                    .ghost()
+                    .flex_shrink_0()
+                    .disabled(busy)
+                    .label(label)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_picker(PickerKind::Checkout, window, cx);
+                    })),
+            );
+        }
         context.into_any_element()
     }
 
@@ -1585,6 +1645,7 @@ impl Proofread {
     fn picker_rows(&self, kind: PickerKind, cx: &App) -> Vec<PickerRow> {
         let local = self.local.read(cx);
         match kind {
+            PickerKind::Checkout => self.checkout_rows(cx),
             PickerKind::Repository => local
                 .repositories()
                 .iter()
@@ -1661,13 +1722,85 @@ impl Proofread {
         }
     }
 
+    /// The local branches this checkout can switch to.
+    ///
+    /// Cached remote-tracking refs are deliberately absent: they stay
+    /// inspectable in the ref picker, and choosing one never creates a tracking
+    /// branch. A branch another existing checkout already holds is listed with
+    /// that checkout's name, because choosing it opens that checkout instead of
+    /// reassigning the branch.
+    fn checkout_rows(&self, cx: &App) -> Vec<PickerRow> {
+        let local = self.local.read(cx);
+        let Some(catalog) = local.catalog() else {
+            return Vec::new();
+        };
+        let current = local.summary().map(|summary| summary.path().to_path_buf());
+        catalog
+            .refs()
+            .iter()
+            .filter(|tip| tip.kind() == RefKind::LocalBranch)
+            .map(|tip| {
+                let owner = catalog.worktrees().iter().find(|entry| {
+                    current.as_deref() != Some(entry.path())
+                        && entry.head().is_some_and(|head| {
+                            matches!(
+                                head,
+                                HeadState::Branch { name }
+                                    if format!("refs/heads/{name}") == tip.name()
+                            )
+                        })
+                });
+                let here = local.summary().is_some_and(|summary| {
+                    matches!(
+                        summary.head(),
+                        HeadState::Branch { name }
+                            if format!("refs/heads/{name}") == tip.name()
+                    )
+                });
+                PickerRow {
+                    id: format!("proofread-checkout/{}", tip.name()),
+                    label: format!(
+                        "Check out {} · {}{}",
+                        tip.display(),
+                        tip.short_oid(),
+                        if here { " · here" } else { "" }
+                    ),
+                    selected: here,
+                    hint: owner.map(|entry| {
+                        format!(
+                            "Already checked out in {}; opens that worktree",
+                            entry.name()
+                        )
+                    }),
+                    choice: PickerChoice::Checkout(tip.clone()),
+                }
+            })
+            .collect()
+    }
+
     /// Apply one chosen destination.
     fn choose_picker_row(&mut self, choice: PickerChoice, cx: &mut Context<Self>) {
         match choice {
             PickerChoice::Repository(path) => self.choose_repository(path, cx),
             PickerChoice::Worktree { path, name } => self.choose_worktree(path, name, cx),
             PickerChoice::Ref(tip) => self.choose_ref(tip, cx),
+            PickerChoice::Checkout(tip) => self.choose_checkout(tip, cx),
         }
+    }
+
+    /// Check an existing local branch out in the active checkout.
+    ///
+    /// This is the one command that may change a repository, so it is explicit
+    /// and separate from inspecting a ref: what the picker's default Enter does
+    /// is unchanged.
+    fn choose_checkout(&mut self, tip: proofread_git::RefTip, cx: &mut Context<Self>) {
+        self.picker = None;
+        // A request that cannot start is answered by the same status line as one
+        // that the repository refused; the review on screen is not replaced.
+        self.local.update(cx, |local, cx| {
+            local.checkout(&tip, cx).ok();
+        });
+        cx.notify();
     }
 
     /// Command owns query, filtering, highlighted selection and keyboard/pointer
@@ -1700,6 +1833,7 @@ impl Proofread {
                     }
                     PickerChoice::Ref(Some(tip)) => format!("{} {}", tip.name(), tip.short_oid()),
                     PickerChoice::Ref(None) => "HEAD".to_owned(),
+                    PickerChoice::Checkout(tip) => format!("{} {}", tip.name(), tip.short_oid()),
                 };
                 CommandItem::new()
                     .label(label.clone())
@@ -1739,6 +1873,16 @@ impl Proofread {
             PickerKind::Repository => {
                 "No visited repository matches. Type a path and choose Open.".to_owned()
             }
+            PickerKind::Checkout => self.local.read(cx).catalog_problem().map_or_else(
+                || {
+                    if self.local.read(cx).catalog().is_none() {
+                        "Reading the local branches…".to_owned()
+                    } else {
+                        "This repository has no other local branch to check out.".to_owned()
+                    }
+                },
+                |problem| format!("The local branches could not be read: {problem}"),
+            ),
             _ => self.local.read(cx).catalog_problem().map_or_else(
                 || {
                     if self.local.read(cx).catalog().is_none() {
@@ -2284,39 +2428,75 @@ impl Proofread {
             },
         )
         .track_scroll(&scroll);
-        let trailing = (has_more || notice.is_some()).then(|| {
-            div()
-                .flex_shrink_0()
-                .px_3()
-                .py_2()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .when_some(notice, |this, notice| {
-                    this.child(
-                        div()
-                            .id("proofread-navigation-problem")
-                            .role(Role::Alert)
-                            .test_support()
-                            .aria_label(notice.clone())
-                            .text_xs()
-                            .text_color(theme.danger)
-                            .child(notice),
-                    )
-                })
-                .when(has_more, |this| {
-                    this.child(
-                        Button::new("proofread-history-more")
-                            .small()
-                            .outline()
-                            .label("Load more commits")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.local.update(cx, |local, cx| local.load_more(cx));
-                            })),
-                    )
-                })
-                .into_any_element()
-        });
+        // The one write the workspace can perform says where it is: a running
+        // checkout, and afterwards what it could not do. Both live in the region
+        // they affect rather than in a transient overlay.
+        let (checkout_busy, checkout_notice) = {
+            let local = self.local.read(cx);
+            (
+                local.checkout_branch().map(str::to_owned),
+                local.checkout_notice().map(str::to_owned),
+            )
+        };
+        let trailing =
+            (has_more || notice.is_some() || checkout_busy.is_some() || checkout_notice.is_some())
+                .then(|| {
+                    div()
+                        .flex_shrink_0()
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .when_some(notice, |this, notice| {
+                            this.child(
+                                div()
+                                    .id("proofread-navigation-problem")
+                                    .role(Role::Alert)
+                                    .test_support()
+                                    .aria_label(notice.clone())
+                                    .text_xs()
+                                    .text_color(theme.danger)
+                                    .child(notice),
+                            )
+                        })
+                        .when_some(checkout_busy, |this, branch| {
+                            this.child(
+                                div()
+                                    .id("proofread-checkout-busy")
+                                    .role(Role::Status)
+                                    .test_support()
+                                    .aria_label(format!("Checking out {branch}…"))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("Checking out {branch}…")),
+                            )
+                        })
+                        .when_some(checkout_notice, |this, notice| {
+                            this.child(
+                                div()
+                                    .id("proofread-checkout-notice")
+                                    .role(Role::Alert)
+                                    .test_support()
+                                    .aria_label(notice.clone())
+                                    .text_xs()
+                                    .text_color(theme.danger)
+                                    .child(notice),
+                            )
+                        })
+                        .when(has_more, |this| {
+                            this.child(
+                                Button::new("proofread-history-more")
+                                    .small()
+                                    .outline()
+                                    .label("Load more commits")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.local.update(cx, |local, cx| local.load_more(cx));
+                                    })),
+                            )
+                        })
+                        .into_any_element()
+                });
         div()
             .id("proofread-history-body")
             .flex()
@@ -2873,6 +3053,11 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &InspectRef, window, cx| {
                 this.open_picker(PickerKind::Ref, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CheckoutBranch, window, cx| {
+                if this.local.read(cx).summary().is_some() {
+                    this.open_picker(PickerKind::Checkout, window, cx);
+                }
             }))
             .on_action(
                 cx.listener(|this, _: &SelectPreviousParent, _, cx| this.step_parent(-1, cx)),

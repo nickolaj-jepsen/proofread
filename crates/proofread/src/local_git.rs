@@ -12,14 +12,25 @@
 //! current: opening another repository increments the generation and cancels the
 //! previous open, history, and commit work, so a late answer for a repository or
 //! commit the workspace no longer shows is dropped instead of displayed.
+//!
+//! # One write, owned separately from browsing
+//!
+//! Checking out an existing local branch is the workspace's only repository
+//! mutation. It is owned by this capability rather than by a view because a
+//! checkout that has started must not be abandoned when the browsing context it
+//! was requested from changes: the write tracker and its task are deliberately
+//! outside the request generation that cancels reads, and only the operation's
+//! own completion clears them. One checkout at a time is enough, and a second
+//! request while one is running is refused instead of queued.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use proofread_git::{
-    CommitDescription, CommitReview, ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry,
-    NavigationCatalog, RefTip, RepositoryId, RepositoryOpen, RepositorySummary,
+    CheckoutOutcome, CheckoutRequest, CommitDescription, CommitReview, ComparisonBase,
+    HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog, RefKind, RefTip, RepositoryId,
+    RepositoryOpen, RepositorySummary,
 };
 use proofread_review::{ComparisonId, ComparisonTools};
 
@@ -39,7 +50,11 @@ pub(crate) enum LocalRepositoryState {
     /// A repository with commits is open, with the pages read so far.
     Open {
         /// The opened repository and the checkout it came from.
-        summary: RepositorySummary,
+        ///
+        /// Boxed because the open state carries several collections beside it;
+        /// the enum is not copied per frame, and the smaller variant keeps a
+        /// closed or loading workspace cheap to hold.
+        summary: Box<RepositorySummary>,
         /// The bounded history read so far, newest first.
         history: Vec<HistoryEntry>,
         /// The graph rows read so far, one per history entry, in the same order.
@@ -94,6 +109,18 @@ struct PreviousContext {
     target: Option<String>,
     catalog: Option<NavigationCatalog>,
     catalog_problem: Option<String>,
+}
+
+/// The checkout that is running, for the workspace to name while it waits.
+struct RunningCheckout {
+    /// The checkout the write belongs to.
+    ///
+    /// The browsing context can be replaced while the write runs, so the write
+    /// remembers the checkout it started in instead of reading whatever is open
+    /// when it finishes.
+    path: PathBuf,
+    /// The branch name as the user reads it.
+    branch: String,
 }
 
 /// How many visited repositories the in-memory picker keeps.
@@ -158,6 +185,18 @@ pub(crate) enum LocalGitEvent {
         /// Why it could not be prepared.
         message: String,
     },
+    /// A checkout was requested, finished, or gained a status line.
+    ///
+    /// The workspace redraws; nothing it displays is re-read on this event, so
+    /// a request that is merely starting does not disturb the review on screen.
+    CheckoutStatusChanged,
+    /// A branch checkout finished, whichever way it finished.
+    ///
+    /// Everything the workspace showed before — the selected comparison, the
+    /// inspected ref scope, the prepared plugin result — described the checkout
+    /// as it was before the attempt, so the owner discards it and re-reads the
+    /// actual repository instead of labelling it optimistically.
+    CheckoutFinished,
 }
 
 /// The local-repository capability owner.
@@ -189,6 +228,14 @@ pub(crate) struct LocalGit {
     /// The tools every comparison is prepared through, shared with the
     /// background executor.
     tools: Arc<ComparisonTools>,
+    /// The checkout request that is running, if one is.
+    ///
+    /// It is not cleared by a new browsing request: an operation that already
+    /// started writing keeps its owner and its task until it finishes.
+    checkout: Option<RunningCheckout>,
+    checkout_task: Option<Task<()>>,
+    /// What the last checkout could not do, or what it is waiting on.
+    checkout_notice: Option<String>,
     open_task: Option<Task<()>>,
     /// Whether a history page is already being read.
     ///
@@ -215,6 +262,9 @@ impl LocalGit {
             notice: None,
             repositories: Vec::new(),
             tools,
+            checkout: None,
+            checkout_task: None,
+            checkout_notice: None,
             open_task: None,
             page_in_flight: false,
             history_task: None,
@@ -236,7 +286,7 @@ impl LocalGit {
     /// The opened repository, when one is open either way.
     pub(crate) fn summary(&self) -> Option<&RepositorySummary> {
         match &self.state {
-            LocalRepositoryState::Open { summary, .. } => Some(summary),
+            LocalRepositoryState::Open { summary, .. } => Some(summary.as_ref()),
             _ => None,
         }
     }
@@ -269,6 +319,9 @@ impl LocalGit {
         self.catalog = None;
         self.catalog_problem = None;
         self.notice = None;
+        // A status line about the checkout that was open belongs to it, not to
+        // the repository the user is opening now.
+        self.checkout_notice = None;
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
         self.open_task = Some(cx.spawn(async move |this, cx| {
@@ -404,6 +457,157 @@ impl LocalGit {
         Ok(())
     }
 
+    /// Check out one existing local branch in the open checkout.
+    ///
+    /// The request carries the context the workspace is showing. The adapter
+    /// re-reads all of it before it writes anything, so a repository that
+    /// changed outside Proofread is refused rather than acted on. A branch
+    /// another existing checkout already owns is not an error: that checkout is
+    /// opened instead, which mutates neither.
+    ///
+    /// Returns why the request could not be started at all. Once it starts, its
+    /// outcome is reported through [`LocalGitEvent`] and the owner keeps it
+    /// running even if the browsing context is replaced.
+    pub(crate) fn checkout(&mut self, tip: &RefTip, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(summary) = self.summary().cloned() else {
+            return Err(self.refuse(
+                "Open a repository before checking out a branch.".to_owned(),
+                cx,
+            ));
+        };
+        if let Some(running) = &self.checkout {
+            let running = running.branch.clone();
+            return Err(self.refuse(
+                format!(
+                    "`{running}` is still being checked out. Wait for it to finish before \
+                     choosing another branch."
+                ),
+                cx,
+            ));
+        }
+        if tip.kind() != RefKind::LocalBranch || !tip.name().starts_with("refs/heads/") {
+            let name = tip.display();
+            return Err(self.refuse(
+                format!(
+                    "`{name}` is a cached remote-tracking ref. Only existing local branches \
+                     can be checked out; opening one never creates a tracking branch."
+                ),
+                cx,
+            ));
+        }
+        if matches!(summary.head(), HeadState::Branch { name } if format!("refs/heads/{name}") == tip.name())
+        {
+            let name = tip.display();
+            return Err(self.refuse(
+                format!("`{name}` is already the branch checked out here."),
+                cx,
+            ));
+        }
+        let request = CheckoutRequest::new(
+            summary.path().to_path_buf(),
+            summary.id().clone(),
+            summary.head().clone(),
+            summary.head_oid().map(str::to_owned),
+            tip.name().to_owned(),
+            tip.oid().to_owned(),
+        );
+        let branch = tip.display();
+        self.checkout = Some(RunningCheckout {
+            path: summary.path().to_path_buf(),
+            branch: branch.clone(),
+        });
+        self.checkout_notice = None;
+        cx.emit(LocalGitEvent::CheckoutStatusChanged);
+        cx.notify();
+        self.checkout_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move { proofread_git::checkout_branch(request) })
+                .await;
+            this.update(cx, |this, cx| this.finish_checkout(outcome, cx))
+                .ok();
+        }));
+        Ok(())
+    }
+
+    /// Record why a checkout could not even be started, and return the reason.
+    fn refuse(&mut self, reason: String, cx: &mut Context<Self>) -> String {
+        self.checkout_notice = Some(reason.clone());
+        cx.emit(LocalGitEvent::CheckoutStatusChanged);
+        cx.notify();
+        reason
+    }
+
+    /// Whether a checkout is running.
+    pub(crate) fn checkout_in_flight(&self) -> bool {
+        self.checkout.is_some()
+    }
+
+    /// The branch a running checkout is switching to.
+    pub(crate) fn checkout_branch(&self) -> Option<&str> {
+        self.checkout
+            .as_ref()
+            .map(|running| running.branch.as_str())
+    }
+
+    /// What the last checkout could not do, or why a close was deferred.
+    pub(crate) fn checkout_notice(&self) -> Option<&str> {
+        self.checkout_notice.as_deref()
+    }
+
+    /// Stop a window close while a checkout is running.
+    ///
+    /// A checkout that has started writing cannot be abandoned by dropping the
+    /// browsing task or the window it was requested from, so the normal close is
+    /// vetoed and the workspace says why. Forced quit, a crash, or power loss
+    /// are outside what an in-process application can promise.
+    pub(crate) fn close_blocked_by_checkout(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(running) = &self.checkout else {
+            return false;
+        };
+        self.checkout_notice = Some(format!(
+            "Checking out `{}` is still running. The window stays open until it finishes.",
+            running.branch
+        ));
+        cx.emit(LocalGitEvent::CheckoutStatusChanged);
+        cx.notify();
+        true
+    }
+
+    fn finish_checkout(&mut self, outcome: CheckoutOutcome, cx: &mut Context<Self>) {
+        let written = self.checkout.take().map(|running| running.path);
+        self.checkout_task = None;
+        let occupied = match &outcome {
+            CheckoutOutcome::Occupied { path, name, .. } => Some((path.clone(), name.clone())),
+            _ => None,
+        };
+        // Everything on screen described the checkout as it was before the
+        // attempt: the selected comparison, the inspected scope, and any
+        // prepared plugin result are invalidated before the actual repository is
+        // read again.
+        cx.emit(LocalGitEvent::CheckoutFinished);
+        if let Some((path, name)) = occupied {
+            self.checkout_notice = outcome.explanation();
+            self.switch_worktree(path, name, cx);
+            return;
+        }
+        // Success or failure, the workspace shows what the repository actually
+        // contains now — never a label it hoped for. A checkout the user
+        // navigated away from while it ran is still re-read when they return to
+        // it; the context now on screen belongs to a different checkout and was
+        // read after the write started.
+        let current = self.summary().map(|summary| summary.path().to_path_buf());
+        if let (Some(written), Some(current)) = (written, current)
+            && written == current
+        {
+            self.open(current, cx);
+        }
+        // The re-read clears the status line; what the checkout could not do is
+        // stated afterwards so the workspace shows the reason beside the state
+        // that was actually read.
+        self.checkout_notice = outcome.explanation();
+        cx.emit(LocalGitEvent::CheckoutStatusChanged);
+    }
+
     /// Cancel every in-flight request and start a new generation.
     ///
     /// A cancelled page task will never report, so the page guard is cleared
@@ -531,7 +735,7 @@ impl LocalGit {
         }
         self.state = match opened {
             RepositoryOpen::Ready(summary) => LocalRepositoryState::Open {
-                summary,
+                summary: Box::new(summary),
                 history: Vec::new(),
                 graph: Vec::new(),
                 lanes: GraphLanes::new(),
@@ -542,7 +746,7 @@ impl LocalGit {
             // A checkout whose `HEAD` is unborn is still opened: its other refs
             // may hold history that the workspace can show.
             RepositoryOpen::Unborn(summary) => LocalRepositoryState::Open {
-                summary,
+                summary: Box::new(summary),
                 history: Vec::new(),
                 graph: Vec::new(),
                 lanes: GraphLanes::new(),
