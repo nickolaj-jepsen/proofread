@@ -1,13 +1,18 @@
 // A separately supplied fixture plugin. Its script, not Proofread's binary,
-// declares one forge provider and one comparison tool, and computes both the
-// reviews and the comparison. Change the revision or the fixture data below,
-// load it again with the same host binary, and the same workspace shows
-// different reviews or a different plugin-produced result.
+// declares one forge provider, one comparison tool, and one grouping provider,
+// and computes the reviews, the comparison, and the review groups. Change the
+// revision or the fixture data below, load it again with the same host binary,
+// and the same workspace shows different reviews, a different plugin-produced
+// result, or a differently organized review.
 //
 // The forge payload is this script's own data, translated by the host into
 // common review data: review identity, context, explicit snapshot pairs, and
 // each file side's declared media type, schema, and bytes. The host never
 // reads a hosting service; there is no network, credential, or Git access.
+//
+// The groups name meaning over whichever review the workspace shows: this
+// script derives them from the comparisons the host supplies, so the same
+// plugin organizes both the built-in sample and its own forge reviews.
 //
 // The structured artifact is deliberately not text. The host hands this script
 // both sides' declared media type, schema and approved bytes as plain callback
@@ -15,9 +20,13 @@
 // field count, and length-prefixed ASCII fields. The host never parses or
 // compares the bytes.
 import { View, div } from "gpui-kit";
-import { v_flex } from "gpui-base";
-import { ComparisonSurface, ForgeReviews } from "proofread-native";
-import { register_comparison_tool, register_forge_provider } from "proofread";
+import { h_flex, v_flex } from "gpui-base";
+import { ComparisonSurface, ForgeReviews, GroupingSurface } from "proofread-native";
+import {
+  register_comparison_tool,
+  register_forge_provider,
+  register_grouping_provider,
+} from "proofread";
 
 // Change this to see a different result for unchanged input with the same
 // host binary: the summary is computed here, not by the host.
@@ -29,6 +38,41 @@ const PROVIDER_TITLE = "Fixture forge";
 
 const REVIEW_SET_SCHEMA = "proofread.forge-reviews/1";
 const CONTRIBUTION = "artifact-diff";
+
+const GROUP_PROVIDER = "fixture-groups";
+const GROUP_PROVIDER_TITLE = "Fixture review groups";
+const GROUP_SCHEMA = "proofread.review-groups/1";
+const GROUP_CONTRACT = 1;
+
+// Each topic names a meaning the review can be organized around. `keep` decides
+// whether a supplied changed file belongs to it; a topic with no matching file
+// in the shown review contributes no group at all.
+const GROUP_TOPICS = [
+  {
+    id: "notes",
+    title: "Review notes",
+    explanation: "Prose that explains the change.",
+    keep: (path) => path.endsWith(".md"),
+  },
+  {
+    id: "records",
+    title: "Structured records",
+    explanation: "Records a specialized comparison parses.",
+    keep: (path) => path.endsWith(".record"),
+  },
+  {
+    id: "source",
+    title: "Source modules",
+    explanation: "The code that carries the behaviour.",
+    keep: (path) => path.includes("/src/"),
+  },
+  {
+    id: "everything",
+    title: "Complete change set",
+    explanation: "Every file this review changes, in its own order.",
+    keep: () => true,
+  },
+];
 
 const MEDIA = "application/vnd.proofread.review-record";
 const SCHEMA = "proofread.review-record/1";
@@ -157,6 +201,35 @@ function forgeReviews() {
   ];
 }
 
+// Builds ordered groups from the supplied review description. Each comparison
+// arrives as [id, original, modified, files] and each file as [id, path,
+// status]; the references carry those identities back so the host resolves a
+// group to the same content rather than to a list position.
+function buildGroups(request, contract, source, comparisons) {
+  if (contract !== GROUP_CONTRACT) {
+    throw new Error(`unsupported review-group contract ${contract}`);
+  }
+  const groups = [];
+  for (const topic of GROUP_TOPICS) {
+    const references = [];
+    for (const [id, original, modified, files] of comparisons) {
+      const selected = files
+        .filter(([, path]) => topic.keep(path))
+        .map(([fileId]) => fileId);
+      if (selected.length === 0) continue;
+      references.push({ comparison: id, original, modified, files: selected });
+    }
+    if (references.length === 0) continue;
+    groups.push({
+      id: topic.id,
+      title: topic.title,
+      explanation: `${topic.explanation} ${source} · ${references.length} comparisons · ${REVISION}.`,
+      references,
+    });
+  }
+  return { schema: GROUP_SCHEMA, request, groups };
+}
+
 // FNV-1a over the supplied bytes, so the host can compare this with its own
 // independent oracle for the exact bytes it passed.
 function digest(bytes) {
@@ -254,10 +327,13 @@ function compare(
 
 export default class FixtureComparison extends View {
   init(_props, _cx) {
-    // Declares this load's two independent contributions: a forge provider
-    // that supplies reviews, and a comparison tool that presents artifacts.
-    // Each returns the load token its surface requires.
+    // Declares this load's three independent contributions: a forge provider
+    // that supplies reviews, a comparison tool that presents artifacts, and a
+    // grouping provider that organizes the shown review. Each returns the load
+    // token its surface requires.
     this.forgeToken = register_forge_provider(PROVIDER, PROVIDER_TITLE);
+    this.groupToken = register_grouping_provider(GROUP_PROVIDER, GROUP_PROVIDER_TITLE);
+    this.groups = buildGroups;
     this.token = register_comparison_tool(
       CONTRIBUTION,
       "Fixture artifact comparison",
@@ -285,11 +361,25 @@ export default class FixtureComparison extends View {
       .gap_1()
       .bg(colors.background)
       .text_color(colors.foreground)
+      // The grouping status shares the header row, so the comparison the
+      // plugin computes keeps the slot's remaining height even at the
+      // minimum window.
       .child(
-        div()
-          .text_sm()
-          .text_color(colors.muted_foreground)
-          .child(`Fixture plugin · ${REVISION}`),
+        h_flex()
+          .flex_shrink_0()
+          .gap_2()
+          .child(
+            div()
+              .text_sm()
+              .text_color(colors.muted_foreground)
+              .child(`Fixture plugin · ${REVISION}`),
+          )
+          .child(
+            div()
+              .flex_1()
+              .min_w_0()
+              .child(new GroupingSurface(GROUP_PROVIDER, this.groupToken, this.groups)),
+          ),
       )
       .child(new ForgeReviews(PROVIDER, this.forgeToken, this.provide))
       .child(

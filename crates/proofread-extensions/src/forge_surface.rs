@@ -197,9 +197,9 @@ fn render_forge(
                             );
                         }
                         // The reviews are drawn by the host's own workspace
-                        // regions, not inside this slot: ask for the frame that
-                        // shows what the plugin just supplied.
-                        cx.refresh_windows();
+                        // regions, not inside this slot: tell the host so those
+                        // regions render what the plugin just supplied.
+                        crate::bridge::ComparisonBridge::notify_owner(cx);
                         empty()
                     }
                     Err(error) => {

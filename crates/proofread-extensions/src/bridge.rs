@@ -821,6 +821,9 @@ fn describe_data(value: &gpui_shell::ComponentDataValue) -> &'static str {
 /// production single-window composition.
 pub(crate) struct ComparisonBridge {
     state: Rc<RefCell<BridgeState>>,
+    /// The application host, so a surface that stores a plugin's answer can
+    /// tell the workspace to render the regions that display it.
+    owner: RefCell<Option<gpui_kit::WeakEntity<crate::ExtensionHost>>>,
 }
 
 impl Global for ComparisonBridge {}
@@ -834,8 +837,32 @@ impl ComparisonBridge {
         let state = Rc::new(RefCell::new(BridgeState::default()));
         cx.set_global(Self {
             state: state.clone(),
+            owner: RefCell::new(None),
         });
         state
+    }
+
+    /// Record the host a stored answer should re-render.
+    pub(crate) fn attach_owner(cx: &mut App, owner: gpui_kit::WeakEntity<crate::ExtensionHost>) {
+        if let Some(bridge) = cx.try_global::<Self>() {
+            *bridge.owner.borrow_mut() = Some(owner);
+        }
+    }
+
+    /// Tell the host that plugin-supplied state changed.
+    ///
+    /// A surface stores its validated data while a frame is being drawn; the
+    /// regions that present that data are drawn by the application itself, so
+    /// they need the host's observers to run and the next frame to be drawn.
+    /// This is what makes a forge review set or a group list appear without the
+    /// user touching another control.
+    pub(crate) fn notify_owner(cx: &mut App) {
+        let owner = cx
+            .try_global::<Self>()
+            .and_then(|bridge| bridge.owner.borrow().clone());
+        if let Some(owner) = owner {
+            let _ = owner.update(cx, |_, cx| cx.notify());
+        }
     }
 
     /// The bridge's state, if a host installed one.

@@ -122,7 +122,9 @@ struct GroupSurfaceHost {
 impl RenderOnce for GroupSurfaceHost {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let body = render_surface(&self.payload, &self.compute, window, cx);
-        let mut host = div().size_full().min_h_0().child(body);
+        // The grouping surface reports status; it never takes the plugin's
+        // height from the elements beside it.
+        let mut host = div().w_full().min_h_0().flex_shrink_0().child(body);
         host.style().refine(&self.style);
         host
     }
@@ -240,8 +242,9 @@ fn render_surface(
                         if stored {
                             // The review outline belongs to the application root,
                             // which renders before this surface materializes:
-                            // ask for the frame that shows the validated groups.
-                            cx.defer(|cx| cx.refresh_windows());
+                            // tell the host so the frame that shows the
+                            // validated groups is drawn.
+                            crate::bridge::ComparisonBridge::notify_owner(cx);
                             status(
                                 &title,
                                 &groups,
@@ -341,12 +344,16 @@ fn status(
         .aria_label(text.clone())
         .flex()
         .flex_col()
-        .size_full()
+        .w_full()
         .min_h_0()
-        .p_2()
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
         .text_xs()
         .text_color(theme.muted_foreground)
-        .child(text)
+        // One line, so the plugin's own height never squeezes the comparison
+        // beside it; the full text stays available as the accessible label.
+        .child(div().min_w_0().truncate().child(text))
         .into_any_element()
 }
 
@@ -360,15 +367,17 @@ fn message(id: &'static str, text: &str, alert: bool, cx: &mut App) -> AnyElemen
         .aria_label(text.to_owned())
         .flex()
         .flex_col()
-        .size_full()
+        .w_full()
         .min_h_0()
-        .p_2()
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
         .text_xs()
         .text_color(if alert {
             theme.danger
         } else {
             theme.muted_foreground
         })
-        .child(text.to_owned())
+        .child(div().min_w_0().truncate().child(text.to_owned()))
         .into_any_element()
 }

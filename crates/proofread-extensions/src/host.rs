@@ -235,6 +235,8 @@ impl ExtensionHost {
         // materialized comparison surface reach the same request and result
         // without either owning the other.
         let bridge = ComparisonBridge::install(cx);
+        let owner = cx.entity().downgrade();
+        ComparisonBridge::attach_owner(cx, owner);
         let forge = ForgeBridge::install(cx);
 
         // The native components are the elements a plugin may construct; they

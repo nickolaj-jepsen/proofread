@@ -271,6 +271,45 @@ impl Proofread {
         cx.notify();
     }
 
+    /// The active source's review, as the grouping provider needs it.
+    ///
+    /// Returns the source, its comparisons in display order, and a fingerprint
+    /// of both. `None` means the source has no review to organize yet — it is
+    /// still loading, or none is shown.
+    fn active_review_for_groups(
+        &self,
+        cx: &App,
+    ) -> Option<(proofread_review::ReviewSource, Vec<Comparison>, String)> {
+        match &self.active {
+            None => None,
+            Some(ActiveSource::Sample) => {
+                let sample = self.sample.as_ref()?;
+                let comparisons: Vec<Comparison> = sample
+                    .commits()
+                    .iter()
+                    .map(|commit| commit.comparison().clone())
+                    .collect();
+                let source = sample.source().clone();
+                let fingerprint = groups_fingerprint(&source, &comparisons);
+                Some((source, comparisons, fingerprint))
+            }
+            Some(ActiveSource::Forge { provider }) => {
+                let host = self.extensions.read(cx);
+                let ready = host.forge_selected().as_deref() == Some(provider.as_str());
+                let reviews: Option<ReviewSet> = ready.then(|| host.forge_reviews()).flatten();
+                let reviews = reviews?;
+                let comparisons: Vec<Comparison> = reviews
+                    .reviews()
+                    .iter()
+                    .flat_map(|review| review.comparisons().iter().cloned())
+                    .collect();
+                let source = reviews.source().clone();
+                let fingerprint = groups_fingerprint(&source, &comparisons);
+                Some((source, comparisons, fingerprint))
+            }
+        }
+    }
+
     /// Offer the active review to the loaded grouping provider.
     ///
     /// The provider organizes whichever source the workspace shows — the
@@ -280,42 +319,9 @@ impl Proofread {
     /// stay live, and an obsolete group reference is refused when it is
     /// selected.
     fn sync_review_groups(&mut self, cx: &mut Context<Self>) {
-        let (source, comparisons, fingerprint) = match &self.active {
-            None => {
-                self.suspend_groups(cx);
-                return;
-            }
-            Some(ActiveSource::Sample) => {
-                let Some(sample) = self.sample.as_ref() else {
-                    return;
-                };
-                let comparisons: Vec<Comparison> = sample
-                    .commits()
-                    .iter()
-                    .map(|commit| commit.comparison().clone())
-                    .collect();
-                let source = sample.source().clone();
-                let fingerprint = groups_fingerprint(&source, &comparisons);
-                (source, comparisons, fingerprint)
-            }
-            Some(ActiveSource::Forge { provider }) => {
-                let host = self.extensions.read(cx);
-                let ready = host.forge_selected().as_deref() == Some(provider.as_str())
-                    && host.forge_reviews().is_some();
-                let reviews: Option<ReviewSet> = ready.then(|| host.forge_reviews()).flatten();
-                let Some(reviews) = reviews else {
-                    self.suspend_groups(cx);
-                    return;
-                };
-                let comparisons: Vec<Comparison> = reviews
-                    .reviews()
-                    .iter()
-                    .flat_map(|review| review.comparisons().iter().cloned())
-                    .collect();
-                let source = reviews.source().clone();
-                let fingerprint = groups_fingerprint(&source, &comparisons);
-                (source, comparisons, fingerprint)
-            }
+        let Some((source, comparisons, fingerprint)) = self.active_review_for_groups(cx) else {
+            self.suspend_groups(cx);
+            return;
         };
         if self.observed_groups_for.as_deref() == Some(fingerprint.as_str()) {
             return;
@@ -1325,6 +1331,18 @@ impl Proofread {
 
 impl Render for Proofread {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A plugin answer replaces the review on screen during a draw and asks
+        // for a repaint; the outline it feeds is host state, so the review the
+        // workspace now shows is offered to the grouping provider here. The
+        // fingerprint guard makes this a no-op once the provider has the review.
+        let desired = self
+            .active_review_for_groups(cx)
+            .map(|(_, _, fingerprint)| fingerprint)
+            .unwrap_or_default();
+        if self.observed_groups_for.as_deref() != Some(desired.as_str()) {
+            self.sync_review_groups(cx);
+        }
+
         let theme = cx.theme();
         div()
             .flex()
