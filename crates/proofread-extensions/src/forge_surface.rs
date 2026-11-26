@@ -188,6 +188,10 @@ fn render_forge(
                             reviews,
                         );
                         if !stored {
+                            // The request moved on; the host regions must drop
+                            // the previous answer too.
+                            crate::bridge::ComparisonBridge::notify_owner(cx);
+                            cx.refresh_windows();
                             return message(
                                 "proofread-forge-surface-stale",
                                 "The forge source changed while the plugin was answering; \
@@ -197,20 +201,34 @@ fn render_forge(
                             );
                         }
                         // The reviews are drawn by the host's own workspace
-                        // regions, not inside this slot: tell the host so those
-                        // regions render what the plugin just supplied.
+                        // regions, not inside this slot. Those regions were
+                        // already rendered earlier in this frame, and the
+                        // plugin only answered while this slot was being
+                        // materialized, so the data is newer than the frame:
+                        // notify the host's observers (for entity state) and
+                        // ask the window for the frame that displays the
+                        // reviews. Only a stored answer does this, never a
+                        // cached render.
                         crate::bridge::ComparisonBridge::notify_owner(cx);
+                        cx.refresh_windows();
                         empty()
                     }
                     Err(error) => {
                         let failure = format!("The forge reviews were refused: {error}");
                         bridge.borrow_mut().fail(failure.clone());
+                        // A failure is also host state the workspace regions
+                        // display, so both paths are told, exactly as on a
+                        // successful store.
+                        crate::bridge::ComparisonBridge::notify_owner(cx);
+                        cx.refresh_windows();
                         message("proofread-forge-surface-error", &failure, true, cx)
                     }
                 },
                 Err(error) => {
                     let failure = format!("The forge provider failed: {error:#}");
                     bridge.borrow_mut().fail(failure.clone());
+                    crate::bridge::ComparisonBridge::notify_owner(cx);
+                    cx.refresh_windows();
                     message("proofread-forge-surface-error", &failure, true, cx)
                 }
             }

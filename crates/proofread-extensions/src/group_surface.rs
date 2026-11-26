@@ -240,11 +240,15 @@ fn render_surface(
                             .borrow_mut()
                             .store_groups(request.generation(), groups.clone());
                         if stored {
-                            // The review outline belongs to the application root,
-                            // which renders before this surface materializes:
-                            // tell the host so the frame that shows the
-                            // validated groups is drawn.
+                            // The review outline belongs to the application
+                            // root, which renders before this surface
+                            // materializes: the groups are newer than the frame
+                            // being drawn. Notify the host's observers for
+                            // entity state and ask for the frame that displays
+                            // the validated groups. Only a stored answer does
+                            // this; a cached render never does.
                             crate::bridge::ComparisonBridge::notify_owner(cx);
+                            cx.refresh_windows();
                             status(
                                 &title,
                                 &groups,
@@ -253,6 +257,8 @@ fn render_surface(
                                 cx,
                             )
                         } else {
+                            crate::bridge::ComparisonBridge::notify_owner(cx);
+                            cx.refresh_windows();
                             message(
                                 "proofread-plugin-groups-stale",
                                 "The review changed while the plugin was grouping it; \
@@ -265,12 +271,16 @@ fn render_surface(
                     Err(error) => {
                         let failure = format!("The review groups were refused: {error}");
                         bridge.borrow_mut().fail_groups(failure.clone());
+                        crate::bridge::ComparisonBridge::notify_owner(cx);
+                        cx.refresh_windows();
                         message("proofread-plugin-groups-error", &failure, true, cx)
                     }
                 },
                 Err(error) => {
                     let failure = format!("The grouping provider failed: {error:#}");
                     bridge.borrow_mut().fail_groups(failure.clone());
+                    crate::bridge::ComparisonBridge::notify_owner(cx);
+                    cx.refresh_windows();
                     message("proofread-plugin-groups-error", &failure, true, cx)
                 }
             }

@@ -484,3 +484,58 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
         assert!(!host.grouping_state().is_available());
     });
 }
+
+#[gpui_kit::test]
+fn a_plugin_answer_settles_without_a_redraw_loop(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new();
+    let (handle, _view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        render(window, cx);
+        open_sample(window, cx);
+        approve_fixture(window, cx);
+        select_provider(window, cx);
+    })
+    .unwrap();
+
+    // A self-sustaining "stored data asks for another frame" loop would keep
+    // the executor busy here: parking has to finish on its own.
+    cx.run_until_parked();
+    let first = cx
+        .update_window(handle, |_, window, _| {
+            (
+                window
+                    .find("proofread-groups-count")
+                    .label()
+                    .unwrap_or_default()
+                    .to_string(),
+                window.find(group_row("everything")).bounds().top(),
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.run_until_parked();
+    let settled = cx
+        .update_window(handle, |_, window, _| {
+            (
+                window
+                    .find("proofread-groups-count")
+                    .label()
+                    .unwrap_or_default()
+                    .to_string(),
+                window.find(group_row("everything")).bounds().top(),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        first, settled,
+        "the outline is stable once the plugin answered"
+    );
+    assert!(
+        cx.update_window(handle, |_, window, _| window
+            .find(comparison_row(COMPARISON_12_V1))
+            .visible())
+            .unwrap(),
+        "the forge reviews are displayed without another user action"
+    );
+}
