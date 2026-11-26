@@ -1704,9 +1704,13 @@ impl Proofread {
         }
     }
 
-    fn render_chrome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_chrome(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_local = self.active == Some(ActiveSource::Local);
         let local_context = is_local.then(|| self.render_local_context(cx));
+        // The wordmark yields to navigation before the review context does: at
+        // the minimum window the breadcrumb (repository, checkout, actual
+        // branch, inspected ref, Stop) is the information a reviewer acts on.
+        let show_title = window.viewport_size().width >= window.rem_size() * 48.;
         let theme = cx.theme();
         let (context, provenance) = self.source_identity(cx);
         let notice = match provenance {
@@ -1730,17 +1734,19 @@ impl Proofread {
             .border_b_1()
             .border_color(theme.border)
             .font_family(theme.font_family.clone())
-            .child(
-                div()
-                    .id("proofread-title")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(APP_NAME)
-                    .text_sm()
-                    .font_semibold()
-                    .text_color(theme.foreground)
-                    .child(APP_NAME),
-            )
+            .when(show_title, |this| {
+                this.child(
+                    div()
+                        .id("proofread-title")
+                        .role(Role::Heading)
+                        .test_support()
+                        .aria_label(APP_NAME)
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(theme.foreground)
+                        .child(APP_NAME),
+                )
+            })
             .when_some(local_context, |this, context| this.child(context))
             .when(!is_local, |this| {
                 this.child(
@@ -2655,7 +2661,7 @@ impl Render for Proofread {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(self.render_chrome(cx))
+            .child(self.render_chrome(window, cx))
             .child(self.render_workspace(window, cx))
     }
 }

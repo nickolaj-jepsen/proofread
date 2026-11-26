@@ -1587,6 +1587,10 @@ fn assert_chrome_fits(window: &gpui_kit::Window, context: &str, inspecting: bool
         // The two facts the minimum band must still carry legibly: the actual
         // branch and a recognisable inspected-ref label (not a clipped glyph).
         let rem = window.rem_size();
+        assert!(
+            window.try_find("proofread-title").is_none(),
+            "{context}: the wordmark yields to navigation at the minimum window"
+        );
         let rems = |value: f32| rem * value;
         assert!(
             window.find("proofread-repository-head").bounds().size.width >= rems(3.),
@@ -1637,6 +1641,14 @@ fn the_local_breadcrumb_fits_the_minimum_window_and_zoom(cx: &mut TestAppContext
     .expect("open the repository dialog");
     settle_until(cx, handle, |window| row_count(window) == 3);
 
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("proofread-title").visible(),
+            "the comfortable default window keeps the wordmark"
+        );
+    })
+    .expect("the default window");
     let minimum = cx.update(|cx| proofread::min_window_size(cx));
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
