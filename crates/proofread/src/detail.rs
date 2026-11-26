@@ -98,6 +98,15 @@ impl ReviewDetail {
         }
     }
 
+    /// Whether the region has something to say before a comparison is shown:
+    /// a comparison being prepared, or one that could not be prepared.
+    ///
+    /// The window asks this so a failure or a wait is stated where the
+    /// comparison would be, instead of hiding behind the region's empty state.
+    pub(crate) fn has_status(&self) -> bool {
+        self.pending.is_some() || self.error.is_some()
+    }
+
     /// Whether a comparison is currently displayed.
     ///
     /// The comparison-tool choice belongs to a shown comparison; before one is

@@ -131,6 +131,8 @@ pub(crate) enum LocalGitEvent {
     Prepared {
         /// The commit this result belongs to, whatever baseline it used.
         commit: ComparisonId,
+        /// The baseline this result was read against.
+        base: ComparisonBase,
         /// The commit's metadata, parents, and explicit comparison.
         review: Box<CommitReview>,
         /// The presentation computed off the UI thread.
@@ -140,6 +142,8 @@ pub(crate) enum LocalGitEvent {
     PreparationFailed {
         /// The commit this failure belongs to.
         commit: ComparisonId,
+        /// The baseline that could not be read.
+        base: ComparisonBase,
         /// Why it could not be prepared.
         message: String,
     },
@@ -881,12 +885,14 @@ impl LocalGit {
             Ok((review, presentation)) => {
                 cx.emit(LocalGitEvent::Prepared {
                     commit: requested.commit,
+                    base: requested.base,
                     review: Box::new(review),
                     presentation: Box::new(presentation),
                 });
             }
             Err(message) => cx.emit(LocalGitEvent::PreparationFailed {
                 commit: requested.commit,
+                base: requested.base,
                 message,
             }),
         }
