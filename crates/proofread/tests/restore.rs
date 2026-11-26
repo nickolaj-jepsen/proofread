@@ -1,0 +1,980 @@
+//! UI integration tests: what a restart may bring back.
+//!
+//! Every test drives the production Proofread window — the repository picker,
+//! the worktree picker, the divider, the breadcrumb, the history rows — against
+//! temporary repositories created with libgit2 and an application state store in
+//! its own temporary directory. Nothing here reads or writes the reviewer's own
+//! state: the store is handed to the same composition the desktop bootstrap
+//! uses, and a restart is a second real application context reopened against
+//! that same store.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Pixels, Role, TestAppContext, point, px};
+use proofread::{ExtensionSources, StateStore};
+use tempfile::TempDir;
+
+mod support;
+
+/// A temporary real repository, created with libgit2.
+struct Fixture {
+    dir: TempDir,
+    repository: git2::Repository,
+}
+
+impl Fixture {
+    fn empty() -> Self {
+        let dir = TempDir::new().expect("a temporary directory");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository =
+            git2::Repository::init_opts(dir.path(), &options).expect("a new repository");
+        Self { dir, repository }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The directory name the chrome shows for this repository.
+    fn display_name(&self) -> String {
+        self.path()
+            .file_name()
+            .expect("a directory name")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn commit(&self, message: &str, files: &[(&str, &str)]) -> git2::Oid {
+        for (path, content) in files {
+            let full = self.path().join(path);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).expect("a fixture directory");
+            }
+            std::fs::write(full, content).expect("a fixture file");
+        }
+        let mut index = self.repository.index().expect("a fixture index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage fixture files");
+        let tree_id = index.write_tree().expect("a fixture tree");
+        index.write().expect("write the fixture index");
+        let tree = self.repository.find_tree(tree_id).expect("a tree");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let parent = self
+            .repository
+            .head()
+            .ok()
+            .and_then(|head| head.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        self.repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parents,
+            )
+            .expect("a fixture commit")
+    }
+
+    /// Create an existing linked worktree on its own branch at `at`.
+    fn link_worktree(&self, name: &str, at: git2::Oid) -> (TempDir, PathBuf) {
+        let checkout = TempDir::new().expect("a temporary checkout directory");
+        let linked = checkout.path().join(name);
+        let commit = self
+            .repository
+            .find_commit(at)
+            .expect("the worktree's commit");
+        self.repository
+            .branch(name, &commit, false)
+            .expect("a branch for the linked worktree");
+        let reference = self
+            .repository
+            .find_reference(&format!("refs/heads/{name}"))
+            .expect("the linked branch");
+        let mut options = git2::WorktreeAddOptions::new();
+        options.reference(Some(&reference));
+        self.repository
+            .worktree(name, &linked, Some(&options))
+            .expect("create a linked worktree");
+        (checkout, linked)
+    }
+
+    /// Everything a restart must leave untouched, in both checkouts.
+    fn snapshot(&self) -> Snapshot {
+        let mut checkouts = vec![self.path().to_path_buf()];
+        let mut snapshots = Vec::new();
+        for checkout in checkouts.drain(..) {
+            snapshots.push(CheckoutSnapshot::read(&checkout));
+        }
+        let mut refs: Vec<(String, String)> = self
+            .repository
+            .references()
+            .expect("refs")
+            .map(|reference| {
+                let reference = reference.expect("a reference");
+                (
+                    reference.name().unwrap_or_default().to_owned(),
+                    reference
+                        .target()
+                        .map(|oid| oid.to_string())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        refs.sort();
+        Snapshot {
+            refs,
+            checkouts: snapshots,
+        }
+    }
+
+    fn watch_checkout(&self, path: &Path) -> Snapshot {
+        let mut refs: Vec<(String, String)> = self
+            .repository
+            .references()
+            .expect("refs")
+            .map(|reference| {
+                let reference = reference.expect("a reference");
+                (
+                    reference.name().unwrap_or_default().to_owned(),
+                    reference
+                        .target()
+                        .map(|oid| oid.to_string())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        refs.sort();
+        Snapshot {
+            refs,
+            checkouts: vec![CheckoutSnapshot::read(path)],
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Snapshot {
+    refs: Vec<(String, String)>,
+    checkouts: Vec<CheckoutSnapshot>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CheckoutSnapshot {
+    head: String,
+    index: Vec<u8>,
+    files: Vec<(PathBuf, Vec<u8>)>,
+}
+
+impl CheckoutSnapshot {
+    fn read(checkout: &Path) -> Self {
+        let repository = git2::Repository::open(checkout).expect("the checkout");
+        let head = repository
+            .head()
+            .ok()
+            .and_then(|head| head.target())
+            .map(|oid| oid.to_string())
+            .unwrap_or_default();
+        let index = std::fs::read(repository.path().join("index")).expect("the index");
+        let mut files = Vec::new();
+        collect(checkout, checkout, &mut files);
+        files.sort();
+        Self { head, index, files }
+    }
+}
+
+fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries {
+        let entry = entry.expect("an entry");
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".git") {
+            continue;
+        }
+        if path.is_dir() {
+            collect(root, &path, files);
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            files.push((
+                path.strip_prefix(root)
+                    .expect("a relative path")
+                    .to_path_buf(),
+                bytes,
+            ));
+        }
+    }
+}
+
+/// A repository with three commits on `main`.
+fn history_fixture() -> (Fixture, [git2::Oid; 3]) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit(
+        "Open the workspace\n\nAdd the manifest and the first window.",
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/proofread\"]\n",
+            ),
+            ("notes.txt", "alpha\nbeta\n"),
+        ],
+    );
+    let second = fixture.commit(
+        "Split the workspace",
+        &[(
+            "src/view.rs",
+            "//! The production view.\npub const HISTORY_MIN_WIDTH: f32 = 15.0;\n",
+        )],
+    );
+    let head = fixture.commit(
+        "Add the diff region",
+        &[(
+            "src/detail.rs",
+            "pub fn render() -> &'static str {\n    \"diff\"\n}\n",
+        )],
+    );
+    (fixture, [root, second, head])
+}
+
+/// The application-owned state every run of a test keeps to itself.
+///
+/// It stands in for `${XDG_STATE_HOME}`: a temporary directory outside every
+/// repository, with the plugin and data directories beside it so a test never
+/// discovers or writes the reviewer's own.
+struct Root {
+    dir: TempDir,
+}
+
+impl Root {
+    fn new() -> Self {
+        Self {
+            dir: TempDir::new().expect("a temporary state directory"),
+        }
+    }
+
+    fn store(&self) -> StateStore {
+        StateStore::at(self.dir.path().join("state/workspace.json"))
+    }
+
+    fn state_file(&self) -> PathBuf {
+        self.store().path().to_path_buf()
+    }
+
+    fn sources(&self) -> ExtensionSources {
+        ExtensionSources::at(
+            self.dir.path().join("plugins"),
+            self.dir.path().join("data"),
+        )
+    }
+}
+
+/// Open the production window with this root's isolated state.
+fn open_app(cx: &mut TestAppContext, root: &Root) -> AnyWindowHandle {
+    cx.update(proofread::init);
+    let (handle, _view) = cx
+        .update(|cx| proofread::open_with_state(root.sources(), Some(root.store()), cx))
+        .expect("open the production Proofread window");
+    handle
+}
+
+/// Open `path` through the production command, its path field, and its Open button.
+fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
+    window.render_frame(cx);
+    window.click("proofread-open-repository", cx);
+    window.render_frame(cx);
+    support::click_picker_input(window, cx);
+    window.input(path.to_string_lossy().as_ref(), cx);
+    window.click("proofread-repository-open", cx);
+}
+
+/// Run queued work until `done` observes the expected state.
+fn settle_until(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    mut done: impl FnMut(&mut gpui_kit::Window) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        cx.run_until_parked();
+        let reached = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window)
+            })
+            .expect("render the Proofread window");
+        if reached {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let diagnostics = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let ids = [
+                "proofread-context",
+                "proofread-crumb-repository",
+                "proofread-crumb-worktree",
+                "proofread-repository-head",
+                "proofread-repository-unusable",
+                "proofread-repository-loading",
+            ];
+            let markers: Vec<String> = ids
+                .iter()
+                .map(|id| {
+                    window.try_find(*id).map_or_else(
+                        || format!("{id}(absent)"),
+                        |element| format!("{id}({:?})", element.label().unwrap_or_default()),
+                    )
+                })
+                .collect();
+            format!(
+                "markers={markers:?} rows={}",
+                window.find_all_by_role(Role::ListItem).len()
+            )
+        })
+        .unwrap_or_else(|error| format!("window gone: {error}"));
+    panic!("the workspace did not reach the expected state within 30 s: {diagnostics}");
+}
+
+fn row_count(window: &gpui_kit::Window) -> usize {
+    window.find_all_by_role(Role::ListItem).len()
+}
+
+/// The resolved width of a pane, by its production element id.
+fn pane_width(window: &gpui_kit::Window, pane_id: &'static str) -> Pixels {
+    window.find(pane_id).bounds().size.width
+}
+
+#[gpui_kit::test]
+fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut TestAppContext) {
+    let (fixture, [_, second, _]) = history_fixture();
+    let (_checkout, linked) = fixture.link_worktree("review", second);
+    let root = Root::new();
+    let before = fixture.watch_checkout(&linked);
+    let before_main = fixture.snapshot();
+
+    // The first run visits an existing worktree of a real repository.
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-crumb-worktree", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the worktree picker");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-worktree/review").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-worktree/review", cx);
+    })
+    .expect("choose the linked worktree");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("review")
+    });
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+
+    // The visit was committed to the application's own state directory, which
+    // is outside both checkouts.
+    let state = root.state_file();
+    let text = std::fs::read_to_string(&state).expect("the workspace state was written");
+    assert!(
+        text.contains(&linked.to_string_lossy().to_string()),
+        "the state names the checkout the reviewer was in: {text}"
+    );
+    assert!(
+        !linked.starts_with(root.dir.path()) || !state.starts_with(&linked),
+        "the state is not inside the repository it describes"
+    );
+    assert_eq!(
+        text.matches("\"name\"").count(),
+        1,
+        "the main checkout and its linked worktree are one recent repository: {text}"
+    );
+
+    // A restart is a second real application context against the same store.
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("review")
+    });
+    settle_until(&mut restarted, handle, |window| row_count(window) == 3);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-crumb-repository").label(),
+                Some(fixture.display_name().as_str()),
+                "the repository the reviewer was in is restored"
+            );
+            assert_eq!(
+                window.find("proofread-repository-head").label(),
+                Some("branch review"),
+                "the restored branch is the one actually checked out, read again"
+            );
+        })
+        .expect("render the restored window");
+
+    // The recent repository is offered by the picker without reopening a dialog
+    // path by hand.
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-crumb-repository", cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(format!("proofread-repository/{}", linked.display()))
+                    .is_some(),
+                "the recent repository is offered for return"
+            );
+        })
+        .expect("open the repository picker after a restart");
+
+    // Neither run moved anything: refs, HEAD, index, and working files are
+    // byte-identical in both checkouts.
+    assert_eq!(fixture.watch_checkout(&linked), before);
+    assert_eq!(fixture.snapshot(), before_main);
+}
+
+#[gpui_kit::test]
+fn a_restart_restores_the_history_width_the_reviewer_dragged(cx: &mut TestAppContext) {
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    let dragged = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let divider = window.find(("resizable-handle", 0_usize));
+            assert!(divider.visible(), "the split has a draggable divider");
+            let start = divider.bounds().center();
+            window.drag(start, point(start.x + px(120.), start.y), cx);
+            window.render_frame(cx);
+            pane_width(window, "proofread-history-pane")
+        })
+        .expect("drag the divider in the first run");
+    cx.run_until_parked();
+    assert!(
+        root.state_file().exists(),
+        "the divider drag was written to the application's own state"
+    );
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        (pane_width(window, "proofread-history-pane").as_f32() - dragged.as_f32()).abs() <= 1.
+    });
+}
+
+#[gpui_kit::test]
+fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppContext) {
+    let (fixture, [_, second, _]) = history_fixture();
+    let (_checkout, _linked) = fixture.link_worktree("review", second);
+    let root = Root::new();
+    let before = fixture.snapshot();
+
+    // The first run visits the repository and gives the history pane a width
+    // that only a comfortable window has room for.
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    let dragged = cx
+        .update_window(handle, |_, window, cx| {
+            let divider = window.find(("resizable-handle", 0_usize));
+            let start = divider.bounds().center();
+            window.drag(start, point(start.x + px(260.), start.y), cx);
+            window.render_frame(cx);
+            pane_width(window, "proofread-history-pane")
+        })
+        .expect("drag the divider wide in the first run");
+    cx.run_until_parked();
+
+    // The same saved width in the smallest window the workspace supports: both
+    // panes stay reachable instead of one being pushed out of the window.
+    let mut small = cx.new_app();
+    let handle = open_app(&mut small, &root);
+    let minimum = small.update(|cx| proofread::min_window_size(cx));
+    small.simulate_window_resize(handle, minimum);
+    settle_until(&mut small, handle, |window| row_count(window) == 3);
+    small
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            let rem = window.rem_size();
+            let history = window.find("proofread-history-pane").bounds();
+            let detail = window.find("proofread-detail-pane").bounds();
+            assert!(
+                detail.size.width >= proofread::DETAIL_MIN_WIDTH.to_pixels(rem),
+                "the detail pane keeps its usable minimum: {:?}",
+                detail.size.width
+            );
+            assert!(
+                history.size.width >= proofread::HISTORY_MIN_WIDTH.to_pixels(rem),
+                "the history pane keeps its usable minimum: {:?}",
+                history.size.width
+            );
+            assert!(
+                detail.right() <= viewport.width + px(1.),
+                "the detail pane is still inside the window: {:?} vs {viewport:?}",
+                detail.right()
+            );
+            assert!(
+                history.size.width.as_f32() < dragged.as_f32() - 40.,
+                "the restored width was fitted to this window, not restored whole: \
+                 {:?} vs {dragged:?}",
+                history.size.width
+            );
+            // The small window still navigates normally: choosing the other
+            // checkout commits a new context, and with it the layout.
+            window.click("proofread-crumb-worktree", cx);
+            window.render_frame(cx);
+        })
+        .expect("render the minimum-size window");
+    settle_until(&mut small, handle, |window| {
+        window.try_find("proofread-worktree/review").is_some()
+    });
+    small
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-worktree/review", cx);
+        })
+        .expect("choose the linked worktree in the small window");
+    settle_until(&mut small, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("review")
+    });
+    small.run_until_parked();
+    // The fit was this window's limit, not the reviewer's choice: the next run
+    // in a comfortable window brings the dragged width back, even though the
+    // small window committed a context while the width was fitted.
+    let mut comfortable = cx.new_app();
+    let handle = open_app(&mut comfortable, &root);
+    settle_until(&mut comfortable, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("review")
+    });
+    settle_until(&mut comfortable, handle, |window| {
+        (pane_width(window, "proofread-history-pane").as_f32() - dragged.as_f32()).abs() <= 1.
+    });
+    assert_eq!(
+        fixture.snapshot(),
+        before,
+        "restoring, fitting, and navigating read every checkout without moving one"
+    );
+}
+
+#[gpui_kit::test]
+fn the_restored_width_follows_the_interface_scale(cx: &mut TestAppContext) {
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    let (dragged, rem) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let divider = window.find(("resizable-handle", 0_usize));
+            let start = divider.bounds().center();
+            window.drag(start, point(start.x + px(120.), start.y), cx);
+            window.render_frame(cx);
+            (
+                pane_width(window, "proofread-history-pane"),
+                window.rem_size(),
+            )
+        })
+        .expect("drag the divider in the first run");
+    cx.run_until_parked();
+    let width_rem = dragged.as_f32() / rem.as_f32();
+
+    // A restart at a larger interface scale reads the same proportion in the
+    // new scale rather than a frozen pixel width.
+    let mut zoomed = cx.new_app();
+    zoomed.update(proofread::init);
+    zoomed.update(|cx| gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.)));
+    let (handle, _view) = zoomed
+        .update(|cx| proofread::open_with_state(root.sources(), Some(root.store()), cx))
+        .expect("open the zoomed Proofread window");
+    settle_until(&mut zoomed, handle, |window| {
+        (pane_width(window, "proofread-history-pane").as_f32() - width_rem * 20.).abs() <= 1.
+    });
+}
+
+/// Every byte of a saved document that this build cannot trust.
+fn unusable_documents() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("malformed", b"{ this is not a document".to_vec()),
+        (
+            "incompatible version",
+            br#"{"version":2,"recent_repositories":[],"active":null,"layout":{"history_width_rem":30}}"#
+                .to_vec(),
+        ),
+        (
+            "not even utf-8",
+            vec![0xff, 0xfe, 0x00, 0x7b, 0x22, 0x80],
+        ),
+        ("oversized", {
+            let mut document = br#"{"version":1,"recent_repositories":["#.to_vec();
+            document.extend(std::iter::repeat_n(b'a', 300 * 1024));
+            document.extend_from_slice(b"]}");
+            document
+        }),
+    ]
+}
+
+#[gpui_kit::test]
+fn unusable_saved_state_still_starts_and_can_be_replaced(cx: &mut TestAppContext) {
+    let (fixture, _) = history_fixture();
+    for (kind, document) in unusable_documents() {
+        let root = Root::new();
+        std::fs::create_dir_all(root.state_file().parent().expect("a directory"))
+            .expect("create the state directory");
+        std::fs::write(root.state_file(), &document).expect("write an unusable document");
+
+        let handle = open_app(cx, &root);
+        settle_until(cx, handle, |window| {
+            window.find("proofread-context").label() == Some("No repository")
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.find("proofread-history-empty").visible(),
+                "{kind} state starts with an empty workspace instead of failing"
+            );
+            assert_eq!(
+                pane_width(window, "proofread-history-pane"),
+                proofread::HISTORY_INITIAL_WIDTH.to_pixels(window.rem_size()),
+                "{kind} state is adopted by nothing, not even its layout"
+            );
+            assert!(
+                window.find("proofread-open-repository").visible(),
+                "{kind} state leaves the repository command available"
+            );
+        })
+        .expect("render the recovered window");
+
+        // The ordinary controls replace the unusable state.
+        cx.update_window(handle, |_, window, cx| {
+            open_repository(window, cx, fixture.path());
+        })
+        .expect("open a repository after unusable state");
+        settle_until(cx, handle, |window| row_count(window) == 3);
+        cx.run_until_parked();
+        let replaced = std::fs::read_to_string(root.state_file()).expect("the state was replaced");
+        assert!(
+            replaced.starts_with("{\n  \"version\": 1"),
+            "{kind} state was replaced by a readable document: {replaced}"
+        );
+        assert!(
+            replaced.contains(&fixture.path().to_string_lossy().to_string()),
+            "{kind} state now records the repository the reviewer opened"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn an_unreadable_state_file_still_starts_and_still_saves(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (fixture, _) = history_fixture();
+    let root = Root::new();
+    std::fs::create_dir_all(root.state_file().parent().expect("a directory"))
+        .expect("create the state directory");
+    std::fs::write(root.state_file(), b"{\"version\":1}").expect("write a state file");
+    std::fs::set_permissions(root.state_file(), std::fs::Permissions::from_mode(0o000))
+        .expect("make the state file unreadable");
+
+    let handle = open_app(cx, &root);
+    settle_until(cx, handle, |window| {
+        window.find("proofread-context").label() == Some("No repository")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open a repository with an unreadable state file");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+
+    // The write path replaces the unreadable file rather than failing with it.
+    std::fs::set_permissions(root.state_file(), std::fs::Permissions::from_mode(0o600))
+        .expect("restore the state file's permissions");
+    let text = std::fs::read_to_string(root.state_file()).expect("a readable state file");
+    assert!(
+        text.contains(&fixture.path().to_string_lossy().to_string()),
+        "the unreadable file was replaced: {text}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_missing_saved_checkout_does_not_prevent_opening_another_repository(cx: &mut TestAppContext) {
+    let (fixture, _) = history_fixture();
+    let (other, _) = history_fixture();
+    let root = Root::new();
+    let missing = fixture.path().to_path_buf();
+
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the first repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+
+    // The saved checkout is gone — moved, deleted, or on a volume that is not
+    // mounted — before the next start.
+    drop(fixture);
+    assert!(!missing.exists(), "the saved checkout no longer exists");
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-repository-unusable").is_some()
+    });
+    restarted
+        .update_window(handle, |_, window, cx| {
+            let message = window.find("proofread-repository-unusable");
+            assert!(message.visible());
+            assert!(
+                message
+                    .label()
+                    .unwrap_or_default()
+                    .contains("could not be opened"),
+                "the missing checkout is stated: {:?}",
+                message.label()
+            );
+            // A stale saved location is replaced through the ordinary command,
+            // not a special recovery path.
+            open_repository(window, cx, other.path());
+        })
+        .expect("open another repository after a failed restore");
+    settle_until(&mut restarted, handle, |window| row_count(window) == 3);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-crumb-repository").label(),
+                Some(other.display_name().as_str()),
+                "the repository the reviewer opened replaced the stale one"
+            );
+            assert_eq!(
+                window.find("proofread-repository-head").label(),
+                Some("branch main")
+            );
+        })
+        .expect("render the replacement repository");
+    restarted.run_until_parked();
+    let text = std::fs::read_to_string(root.state_file()).expect("the state was rewritten");
+    assert!(
+        text.contains(&other.path().to_string_lossy().to_string()),
+        "the replacement is what the next restart restores: {text}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_late_restore_never_replaces_a_repository_the_reviewer_opened(cx: &mut TestAppContext) {
+    let (saved, _) = history_fixture();
+    let (chosen, _) = history_fixture();
+    let root = Root::new();
+
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, saved.path());
+    })
+    .expect("open the repository that will be saved");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+
+    // The next start begins reading the saved repository, and the reviewer
+    // chooses another one before that read can be applied.
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    restarted
+        .update_window(handle, |_, window, cx| {
+            open_repository(window, cx, chosen.path());
+        })
+        .expect("open another repository immediately");
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-repository").label() == Some(chosen.display_name().as_str())
+    });
+    // Give any remaining startup work the time and frames it would need to
+    // arrive, then check again: an answer about the saved repository must not
+    // re-enter the workspace after the reviewer chose another one.
+    for _ in 0..30 {
+        restarted.run_until_parked();
+        restarted
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find("proofread-crumb-repository").label(),
+                    Some(chosen.display_name().as_str()),
+                    "the reviewer's own choice is still the open repository"
+                );
+            })
+            .expect("render after the startup reads settle");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    settle_until(&mut restarted, handle, |window| row_count(window) == 3);
+    restarted.run_until_parked();
+    let text = std::fs::read_to_string(root.state_file()).expect("the state was rewritten");
+    assert!(
+        text.contains(&chosen.path().to_string_lossy().to_string()),
+        "the reviewer's later choice is what a future restart restores: {text}"
+    );
+}
+
+/// The plugin the workspace tests approve: a separately loaded fixture.
+const FIXTURE_PLUGIN: &str = "dev.proofread.fixture.comparison";
+
+fn plugin_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(name)
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("create a fixture directory");
+    for entry in std::fs::read_dir(from).expect("read the fixture directory") {
+        let entry = entry.expect("fixture entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("fixture entry type").is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy a fixture file");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_restart_never_approves_a_plugin_again(cx: &mut TestAppContext) {
+    let (fixture, _) = history_fixture();
+    let root = Root::new();
+    copy_directory(
+        &plugin_fixture("comparison-plugin"),
+        &root.dir.path().join("plugins/comparison-plugin"),
+    );
+
+    // The first run approves the plugin it found, and visits a repository.
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-plugins", cx);
+        window.render_frame(cx);
+        window.click(format!("plugin-approve-{FIXTURE_PLUGIN}"), cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(format!("plugin-unload-{FIXTURE_PLUGIN}"))
+                .is_some(),
+            "the fixture is loaded in the run that approved it"
+        );
+        window.click("plugins-close", cx);
+        window.render_frame(cx);
+    })
+    .expect("approve the fixture plugin");
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open a repository in the approving run");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+
+    // Discovery is inert in the next run: the plugin is offered for approval
+    // again, and nothing of the previous session's execution is revived.
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window
+            .try_find(format!("proofread-repository/{}", fixture.path().display()))
+            .is_some()
+            || window.find("proofread-crumb-repository").label()
+                == Some(fixture.display_name().as_str())
+    });
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-plugins", cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(format!("plugin-approve-{FIXTURE_PLUGIN}"))
+                    .is_some(),
+                "the plugin is discovered but not approved after a restart"
+            );
+            assert!(
+                window
+                    .try_find(format!("plugin-unload-{FIXTURE_PLUGIN}"))
+                    .is_none(),
+                "no plugin session survives a restart"
+            );
+        })
+        .expect("open the plugin sheet after a restart");
+
+    let text = std::fs::read_to_string(root.state_file()).expect("the state was written");
+    assert!(
+        !text.contains(FIXTURE_PLUGIN) && !text.to_lowercase().contains("plugin"),
+        "nothing about plugins is persisted: {text}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_restart_states_the_branch_that_is_actually_checked_out(cx: &mut TestAppContext) {
+    let (fixture, [_, second, _]) = history_fixture();
+    let root = Root::new();
+
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main"),
+            "the first run sees the branch it opened"
+        );
+    })
+    .expect("render the first run");
+    cx.run_until_parked();
+
+    // Between runs the checkout moved outside Proofread: another branch is
+    // checked out by the reviewer's own Git, not by this application.
+    let commit = fixture
+        .repository
+        .find_commit(second)
+        .expect("the second commit");
+    fixture
+        .repository
+        .branch("review", &commit, false)
+        .expect("an existing branch");
+    fixture
+        .repository
+        .set_head("refs/heads/review")
+        .expect("the checkout moved outside the application");
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some(fixture.display_name().as_str())
+    });
+    settle_until(&mut restarted, handle, |window| row_count(window) == 3);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-repository-head").label(),
+                Some("branch review"),
+                "the restored context states the branch the checkout actually holds now"
+            );
+        })
+        .expect("render the restarted window");
+    let head = std::fs::read_to_string(fixture.repository.path().join("HEAD"))
+        .expect("the checkout's HEAD");
+    assert_eq!(
+        head.trim(),
+        "ref: refs/heads/review",
+        "the restart read the checkout instead of moving it back"
+    );
+}

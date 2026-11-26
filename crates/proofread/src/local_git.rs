@@ -78,17 +78,39 @@ pub(crate) enum LocalRepositoryState {
     },
 }
 
-/// A repository visited in this session, so the picker can return to it.
+/// A repository visited recently, so the picker can return to it.
 ///
-/// This is transient session state: nothing is written to disk, and a restart
-/// begins with only the repository the user opens again.
+/// The list is navigation memory, not review state: it holds the canonical
+/// shared repository, its name, and the checkout to reopen. It begins empty in
+/// a fresh session; the composition may seed it from the workspace state a
+/// previous run committed, and every entry is opened through the ordinary
+/// `open` path, so nothing about a checkout is trusted from the record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct KnownRepository {
+    repository: String,
     path: PathBuf,
     name: String,
 }
 
 impl KnownRepository {
+    /// A repository the picker offers, by its canonical shared identity.
+    pub(crate) fn new(
+        repository: impl Into<String>,
+        name: impl Into<String>,
+        path: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            repository: repository.into(),
+            name: name.into(),
+            path: path.into(),
+        }
+    }
+
+    /// The canonical shared-repository identity, which outlives a checkout.
+    pub(crate) fn repository(&self) -> &str {
+        &self.repository
+    }
+
     /// The checkout directory to open to return to this repository.
     pub(crate) fn path(&self) -> &std::path::Path {
         &self.path
@@ -1184,9 +1206,28 @@ impl LocalGit {
         self.notice.as_deref()
     }
 
-    /// Repositories visited in this session, most recent first.
+    /// Repositories visited recently, most recent first.
     pub(crate) fn repositories(&self) -> &[KnownRepository] {
         &self.repositories
+    }
+
+    /// Offer repositories a previous run visited, behind this session's own.
+    ///
+    /// Seeding is navigation memory only: it never opens anything by itself and
+    /// never claims which checkout or branch is current. An entry the session
+    /// already lists keeps its place.
+    pub(crate) fn seed_repositories(&mut self, entries: impl IntoIterator<Item = KnownRepository>) {
+        for entry in entries {
+            if self
+                .repositories
+                .iter()
+                .any(|known| known.path == entry.path)
+            {
+                continue;
+            }
+            self.repositories.push(entry);
+        }
+        self.repositories.truncate(MAX_KNOWN_REPOSITORIES);
     }
 
     /// Retain the opened repository state while another source is shown.
@@ -1299,15 +1340,17 @@ impl LocalGit {
         self.load_catalog(cx);
     }
 
-    /// Record the repository a user can return to in this session.
+    /// Record the repository a user can return to.
     fn remember_repository(&mut self) {
         let Some(summary) = self.summary() else {
             return;
         };
+        let repository = summary.id().as_str().to_owned();
         let path = summary.path().to_path_buf();
         let name = summary.repository_name();
         self.repositories.retain(|entry| entry.path != path);
-        self.repositories.insert(0, KnownRepository { path, name });
+        self.repositories
+            .insert(0, KnownRepository::new(repository, name, path));
         self.repositories.truncate(MAX_KNOWN_REPOSITORIES);
     }
 

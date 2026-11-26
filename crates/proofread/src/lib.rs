@@ -13,10 +13,12 @@ pub mod identity;
 mod local_git;
 mod presentation;
 mod review_source;
+pub mod state;
 mod tools;
 mod view;
 
 pub use proofread_extensions::ExtensionSources;
+pub use state::StateStore;
 pub use view::Proofread;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -189,6 +191,10 @@ pub fn application() -> Application {
 }
 
 /// Open the production window and return its handle and the application view.
+///
+/// This composition keeps no workspace state between runs; the packaged
+/// application's [`launch`] supplies the standard per-user store, and
+/// [`open_with_state`] supplies any other.
 pub fn open(cx: &mut App) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
     open_with(ExtensionSources::from_environment(), cx)
 }
@@ -203,9 +209,25 @@ pub fn open_with(
     sources: ExtensionSources,
     cx: &mut App,
 ) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
+    open_with_state(sources, None, cx)
+}
+
+/// Open the production window with an explicit workspace-state store.
+///
+/// `state` is the application-owned file a restart reads its recent
+/// repositories, last active worktree, and history width from, and replaces as
+/// the reviewer navigates. The desktop bootstrap supplies the standard per-user
+/// location; an embedded library that wants no persistence passes `None`, and a
+/// restart test supplies a temporary location. Either way the window, the
+/// navigation paths, and the ownership rules are the production ones.
+pub fn open_with_state(
+    sources: ExtensionSources,
+    state: Option<StateStore>,
+    cx: &mut App,
+) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
     let options = window_options(cx);
     gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| Proofread::with_sources(sources, window, cx))
+        cx.new(|cx| Proofread::with_sources_and_state(sources, state, window, cx))
     })
 }
 
@@ -221,7 +243,15 @@ pub fn launch(cx: &mut App) {
     })
     .detach();
 
-    open(cx).expect("failed to open the Proofread window");
+    // The packaged application remembers the reviewer's recent repositories,
+    // last active worktree, and history width in the standard per-user state
+    // directory, outside every repository.
+    open_with_state(
+        ExtensionSources::from_environment(),
+        StateStore::from_environment(),
+        cx,
+    )
+    .expect("failed to open the Proofread window");
 }
 
 /// The production window: identity, initial size, minimum size, and title.

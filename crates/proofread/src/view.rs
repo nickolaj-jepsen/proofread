@@ -24,8 +24,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollStrategy,
-    Size, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
-    div, prelude::FluentBuilder as _, px, rems, size,
+    Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
+    Window, div, prelude::FluentBuilder as _, px, rems, size,
 };
 use proofread_extensions::{
     ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
@@ -44,8 +44,9 @@ use crate::detail::ReviewDetail;
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::history;
 use crate::identity;
-use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
+use crate::local_git::{self, KnownRepository, LocalGit, LocalGitEvent, LocalRepositoryState};
 use crate::review_source::{self, ActiveSource, ReviewSection};
+use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT,
@@ -260,6 +261,31 @@ pub struct Proofread {
     observed_repository: Option<String>,
     /// The local capability's changes: an open, a page, or a prepared commit.
     _local_subscription: Subscription,
+    /// Where this application keeps its own workspace state, when it keeps any.
+    ///
+    /// A store is composition, not a mode: the desktop bootstrap supplies the
+    /// standard per-user location, a test root supplies a temporary one, and an
+    /// embedding that wants no persistence supplies none. Everything else about
+    /// the window is the same either way.
+    state_store: Option<StateStore>,
+    /// The history width the reviewer last chose, in rems, exactly as saved.
+    ///
+    /// It is the reviewer's decision, not this window's: a restored width that
+    /// had to be clamped to a smaller window leaves it alone, so the next run in
+    /// a comfortable window brings the chosen proportion back.
+    saved_history_width_rem: Option<f32>,
+    /// The width the history pane starts from in this window, in rems.
+    history_width_rem: f32,
+    /// Whether a restored width still has to be fitted to this window.
+    width_fit_pending: bool,
+    /// The repository + checkout identity last written to the store, so a page
+    /// of history arriving for the same context is not a new visit.
+    committed_context: Option<String>,
+    /// The newest state waiting for the write that is in flight.
+    pending_state: Option<SavedWorkspace>,
+    /// The one writer: writes are serialized so an older snapshot can never
+    /// replace a newer one on disk.
+    state_write: Option<Task<()>>,
 }
 
 impl Proofread {
@@ -274,6 +300,18 @@ impl Proofread {
     /// review, and the extension host are the production ones either way.
     pub(crate) fn with_sources(
         sources: ExtensionSources,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_sources_and_state(sources, None, window, cx)
+    }
+
+    /// Create the root view with explicit extension sources and workspace state.
+    ///
+    /// This is the composition seam [`crate::open_with_state`] uses.
+    pub(crate) fn with_sources_and_state(
+        sources: ExtensionSources,
+        state: Option<StateStore>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -325,7 +363,7 @@ impl Proofread {
         let local_subscription = cx.subscribe(&local, |this, _, event, cx| {
             this.on_local_event(event.clone(), cx);
         });
-        Self {
+        let mut this = Self {
             split: cx.new(|_| ResizableState::default()),
             history_focus,
             detail_focus,
@@ -351,6 +389,182 @@ impl Proofread {
             local_outcome: None,
             observed_repository: None,
             _local_subscription: local_subscription,
+            state_store: None,
+            saved_history_width_rem: None,
+            history_width_rem: HISTORY_INITIAL_WIDTH.0,
+            width_fit_pending: false,
+            committed_context: None,
+            pending_state: None,
+            state_write: None,
+        };
+        // Applied before the first frame, so a saved width can never arrive late
+        // and overwrite a layout the reviewer has already chosen here.
+        this.resume(state, cx);
+        this
+    }
+
+    /// Adopt the workspace state a previous run committed.
+    ///
+    /// The file is read here, bounded, before the window draws or accepts input.
+    /// Visited repositories only seed the picker; the saved checkout is reopened
+    /// through the ordinary `open` path, so its actual branch, worktree, and
+    /// history are read again and any later choice by the reviewer supersedes it
+    /// exactly as it would supersede an interactive open.
+    fn resume(&mut self, state: Option<StateStore>, cx: &mut Context<Self>) {
+        let Some(store) = state else {
+            return;
+        };
+        let saved = store.load();
+        self.state_store = Some(store);
+        let recents: Vec<KnownRepository> = saved
+            .recents()
+            .iter()
+            .map(|entry| {
+                KnownRepository::new(
+                    entry.repository().to_owned(),
+                    entry.name().to_owned(),
+                    entry.worktree().to_path_buf(),
+                )
+            })
+            .collect();
+        self.local
+            .update(cx, |local, _| local.seed_repositories(recents));
+        if let Some(width) = saved.history_width_rem() {
+            self.saved_history_width_rem = Some(width);
+            self.history_width_rem = width;
+            self.width_fit_pending = true;
+        }
+        if let Some(worktree) = saved.active_worktree().map(std::path::Path::to_path_buf) {
+            // Reopening the context the file already records is not a new
+            // visit: only a context that differs from the saved one is written.
+            self.committed_context = saved
+                .active_repository()
+                .map(|repository| format!("{repository}|{}", worktree.display()));
+            self.local.update(cx, |local, cx| local.open(worktree, cx));
+        }
+    }
+
+    /// Fit a restored history width to this window's current constraints.
+    ///
+    /// Geometry is expressed in rems, so the interface scale is part of it: the
+    /// same saved width means the same proportion at any zoom, while a window
+    /// too narrow for it gives the detail pane its own minimum instead of
+    /// restoring a layout whose panes cannot both be reached.
+    fn fit_restored_width(&mut self, window: &Window) {
+        if !self.width_fit_pending {
+            return;
+        }
+        let rem = window.rem_size().as_f32();
+        let available = window.viewport_size().width.as_f32();
+        // The window is laid out after the first pass; until it has a width
+        // there is nothing to fit the restored width against.
+        if rem <= 0. || available <= 0. {
+            return;
+        }
+        let min = HISTORY_MIN_WIDTH.0 * rem;
+        let max = (available - DETAIL_MIN_WIDTH.0 * rem).max(min);
+        let wanted = self.history_width_rem * rem;
+        self.history_width_rem = wanted.clamp(min, max) / rem;
+        self.width_fit_pending = false;
+    }
+
+    /// Record a divider position the reviewer chose with the pointer.
+    ///
+    /// This is the layout's commit point: dragging is user control, so the new
+    /// width replaces the saved one and is written. A width that a small window
+    /// forced on a restored layout never passes through here.
+    fn commit_pane_width(&mut self, width: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let rem = window.rem_size().as_f32();
+        if rem <= 0. {
+            return;
+        }
+        let width_rem = width.as_f32() / rem;
+        if !width_rem.is_finite() || width_rem <= 0. {
+            return;
+        }
+        self.saved_history_width_rem = Some(width_rem);
+        self.history_width_rem = width_rem;
+        self.persist_workspace(cx);
+    }
+
+    /// Remember the repository context this workspace has committed to.
+    ///
+    /// A context the workspace merely attempted is not one: the summary is read
+    /// from the open repository, so a refused path, an abandoned open, or a
+    /// rejected worktree never reaches the store.
+    fn note_committed_context(&mut self, cx: &mut Context<Self>) {
+        let Some(summary) = self.local.read(cx).summary() else {
+            return;
+        };
+        let key = format!("{}|{}", summary.id(), summary.path().display());
+        if self.committed_context.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.committed_context = Some(key);
+        self.persist_workspace(cx);
+    }
+
+    /// Write what this workspace has committed to.
+    ///
+    /// Only a settled navigation and a finished drag reach here. Writes are
+    /// serialized through one owner: while a write is in flight the newest
+    /// snapshot waits, and only the newest is written next, so a slower older
+    /// write can never replace a newer layout or context on disk.
+    fn persist_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.state_store.clone() else {
+            return;
+        };
+        self.pending_state = Some(self.workspace_state(cx));
+        if self.state_write.is_none() {
+            self.start_write(store, cx);
+        }
+    }
+
+    /// The durable model of this workspace, as the store reads it back.
+    fn workspace_state(&self, cx: &App) -> SavedWorkspace {
+        let local = self.local.read(cx);
+        let recents: Vec<SavedRepository> = local
+            .repositories()
+            .iter()
+            .map(|entry| {
+                SavedRepository::new(
+                    entry.repository().to_owned(),
+                    entry.name().to_owned(),
+                    entry.path().to_path_buf(),
+                )
+            })
+            .collect();
+        let active = local.summary().map(|summary| {
+            SavedWorktree::new(
+                summary.id().as_str().to_owned(),
+                summary.path().to_path_buf(),
+            )
+        });
+        SavedWorkspace::new(recents, active, self.saved_history_width_rem)
+    }
+
+    /// Write the newest pending state on the background executor.
+    fn start_write(&mut self, store: StateStore, cx: &mut Context<Self>) {
+        let Some(saved) = self.pending_state.take() else {
+            return;
+        };
+        self.state_write = Some(cx.spawn(async move |this, cx| {
+            let outcome = cx.background_spawn(async move { store.save(&saved) }).await;
+            this.update(cx, |this, cx| this.finish_write(outcome, cx))
+                .ok();
+        }));
+    }
+
+    /// Release the writer, and write anything that arrived while it ran.
+    ///
+    /// A write that failed is not a review problem: the previous state is still
+    /// intact and readable, and the next committed change tries again.
+    fn finish_write(&mut self, _outcome: std::io::Result<()>, cx: &mut Context<Self>) {
+        self.state_write = None;
+        if self.pending_state.is_some()
+            && let Some(store) = self.state_store.clone()
+        {
+            self.start_write(store, cx);
         }
     }
 
@@ -559,6 +773,9 @@ impl Proofread {
                 {
                     self.select_comparison(first, cx);
                 }
+                // Only a context the workspace actually shows is remembered: a
+                // refused path or a rejected worktree never reaches the store.
+                self.note_committed_context(cx);
                 cx.notify();
             }
             LocalGitEvent::Prepared {
@@ -3068,9 +3285,18 @@ impl Proofread {
             .child(
                 h_resizable("proofread-split")
                     .with_state(&self.split)
+                    // A finished pointer drag is the reviewer's layout decision,
+                    // and the only moment a width is replaced and written: a
+                    // width this window had to clamp is not the reviewer's.
+                    .on_resize(
+                        cx.listener(|this, state: &Entity<ResizableState>, window, cx| {
+                            let width = state.read(cx).sizes().first().copied().unwrap_or_default();
+                            this.commit_pane_width(width, window, cx);
+                        }),
+                    )
                     .child(
                         resizable_panel()
-                            .size(HISTORY_INITIAL_WIDTH.to_pixels(rem))
+                            .size(rems(self.history_width_rem).to_pixels(rem))
                             .size_range(HISTORY_MIN_WIDTH.to_pixels(rem)..Pixels::MAX)
                             .child(self.render_history_pane(window, cx)),
                     )
@@ -3085,6 +3311,9 @@ impl Proofread {
 
 impl Render for Proofread {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A restored layout is fitted to the window it actually opened in, not
+        // to the one it was saved in.
+        self.fit_restored_width(window);
         // A plugin answer replaces the review on screen during a draw and asks
         // for a repaint; the outline it feeds is host state, so the review the
         // workspace now shows is offered to the grouping provider here. The
