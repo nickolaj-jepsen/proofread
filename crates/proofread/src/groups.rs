@@ -64,8 +64,10 @@ pub struct GroupsSpec<'a> {
 /// The review outline region.
 ///
 /// Its heading is always present once a grouping provider is loaded, so the
-/// outline's loading, empty, and refused states are visible near the object
-/// they describe rather than appearing as an unexplained absence.
+/// outline's loading, suspended, empty, and refused states are visible near the
+/// object they describe rather than appearing as an unexplained absence. A
+/// suspended provider has no review to organize, which is a different fact
+/// from a group computation that is still running.
 pub fn review_groups(
     spec: GroupsSpec<'_>,
     on_select: impl Fn(&GroupId, &mut Window, &mut App) + 'static,
@@ -139,6 +141,20 @@ pub fn review_groups(
 
     match spec.state {
         GroupingState::Unavailable => band.into_any_element(),
+        GroupingState::Suspended { .. } => band
+            .child(
+                div()
+                    .id("proofread-groups-suspended")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label("No review to organize for this source.")
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No review to organize for this source."),
+            )
+            .into_any_element(),
         GroupingState::Failed { message, .. } => band
             .child(
                 div()

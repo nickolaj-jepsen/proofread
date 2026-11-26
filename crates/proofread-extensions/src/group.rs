@@ -129,6 +129,15 @@ impl PluginGroupError {
 pub enum GroupingState {
     /// No loaded plugin contributes a grouping provider.
     Unavailable,
+    /// A provider is registered but no review is open for it to organize.
+    ///
+    /// The workspace suspends grouping while the active source has no review
+    /// to describe (a local repository, for example). Nothing is being
+    /// computed, so the outline must not claim to be loading.
+    Suspended {
+        /// The registered provider's identity.
+        provider: String,
+    },
     /// A provider is registered and the review's groups are being computed.
     Loading {
         /// The registered provider's identity.
@@ -160,7 +169,8 @@ impl GroupingState {
     pub fn provider_id(&self) -> Option<&str> {
         match self {
             Self::Unavailable => None,
-            Self::Loading { provider }
+            Self::Suspended { provider }
+            | Self::Loading { provider }
             | Self::Empty { provider }
             | Self::Ready { provider, .. } => Some(provider),
             Self::Failed { provider, .. } => provider.as_deref(),
@@ -390,6 +400,10 @@ pub(crate) struct GroupState {
     request: Option<GroupRequest>,
     groups: Option<ReviewGroups>,
     error: Option<PluginGroupError>,
+    /// Whether the workspace explicitly suspended grouping because the active
+    /// source has no review to organize. This is a state of the review, not of
+    /// the plugin, so it is cleared when a review is described again.
+    suspended: bool,
 }
 
 impl GroupState {
@@ -404,6 +418,7 @@ impl GroupState {
         self.request = None;
         self.groups = None;
         self.error = None;
+        self.suspended = false;
     }
 
     /// Declares the provider for the plugin currently loading.
@@ -458,6 +473,7 @@ impl GroupState {
         self.request = None;
         self.groups = None;
         self.error = None;
+        self.suspended = false;
         self.rebuild();
         self.generation
     }
@@ -474,6 +490,7 @@ impl GroupState {
         self.request = None;
         self.groups = None;
         self.error = None;
+        self.suspended = true;
     }
 
     /// Records that the review itself could not be described to a provider.
@@ -484,6 +501,7 @@ impl GroupState {
         self.request = None;
         self.groups = None;
         self.error = None;
+        self.suspended = false;
     }
 
     /// Rebuilds the request from the provider and the current review, if both
@@ -562,6 +580,14 @@ impl GroupState {
             };
         }
         if self.request.is_none() {
+            // A provider with no request has either been suspended because the
+            // active source has no review to organize, or is waiting for the
+            // review's request to be built. Only the second is loading.
+            if self.suspended || self.context.is_none() {
+                return GroupingState::Suspended {
+                    provider: provider_id,
+                };
+            }
             return GroupingState::Loading {
                 provider: provider_id,
             };

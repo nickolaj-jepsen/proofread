@@ -62,7 +62,11 @@
 //! and file identities; the host never resolves a destination by list position,
 //! and an obsolete result or an unknown reference is refused with the offending
 //! group named. The application's own review outline presents and navigates the
-//! groups, so grouping data stays separate from comparison presentation.
+//! groups, so grouping data stays separate from comparison presentation. A
+//! source with no review to describe (the local Git source, while local
+//! grouping is suspended) leaves the provider suspended: the outline says it
+//! has nothing to organize instead of claiming a computation that is not
+//! running.
 //!
 //! The runtime offers no public host-to-script call except a component
 //! callback, and no public way to identify the calling script view. The load
