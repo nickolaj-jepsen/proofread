@@ -25,6 +25,11 @@ pub const ARTIFACT_CONTRACT_VERSION: u32 = 1;
 /// The bound keeps a request a known, small cost: the proof is for a synthetic
 /// artifact, not for whole binaries or media. A side over the bound is refused
 /// rather than silently truncated.
+///
+/// The plugin-answer direction is tighter than this: a review set returned by a
+/// provider is plain data the runtime marshals value by value, so its approved
+/// content is also bounded by that envelope (observed in
+/// `proofread`'s lifecycle UI test).
 pub const MAX_ARTIFACT_SIDE_BYTES: usize = 64 * 1024;
 
 /// One side of the selected artifact, as plain data.

@@ -323,11 +323,22 @@ impl BridgeState {
         self.plugin = None;
         self.loading = None;
         self.contributions.clear();
+        // The built-in tool is what remains after an unload: it needs no plugin
+        // and always presents text.
         self.selection = ComparisonToolSelection::Text;
         self.request = None;
         self.result = None;
         self.error = None;
         self.groups.clear();
+        // `prepared` and `generation` are deliberately *not* reset. The
+        // prepared artifact belongs to the comparison the workspace is showing,
+        // not to the plugin, so a later load may still ask a new tool about the
+        // same artifact. It cannot resurrect plugin data on its own: a request
+        // is only rebuilt for a selected contribution of a loaded plugin
+        // (`rebuild_request`), and a result is only stored for a request that is
+        // current (`store_result`). A host preparation that is still running
+        // when the plugin is unloaded therefore lands on an empty plugin state,
+        // which `proofread`'s lifecycle UI test observes.
     }
 
     /// Declares one contribution for the plugin currently loading.
