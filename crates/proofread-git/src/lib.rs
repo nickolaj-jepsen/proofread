@@ -7,16 +7,24 @@
 //! Git handle, tree, diff, or libgit2 type leaves this crate, so the review
 //! contracts and the application never depend on Git.
 //!
-//! # Reads, never writes
+//! # One write, everything else a read
 //!
-//! Every operation here is a read of the object store: opening a repository,
-//! listing the commits reachable from `HEAD` and every local or locally cached
-//! remote-tracking ref, enumerating its existing worktrees, and comparing two
-//! trees. The adapter never touches the index, the working files, refs, or
-//! `HEAD`; it does not stage, commit, check out, stash, branch, fetch, or push,
+//! Every operation here but one is a read of the object store: opening a
+//! repository, listing the commits reachable from `HEAD` and every local or
+//! locally cached remote-tracking ref, enumerating its existing worktrees, and
+//! comparing two trees. Reads never touch the index, the working files, refs,
+//! or `HEAD`; the adapter does not stage, commit, stash, branch, fetch, or push,
 //! and the crate is built without network features. A root commit is compared
 //! against libgit2's null tree, so reviewing it does not create the empty-tree
 //! object either.
+//!
+//! The single write is [`checkout_branch`]: an explicit request to move one
+//! existing checkout onto an existing local branch at the commit the caller was
+//! shown. It creates no branch, worktree, or commit, fetches nothing, converts
+//! no remote-tracking ref into a branch, and never forces, stashes, resets,
+//! deletes, or rolls back. Its preconditions are stated with [`checkout_branch`];
+//! a refusal leaves `HEAD`, refs, the index, and every working file as they
+//! were.
 //!
 //! Attribute lookup during diffing may read `.gitattributes` from the working
 //! tree and the user's Git configuration; that is still a read, and it keeps
@@ -82,6 +90,7 @@
 //! deleted path is not a file renamed onto it, so display text cannot be the
 //! identity.
 
+mod checkout;
 mod commit;
 mod history;
 mod navigation;
@@ -89,6 +98,7 @@ mod open;
 mod problem;
 mod time;
 
+pub use checkout::{CheckoutOutcome, CheckoutRequest, checkout_branch};
 pub use commit::{
     CommitDescription, CommitMetadata, CommitReview, ComparisonBase, ComparisonParent,
     describe_commit, read_commit, read_commit_based,

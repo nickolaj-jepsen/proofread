@@ -38,6 +38,7 @@ pub struct RepositorySummary {
     path: PathBuf,
     workdir: Option<PathBuf>,
     head: HeadState,
+    head_oid: Option<String>,
 }
 
 impl RepositorySummary {
@@ -46,12 +47,14 @@ impl RepositorySummary {
         path: PathBuf,
         workdir: Option<PathBuf>,
         head: HeadState,
+        head_oid: Option<String>,
     ) -> Self {
         Self {
             id,
             path,
             workdir,
             head,
+            head_oid,
         }
     }
 
@@ -101,6 +104,15 @@ impl RepositorySummary {
     /// What `HEAD` names in this checkout.
     pub fn head(&self) -> &HeadState {
         &self.head
+    }
+
+    /// The full commit id `HEAD` resolves to, absent while it is unborn.
+    ///
+    /// A branch name alone can stay the same while its commit moves outside
+    /// Proofread, so a checkout that is about to change the working tree
+    /// compares this full id as well as the name it was read with.
+    pub fn head_oid(&self) -> Option<&str> {
+        self.head_oid.as_deref()
     }
 }
 
@@ -169,7 +181,13 @@ pub fn open(path: impl AsRef<Path>) -> RepositoryOpen {
                     };
                 }
             };
-            let summary = RepositorySummary::new(id, path.to_path_buf(), workdir, head.clone());
+            let head_oid = repository
+                .head()
+                .ok()
+                .and_then(|head| head.peel_to_commit().ok())
+                .map(|commit| commit.id().to_string());
+            let summary =
+                RepositorySummary::new(id, path.to_path_buf(), workdir, head.clone(), head_oid);
             match head {
                 HeadState::Unborn { .. } => RepositoryOpen::Unborn(summary),
                 _ => RepositoryOpen::Ready(summary),

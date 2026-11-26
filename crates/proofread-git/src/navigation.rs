@@ -190,7 +190,7 @@ pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Prob
 }
 
 /// Where the repository's main checkout is, as far as the Git directory says.
-enum MainCheckout {
+pub(crate) enum MainCheckout {
     /// A directory whose canonical Git directory is this same repository.
     Found(PathBuf),
     /// The repository's own Git directory names no working tree for it.
@@ -210,7 +210,10 @@ enum MainCheckout {
 /// configuration when it is set, and the conventional parent directory; each is
 /// opened and its canonical Git directory compared with `expected`. A candidate
 /// that belongs to another repository is never classified as a worktree.
-fn main_checkout(repository: &git2::Repository, expected: &RepositoryId) -> MainCheckout {
+pub(crate) fn main_checkout(
+    repository: &git2::Repository,
+    expected: &RepositoryId,
+) -> MainCheckout {
     if !repository.is_worktree() {
         // The repository was opened through its own working tree, so that
         // directory is the main checkout by construction.
@@ -259,7 +262,7 @@ fn opens_as(path: PathBuf, expected: &RepositoryId) -> Option<PathBuf> {
 ///
 /// It is the same value [`crate::open`] reports, so a candidate checkout can be
 /// compared with the repository the user asked about.
-fn repository_id(repository: &git2::Repository) -> RepositoryId {
+pub(crate) fn repository_id(repository: &git2::Repository) -> RepositoryId {
     RepositoryId::new(
         repository
             .commondir()
