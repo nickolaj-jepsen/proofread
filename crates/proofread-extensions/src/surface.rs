@@ -61,8 +61,9 @@ pub(crate) fn registry() -> Result<FrozenComponentRegistry, RegistryError> {
                             "(generation: number, contract: number, comparison: string, \
                              originalSnapshot: string, modifiedSnapshot: string, path: string, \
                              originalMedia: string, originalSchema: string, \
-                             originalBytes: number[], modifiedMedia: string, \
-                             modifiedSchema: string, modifiedBytes: number[], \
+                             originalEncoding: string, originalBytes: string, \
+                             modifiedMedia: string, modifiedSchema: string, \
+                             modifiedEncoding: string, modifiedBytes: string, \
                              cx: Context) => object",
                         ),
                     ),

@@ -101,13 +101,13 @@ const MAX_CONTENT_IDENTITY: usize = 128;
 /// known cost even when every side is at its own limit. A result over either
 /// bound is refused rather than truncated.
 ///
-/// Neither of these is the tightest envelope in force. The runtime returns a
-/// plugin's answer as plain data and counts every array element against its own
-/// limit, so content that crosses as a number array is bounded at roughly four
-/// kilobytes per answer, well below these figures. The route to a larger review
-/// set is a different encoding of the content, not a larger host bound;
-/// `plugin_lifecycle`'s envelope test observes the runtime refusing a review set
-/// of that size.
+/// These are the bounds in force, on the decoded content: the boundary checks
+/// each side and the shared budget before it allocates, and refuses rather than
+/// truncating. Content crosses the runtime as canonical base64 text, so the
+/// encoded form spends the runtime's own cumulative string allowance instead of
+/// one plain-data node per byte; at this aggregate that is about 699 000
+/// characters, inside the runtime's one megabyte. A larger review set would have
+/// to change the wire contract, not these figures.
 pub(crate) const MAX_RESULT_BYTES: usize = 512 * 1024;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
