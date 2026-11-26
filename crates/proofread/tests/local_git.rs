@@ -606,11 +606,11 @@ fn a_merge_offers_every_parent_and_starts_with_the_first(cx: &mut TestAppContext
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 5
     });
     let row = proofread_git_comparison(&merged.merge);
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find(proofread::identity::parent_choice(
                 &row,
@@ -690,7 +690,7 @@ fn a_merge_offers_every_parent_and_starts_with_the_first(cx: &mut TestAppContext
         );
     })
     .expect("the merge's parent choices");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -718,7 +718,7 @@ fn a_merge_offers_every_parent_and_starts_with_the_first(cx: &mut TestAppContext
         );
     })
     .expect("the single-parent commit");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -758,7 +758,7 @@ fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anythin
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 5
     });
     let row = proofread_git_comparison(&merged.merge);
@@ -771,7 +771,7 @@ fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anythin
         window.click(choice(&parents[1]), cx);
     })
     .expect("choose the second parent");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -820,7 +820,7 @@ fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anythin
         window.click(choice(&parents[2]), cx);
     })
     .expect("the second parent's comparison");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -850,7 +850,7 @@ fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anythin
         window.click(choice(&parents[0]), cx);
     })
     .expect("the third parent's comparison");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -899,7 +899,7 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 5
     });
     let row = proofread_git_comparison(&merged.merge);
@@ -914,7 +914,7 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
     };
     // The keyboard owner starts in the history list; the command is the
     // window's, so it works from where the user already is.
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -925,7 +925,7 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
         window.press("ctrl-n", cx);
     })
     .expect("choose the next parent");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -936,7 +936,7 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
         window.press("ctrl-n", cx);
     })
     .expect("choose the last parent");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -954,7 +954,7 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
         window.press("ctrl-p", cx);
     })
     .expect("the last parent");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -981,7 +981,7 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
     })
     .expect("the second parent");
     let single_parent_label = format!("{} → {}", short(&merged.root), short(&merged.docs_side));
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -1006,7 +1006,7 @@ fn a_failed_parent_leaves_no_stale_comparison_and_one_click_recovers(cx: &mut Te
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 5
     });
     let row = proofread_git_comparison(&merged.merge);
@@ -1026,7 +1026,7 @@ fn a_failed_parent_leaves_no_stale_comparison_and_one_click_recovers(cx: &mut Te
         window.click(choice(&parents[1]), cx);
     })
     .expect("choose the second parent");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -1053,7 +1053,7 @@ fn a_failed_parent_leaves_no_stale_comparison_and_one_click_recovers(cx: &mut Te
         window.click(choice(&parents[2]), cx);
     })
     .expect("choose the unreadable parent");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.try_find("proofread-detail-error").is_some()
     });
 
@@ -1085,7 +1085,7 @@ fn a_failed_parent_leaves_no_stale_comparison_and_one_click_recovers(cx: &mut Te
     })
     .expect("the failed parent");
 
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -1119,14 +1119,14 @@ fn a_failed_parent_leaves_no_stale_comparison_and_one_click_recovers(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn parent_shortcuts_stay_out_of_the_repository_dialog(cx: &mut TestAppContext) {
+fn parent_shortcuts_stay_out_of_the_repository_picker(cx: &mut TestAppContext) {
     let (fixture, merged) = merge_fixture();
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 5
     });
     let row = proofread_git_comparison(&merged.merge);
@@ -1151,30 +1151,30 @@ fn parent_shortcuts_stay_out_of_the_repository_dialog(cx: &mut TestAppContext) {
         );
     })
     .expect("choose the second parent");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
             .is_some_and(|label| label == second_label)
     });
 
-    // The repository dialog owns the keyboard while it is open: its path field
-    // is the focused control, and the window's parent shortcuts must not change
-    // the comparison behind it.
+    // The repository picker owns the keyboard while it is open: its own search
+    // field is focused, and the window's parent shortcuts must not change the
+    // comparison behind it.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-open-repository", cx);
         window.render_frame(cx);
-        window.click("proofread-repository-path", cx);
+        support::click_picker_input(window, cx);
         window.render_frame(cx);
         assert!(
-            window.try_find("proofread-repository-path").is_some(),
-            "the dialog is open with its path field"
+            window.try_find("proofread-picker").is_some(),
+            "the picker is open with its search field"
         );
         window.press("ctrl-n", cx);
         assert_eq!(
             window.find("proofread-comparison-target").label(),
             Some(second_label.as_str()),
-            "the next-parent shortcut does not reach the workspace behind the dialog"
+            "the next-parent shortcut does not reach the workspace behind the picker"
         );
         assert_eq!(
             window
@@ -1184,18 +1184,18 @@ fn parent_shortcuts_stay_out_of_the_repository_dialog(cx: &mut TestAppContext) {
                 ))
                 .checked(),
             Some(true),
-            "the comparison behind the dialog is unchanged"
+            "the comparison behind the picker is unchanged"
         );
         assert!(
-            window.try_find("proofread-repository-path").is_some(),
-            "the shortcut did not dismiss the dialog"
+            window.try_find("proofread-picker").is_some(),
+            "the shortcut did not dismiss the picker"
         );
 
         window.press("ctrl-p", cx);
         assert_eq!(
             window.find("proofread-comparison-target").label(),
             Some(second_label.as_str()),
-            "the previous-parent shortcut does not reach the workspace behind the dialog"
+            "the previous-parent shortcut does not reach the workspace behind the picker"
         );
         assert_eq!(
             window
@@ -1207,21 +1207,21 @@ fn parent_shortcuts_stay_out_of_the_repository_dialog(cx: &mut TestAppContext) {
             Some(true)
         );
     })
-    .expect("the dialog's keyboard ownership");
+    .expect("the picker's keyboard ownership");
 
-    // Dismissing the dialog restores the workspace's own keyboard path: the
-    // same shortcut now really selects the next parent.
+    // Dismissing the picker restores the workspace's own keyboard path: the same
+    // shortcut now really selects the next parent.
     cx.update_window(handle, |_, window, cx| {
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(
-            window.try_find("proofread-repository-path").is_none(),
-            "Escape closes the dialog"
+            window.try_find("proofread-picker").is_none(),
+            "Escape closes the picker"
         );
         window.press("ctrl-n", cx);
     })
-    .expect("the dialog dismissed");
-    settle_until(cx, handle, |window| {
+    .expect("the picker dismissed");
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -1250,7 +1250,7 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 7
     });
     let row = proofread_git_comparison(&merged.merge);
@@ -1267,7 +1267,7 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
         window.click(proofread::identity::commit_row(&row), cx);
     })
     .expect("select the merge");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -1334,7 +1334,7 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
             window.press("ctrl-n", cx);
         })
         .expect("choose the next parent");
-        settle_until(cx, handle, |window| {
+        settle_until(cx, handle, |window, _| {
             window
                 .try_find("proofread-comparison-target")
                 .and_then(|element| element.label().map(str::to_owned))
@@ -1379,7 +1379,7 @@ fn clicking_the_parent_already_shown_keeps_the_selection_and_does_not_reload(
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 5
     });
     let row = proofread_git_comparison(&merged.merge);
@@ -1388,7 +1388,7 @@ fn clicking_the_parent_already_shown_keeps_the_selection_and_does_not_reload(
         short(&merged.parents()[0]),
         short(&merged.merge)
     );
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -1477,11 +1477,11 @@ fn an_unreadable_default_baseline_keeps_the_merge_and_its_real_choices(cx: &mut 
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 5
     });
     let row = proofread_git_comparison(&merged.merge);
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.try_find("proofread-detail-error").is_some()
     });
 
@@ -1537,7 +1537,7 @@ fn an_unreadable_default_baseline_keeps_the_merge_and_its_real_choices(cx: &mut 
         );
     })
     .expect("choose the readable parent");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -1588,7 +1588,7 @@ fn a_commit_that_disappeared_reports_in_the_comparison_region(cx: &mut TestAppCo
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 3
     });
 
@@ -1601,7 +1601,7 @@ fn a_commit_that_disappeared_reports_in_the_comparison_region(cx: &mut TestAppCo
         );
     })
     .expect("select the unreadable commit");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.try_find("proofread-detail-error").is_some()
     });
     cx.update_window(handle, |_, window, _| {
@@ -1634,7 +1634,7 @@ fn rapid_parent_changes_show_only_the_newest_comparison(cx: &mut TestAppContext)
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 5
     });
     let row = proofread_git_comparison(&merged.merge);
@@ -1687,7 +1687,7 @@ fn rapid_parent_changes_show_only_the_newest_comparison(cx: &mut TestAppContext)
         short(&parents[1]),
         short(&merged.merge)
     );
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -1736,7 +1736,7 @@ fn a_parent_that_cannot_be_read_is_reported_and_the_others_still_work(cx: &mut T
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 5
     });
     let row = proofread_git_comparison(&merged.merge);
@@ -1760,7 +1760,7 @@ fn a_parent_that_cannot_be_read_is_reported_and_the_others_still_work(cx: &mut T
         );
     })
     .expect("choose the unreadable parent");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.try_find("proofread-detail-error").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
@@ -1794,7 +1794,7 @@ fn a_parent_that_cannot_be_read_is_reported_and_the_others_still_work(cx: &mut T
         short(&parents[1]),
         short(&merged.merge)
     );
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
