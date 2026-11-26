@@ -144,6 +144,20 @@ enum PluginOutcome {
     Failed(String),
 }
 
+/// The runtime's own per-item budget message, as the host reports it.
+///
+/// The preserved failure from this suite was:
+/// "The comparison tool failed: A list item ran for 2 s without returning and was
+/// stopped." followed by the plugin's stack. `PluginComparisonError` carries only
+/// this message, so the runtime's sentence is what identifies a budget stop;
+/// every other failure is a different fact and must be reported as one.
+const RUNTIME_BUDGET_SENTENCE: &str = "A list item ran for 2 s without returning and was stopped";
+
+/// Whether a reported failure is the runtime stopping an item at its budget.
+fn is_runtime_budget_stop(message: &str) -> bool {
+    message.contains(RUNTIME_BUDGET_SENTENCE)
+}
+
 /// Wait, within a bound, for the plugin request to reach an outcome.
 ///
 /// The plugin computes inside the frame that materializes its surface. The
@@ -171,6 +185,28 @@ fn wait_for_plugin_outcome(
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     None
+}
+
+/// A budget stop is the only failure this test retries.
+#[test]
+fn only_the_runtimes_budget_message_is_treated_as_retryable() {
+    let preserved = "The comparison tool failed: A list item ran for 2 s without returning and was stopped.\nCheck for a loop that never ends; prepare item data ahead of time so rendering one item stays cheap.\n    at digest (main.js:310:1)";
+    assert!(
+        is_runtime_budget_stop(preserved),
+        "the preserved failure is recognised as the runtime's budget"
+    );
+    for other in [
+        "The comparison tool failed: the result does not match the contract.",
+        "The comparison is no longer current; the request was refused.",
+        "the original side is 70000 bytes; this boundary carries at most 65536 bytes per side.",
+        "The plugin session ended before the result arrived.",
+        "",
+    ] {
+        assert!(
+            !is_runtime_budget_stop(other),
+            "only a budget stop may be retried, not: {other}"
+        );
+    }
 }
 
 /// Select one sample commit through its production history row.
@@ -490,13 +526,19 @@ fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
 
     cx.update_window(handle, |_, window, cx| {
         select_tool(window, cx);
-        // One retry is allowed, and only for the runtime's own budget: the
-        // fixture computation is deterministic and cheap, and a machine busy
-        // with the rest of this binary can starve a single item past 2 s. The
-        // assertions below still require the exact computed digests, so a
-        // genuinely slow or broken computation fails here as before.
+        // At most one retry, and only when the runtime reports that it stopped
+        // the item at its 2 s budget: the fixture computation is deterministic
+        // and cheap, and a machine busy with the rest of this binary can starve
+        // one item past that budget. Any other failure — a malformed result, a
+        // stale generation, a refused artifact — and a missing outcome fail
+        // immediately, so this retry cannot hide an ordinary regression. The
+        // assertions below still require the exact computed digests.
         let mut outcome = wait_for_plugin_outcome(window, cx, &view);
-        if matches!(outcome, Some(PluginOutcome::Failed(_)) | None) {
+        let budget_stop = matches!(
+            &outcome,
+            Some(PluginOutcome::Failed(message)) if is_runtime_budget_stop(message)
+        );
+        if budget_stop {
             select_tool(window, cx);
             outcome = wait_for_plugin_outcome(window, cx, &view);
         }
