@@ -137,6 +137,12 @@ pub(crate) struct LocalGit {
     catalog: Option<NavigationCatalog>,
     /// Why the catalog could not be read, when it could not.
     catalog_problem: Option<String>,
+    /// The repository + checkout the catalog read belongs to.
+    ///
+    /// The catalog describes a repository and its checkouts, not the ref scope
+    /// being inspected, so it is validated against this identity rather than
+    /// against the per-request generation.
+    catalog_context: Option<String>,
     /// Why the last navigation attempt failed, while the previous context stays
     /// usable. Cleared by the next successful navigation.
     notice: Option<String>,
@@ -167,6 +173,7 @@ impl LocalGit {
             target: None,
             catalog: None,
             catalog_problem: None,
+            catalog_context: None,
             notice: None,
             repositories: Vec::new(),
             tools,
@@ -210,6 +217,9 @@ impl LocalGit {
     /// replaced: an answer about another repository may not stay live.
     pub(crate) fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.begin_request();
+        // The catalog belongs to the repository and checkout, so a different
+        // repository always abandons the previous read.
+        self.cancel_catalog();
         let generation = self.generation;
         self.state = LocalRepositoryState::Opening { path: path.clone() };
         self.target = None;
@@ -254,6 +264,11 @@ impl LocalGit {
         let expected = summary.id().clone();
         let previous = self.previous_context();
         self.begin_request();
+        // A different checkout is a different repository identity for the
+        // catalog (its worktree list and heads), so its read is abandoned; the
+        // previous context keeps its loaded data and restarts the read if it is
+        // restored without one.
+        self.cancel_catalog();
         let generation = self.generation;
         self.notice = None;
         cx.notify();
@@ -286,6 +301,12 @@ impl LocalGit {
         let LocalRepositoryState::Open { summary, .. } = &self.state else {
             return Err("No commits are available to inspect a ref in.".to_owned());
         };
+        // Confirming the default history while it is already the scope is not a
+        // context change: it must not cancel a catalog read that is still in
+        // flight (or any other work) just because the same row was chosen.
+        if target.is_none() && self.target.is_none() && !self.history_entries().is_empty() {
+            return Ok(());
+        }
         let path = summary.path().to_path_buf();
         let previous = self.previous_context();
         self.begin_request();
@@ -312,6 +333,10 @@ impl LocalGit {
             *has_more = true;
             *problem = None;
         }
+        // The ref scope changed, but the repository and checkout did not: an
+        // outstanding catalog read stays valid and is kept; if none has ever
+        // succeeded, make sure one is running for this repository.
+        self.ensure_catalog(cx);
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
         let requested = target.clone();
@@ -345,7 +370,8 @@ impl LocalGit {
         self.preparing = None;
         self.commit_task = None;
         self.history_task = None;
-        self.catalog_task = None;
+        // Catalog reads are owned by the repository/checkout, not by a ref
+        // scope, so they survive a scope change (see `catalog_context`).
         self.page_in_flight = false;
     }
 
@@ -444,6 +470,7 @@ impl LocalGit {
                     ));
                     self.page_in_flight = false;
                     self.history_task = None;
+                    self.ensure_catalog(cx);
                     cx.emit(LocalGitEvent::RepositoryChanged);
                     cx.notify();
                 }
@@ -501,6 +528,7 @@ impl LocalGit {
             ));
             self.page_in_flight = false;
             self.history_task = None;
+            self.ensure_catalog(cx);
             cx.emit(LocalGitEvent::RepositoryChanged);
             cx.notify();
             return;
@@ -530,30 +558,70 @@ impl LocalGit {
         self.repositories.truncate(MAX_KNOWN_REPOSITORIES);
     }
 
+    /// The repository + checkout the displayed context belongs to.
+    ///
+    /// It is the identity a catalog read is validated against: two ref scopes of
+    /// one checkout share it, so changing scope never invalidates the catalog.
+    fn repository_key(&self) -> Option<String> {
+        self.summary()
+            .map(|summary| format!("{}|{}", summary.id(), summary.path().display()))
+    }
+
+    /// Abandon a catalog read because the repository or checkout was replaced.
+    fn cancel_catalog(&mut self) {
+        self.catalog_task = None;
+        self.catalog_context = None;
+    }
+
+    /// Start a catalog read when this repository has none and none is running.
+    ///
+    /// A failed read is not retried automatically: it has its own explanation,
+    /// and repeating it on every scope change would be a read loop.
+    fn ensure_catalog(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, LocalRepositoryState::Open { .. })
+            && self.catalog.is_none()
+            && self.catalog_task.is_none()
+            && self.catalog_problem.is_none()
+        {
+            self.load_catalog(cx);
+        }
+    }
+
     /// Read the open repository's existing worktrees and refs.
     fn load_catalog(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
             return;
         };
-        let generation = self.generation;
+        let Some(context) = self.repository_key() else {
+            return;
+        };
+        if self.catalog_task.is_some() {
+            return;
+        }
+        self.catalog_context = Some(context.clone());
         self.catalog_task = Some(cx.spawn(async move |this, cx| {
             let catalog = cx
                 .background_spawn(async move { proofread_git::read_navigation(&path) })
                 .await;
-            this.update(cx, |this, cx| this.finish_catalog(generation, catalog, cx))
+            this.update(cx, |this, cx| this.finish_catalog(context, catalog, cx))
                 .ok();
         }));
     }
 
     fn finish_catalog(
         &mut self,
-        generation: u64,
+        context: String,
         catalog: Result<NavigationCatalog, proofread_git::Problem>,
         cx: &mut Context<Self>,
     ) {
-        if generation != self.generation {
+        // A read may only describe the repository and checkout still shown. The
+        // ref scope is deliberately not part of this check.
+        if self.catalog_context.as_deref() != Some(context.as_str())
+            || self.repository_key().as_deref() != Some(context.as_str())
+        {
             return;
         }
+        self.catalog_task = None;
         match catalog {
             Ok(catalog) => {
                 self.catalog_problem = catalog.problem().map(str::to_owned);
@@ -707,6 +775,7 @@ impl LocalGit {
                 ));
             }
         }
+        self.ensure_catalog(cx);
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
     }
@@ -858,6 +927,117 @@ pub(crate) fn head_label(head: &HeadState) -> String {
 mod tests {
     use super::*;
     use proofread_review::ComparisonTools;
+
+    /// Focused async-owner invariant (supplemental to the production UI seam).
+    ///
+    /// A catalog read describes the repository and its checkouts, not the ref
+    /// scope, so a scope change while it is in flight must neither cancel it nor
+    /// leave the workspace without a catalog for ever. The production UI cannot
+    /// deterministically pin that ordering, so this test stages a read in flight
+    /// on the owner itself and changes the scope immediately.
+    #[gpui_kit::test]
+    fn a_ref_scope_change_during_a_catalog_read_keeps_the_read_alive(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let dir = tempfile::TempDir::new().expect("a temporary repository");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let empty = repository
+            .treebuilder(None)
+            .expect("a tree builder")
+            .write()
+            .expect("an empty tree");
+        let tree = repository.find_tree(empty).expect("a tree");
+        let commit = repository
+            .commit(Some("HEAD"), &signature, &signature, "Root", &tree, &[])
+            .expect("a commit");
+        repository
+            .branch("review", &repository.find_commit(commit).unwrap(), false)
+            .expect("a review branch");
+        let review = dir.path().join("review-checkout");
+        let reference = repository
+            .find_reference("refs/heads/review")
+            .expect("the review ref");
+        let mut options = git2::WorktreeAddOptions::new();
+        options.reference(Some(&reference));
+        repository
+            .worktree("review", &review, Some(&options))
+            .expect("a linked worktree");
+        let path = dir.path().to_path_buf();
+
+        let local =
+            cx.update(|cx| cx.new(|cx| LocalGit::new(Arc::new(ComparisonTools::new()), cx)));
+        cx.update(|cx| local.update(cx, |local, cx| local.open(path.clone(), cx)));
+
+        // Wait for the repository and its first history page.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline
+            && cx.update(|cx| local.read(cx).history_entries().is_empty())
+        {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !cx.update(|cx| local.read(cx).history_entries().is_empty()),
+            "the repository opened"
+        );
+
+        // Stage the exact race: a fresh catalog read is in flight when the ref
+        // scope changes.
+        cx.update(|cx| {
+            local.update(cx, |local, cx| {
+                local.catalog = None;
+                local.catalog_problem = None;
+                local.catalog_context = None;
+                local.catalog_task = None;
+                local.load_catalog(cx);
+                assert!(
+                    local.catalog_task.is_some(),
+                    "the catalog read is in flight"
+                );
+                local
+                    .inspect_ref(Some("refs/heads/main".to_owned()), cx)
+                    .expect("a ref can be inspected");
+                assert!(
+                    local.catalog_task.is_some(),
+                    "changing the ref scope does not cancel the catalog read"
+                );
+            });
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline
+            && cx.update(|cx| local.read(cx).catalog().is_none())
+        {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cx.update(|cx| {
+            let local = local.read(cx);
+            let catalog = local
+                .catalog()
+                .expect("the catalog read still delivered its answer");
+            assert!(
+                catalog
+                    .worktrees()
+                    .iter()
+                    .any(|entry| entry.path() == review.as_path()),
+                "the linked checkout is listed despite the scope change"
+            );
+            assert_eq!(
+                local.target(),
+                Some("refs/heads/main"),
+                "the requested ref scope is still the one inspected"
+            );
+        });
+    }
 
     /// A GPUI context test, not a UI interaction: it exercises the capability
     /// owner's own boundary, which no user surface can reach directly because
