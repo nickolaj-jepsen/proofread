@@ -1236,7 +1236,8 @@ fn choosing_a_worktree_that_became_another_repository_keeps_the_current_context(
 
     // The catalog lists the linked checkout while it still belongs here.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-crumb-worktree", cx);
+        // The keyboard command is not affected by the closing overlay.
+        window.press("ctrl-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -1414,7 +1415,8 @@ fn a_separate_git_dir_repository_never_offers_a_neighbouring_repository_as_main(
     .expect("open the linked checkout");
     settle_until(cx, handle, |window| row_count(window) > 0);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-crumb-worktree", cx);
+        // The keyboard command is not affected by the closing overlay.
+        window.press("ctrl-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -1446,17 +1448,148 @@ fn a_separate_git_dir_repository_never_offers_a_neighbouring_repository_as_main(
     .expect("the separate-git-dir catalog");
 }
 
+#[gpui_kit::test]
+fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
+    cx: &mut TestAppContext,
+) {
+    // Eight linked checkouts make the catalog read (one open per checkout) much
+    // slower than the first history page, so the HEAD confirmation below lands
+    // while it is still in flight — the reviewer's reproduction.
+    let (fixture, [root, _, head]) = history_fixture();
+    let mut checkouts = Vec::new();
+    for index in 0..8 {
+        let (checkout, path) = fixture.link_worktree(&format!("review{index}"), head);
+        checkouts.push((checkout, path));
+    }
+    fixture.cache_remote_ref("tiny", root);
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+
+    // As soon as the first history page is on screen — with the catalog read
+    // still outstanding — confirm HEAD in the ref picker.
+    settle_until(cx, handle, |window| row_count(window) > 0);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-b", cx);
+        window.render_frame(cx);
+        assert!(
+            support::picker_input(window).is_some(),
+            "the ref picker is reachable while the catalog is still loading"
+        );
+        assert!(
+            window.try_find("proofread-ref-head").is_some(),
+            "the default history is offered without the catalog"
+        );
+        window.press("enter", cx);
+    })
+    .expect("confirm HEAD during the catalog read");
+    // Effects are drained outside the window update before the next assertion.
+    cx.run_until_parked();
+    settle_until(cx, handle, |window| support::picker_input(window).is_none());
+
+    // The catalog read was neither cancelled nor allowed to go stale: the ref
+    // picker filters an actual cached ref.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-b", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input("origin/tiny", cx);
+    })
+    .expect("search the ref picker");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-ref/refs/remotes/origin/tiny")
+                .is_some(),
+            "the catalog's cached ref is offered after confirming HEAD"
+        );
+        assert!(
+            window.try_find("proofread-ref-head").is_none(),
+            "the search narrowed the destinations"
+        );
+        // Confirming closes the picker and inspects the ref through the
+        // catalog the in-flight read delivered.
+        window.press("enter", cx);
+    })
+    .expect("confirm the searched ref");
+    cx.run_until_parked();
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-repository-inspected")
+            .and_then(|element| element.label().map(str::to_owned))
+            .as_deref()
+            == Some("inspecting origin/tiny")
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        // The keyboard command is not affected by the closing overlay.
+        window.press("ctrl-shift-w", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the worktree picker");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-worktree/review0").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        for index in 0..8 {
+            assert!(
+                window
+                    .try_find(format!("proofread-worktree/review{index}"))
+                    .is_some(),
+                "the linked checkout review{index} is listed"
+            );
+        }
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main"),
+            "confirming HEAD changed neither the scope nor the checkout"
+        );
+        assert!(
+            window.try_find("proofread-picker-empty-worktree").is_none(),
+            "the worktree picker is not stuck in its loading state"
+        );
+    })
+    .expect("the catalog arrived");
+
+    assert!(checkouts.iter().all(|(_, path)| path.exists()));
+}
+
 /// The local chrome keeps its controls inside the band at the sizes it targets.
-fn assert_chrome_fits(window: &gpui_kit::Window, context: &str) {
+fn assert_chrome_fits(window: &gpui_kit::Window, context: &str, inspecting: bool) {
     let band = window.find("proofread-titlebar").bounds();
-    for id in [
+    let mut ids = vec![
         "proofread-crumb-repository",
         "proofread-crumb-worktree",
         "proofread-repository-head",
-        "proofread-inspect-ref",
-        "proofread-open-sample",
-        "proofread-plugins",
-    ] {
+    ];
+    if inspecting {
+        // Active inspection is the widest variant of the local chrome: the
+        // inspected ref and its Stop control replace the Inspect button.
+        ids.push("proofread-repository-inspected");
+        ids.push("proofread-stop-inspecting");
+        assert!(
+            window.try_find("proofread-inspect-ref").is_none(),
+            "{context}: the Inspect action is replaced while a ref is inspected"
+        );
+        assert_eq!(
+            window.find("proofread-repository-inspected").label(),
+            Some("inspecting origin/topic"),
+            "{context}: the inspected ref is stated"
+        );
+        assert_eq!(
+            window.find("proofread-stop-inspecting").label(),
+            Some("Stop inspecting")
+        );
+    } else {
+        ids.push("proofread-inspect-ref");
+    }
+    ids.push("proofread-open-sample");
+    ids.push("proofread-plugins");
+    for id in ids {
         let target = window.find(id);
         assert!(target.visible(), "{context}: {id} is visible");
         let bounds = target.bounds();
@@ -1478,7 +1611,8 @@ fn assert_chrome_fits(window: &gpui_kit::Window, context: &str) {
 
 #[gpui_kit::test]
 fn the_local_breadcrumb_fits_the_minimum_window_and_zoom(cx: &mut TestAppContext) {
-    let (fixture, _commits) = history_fixture();
+    let (fixture, [root, _, _]) = history_fixture();
+    fixture.cache_remote_ref("topic", root);
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         open_repository(window, cx, fixture.path());
@@ -1490,18 +1624,50 @@ fn the_local_breadcrumb_fits_the_minimum_window_and_zoom(cx: &mut TestAppContext
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_chrome_fits(window, "minimum window");
+        assert_chrome_fits(window, "minimum window", false);
     })
-    .expect("the minimum window");
+    .expect("the minimum window without an inspection");
+
+    // Inspect a cached ref through the production picker, then exercise the
+    // widest chrome variant at both sizes.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-inspect-ref", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the ref picker");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-ref/refs/remotes/origin/topic")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-ref/refs/remotes/origin/topic", cx);
+    })
+    .expect("inspect the cached ref");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-repository-inspected").is_some()
+    });
+
+    cx.simulate_window_resize(handle, minimum);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_chrome_fits(window, "minimum window with an inspected ref", true);
+    })
+    .expect("the minimum window while inspecting");
 
     let zoomed = cx.update(|cx| {
         gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.));
         proofread::min_window_size(cx)
     });
+    assert_eq!(
+        zoomed,
+        gpui_kit::size(px(800.), px(600.)),
+        "20 px rem makes the 40x30 rem minimum 800x600"
+    );
     cx.simulate_window_resize(handle, zoomed);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_chrome_fits(window, "minimum window at 20px rem");
+        assert_chrome_fits(window, "800x600 minimum at 20px rem while inspecting", true);
     })
-    .expect("the zoomed window");
+    .expect("the zoomed window while inspecting");
 }

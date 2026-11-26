@@ -120,6 +120,8 @@ struct PickerRow {
     label: String,
     /// Whether this destination is the context currently displayed.
     selected: bool,
+    /// Why a listed checkout cannot be used, when the catalog said so.
+    hint: Option<String>,
     choice: PickerChoice,
 }
 
@@ -1277,7 +1279,9 @@ impl Proofread {
                     .xsmall()
                     .ghost()
                     .flex_shrink(3.)
-                    .min_w_0()
+                    // Never squeezed out of the band: long names truncate, the
+                    // control keeps a usable width.
+                    .min_w(rems(2.5))
                     .max_w(rems(9.))
                     .label(repository)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1290,7 +1294,7 @@ impl Proofread {
                     .xsmall()
                     .ghost()
                     .flex_shrink(3.)
-                    .min_w_0()
+                    .min_w(rems(2.5))
                     .max_w(rems(8.))
                     .label(worktree)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1305,7 +1309,7 @@ impl Proofread {
                     .test_support()
                     .aria_label(actual.clone())
                     .flex_shrink(1.)
-                    .min_w_0()
+                    .min_w(rems(2.5))
                     .max_w(rems(12.))
                     .truncate()
                     .child(actual),
@@ -1319,7 +1323,8 @@ impl Proofread {
                             .role(Role::Status)
                             .test_support()
                             .aria_label(format!("inspecting {name}"))
-                            .min_w_0()
+                            .flex_shrink(2.)
+                            .min_w(rems(2.5))
                             .max_w(rems(10.))
                             .truncate()
                             .child(format!("inspecting {name}")),
@@ -1328,7 +1333,10 @@ impl Proofread {
                         Button::new("proofread-stop-inspecting")
                             .xsmall()
                             .ghost()
-                            .label("Stop inspecting")
+                            // Short visible text keeps the band usable at the
+                            // minimum window; the accessible name stays explicit.
+                            .label("Stop")
+                            .accessibility_label("Stop inspecting")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.choose_ref(None, cx);
                             })),
@@ -1379,6 +1387,7 @@ impl Proofread {
                     selected: local
                         .summary()
                         .is_some_and(|summary| summary.path() == entry.path()),
+                    hint: None,
                     choice: PickerChoice::Repository(entry.path().to_path_buf()),
                 })
                 .collect(),
@@ -1398,6 +1407,10 @@ impl Proofread {
                             id: format!("proofread-worktree/{}", entry.name()),
                             label: format!("{} · {state}", entry.name()),
                             selected: current.as_deref() == Some(entry.path()),
+                            // The catalog's own reason is shown with the row, so
+                            // an unavailable checkout is explained before it is
+                            // chosen rather than only after a failed attempt.
+                            hint: entry.problem().map(str::to_owned),
                             choice: PickerChoice::Worktree {
                                 path: entry.path().to_path_buf(),
                                 name: entry.name().to_owned(),
@@ -1418,6 +1431,7 @@ impl Proofread {
                     id: "proofread-ref-head".to_owned(),
                     label: format!("Inspect HEAD · {actual}"),
                     selected: local.target().is_none(),
+                    hint: None,
                     choice: PickerChoice::Ref(None),
                 }];
                 rows.extend(catalog.refs().iter().map(|entry| PickerRow {
@@ -1432,6 +1446,7 @@ impl Proofread {
                         }
                     ),
                     selected: local.target() == Some(entry.name()),
+                    hint: None,
                     choice: PickerChoice::Ref(Some(entry.clone())),
                 }));
                 rows
@@ -1471,6 +1486,7 @@ impl Proofread {
                 let label = row.label.clone();
                 let id = row.id.clone();
                 let active = row.selected;
+                let hint = row.hint.clone();
                 let keywords = match &row.choice {
                     PickerChoice::Repository(path) | PickerChoice::Worktree { path, .. } => {
                         path.display().to_string()
@@ -1483,11 +1499,15 @@ impl Proofread {
                     .keywords([keywords])
                     .checked(active)
                     .child(move |_, cx| {
+                        let accessible = match &hint {
+                            Some(hint) => format!("{label} · {hint}"),
+                            None => label.clone(),
+                        };
                         div()
                             .id(id.clone())
                             .test_support()
                             .role(Role::Button)
-                            .aria_label(label.clone())
+                            .aria_label(accessible)
                             .aria_toggled(if active {
                                 gpui_kit::Toggled::True
                             } else {
@@ -1497,6 +1517,14 @@ impl Proofread {
                             .text_sm()
                             .when(active, |this| this.text_color(cx.theme().primary))
                             .child(label.clone())
+                            .when_some(hint.clone(), |this, hint| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(hint),
+                                )
+                            })
                     })
             })
             .collect::<Vec<_>>();

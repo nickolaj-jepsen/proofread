@@ -65,14 +65,6 @@ gpui_kit::actions!(
         ChooseWorktree,
         /// Inspect a local branch or cached remote-tracking ref.
         InspectRef,
-        /// Confirm the destination a navigation picker has narrowed to.
-        ConfirmPickerChoice,
-        /// Dismiss the open navigation picker without choosing.
-        CancelPicker,
-        /// Move the navigation picker's highlight down one destination.
-        SelectNextPickerDestination,
-        /// Move the navigation picker's highlight up one destination.
-        SelectPreviousPickerDestination,
         /// Read the next page of the open repository's history.
         LoadMoreHistory,
     ]
@@ -112,9 +104,6 @@ const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
 
 /// The key context in which file and change navigation is bound.
 const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
-
-/// The key context in which a navigation picker confirms its destination.
-const PICKER_KEY_CONTEXT: &str = "ProofreadPicker";
 
 /// The key context in which review-outline navigation is bound.
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";
@@ -175,18 +164,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-o", OpenRepository, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-w", ChooseWorktree, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", InspectRef, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("enter", ConfirmPickerChoice, Some(PICKER_KEY_CONTEXT)),
-        KeyBinding::new("escape", CancelPicker, Some(PICKER_KEY_CONTEXT)),
-        KeyBinding::new(
-            "ctrl-down",
-            SelectNextPickerDestination,
-            Some(PICKER_KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            "ctrl-up",
-            SelectPreviousPickerDestination,
-            Some(PICKER_KEY_CONTEXT),
-        ),
         KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
     ]);
 }
