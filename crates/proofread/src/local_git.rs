@@ -106,6 +106,8 @@ impl KnownRepository {
 #[derive(Clone)]
 struct PreviousContext {
     state: LocalRepositoryState,
+    /// The write version when this context was captured.
+    summary_version: u64,
     target: Option<String>,
     catalog: Option<NavigationCatalog>,
     catalog_problem: Option<String>,
@@ -129,6 +131,17 @@ struct RunningCheckout {
     /// An outcome may describe or re-read the context it came from, but it may
     /// never replace a context the user chose after asking for it.
     intent: u64,
+}
+
+/// The newest post-write truth about one checkout's `HEAD`.
+///
+/// A checkout changes the branch a worktree stands on, and a read can be in
+/// flight across that change: it captured the checkout before the write and
+/// arrived after it. The fresh summary is kept with the version it belongs to,
+/// so a later landing read adopts it instead of restoring the old branch.
+struct FreshSummary {
+    version: u64,
+    summary: RepositorySummary,
 }
 
 /// A status line about one checkout.
@@ -260,6 +273,13 @@ pub(crate) struct LocalGit {
     /// may supersede its rows, but the checkout's actual `HEAD` is a fact that
     /// still has to reach the workspace.
     refresh_task: Option<Task<()>>,
+    /// How many times a write has published a fresh summary.
+    ///
+    /// A read that started before the current value can still describe the
+    /// branch the checkout stood on before the write.
+    mutation: u64,
+    /// The newest summary a write read back, for its own checkout.
+    fresh: Option<FreshSummary>,
     /// Incremented whenever the user asks for a different context.
     ///
     /// A checkout outcome is applied to the context it belongs to, which is not
@@ -295,6 +315,8 @@ impl LocalGit {
             checkout_task: None,
             checkout_notice: None,
             refresh_task: None,
+            mutation: 0,
+            fresh: None,
             intent: 0,
             open_task: None,
             page_in_flight: false,
@@ -346,6 +368,7 @@ impl LocalGit {
         // repository always abandons the previous read.
         self.cancel_catalog();
         let generation = self.generation;
+        let summary_version = self.mutation;
         self.state = LocalRepositoryState::Opening { path: path.clone() };
         self.target = None;
         self.catalog = None;
@@ -361,7 +384,7 @@ impl LocalGit {
                 .background_spawn(async move { proofread_git::open(&path) })
                 .await;
             this.update(cx, |this, cx| {
-                this.finish_open(generation, opened, None, cx)
+                this.finish_open(generation, summary_version, opened, None, cx)
             })
             .ok();
         }));
@@ -399,6 +422,7 @@ impl LocalGit {
         // restored without one.
         self.cancel_catalog();
         let generation = self.generation;
+        let summary_version = self.mutation;
         self.notice = None;
         cx.notify();
         self.open_task = Some(cx.spawn(async move |this, cx| {
@@ -408,6 +432,7 @@ impl LocalGit {
             this.update(cx, |this, cx| {
                 this.finish_open(
                     generation,
+                    summary_version,
                     opened,
                     Some((summary_name, expected, previous)),
                     cx,
@@ -693,6 +718,46 @@ impl LocalGit {
         cx.emit(LocalGitEvent::CheckoutStatusChanged);
     }
 
+    /// Record the newest summary a write read back for its checkout.
+    fn record_fresh(&mut self, summary: RepositorySummary) -> RepositorySummary {
+        self.mutation = self.mutation.wrapping_add(1);
+        self.fresh = Some(FreshSummary {
+            version: self.mutation,
+            summary: summary.clone(),
+        });
+        summary
+    }
+
+    /// Prefer the newest post-write summary over what a read captured earlier.
+    ///
+    /// A read can outlive the write it overlapped: it captured the checkout's
+    /// `HEAD` before the write published the new branch. Only the *branch fact*
+    /// is replaced here — the rows a read supplies are left to that read, and a
+    /// read that started at or after the recorded truth clears the record and
+    /// speaks for itself.
+    fn adopt_summary(&mut self, started: u64, state: &mut LocalRepositoryState) {
+        let LocalRepositoryState::Open { summary, .. } = state else {
+            return;
+        };
+        let same_checkout = |fresh: &FreshSummary| {
+            fresh.summary.id() == summary.id() && fresh.summary.path() == summary.path()
+        };
+        if let Some(fresh) = &self.fresh
+            && fresh.version > started
+            && same_checkout(fresh)
+        {
+            **summary = fresh.summary.clone();
+            return;
+        }
+        if self
+            .fresh
+            .as_ref()
+            .is_some_and(|fresh| fresh.version <= started && same_checkout(fresh))
+        {
+            self.fresh = None;
+        }
+    }
+
     /// A status line about one checkout, when there is something to say.
     fn notice_for(
         &self,
@@ -724,7 +789,14 @@ impl LocalGit {
             return;
         };
         let scope = self.target.clone();
-        self.begin_request();
+        // A write's truth may never cancel a request the reviewer made after
+        // asking for it. Only when nobody has asked for anything newer is it
+        // allowed to supersede the reads that describe the checkout before the
+        // write.
+        let announce = self.intent == written.intent;
+        if announce {
+            self.begin_request();
+        }
         let generation = self.generation;
         let repository = written.repository.clone();
         let written_path = written.path.clone();
@@ -749,15 +821,25 @@ impl LocalGit {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.finish_refresh(generation, repository, written_path, opened, page, cx)
+                this.finish_refresh(
+                    generation,
+                    announce,
+                    repository,
+                    written_path,
+                    opened,
+                    page,
+                    cx,
+                )
             })
             .ok();
         }));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_refresh(
         &mut self,
         generation: u64,
+        announce: bool,
         repository: RepositoryId,
         path: PathBuf,
         opened: RepositoryOpen,
@@ -765,30 +847,37 @@ impl LocalGit {
         cx: &mut Context<Self>,
     ) {
         self.refresh_task = None;
-        // The reviewer moved to another repository or checkout: its context was
-        // read after the write started and is already its own.
-        if !self.shows_checkout(&repository, &path) {
-            return;
-        }
         let summary = match opened {
             RepositoryOpen::Ready(summary) | RepositoryOpen::Unborn(summary) => summary,
             RepositoryOpen::Unusable { path, problem } => {
-                self.state = LocalRepositoryState::Failed { path, problem };
-                self.target = None;
-                self.catalog = None;
-                self.catalog_problem = None;
-                self.notice = None;
-                cx.emit(LocalGitEvent::CheckoutFinished);
-                cx.emit(LocalGitEvent::RepositoryChanged);
+                if self.shows_checkout(&repository, &path) {
+                    self.state = LocalRepositoryState::Failed { path, problem };
+                    self.target = None;
+                    self.catalog = None;
+                    self.catalog_problem = None;
+                    self.notice = None;
+                    cx.emit(LocalGitEvent::CheckoutFinished);
+                    cx.emit(LocalGitEvent::RepositoryChanged);
+                }
                 cx.notify();
                 return;
             }
             _ => return,
         };
-        let superseded = generation != self.generation;
-        if superseded {
-            // A newer browse read owns the rows now. The checkout's own `HEAD`
-            // is still this refresh's fact, so it is applied on its own.
+        // The write's own read is the newest truth about this checkout's
+        // `HEAD`, whatever is on screen when it lands.
+        let summary = self.record_fresh(summary);
+        // Not the checkout on screen: the reviewer is elsewhere, or this same
+        // checkout is being opened again. Nothing is displayed differently, and
+        // the truth waits for that read to adopt it.
+        if !self.shows_checkout(&repository, &path) {
+            cx.emit(LocalGitEvent::CheckoutStatusChanged);
+            cx.notify();
+            return;
+        }
+        if generation != self.generation {
+            // A newer read owns the rows now. The branch fact is still this
+            // write's, so only it is applied.
             if let LocalRepositoryState::Open { summary: shown, .. } = &mut self.state {
                 **shown = summary;
             }
@@ -844,7 +933,12 @@ impl LocalGit {
         // re-read rather than left describing the branch that was checked out
         // before.
         self.cancel_catalog();
-        cx.emit(LocalGitEvent::CheckoutFinished);
+        if announce {
+            // The comparison the workspace was showing was prepared from the
+            // context this refresh replaced, so the workspace is told to keep
+            // what still resolves and re-read the rest.
+            cx.emit(LocalGitEvent::CheckoutFinished);
+        }
         cx.emit(LocalGitEvent::RepositoryChanged);
         self.load_catalog(cx);
         cx.notify();
@@ -877,6 +971,7 @@ impl LocalGit {
     fn previous_context(&self) -> PreviousContext {
         PreviousContext {
             state: self.state.clone(),
+            summary_version: self.mutation,
             target: self.target.clone(),
             catalog: self.catalog.clone(),
             catalog_problem: self.catalog_problem.clone(),
@@ -885,7 +980,9 @@ impl LocalGit {
 
     /// Restore a context whose replacement failed, in full.
     fn restore(&mut self, previous: PreviousContext) {
-        self.state = previous.state;
+        let mut state = previous.state;
+        self.adopt_summary(previous.summary_version, &mut state);
+        self.state = state;
         self.target = previous.target;
         self.catalog = previous.catalog;
         self.catalog_problem = previous.catalog_problem;
@@ -952,6 +1049,7 @@ impl LocalGit {
     fn finish_open(
         &mut self,
         generation: u64,
+        summary_version: u64,
         opened: RepositoryOpen,
         switching: Option<(String, RepositoryId, PreviousContext)>,
         cx: &mut Context<Self>,
@@ -984,7 +1082,7 @@ impl LocalGit {
             }
             return;
         }
-        self.state = match opened {
+        let mut state = match opened {
             RepositoryOpen::Ready(summary) => LocalRepositoryState::Open {
                 summary: Box::new(summary),
                 history: Vec::new(),
@@ -1010,6 +1108,10 @@ impl LocalGit {
             }
             _ => return,
         };
+        // This read started before any write it can describe, so the newest
+        // summary a write read back wins over the branch this read captured.
+        self.adopt_summary(summary_version, &mut state);
+        self.state = state;
         // A worktree selection must stay inside the repository the user was
         // reviewing. The path can be replaced by an unrelated repository between
         // the catalog read and this open; committing it would silently move the
