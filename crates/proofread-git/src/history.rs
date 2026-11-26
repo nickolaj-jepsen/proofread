@@ -1,17 +1,28 @@
-//! Bounded, incremental history: one page of commits reachable from `HEAD`.
+//! Bounded, incremental history: one page of the graph the repository holds.
 //!
 //! A repository with a long history must not be read into memory at once. The
 //! adapter walks commits newest first, returns at most one page, and says
 //! whether another page exists. The caller asks for the next page by naming the
 //! last commit it received, so paging is anchored to a commit identity rather
 //! than to a count that a concurrent ref change could shift.
+//!
+//! # Which commits the graph covers
+//!
+//! Every tip that is already on disk: `HEAD`, every local branch, and every
+//! locally cached remote-tracking ref. The walk is one `git_revwalk` starting
+//! from those tips, so the rows are the real topology — merges keep both
+//! parents — instead of whatever is reachable from the checked-out branch
+//! alone. Nothing is fetched, and no ref is read into existence: a
+//! remote-tracking ref that is not in the local ref store simply does not
+//! appear.
 
 use std::path::Path;
 
 use proofread_review::ComparisonId;
 
+use crate::HeadState;
 use crate::commit_comparison_id;
-use crate::open::{open_repository, short};
+use crate::open::{head_state, open_repository, short};
 use crate::problem::Problem;
 use crate::time::format_timestamp;
 
@@ -21,7 +32,110 @@ pub const HISTORY_PAGE_SIZE: usize = 50;
 /// The most commits one request may ask for.
 const MAX_PAGE: usize = 500;
 
-/// One commit row: its identity, its message's first line, and its author.
+/// What kind of reference names a commit.
+///
+/// A local branch and a remote-tracking branch can name the same commit and are
+/// still different facts: only the checked-out branch can be checked out here,
+/// and a remote-tracking ref is review-only. `HEAD` appears as its own kind when
+/// it points at a commit directly, because then no branch names that commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum RefKind {
+    /// `HEAD` itself, when it points at a commit rather than at a branch.
+    Head,
+    /// A branch in this repository.
+    LocalBranch,
+    /// A locally cached remote-tracking branch.
+    RemoteTracking,
+}
+
+/// One reference that names a commit.
+///
+/// The name is the full reference name — `refs/heads/main`,
+/// `refs/remotes/origin/release` — because that is the reference's identity.
+/// [`Self::display`] is the shortened form a row shows.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CommitRef {
+    name: String,
+    kind: RefKind,
+}
+
+impl CommitRef {
+    fn new(name: impl Into<String>, kind: RefKind) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+        }
+    }
+
+    /// The full reference name, which is this reference's identity.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What kind of reference this is.
+    pub fn kind(&self) -> RefKind {
+        self.kind
+    }
+
+    /// The short form shown beside a commit: `main`, `origin/release`, `HEAD`.
+    pub fn display(&self) -> String {
+        display_name(&self.name, self.kind)
+    }
+}
+
+/// One of the repository's references and the commit it names.
+///
+/// The list is read with the history, so the workspace can navigate to a tip
+/// whose own row has not been read yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefTip {
+    name: String,
+    kind: RefKind,
+    oid: String,
+}
+
+impl RefTip {
+    /// The full reference name, which is this reference's identity.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What kind of reference this is.
+    pub fn kind(&self) -> RefKind {
+        self.kind
+    }
+
+    /// The full commit id this reference names.
+    pub fn oid(&self) -> &str {
+        &self.oid
+    }
+
+    /// The reference as a [`CommitRef`], for a row that names it.
+    pub fn commit_ref(&self) -> CommitRef {
+        CommitRef::new(self.name.clone(), self.kind)
+    }
+
+    /// The short form shown in the workspace: `main`, `origin/release`, `HEAD`.
+    pub fn display(&self) -> String {
+        display_name(&self.name, self.kind)
+    }
+}
+
+/// The short form of a reference name.
+fn display_name(name: &str, kind: RefKind) -> String {
+    match kind {
+        RefKind::Head => "HEAD".to_owned(),
+        RefKind::LocalBranch => name.strip_prefix("refs/heads/").unwrap_or(name).to_owned(),
+        RefKind::RemoteTracking => name
+            .strip_prefix("refs/remotes/")
+            .unwrap_or(name)
+            .to_owned(),
+    }
+}
+
+/// One commit row: its identity, its message's first line, its author, the
+/// parents the graph draws edges to, and the refs whose tip it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
     oid: String,
@@ -29,6 +143,8 @@ pub struct HistoryEntry {
     subject: String,
     author: String,
     authored_at: String,
+    parents: Vec<String>,
+    refs: Vec<CommitRef>,
 }
 
 impl HistoryEntry {
@@ -57,6 +173,19 @@ impl HistoryEntry {
         &self.authored_at
     }
 
+    /// The full commit ids this commit's edges lead to, first parent first.
+    ///
+    /// Empty for a root commit. A merge names every parent, in the order Git
+    /// recorded them, so the graph keeps the merge rather than flattening it.
+    pub fn parents(&self) -> &[String] {
+        &self.parents
+    }
+
+    /// The references that name this commit directly, in a stable order.
+    pub fn refs(&self) -> &[CommitRef] {
+        &self.refs
+    }
+
     /// The comparison identity this commit is reviewed under.
     pub fn comparison_id(&self) -> ComparisonId {
         commit_comparison_id(&self.oid)
@@ -68,6 +197,7 @@ impl HistoryEntry {
 pub struct HistoryPage {
     entries: Vec<HistoryEntry>,
     has_more: bool,
+    ref_tips: Vec<RefTip>,
 }
 
 impl HistoryPage {
@@ -81,16 +211,78 @@ impl HistoryPage {
         self.has_more
     }
 
+    /// Every reference the repository holds and the commit it names.
+    ///
+    /// Reading a page re-reads them, so a page that arrives after a ref moved
+    /// carries the current answer rather than the one the first page saw.
+    pub fn ref_tips(&self) -> &[RefTip] {
+        &self.ref_tips
+    }
+
     /// A page with no commits.
     pub fn empty() -> Self {
         Self {
             entries: Vec::new(),
             has_more: false,
+            ref_tips: Vec::new(),
         }
     }
 }
 
-/// Read one page of commits reachable from `HEAD`, newest first.
+/// Every reference that names a commit, with its target.
+///
+/// `HEAD` is listed separately only when it points at a commit directly; when
+/// it is attached to a branch, that branch's own entry already names the same
+/// commit. Symbolic remote aliases such as `refs/remotes/origin/HEAD` are left
+/// out: they name another entry, and the history must not claim a second ref
+/// for one commit.
+pub fn read_ref_tips(repository: &git2::Repository) -> Result<Vec<RefTip>, Problem> {
+    let mut tips: Vec<RefTip> = Vec::new();
+    if let HeadState::Detached { .. } = head_state(repository)? {
+        let head = repository
+            .head()
+            .and_then(|head| head.peel_to_commit())
+            .map_err(|error| Problem::new(format!("`HEAD` could not be read: {error}")))?;
+        tips.push(RefTip {
+            name: "HEAD".to_owned(),
+            kind: RefKind::Head,
+            oid: head.id().to_string(),
+        });
+    }
+    for (pattern, kind) in [
+        ("refs/heads/*", RefKind::LocalBranch),
+        ("refs/remotes/*", RefKind::RemoteTracking),
+    ] {
+        let references = repository
+            .references_glob(pattern)
+            .map_err(|error| Problem::new(format!("The references could not be read: {error}")))?;
+        let mut named: Vec<(String, String)> = Vec::new();
+        for reference in references {
+            let reference = reference
+                .map_err(|error| Problem::new(format!("A reference could not be read: {error}")))?;
+            // A symbolic ref names another ref, not a commit of its own.
+            if reference.symbolic_target().ok().flatten().is_some() {
+                continue;
+            }
+            let Ok(name) = reference.name().map(str::to_owned) else {
+                continue;
+            };
+            let Ok(commit) = reference.peel_to_commit() else {
+                continue;
+            };
+            named.push((name, commit.id().to_string()));
+        }
+        named.sort();
+        tips.extend(
+            named
+                .into_iter()
+                .map(|(name, oid)| RefTip { name, kind, oid }),
+        );
+    }
+    Ok(tips)
+}
+
+/// Read one page of commits reachable from every available tip, newest first.
 ///
 /// `after` is the last commit of the previous page: the walk resumes below it,
 /// so paging never repeats or skips a row while the history is unchanged. A
@@ -103,6 +295,7 @@ pub fn read_history(
 ) -> Result<HistoryPage, Problem> {
     let repository = open_repository(path.as_ref())?;
     let limit = limit.clamp(1, MAX_PAGE);
+    let ref_tips = read_ref_tips(&repository)?;
     let mut walk = repository
         .revwalk()
         .map_err(|error| Problem::new(format!("The history could not be walked: {error}")))?;
@@ -113,17 +306,38 @@ pub fn read_history(
     // An unborn repository has no commit to walk, so an empty page is the
     // honest answer. A `HEAD` that exists but cannot be read or resolved is a
     // failure and is reported as one: "no commits" would hide a broken checkout.
-    if matches!(
-        crate::open::head_state(&repository)?,
-        crate::HeadState::Unborn { .. }
-    ) {
-        return Ok(HistoryPage::empty());
+    if matches!(head_state(&repository)?, HeadState::Unborn { .. }) {
+        return Ok(HistoryPage {
+            entries: Vec::new(),
+            has_more: false,
+            ref_tips,
+        });
     }
-    walk.push_head().map_err(|error| {
-        Problem::new(format!(
-            "The commits reachable from `HEAD` could not be read: {error}"
-        ))
-    })?;
+    // One walk from every tip the repository already holds. Duplicate targets —
+    // a local branch and its remote-tracking ref at the same commit — are
+    // pushed once; they still appear as two labels on the commit's row below.
+    let mut pushed: Vec<git2::Oid> = Vec::new();
+    for tip in &ref_tips {
+        let oid = git2::Oid::from_str(tip.oid())
+            .map_err(|error| Problem::new(format!("{} names no commit: {error}", tip.name())))?;
+        if !pushed.contains(&oid) {
+            pushed.push(oid);
+        }
+    }
+    if pushed.is_empty() {
+        return Ok(HistoryPage {
+            entries: Vec::new(),
+            has_more: false,
+            ref_tips,
+        });
+    }
+    for oid in &pushed {
+        walk.push(*oid).map_err(|error| {
+            Problem::new(format!(
+                "The commits reachable from `HEAD` and the repository's refs could not be read: {error}"
+            ))
+        })?;
+    }
 
     let mut entries = Vec::with_capacity(limit);
     let mut passed_cursor = after.is_none();
@@ -148,8 +362,18 @@ pub fn read_history(
             .find_commit(oid)
             .map_err(|error| Problem::new(format!("Commit {id} could not be read: {error}")))?;
         let author = commit.author();
+        let mut refs: Vec<CommitRef> = ref_tips
+            .iter()
+            .filter(|tip| tip.oid() == id)
+            .map(RefTip::commit_ref)
+            .collect();
+        refs.sort();
         entries.push(HistoryEntry {
             short_oid: short(&id),
+            parents: commit
+                .parent_ids()
+                .map(|parent| parent.to_string())
+                .collect(),
             oid: id,
             subject: subject_of(&commit),
             author: author.name().unwrap_or("unknown author").to_owned(),
@@ -157,6 +381,7 @@ pub fn read_history(
                 let when = author.when();
                 format_timestamp(when.seconds(), when.offset_minutes())
             },
+            refs,
         });
     }
     if !cursor_seen {
@@ -164,7 +389,11 @@ pub fn read_history(
             "The history changed since this page was read; reopen the repository to continue.",
         ));
     }
-    Ok(HistoryPage { entries, has_more })
+    Ok(HistoryPage {
+        entries,
+        has_more,
+        ref_tips,
+    })
 }
 
 /// A commit's first message line, which is what a history row shows.

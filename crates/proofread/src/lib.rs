@@ -5,6 +5,7 @@
 //! [`init`] and [`open`], so the exercised view is the one Proofread ships.
 
 mod detail;
+mod graph;
 mod groups;
 mod history;
 pub mod identity;
@@ -54,6 +55,10 @@ gpui_kit::actions!(
         ShowPreviousGroupMember,
         /// Show the next comparison or file the selected group names.
         ShowNextGroupMember,
+        /// Move the history selection to the previous reference's tip.
+        SelectPreviousRefTip,
+        /// Move the history selection to the next reference's tip.
+        SelectNextRefTip,
         /// Ask for a local repository path and open it.
         OpenRepository,
         /// Read the next page of the open repository's history.
@@ -150,6 +155,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("end", SelectLastGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("left", ShowPreviousGroupMember, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("right", ShowNextGroupMember, Some(GROUPS_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-up", SelectPreviousRefTip, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-down", SelectNextRefTip, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("ctrl-o", OpenRepository, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
     ]);

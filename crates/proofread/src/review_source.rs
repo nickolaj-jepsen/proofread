@@ -90,35 +90,13 @@ pub(crate) fn forge_sections(reviews: &ReviewSet) -> Vec<ReviewSection> {
         .collect()
 }
 
-/// An opened repository's commits, one row each, as the history read them.
+/// An opened repository's commits in display order.
 ///
-/// The row's identity is derived from the commit's object id, so paging,
-/// reordering, and re-rendering all keep the persistent selection on the same
-/// commit.
-///
-/// The formatted labels are rebuilt from the loaded page on each frame. That is
-/// bounded work at a page of [`proofread_git::HISTORY_PAGE_SIZE`] rows; a larger
-/// history needs a virtualized list that formats only the visible rows.
-pub(crate) fn local_sections(entries: &[HistoryEntry]) -> Vec<ReviewSection> {
-    let rows = entries
-        .iter()
-        .map(|entry| ComparisonRow {
-            id: entry.comparison_id(),
-            label: format!("{} · {}", entry.short_oid(), entry.subject()),
-            title: entry.subject().to_owned(),
-            secondary: format!(
-                "{} · {} · {}",
-                entry.short_oid(),
-                entry.author(),
-                entry.authored_at()
-            ),
-        })
-        .collect();
-    vec![ReviewSection {
-        key: "local".to_owned(),
-        header: None,
-        rows,
-    }]
+/// Only identities are derived here: the graph rows build their own formatted
+/// labels for the visible range, so a long history does not format every loaded
+/// commit on each frame.
+pub(crate) fn local_order(entries: &[HistoryEntry]) -> Vec<ComparisonId> {
+    entries.iter().map(HistoryEntry::comparison_id).collect()
 }
 
 fn comparison_row(comparison: &Comparison) -> ComparisonRow {

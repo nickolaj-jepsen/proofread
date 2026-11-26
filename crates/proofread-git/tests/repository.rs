@@ -697,3 +697,148 @@ fn a_linked_worktree_reports_the_shared_repository_identity() {
     );
     assert_ne!(main.path(), worktree.path());
 }
+
+/// The names a row's refs are shown under, most local first.
+fn ref_names(entry: &proofread_git::HistoryEntry) -> Vec<String> {
+    entry
+        .refs()
+        .iter()
+        .map(|reference| reference.name().to_owned())
+        .collect()
+}
+
+/// The history covers every tip that is already on disk, with its real topology.
+///
+/// `HEAD`, a local branch and a cached remote-tracking ref are three different
+/// starting points. The graph must show all of them — merges included — without
+/// asking any remote for anything, and each row states its own parents so the
+/// workspace can draw the topology rather than a straight line.
+#[test]
+fn the_history_covers_head_local_branches_and_remote_tracking_refs() {
+    let fixture = Fixture::empty();
+    let root = fixture.commit("Open the workspace", &[Change::Text("app.txt", "one\n")]);
+    let main = fixture.commit("Add the graph", &[Change::Text("app.txt", "two\n")]);
+    // A local branch with a commit of its own, not reachable from `main` until
+    // the merge below.
+    let root_commit = fixture
+        .repository()
+        .find_commit(root)
+        .expect("the root commit");
+    fixture
+        .repository()
+        .reference("refs/heads/topic", root, true, "a local branch")
+        .expect("create the topic branch");
+    let _ = root_commit;
+    let topic = fixture.commit_on(
+        "refs/heads/topic",
+        "Try a lane",
+        &[Change::Text("lane.txt", "topic\n")],
+    );
+    // A commit that exists only as a cached remote-tracking ref: no fetch, no
+    // local tracking branch, but the history on disk contains it.
+    fixture
+        .repository()
+        .reference(
+            "refs/remotes/origin/release",
+            root,
+            true,
+            "a cached remote ref",
+        )
+        .expect("create the cached remote ref");
+    let released = fixture.commit_on(
+        "refs/remotes/origin/release",
+        "Cached release",
+        &[Change::Text("release.txt", "released\n")],
+    );
+    let merge = fixture.merge_on("refs/heads/main", main, topic, "Merge the lane");
+
+    let page = read_history(fixture.path(), None, 20).expect("the whole history");
+    assert!(!page.has_more(), "one page holds every commit");
+
+    let row = |oid: git2::Oid| {
+        let oid = oid.to_string();
+        page.entries()
+            .iter()
+            .find(|entry| entry.oid() == oid)
+            .unwrap_or_else(|| panic!("commit {oid} is part of the history"))
+    };
+
+    // The merge names both parents, first parent first, so the graph can draw
+    // the edge that a straight line would lose.
+    assert_eq!(
+        row(merge).parents(),
+        [main.to_string(), topic.to_string()],
+        "a merge reports its parents in order"
+    );
+    assert_eq!(
+        row(main).parents(),
+        [root.to_string()],
+        "an ordinary commit reports its one parent"
+    );
+    assert!(
+        row(root).parents().is_empty(),
+        "a root commit has no parent to draw an edge to"
+    );
+
+    // Every tip is a row of the graph and says which full ref names it.
+    assert_eq!(ref_names(row(merge)), ["refs/heads/main"]);
+    assert_eq!(ref_names(row(topic)), ["refs/heads/topic"]);
+    assert_eq!(ref_names(row(released)), ["refs/remotes/origin/release"]);
+    assert!(
+        ref_names(row(root)).is_empty(),
+        "a commit nothing points at carries no ref label"
+    );
+    assert_eq!(
+        row(released).refs()[0].kind(),
+        proofread_git::RefKind::RemoteTracking,
+        "a cached remote-tracking ref is not a local branch"
+    );
+    assert_eq!(
+        row(topic).refs()[0].kind(),
+        proofread_git::RefKind::LocalBranch
+    );
+
+    // The repository's refs are listed with their targets, so navigating to a
+    // tip does not need to have read its page yet.
+    let tips = page.ref_tips();
+    let tip = |name: &str| {
+        tips.iter()
+            .find(|tip| tip.name() == name)
+            .unwrap_or_else(|| panic!("{name} is one of the repository's refs"))
+    };
+    assert_eq!(tip("refs/heads/main").oid(), merge.to_string());
+    assert_eq!(tip("refs/heads/topic").oid(), topic.to_string());
+    assert_eq!(
+        tip("refs/remotes/origin/release").oid(),
+        released.to_string()
+    );
+    assert_eq!(
+        tip("refs/heads/main").display(),
+        "main",
+        "a local branch is shown without its prefix"
+    );
+    assert_eq!(
+        tip("refs/remotes/origin/release").display(),
+        "origin/release",
+        "a remote-tracking branch keeps its remote's name"
+    );
+
+    // Reading the graph changes nothing in the repository.
+    assert_eq!(
+        fixture
+            .repository()
+            .head()
+            .expect("a head")
+            .target()
+            .expect("a head target"),
+        merge,
+        "the checked-out branch is unchanged"
+    );
+    assert!(
+        fixture
+            .repository()
+            .find_reference("refs/heads/origin/release")
+            .is_err(),
+        "a remote-tracking ref never becomes a local branch"
+    );
+}

@@ -59,6 +59,14 @@ impl Fixture {
 
     /// Write and stage `changes`, then commit them on `HEAD`.
     pub fn commit(&self, message: &str, changes: &[Change]) -> Oid {
+        self.commit_on("HEAD", message, changes)
+    }
+
+    /// Write and stage `changes`, then commit them on `reference`.
+    ///
+    /// Arranging divergent history needs a commit that is not on `HEAD`, for
+    /// example a local branch's own commit or a cached remote-tracking ref.
+    pub fn commit_on(&self, reference: &str, message: &str, changes: &[Change]) -> Oid {
         for change in changes {
             match change {
                 Change::Text(path, content) => {
@@ -83,14 +91,24 @@ impl Fixture {
         };
         let tree = self.repository.find_tree(tree_id).expect("a fixture tree");
         let signature = self.signature();
-        let parents: Vec<git2::Commit<'_>> = match self.repository.head() {
-            Ok(head) => vec![head.peel_to_commit().expect("a head commit")],
-            Err(_) => Vec::new(),
-        };
+        // The parent is whatever the named reference resolves to now. A
+        // reference that is unborn (a fresh `HEAD`, or a branch created a
+        // moment ago) makes this commit a root; anything else commits on top.
+        let existing = self
+            .repository
+            .find_reference(reference)
+            .ok()
+            .and_then(|tip| tip.peel_to_commit().ok());
+        let existing = existing.or_else(|| {
+            (reference == "HEAD")
+                .then(|| self.repository.head().ok()?.peel_to_commit().ok())
+                .flatten()
+        });
+        let parents: Vec<git2::Commit<'_>> = existing.into_iter().collect();
         let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
         self.repository
             .commit(
-                Some("HEAD"),
+                Some(reference),
                 &signature,
                 &signature,
                 message,
@@ -106,13 +124,19 @@ impl Fixture {
     /// adapter compares a merge against the parent it names rather than against
     /// whichever side happens to differ.
     pub fn merge(&self, first: Oid, second: Oid, message: &str) -> Oid {
+        self.merge_on("HEAD", first, second, message)
+    }
+
+    /// Commit a merge of two commits on `reference`, keeping the first parent's
+    /// tree.
+    pub fn merge_on(&self, reference: &str, first: Oid, second: Oid, message: &str) -> Oid {
         let signature = self.signature();
         let first = self.repository.find_commit(first).expect("a merge parent");
         let second = self.repository.find_commit(second).expect("a merge parent");
         let tree = first.tree().expect("a merge tree");
         self.repository
             .commit(
-                Some("HEAD"),
+                Some(reference),
                 &signature,
                 &signature,
                 message,

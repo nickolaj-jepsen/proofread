@@ -72,6 +72,99 @@ impl Fixture {
             .expect("a fixture commit")
     }
 
+    /// Create `name` at `oid`, so a branch or a cached remote ref exists before
+    /// the history is read.
+    fn branch_at(&self, name: &str, oid: git2::Oid) {
+        self.repository
+            .reference(name, oid, true, "fixture ref")
+            .expect("a fixture reference");
+    }
+
+    /// Write and stage `files`, then commit them on `reference` with an explicit
+    /// author time.
+    ///
+    /// The graph's order is a fact of the repository, so a fixture that asserts
+    /// a row order states distinct times instead of relying on a tie.
+    fn commit_on_at(
+        &self,
+        reference: &str,
+        message: &str,
+        files: &[(&str, &str)],
+        seconds: i64,
+    ) -> git2::Oid {
+        for (path, content) in files {
+            let full = self.path().join(path);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).expect("a fixture directory");
+            }
+            std::fs::write(full, content).expect("a fixture file");
+        }
+        let mut index = self.repository.index().expect("a fixture index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage fixture files");
+        let tree_id = index.write_tree().expect("a fixture tree");
+        index.write().expect("write the fixture index");
+        let tree = self.repository.find_tree(tree_id).expect("a tree");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(seconds, 60),
+        )
+        .expect("a signature");
+        let parent = self
+            .repository
+            .find_reference(reference)
+            .ok()
+            .and_then(|tip| tip.peel_to_commit().ok())
+            .or_else(|| {
+                (reference == "HEAD")
+                    .then(|| self.repository.head().ok()?.peel_to_commit().ok())
+                    .flatten()
+            });
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        self.repository
+            .commit(
+                Some(reference),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parents,
+            )
+            .expect("a fixture commit")
+    }
+
+    /// Commit a merge of two commits on `reference`.
+    fn merge_on(
+        &self,
+        reference: &str,
+        first: git2::Oid,
+        second: git2::Oid,
+        message: &str,
+        seconds: i64,
+    ) -> git2::Oid {
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(seconds, 60),
+        )
+        .expect("a signature");
+        let first = self.repository.find_commit(first).expect("a merge parent");
+        let second = self.repository.find_commit(second).expect("a merge parent");
+        let tree = first.tree().expect("a merge tree");
+        self.repository
+            .commit(
+                Some(reference),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &[&first, &second],
+            )
+            .expect("a merge commit")
+    }
+
     /// Write one file into the working tree without staging it.
     fn write_text(&self, path: &str, content: &str) {
         let full = self.path().join(path);
@@ -257,7 +350,7 @@ fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: 
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
-    mut done: impl FnMut(&mut gpui_kit::Window) -> bool,
+    mut done: impl FnMut(&mut gpui_kit::Window, &mut gpui_kit::App) -> bool,
 ) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
@@ -265,7 +358,7 @@ fn settle_until(
         let reached = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                done(window)
+                done(window, cx)
             })
             .expect("render the Proofread window");
         if reached {
@@ -282,6 +375,7 @@ fn settle_until(
                 .unwrap_or("")
                 .to_owned();
             let markers = [
+                "proofread-history-more",
                 "proofread-repository-opening",
                 "proofread-repository-unborn",
                 "proofread-repository-unusable",
@@ -298,8 +392,13 @@ fn settle_until(
                 )
             })
             .collect::<Vec<_>>();
+            let first = window
+                .find_all_by_role(Role::ListItem)
+                .first()
+                .and_then(|element| element.label().map(str::to_owned))
+                .unwrap_or_default();
             format!(
-                "context={context:?} markers={markers:?} rows={}",
+                "context={context:?} markers={markers:?} rows={} first={first:?}",
                 window.find_all_by_role(Role::ListItem).len()
             )
         })
@@ -325,7 +424,7 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
     })
     .expect("open the repository dialog");
 
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 3
     });
 
@@ -419,7 +518,7 @@ fn the_root_commit_is_reviewed_against_the_empty_tree(cx: &mut TestAppContext) {
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 3
     });
 
@@ -430,7 +529,7 @@ fn the_root_commit_is_reviewed_against_the_empty_tree(cx: &mut TestAppContext) {
         window.press("end", cx);
     })
     .expect("select the root commit");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -469,7 +568,7 @@ fn a_path_that_is_not_a_repository_is_reported_and_the_workspace_still_works(
         open_repository(window, cx, directory.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.try_find("proofread-repository-unusable").is_some()
     });
 
@@ -522,7 +621,7 @@ fn an_unborn_repository_says_it_has_no_commits_yet(cx: &mut TestAppContext) {
         window.click("proofread-repository-open", cx);
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.try_find("proofread-repository-unborn").is_some()
     });
     cx.update_window(handle, |_, window, _| {
@@ -549,7 +648,7 @@ fn rapid_selection_shows_only_the_current_commit(cx: &mut TestAppContext) {
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 3
     });
 
@@ -567,7 +666,7 @@ fn rapid_selection_shows_only_the_current_commit(cx: &mut TestAppContext) {
     })
     .expect("rapid selection");
 
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find("proofread-file-indicator").label().is_some()
     });
     cx.update_window(handle, |_, window, cx| {
@@ -614,7 +713,7 @@ fn reviewing_a_repository_changes_no_ref_head_index_or_working_file(cx: &mut Tes
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 3
     });
     // Visit both commits, including the root commit whose baseline is the empty
@@ -624,7 +723,7 @@ fn reviewing_a_repository_changes_no_ref_head_index_or_working_file(cx: &mut Tes
         window.press("end", cx);
     })
     .expect("select the root commit");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find("proofread-file-indicator").label().is_some()
     });
 
@@ -661,14 +760,29 @@ fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppC
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.try_find("proofread-history-more").is_some()
     });
+    let root = fixture
+        .repository
+        .revparse_single("HEAD~54")
+        .expect("the root commit")
+        .id();
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find_all_by_role(Role::ListItem).len(),
-            proofread_git::HISTORY_PAGE_SIZE,
-            "the first page is bounded"
+        // The page is bounded, and the list is virtualized: only the rows in
+        // view are rendered, so the page's own size is not a row count.
+        let rendered = window.find_all_by_role(Role::ListItem).len();
+        assert!(
+            rendered < proofread_git::HISTORY_PAGE_SIZE,
+            "the first page is read in full but only its visible rows are built: {rendered}"
+        );
+        assert!(
+            window
+                .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+                    &root
+                )))
+                .is_none(),
+            "a commit below the viewport is not rendered"
         );
         assert_eq!(
             window.find("proofread-history-more").label(),
@@ -678,35 +792,35 @@ fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppC
     .expect("the bounded first page");
 
     cx.update_window(handle, |_, window, cx| {
-        // The control sits below the first page, so the keyboard command that
-        // reads the next page is the path that works from anywhere.
+        // The control sits below the list, so the keyboard command that reads
+        // the next page is the path that works from anywhere.
         window.press("ctrl-l", cx);
     })
     .expect("load the next page");
-    settle_until(cx, handle, |window| {
-        window.find_all_by_role(Role::ListItem).len() == 55
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-history-more").is_none()
+    });
+    // The whole history is read; the oldest commit is still virtualized until
+    // the selection reveals it.
+    settle_until(cx, handle, |window, cx| {
+        window.press("end", cx);
+        window.render_frame(cx);
+        window
+            .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+                &root,
+            )))
+            .is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        // The oldest commit of all is now listed, and no further page remains.
-        assert!(
-            window.try_find("proofread-history-more").is_none(),
-            "the whole history has been read"
-        );
-        // The oldest commit of all is now listed; it sits below the viewport,
-        // so its presence is asserted by identity rather than by visibility.
-        let root = fixture
-            .repository
-            .revparse_single("HEAD~54")
-            .expect("the root commit")
-            .id();
+        let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
+            &root,
+        )));
         assert_eq!(
-            window
-                .find(proofread::identity::commit_row(&proofread_git_comparison(
-                    &root
-                )))
-                .label(),
+            row.label(),
             Some(format!("{} · Commit 0", &root.to_string()[..7]).as_str())
         );
+        assert_eq!(row.selected(), Some(true));
+        assert!(row.visible(), "the revealed row is in view");
     })
     .expect("the whole history");
 }
@@ -721,7 +835,7 @@ fn a_corrupt_head_is_reported_and_the_workspace_recovers(cx: &mut TestAppContext
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.try_find("proofread-repository-unusable").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
@@ -761,7 +875,7 @@ fn a_large_file_is_summarised_with_its_real_size_not_shown_as_empty(cx: &mut Tes
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.try_find("proofread-unsupported-artifacts").is_some()
     });
     cx.update_window(handle, |_, window, _| {
@@ -829,7 +943,7 @@ fn metadata_lines_stay_readable_for_normal_and_root_commits(cx: &mut TestAppCont
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window.find_all_by_role(Role::ListItem).len() == 3
     });
 
@@ -846,7 +960,7 @@ fn metadata_lines_stay_readable_for_normal_and_root_commits(cx: &mut TestAppCont
         );
     })
     .expect("select the root commit");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .try_find("proofread-comparison-target")
             .and_then(|element| element.label().map(str::to_owned))
@@ -875,4 +989,438 @@ fn metadata_lines_stay_readable_for_normal_and_root_commits(cx: &mut TestAppCont
         assert_metadata_lines_are_readable(window, "root commit at 20px rem");
     })
     .expect("the zoomed window");
+}
+
+/// A repository whose history has two branches, a merge, and one cached
+/// remote-tracking ref, all at distinct author times so the row order is a
+/// fact rather than a tie.
+struct GraphFixture {
+    fixture: Fixture,
+    root: git2::Oid,
+    topic: git2::Oid,
+    released: git2::Oid,
+    merge: git2::Oid,
+}
+
+fn graph_fixture() -> GraphFixture {
+    let fixture = Fixture::empty();
+    let root = fixture.commit_on_at(
+        "HEAD",
+        "Open the workspace",
+        &[("app.txt", "one\n")],
+        1_709_543_520,
+    );
+    let main = fixture.commit_on_at(
+        "HEAD",
+        "Add the graph",
+        &[("app.txt", "two\n")],
+        1_709_543_580,
+    );
+    // A local branch with its own commit, and a branch nothing has merged yet.
+    fixture.branch_at("refs/heads/topic", root);
+    let topic = fixture.commit_on_at(
+        "refs/heads/topic",
+        "Try a lane",
+        &[("lane.txt", "topic\n")],
+        1_709_543_640,
+    );
+    // A commit that exists only through a locally cached remote-tracking ref:
+    // reading it must not fetch anything or create a local branch.
+    fixture.branch_at("refs/remotes/origin/release", root);
+    let released = fixture.commit_on_at(
+        "refs/remotes/origin/release",
+        "Cached release",
+        &[("release.txt", "released\n")],
+        1_709_543_700,
+    );
+    let merge = fixture.merge_on(
+        "refs/heads/main",
+        main,
+        topic,
+        "Merge the lane",
+        1_709_543_760,
+    );
+    GraphFixture {
+        fixture,
+        root,
+        topic,
+        released,
+        merge,
+    }
+}
+
+#[gpui_kit::test]
+fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContext) {
+    let GraphFixture {
+        fixture,
+        root,
+        topic,
+        released,
+        merge,
+        ..
+    } = graph_fixture();
+    let refs_before = fixture.refs();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() == 5
+    });
+
+    cx.update_window(handle, |_, window, _| {
+        // The merge's row is on two lanes because its commit really has two
+        // parents: the graph is the rows, not a picture beside a linear list.
+        assert_eq!(
+            window
+                .find(proofread::identity::graph_cell(&proofread_git_comparison(
+                    &merge
+                )))
+                .label(),
+            Some("Graph: lane 1 of 2 · 2 parents")
+        );
+        // The cached remote ref's commit is a tip of its own, so its row opens
+        // a lane rather than being folded into the checked-out branch.
+        assert_eq!(
+            window
+                .find(proofread::identity::graph_cell(&proofread_git_comparison(
+                    &released
+                )))
+                .label(),
+            Some("Graph: lane 3 of 3 · 1 parent")
+        );
+        // A root commit has no edge below it.
+        assert_eq!(
+            window
+                .find(proofread::identity::graph_cell(&proofread_git_comparison(
+                    &root
+                )))
+                .label(),
+            Some("Graph: lane 3 of 3 · root commit · continues")
+        );
+
+        // Every available tip is labelled with its full ref name, and the local
+        // branch and the remote-tracking ref are different labels.
+        assert_eq!(
+            window
+                .find(proofread::identity::ref_chip(
+                    &proofread_git_comparison(&merge),
+                    "refs/heads/main"
+                ))
+                .label(),
+            Some("main")
+        );
+        assert_eq!(
+            window
+                .find(proofread::identity::ref_chip(
+                    &proofread_git_comparison(&topic),
+                    "refs/heads/topic"
+                ))
+                .label(),
+            Some("topic")
+        );
+        assert_eq!(
+            window
+                .find(proofread::identity::ref_chip(
+                    &proofread_git_comparison(&released),
+                    "refs/remotes/origin/release"
+                ))
+                .label(),
+            Some("origin/release")
+        );
+    })
+    .expect("the graph rows");
+
+    assert_eq!(
+        fixture.refs(),
+        refs_before,
+        "reading the graph changed no ref"
+    );
+    assert!(
+        fixture
+            .repository
+            .find_reference("refs/heads/origin/release")
+            .is_err(),
+        "a cached remote ref never becomes a local branch"
+    );
+}
+
+#[gpui_kit::test]
+fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branch(
+    cx: &mut TestAppContext,
+) {
+    let GraphFixture { fixture, merge, .. } = graph_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() == 5
+    });
+
+    // Opening selects the newest commit, which is the checked-out branch's tip:
+    // that is the branch, not a ref being inspected.
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window
+                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                    &merge
+                )))
+                .selected(),
+            Some(true)
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main")
+        );
+        assert!(
+            window.try_find("proofread-repository-inspected").is_none(),
+            "selecting the checked-out branch inspects no other ref"
+        );
+    })
+    .expect("the checked-out branch's tip");
+
+    // Moving to the next ref tip inspects that branch instead.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-history-pane", cx);
+        window.press("ctrl-down", cx);
+    })
+    .expect("inspect the next ref tip");
+    settle_until(cx, handle, |window, _| {
+        window
+            .find("proofread-repository-inspected")
+            .label()
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-repository-inspected").label(),
+            Some("inspecting topic")
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main"),
+            "the branch actually checked out is still named as its own fact"
+        );
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some("Try a lane"),
+            "the inspected ref's own tip commit is shown"
+        );
+    })
+    .expect("the inspected local branch");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-down", cx);
+    })
+    .expect("inspect the next ref tip");
+    settle_until(cx, handle, |window, _| {
+        window.find("proofread-commit-subject").label() == Some("Cached release")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-repository-inspected").label(),
+            Some("inspecting origin/release"),
+            "a cached remote-tracking ref is inspectable and named as one"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main")
+        );
+    })
+    .expect("the inspected remote-tracking ref");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-up", cx);
+    })
+    .expect("inspect the previous ref tip");
+    settle_until(cx, handle, |window, _| {
+        window
+            .find("proofread-repository-inspected")
+            .label()
+            .is_some_and(|label| label == "inspecting topic")
+    });
+}
+
+#[gpui_kit::test]
+fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit_on_at("HEAD", "Root", &[("log.txt", "0\n")], 1_709_543_520);
+    // A cached remote-tracking ref that only the second page of history reaches.
+    fixture.branch_at("refs/remotes/origin/legacy", root);
+    for index in 1..60u32 {
+        fixture.commit_on_at(
+            "HEAD",
+            &format!("Commit {index}"),
+            &[("log.txt", &format!("{index}\n"))],
+            1_709_543_520 + i64::from(index) * 60,
+        );
+    }
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-history-more").is_some()
+    });
+
+    // The second page is not read yet, so the tip of the cached remote ref is
+    // not a row: navigating to it must read further instead of selecting a
+    // different commit that happens to be nearby.
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window
+                .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+                    &root
+                )))
+                .is_none(),
+            "the oldest commit is not rendered before its page is read"
+        );
+    })
+    .expect("the bounded first page");
+
+    cx.update_window(handle, |_, window, cx| {
+        // Selecting the newest row both focuses the list and puts the selection
+        // on the checked-out branch's tip, which is where ref-tip navigation
+        // starts from.
+        window.click(
+            proofread::identity::commit_row(&proofread_git_comparison(&fixture.head())),
+            cx,
+        );
+        window.press("ctrl-down", cx);
+    })
+    .expect("inspect the cached remote tip");
+    settle_until(cx, handle, |window, _| {
+        window.find("proofread-commit-subject").label() == Some("Root")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-repository-inspected").label(),
+            Some("inspecting origin/legacy")
+        );
+        // The commit that was navigated to is revealed, not just selected.
+        let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
+            &root,
+        )));
+        assert_eq!(row.selected(), Some(true));
+        assert!(
+            row.visible(),
+            "the selected row is scrolled into view: {row:?}"
+        );
+        // The lane carried across the page boundary: the root's row still
+        // continues the line that entered the first page.
+        assert_eq!(
+            window
+                .find(proofread::identity::graph_cell(&proofread_git_comparison(
+                    &root
+                )))
+                .label(),
+            Some("Graph: lane 1 of 1 · root commit · continues")
+        );
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some("Root"),
+            "the selected commit's own metadata is shown"
+        );
+        assert!(
+            window
+                .try_find("proofread-comparison-target")
+                .and_then(|element| element.label().map(str::to_owned))
+                .is_some_and(|label| label.starts_with("Empty tree → ")),
+            "the root commit is compared with the empty tree, as before"
+        );
+    })
+    .expect("the revealed cached remote tip");
+}
+
+#[gpui_kit::test]
+fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    for index in 0..120u32 {
+        fixture.commit_on_at(
+            "HEAD",
+            &format!("Commit {index}"),
+            &[("log.txt", &format!("{index}\n"))],
+            1_709_543_520 + i64::from(index) * 60,
+        );
+    }
+    // The last commit of the first page, and the oldest commit of all.
+    let page_end = fixture
+        .repository
+        .revparse_single("HEAD~49")
+        .expect("the page's oldest commit")
+        .id();
+    let oldest = fixture
+        .repository
+        .revparse_single("HEAD~119")
+        .expect("the oldest commit")
+        .id();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-history-more").is_some()
+    });
+
+    cx.update_window(handle, |_, window, _| {
+        // The page is read in full but only the rows in view are rendered: a
+        // long history does not build an element per commit.
+        let rendered = window.find_all_by_role(Role::ListItem).len();
+        assert!(
+            rendered < proofread_git::HISTORY_PAGE_SIZE,
+            "only the rows in view are built ({rendered} of a full page)"
+        );
+        for oid in [&page_end, &oldest] {
+            assert!(
+                window
+                    .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+                        oid
+                    )))
+                    .is_none(),
+                "a row below the viewport is not rendered"
+            );
+        }
+    })
+    .expect("the virtualized page");
+
+    // Keyboard selection reaches a row that does not exist yet and reveals it.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-history-pane", cx);
+        window.press("end", cx);
+    })
+    .expect("select the last commit of the page");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+                &page_end,
+            )))
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
+            &page_end,
+        )));
+        assert_eq!(
+            row.label(),
+            Some(format!("{} · Commit 70", &page_end.to_string()[..7]).as_str())
+        );
+        assert_eq!(row.selected(), Some(true));
+        assert!(row.visible(), "the selected row is revealed, not just set");
+        // The row's graph cell is derived from the same commit identity, so the
+        // topology stays attached to this commit rather than to a position.
+        assert_eq!(
+            window
+                .find(proofread::identity::graph_cell(&proofread_git_comparison(
+                    &page_end
+                )))
+                .label(),
+            Some("Graph: lane 1 of 1 · 1 parent · continues")
+        );
+    })
+    .expect("the revealed row");
 }

@@ -12,17 +12,34 @@ use std::rc::Rc;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _,
 };
+use proofread_git::HistoryEntry;
 use proofread_review::ComparisonId;
 
+use crate::graph::GraphRow;
 use crate::identity;
 use crate::review_source::{ComparisonRow, ReviewHeader, ReviewSection};
 
+/// The height one commit row occupies, in rems.
+///
+/// The virtualized list is told this height for every row, so the row itself is
+/// given the same definite height: measured and declared geometry cannot drift.
+pub(crate) const ROW_HEIGHT_REMS: f32 = 2.75;
+
+/// The width one graph lane occupies, in rems.
+const LANE_WIDTH_REMS: f32 = 0.8;
+
+/// The graph line's thickness, in rems.
+///
+/// The resolved value never goes below one physical pixel, which is the one
+/// documented pixel boundary here: a thinner line would not be drawn.
+const STROKE_REMS: f32 = 0.09;
+
 /// A request from a row to select one comparison.
-type SelectHandler = Rc<dyn Fn(&ComparisonId, &mut Window, &mut App)>;
+pub(crate) type SelectHandler = Rc<dyn Fn(&ComparisonId, &mut Window, &mut App)>;
 
 /// One row's rendered identity, labels, and selection state.
 fn comparison_row(
@@ -149,4 +166,232 @@ pub fn comparison_list(
         .flex_1()
         .min_w_0()
         .children(rows)
+}
+
+/// A lane's line, drawn as one filled rectangle inside the graph cell.
+fn stroke(left: Pixels, top: Pixels, width: Pixels, height: Pixels, color: Hsla) -> AnyElement {
+    div()
+        .absolute()
+        .left(left)
+        .top(top)
+        .w(width)
+        .h(height)
+        .bg(color)
+        .into_any_element()
+}
+
+/// How a row's place in the graph reads to assistive technology.
+///
+/// The cell is an image: its alternative text states the same facts the drawing
+/// does — how many lanes the row has, where its node sits, how many parents it
+/// has, and whether the line reaches it from above.
+fn graph_label(graph: &GraphRow, entry: &HistoryEntry) -> String {
+    let parents = match entry.parents().len() {
+        0 => "root commit".to_owned(),
+        1 => "1 parent".to_owned(),
+        count => format!("{count} parents"),
+    };
+    let continues = if graph.joins().is_empty() {
+        ""
+    } else {
+        " · continues"
+    };
+    format!(
+        "Graph: lane {} of {} · {parents}{continues}",
+        graph.node_lane() + 1,
+        graph.lanes()
+    )
+}
+
+/// The graph cell of one commit's row: its lanes, edges, and node.
+///
+/// The cell is drawn from the row's own topology, so a merge shows two edges
+/// and a continuing line shows its lane carried in from the row above. Lane
+/// geometry is rem-derived; only the hairline's minimum thickness is physical.
+fn graph_cell(
+    entry: &HistoryEntry,
+    graph: &GraphRow,
+    theme: &gpui_kit::component::Theme,
+    rem: Pixels,
+) -> AnyElement {
+    let lane_width = rem * LANE_WIDTH_REMS;
+    let row_height = rem * ROW_HEIGHT_REMS;
+    let stroke_width = (rem * STROKE_REMS).max(gpui_kit::px(1.));
+    let center = row_height / 2.;
+    let line = theme.muted_foreground;
+    // The lane's centre line, expressed as the left edge of its own stroke.
+    let lane_x = |lane: usize| lane_width * lane as f32 + (lane_width - stroke_width) / 2.;
+    let mut marks: Vec<AnyElement> = Vec::new();
+    for lane in graph.incoming() {
+        // A line that reaches this commit's node stops at it; any other line
+        // entering the row goes straight through.
+        let height = if graph.joins().contains(lane) {
+            center
+        } else {
+            row_height
+        };
+        marks.push(stroke(
+            lane_x(*lane),
+            gpui_kit::px(0.),
+            stroke_width,
+            height,
+            line,
+        ));
+    }
+    for lane in graph.outgoing() {
+        // A parent's line starts at the node; a lane that merely continues
+        // starts at the row's top edge.
+        let top = if graph.parent_lanes().contains(lane) {
+            center
+        } else {
+            gpui_kit::px(0.)
+        };
+        marks.push(stroke(
+            lane_x(*lane),
+            top,
+            stroke_width,
+            row_height - top,
+            line,
+        ));
+    }
+    for lane in graph
+        .joins()
+        .iter()
+        .chain(graph.parent_lanes().iter())
+        .filter(|lane| **lane != graph.node_lane())
+    {
+        let from = lane_x(*lane) + stroke_width / 2.;
+        let to = lane_x(graph.node_lane()) + stroke_width / 2.;
+        marks.push(stroke(
+            from.min(to),
+            center - stroke_width / 2.,
+            (from - to).abs(),
+            stroke_width,
+            line,
+        ));
+    }
+    let dot = lane_width * 0.5;
+    marks.push(
+        div()
+            .absolute()
+            .left(lane_x(graph.node_lane()) + (stroke_width - dot) / 2.)
+            .top(center - dot / 2.)
+            .size(dot)
+            .rounded_full()
+            .bg(theme.foreground)
+            .into_any_element(),
+    );
+    div()
+        .id(identity::graph_cell(&entry.comparison_id()))
+        .role(Role::Image)
+        .test_support()
+        .aria_label(graph_label(graph, entry))
+        .relative()
+        .flex_shrink_0()
+        .h(row_height)
+        .w(lane_width * graph.lanes() as f32)
+        .children(marks)
+        .into_any_element()
+}
+
+/// One commit of the open repository: its graph cell, refs, and metadata.
+///
+/// The graph is this row, not a picture beside a separate list: the lane the
+/// commit sits in, the edges into and out of it, and the commit's own labels are
+/// one element with one identity, so paging and re-rendering cannot separate
+/// them.
+pub(crate) fn commit_row(
+    entry: &HistoryEntry,
+    graph: &GraphRow,
+    selected: bool,
+    on_select: SelectHandler,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let rem = window.rem_size();
+    let row_height = rem * ROW_HEIGHT_REMS;
+    let cell = graph_cell(entry, graph, theme, rem);
+    let refs: Vec<AnyElement> = entry
+        .refs()
+        .iter()
+        .map(|reference| {
+            let display = reference.display();
+            div()
+                .id(identity::ref_chip(&entry.comparison_id(), reference.name()))
+                .test_support()
+                .aria_label(display.clone())
+                .flex_shrink_0()
+                .px_1()
+                .rounded(theme.radius * 0.5)
+                .border_1()
+                .border_color(theme.border)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(display)
+                .into_any_element()
+        })
+        .collect();
+    let id = entry.comparison_id();
+    div()
+        .id(identity::commit_row(&id))
+        .role(Role::ListItem)
+        .test_support()
+        .aria_label(format!("{} · {}", entry.short_oid(), entry.subject()))
+        .aria_selected(selected)
+        .flex_shrink_0()
+        .h(row_height)
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .when(selected, |this| {
+            this.bg(theme.list_active).text_color(theme.foreground)
+        })
+        .when(!selected, |this| {
+            this.hover(|style| style.bg(theme.list_hover))
+                .text_color(theme.foreground)
+        })
+        .child(cell)
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .child(entry.subject().to_owned()),
+                        )
+                        .children(refs),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "{} · {} · {}",
+                            entry.short_oid(),
+                            entry.author(),
+                            entry.authored_at()
+                        )),
+                ),
+        )
+        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            on_select(&id, window, cx);
+        })
+        .into_any_element()
 }

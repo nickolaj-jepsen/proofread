@@ -10,7 +10,8 @@
 //! # Reads, never writes
 //!
 //! Every operation here is a read of the object store: opening a repository,
-//! listing commits reachable from `HEAD`, and comparing two trees. The adapter
+//! listing the commits reachable from `HEAD`, the repository's local branches
+//! and its locally cached remote-tracking refs, and comparing two trees. The adapter
 //! never touches the index, the working files, refs, or `HEAD`; it does not
 //! stage, commit, check out, stash, branch, fetch, or push, and the crate is
 //! built without network features. A root commit is compared against libgit2's
@@ -44,7 +45,10 @@ mod problem;
 mod time;
 
 pub use commit::{CommitMetadata, CommitReview, read_commit};
-pub use history::{HISTORY_PAGE_SIZE, HistoryEntry, HistoryPage, read_history};
+pub use history::{
+    CommitRef, HISTORY_PAGE_SIZE, HistoryEntry, HistoryPage, RefKind, RefTip, read_history,
+    read_ref_tips,
+};
 pub use open::{HeadState, RepositoryOpen, RepositorySummary, open};
 pub use problem::Problem;
 

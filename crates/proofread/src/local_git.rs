@@ -18,10 +18,12 @@ use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use proofread_git::{
-    CommitReview, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, RepositoryOpen, RepositorySummary,
+    CommitReview, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, RefTip, RepositoryOpen,
+    RepositorySummary,
 };
 use proofread_review::{ComparisonId, ComparisonTools};
 
+use crate::graph::{GraphLanes, GraphRow};
 use crate::presentation::ComparisonPresentation;
 
 /// What the workspace knows about the repository it is showing.
@@ -39,6 +41,13 @@ pub(crate) enum LocalRepositoryState {
         summary: RepositorySummary,
         /// The bounded history read so far, newest first.
         history: Vec<HistoryEntry>,
+        /// The graph rows read so far, one per history entry, in the same order.
+        graph: Vec<GraphRow>,
+        /// The lanes the graph is currently drawing, carried to the next page
+        /// so a page boundary is invisible in the topology.
+        lanes: GraphLanes,
+        /// Every reference the repository holds and the commit it names.
+        ref_tips: Vec<RefTip>,
         /// Whether more commits remain on disk.
         has_more: bool,
         /// Why the next page could not be read, when it could not.
@@ -93,6 +102,12 @@ pub(crate) struct LocalGit {
     /// background executor.
     tools: Arc<ComparisonTools>,
     open_task: Option<Task<()>>,
+    /// Whether a history page is already being read.
+    ///
+    /// Two reads started from the same cursor would append the same rows twice,
+    /// so a request that arrives while one is in flight is dropped instead: the
+    /// page it would have read is the page already on its way.
+    page_in_flight: bool,
     history_task: Option<Task<()>>,
     commit_task: Option<Task<()>>,
 }
@@ -106,6 +121,7 @@ impl LocalGit {
             preparing: None,
             tools,
             open_task: None,
+            page_in_flight: false,
             history_task: None,
             commit_task: None,
         }
@@ -136,6 +152,7 @@ impl LocalGit {
         self.preparing = None;
         self.commit_task = None;
         self.history_task = None;
+        self.page_in_flight = false;
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
         self.open_task = Some(cx.spawn(async move |this, cx| {
@@ -165,6 +182,9 @@ impl LocalGit {
             RepositoryOpen::Ready(summary) => LocalRepositoryState::Open {
                 summary,
                 history: Vec::new(),
+                graph: Vec::new(),
+                lanes: GraphLanes::new(),
+                ref_tips: Vec::new(),
                 has_more: true,
                 problem: None,
             },
@@ -183,6 +203,9 @@ impl LocalGit {
 
     /// Read the next bounded page of history.
     pub(crate) fn load_more(&mut self, cx: &mut Context<Self>) {
+        if self.page_in_flight {
+            return;
+        }
         let (path, after) = match &self.state {
             LocalRepositoryState::Open {
                 summary,
@@ -201,6 +224,7 @@ impl LocalGit {
             _ => return,
         };
         let generation = self.generation;
+        self.page_in_flight = true;
         self.history_task = Some(cx.spawn(async move |this, cx| {
             let page = cx
                 .background_spawn(async move {
@@ -218,11 +242,17 @@ impl LocalGit {
         page: Result<proofread_git::HistoryPage, proofread_git::Problem>,
         cx: &mut Context<Self>,
     ) {
+        // Whatever the outcome, no page is in flight any more: a later request
+        // may read the next one.
+        self.page_in_flight = false;
         if generation != self.generation {
             return;
         }
         let LocalRepositoryState::Open {
             history,
+            graph,
+            lanes,
+            ref_tips,
             has_more,
             problem,
             ..
@@ -232,7 +262,14 @@ impl LocalGit {
         };
         match page {
             Ok(page) => {
-                history.extend(page.entries().iter().cloned());
+                // The lane model is carried across pages: each commit's row is
+                // decided by the rows above it, so the edge that enters this
+                // page was already decided when the previous page was read.
+                for entry in page.entries() {
+                    graph.push(lanes.push(entry.oid(), entry.parents()));
+                    history.push(entry.clone());
+                }
+                *ref_tips = page.ref_tips().to_vec();
                 *has_more = page.has_more();
                 *problem = None;
             }
@@ -328,6 +365,33 @@ impl LocalGit {
         match &self.state {
             LocalRepositoryState::Open { history, .. } => history,
             _ => &[],
+        }
+    }
+
+    /// The graph rows read so far, one per history entry, in the same order.
+    pub(crate) fn graph_rows(&self) -> &[GraphRow] {
+        match &self.state {
+            LocalRepositoryState::Open { graph, .. } => graph,
+            _ => &[],
+        }
+    }
+
+    /// Every reference the repository holds, as of the last page read.
+    ///
+    /// The full name is the reference's identity; the short name is what a row
+    /// or the chrome band shows.
+    pub(crate) fn ref_tips(&self) -> &[RefTip] {
+        match &self.state {
+            LocalRepositoryState::Open { ref_tips, .. } => ref_tips,
+            _ => &[],
+        }
+    }
+
+    /// Whether commits remain on disk after the pages read so far.
+    pub(crate) fn has_more(&self) -> bool {
+        match &self.state {
+            LocalRepositoryState::Open { has_more, .. } => *has_more,
+            _ => false,
         }
     }
 }

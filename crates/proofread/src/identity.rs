@@ -37,3 +37,21 @@ pub fn review_context(key: &str) -> ElementId {
 pub fn group_row(id: &GroupId) -> ElementId {
     ElementId::Name(format!("proofread-group-row/{}", id.as_str()).into())
 }
+
+/// The identity of the graph cell drawn inside one commit's row.
+///
+/// The cell belongs to the commit, not to a row number: paging, ref changes,
+/// and re-rendering all keep the graph attached to the same commit.
+pub fn graph_cell(id: &ComparisonId) -> ElementId {
+    ElementId::Name(format!("proofread-graph-cell/{}", id.as_str()).into())
+}
+
+/// The identity of one reference label in a commit's row.
+///
+/// The key is the reference's full name — `refs/heads/main`,
+/// `refs/remotes/origin/release` — because that is the reference's identity;
+/// the shortened name is presentation only, so retitling it cannot redirect the
+/// element to another reference.
+pub fn ref_chip(id: &ComparisonId, ref_name: &str) -> ElementId {
+    ElementId::Name(format!("proofread-ref-label/{}/{}", id.as_str(), ref_name).into())
+}

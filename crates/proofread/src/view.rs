@@ -6,9 +6,12 @@
 //! approved plugin draws in one bounded band below that comparison. Nothing
 //! here creates a repository or forge command that cannot work yet.
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
@@ -19,14 +22,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollStrategy,
+    Size, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+    div, prelude::FluentBuilder as _, px, size,
 };
 use proofread_extensions::{
     ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
 };
-use proofread_git::{CommitReview, HeadState};
+use proofread_git::{CommitReview, HeadState, RefKind, RefTip, commit_comparison_id};
 use proofread_review::{
     Comparison, ComparisonId, FileId, GroupId, ReviewGroup, ReviewMetadata, ReviewSet,
     SourceProvenance,
@@ -43,9 +46,9 @@ use crate::{
     APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
     HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, LoadMoreHistory, OpenRepository,
     SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit,
-    SelectNextGroup, SelectPreviousCommit, SelectPreviousGroup, ShowNextChange, ShowNextFile,
-    ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
-    WORKSPACE_KEY_CONTEXT,
+    SelectNextGroup, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
+    SelectPreviousRefTip, ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange,
+    ShowPreviousFile, ShowPreviousGroupMember, WORKSPACE_KEY_CONTEXT,
 };
 
 /// The workspace context shown while no review source is open.
@@ -150,6 +153,16 @@ pub struct Proofread {
     /// The commit the local source has prepared, so its metadata is shown above
     /// the comparison the detail region displays.
     local_review: Option<CommitReview>,
+    /// The history list's retained scroll position. The virtualized list renders
+    /// only the rows in view, so keyboard selection must be able to scroll to a
+    /// row that does not exist yet.
+    history_scroll: VirtualListScrollHandle,
+    /// A ref tip the user asked for whose row has not been read yet. Further
+    /// pages are read until it arrives, so navigating to a cached ref never
+    /// selects a different commit instead.
+    pending_ref_tip: Option<RefTip>,
+    /// What the history region last refused to do, if it refused anything.
+    history_notice: Option<String>,
     /// The repository identity the workspace last entered, so a late history
     /// page for an already-shown repository does not re-enter its source.
     observed_repository: Option<String>,
@@ -223,6 +236,9 @@ impl Proofread {
             local,
             repository_input: None,
             local_review: None,
+            history_scroll: VirtualListScrollHandle::new(),
+            pending_ref_tip: None,
+            history_notice: None,
             observed_repository: None,
             _local_subscription: local_subscription,
         }
@@ -317,6 +333,10 @@ impl Proofread {
         self.selected = None;
         self.selected_group = None;
         self.group_problem = None;
+        // A ref tip belongs to the repository that was showing; another source
+        // must not inherit a reveal that was requested for it.
+        self.pending_ref_tip = None;
+        self.history_notice = None;
         // The outline described the previous source. It is suspended until the
         // new source has data, so an old group can never navigate content the
         // workspace no longer shows.
@@ -416,6 +436,7 @@ impl Proofread {
     fn on_local_event(&mut self, event: LocalGitEvent, cx: &mut Context<Self>) {
         match event {
             LocalGitEvent::RepositoryChanged => {
+                self.advance_pending_ref_tip(cx);
                 let identity = {
                     let local = self.local.read(cx);
                     match local.state() {
@@ -863,16 +884,20 @@ impl Proofread {
                     .map(|reviews| review_source::forge_sections(&reviews))
                     .unwrap_or_default()
             }
-            Some(ActiveSource::Local) => {
-                let local = self.local.read(cx);
-                review_source::local_sections(local.history_entries())
-            }
+            // The local source's order is derived from the commits themselves:
+            // the graph rows format their own labels for the visible range only.
+            Some(ActiveSource::Local) => Vec::new(),
         }
     }
 
     /// The selectable comparisons of the active source, in display order.
     fn comparison_order(&self, cx: &App) -> Vec<ComparisonId> {
-        review_source::comparison_ids(&self.sections(cx))
+        match &self.active {
+            Some(ActiveSource::Local) => {
+                review_source::local_order(self.local.read(cx).history_entries())
+            }
+            _ => review_source::comparison_ids(&self.sections(cx)),
+        }
     }
 
     fn select_previous_commit(&mut self, cx: &mut Context<Self>) {
@@ -887,6 +912,7 @@ impl Proofread {
         };
         if let Some(id) = target {
             self.select_comparison(id, cx);
+            self.reveal_selected_row(cx);
         }
     }
 
@@ -902,6 +928,7 @@ impl Proofread {
         };
         if let Some(id) = target {
             self.select_comparison(id, cx);
+            self.reveal_selected_row(cx);
         }
     }
 
@@ -909,6 +936,7 @@ impl Proofread {
         let first = self.comparison_order(cx).into_iter().next();
         if let Some(id) = first {
             self.select_comparison(id, cx);
+            self.reveal_selected_row(cx);
         }
     }
 
@@ -916,7 +944,156 @@ impl Proofread {
         let last = self.comparison_order(cx).pop();
         if let Some(id) = last {
             self.select_comparison(id, cx);
+            self.reveal_selected_row(cx);
         }
+    }
+
+    /// Scroll the history list so the selected commit's row is in view.
+    ///
+    /// The list is virtualized, so a row far from the viewport does not exist
+    /// until the list is told to scroll to it. Keyboard selection therefore
+    /// reveals its row instead of changing state the reviewer cannot see.
+    fn reveal_selected_row(&self, cx: &App) {
+        if self.active != Some(ActiveSource::Local) {
+            return;
+        }
+        let Some(selected) = self.selected.as_ref() else {
+            return;
+        };
+        let index = self
+            .local
+            .read(cx)
+            .history_entries()
+            .iter()
+            .position(|entry| &entry.comparison_id() == selected);
+        if let Some(index) = index {
+            self.history_scroll
+                .scroll_to_item(index, ScrollStrategy::Center);
+        }
+    }
+
+    /// Move the selection to the next or previous reference's tip.
+    ///
+    /// The tips are the repository's own refs — the checked-out branch, the
+    /// other local branches, and the cached remote-tracking refs — in one
+    /// stable order, so stepping through them visits each available tip once.
+    /// A tip whose row has not been read yet is read before it is selected:
+    /// navigating to a cached ref must not land on a different commit.
+    fn select_ref_tip(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.active != Some(ActiveSource::Local) {
+            return;
+        }
+        let tips = self.local.read(cx).ref_tips().to_vec();
+        if tips.is_empty() {
+            return;
+        }
+        let current = self.selected.as_ref().and_then(|selected| {
+            tips.iter()
+                .position(|tip| &commit_comparison_id(tip.oid()) == selected)
+        });
+        let index = match (current, forward) {
+            (Some(index), true) => (index + 1) % tips.len(),
+            (Some(index), false) => (index + tips.len() - 1) % tips.len(),
+            (None, true) => 0,
+            (None, false) => tips.len() - 1,
+        };
+        self.inspect_ref_tip(tips[index].clone(), cx);
+    }
+
+    /// Select one reference's tip, reading further pages if its row is not read.
+    fn inspect_ref_tip(&mut self, tip: RefTip, cx: &mut Context<Self>) {
+        let loaded = self
+            .local
+            .read(cx)
+            .history_entries()
+            .iter()
+            .any(|entry| entry.oid() == tip.oid());
+        if loaded {
+            self.pending_ref_tip = None;
+            self.history_notice = None;
+            self.select_comparison(commit_comparison_id(tip.oid()), cx);
+            self.reveal_selected_row(cx);
+            return;
+        }
+        if self.local.read(cx).has_more() {
+            self.pending_ref_tip = Some(tip);
+            self.local.update(cx, |local, cx| local.load_more(cx));
+            return;
+        }
+        self.pending_ref_tip = None;
+        self.history_notice = Some(format!(
+            "{} is not part of the history read from this repository.",
+            tip.name()
+        ));
+        cx.notify();
+    }
+
+    /// Read on until the ref tip the user asked for is part of the history.
+    ///
+    /// A cached remote-tracking ref can name a commit that is far behind the
+    /// checked-out branch. The pages are read one at a time and the reveal is
+    /// only decided once the tip is present, so the selection never lands on a
+    /// commit the user did not ask for.
+    fn advance_pending_ref_tip(&mut self, cx: &mut Context<Self>) {
+        let Some(tip) = self.pending_ref_tip.clone() else {
+            return;
+        };
+        if self
+            .local
+            .read(cx)
+            .history_entries()
+            .iter()
+            .any(|entry| entry.oid() == tip.oid())
+        {
+            self.pending_ref_tip = None;
+            self.history_notice = None;
+            self.select_comparison(commit_comparison_id(tip.oid()), cx);
+            self.reveal_selected_row(cx);
+        } else if self.local.read(cx).has_more() {
+            self.local.update(cx, |local, cx| local.load_more(cx));
+        } else {
+            self.pending_ref_tip = None;
+            self.history_notice = Some(format!(
+                "{} is not part of the history read from this repository.",
+                tip.name()
+            ));
+            cx.notify();
+        }
+    }
+
+    /// The reference the selected commit is a tip of, when it is not the branch
+    /// that is checked out.
+    ///
+    /// Selecting the checked-out branch's tip is not inspecting a ref: that
+    /// branch is the worktree's own state, and the chrome names it separately.
+    fn inspected_ref(&self, cx: &App) -> Option<RefTip> {
+        let selected = self.selected.as_ref()?;
+        let local = self.local.read(cx);
+        let oid = local
+            .history_entries()
+            .iter()
+            .find(|entry| &entry.comparison_id() == selected)?
+            .oid();
+        let checked_out = match local.summary().map(|summary| summary.head().clone()) {
+            Some(HeadState::Branch { name }) => Some(format!("refs/heads/{name}")),
+            _ => None,
+        };
+        let tips: Vec<&RefTip> = local
+            .ref_tips()
+            .iter()
+            .filter(|tip| tip.oid() == oid)
+            .collect();
+        tips.iter()
+            .copied()
+            .find(|tip| {
+                tip.kind() == RefKind::LocalBranch && Some(tip.name()) != checked_out.as_deref()
+            })
+            .or_else(|| {
+                tips.iter()
+                    .copied()
+                    .find(|tip| tip.kind() == RefKind::RemoteTracking)
+            })
+            .cloned()
     }
 
     /// The comparison the detail region is showing, with its source metadata.
@@ -1015,6 +1192,11 @@ impl Proofread {
                     .map(|summary| summary.head().clone())
             })
             .flatten();
+        // Which ref is being inspected is a different fact from which branch is
+        // checked out, so it is stated beside it rather than instead of it.
+        let inspected = (self.active == Some(ActiveSource::Local))
+            .then(|| self.inspected_ref(cx))
+            .flatten();
         div()
             .id("proofread-titlebar")
             .test_support()
@@ -1074,6 +1256,19 @@ impl Proofread {
                         .child(label),
                 )
             })
+            .when_some(inspected, |this, tip| {
+                let label = format!("inspecting {}", tip.display());
+                this.child(
+                    div()
+                        .id("proofread-repository-inspected")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(label.clone())
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .child(label),
+                )
+            })
             .when_some(self.render_sources(cx), |this, sources| this.child(sources))
             .child(div().flex_1())
             .when(self.active != Some(ActiveSource::Sample), |this| {
@@ -1101,7 +1296,7 @@ impl Proofread {
     /// Loading, empty, and error outcomes sit in this pane, beside the list
     /// they belong to, so waiting is never mistaken for no reviews and a
     /// failure is never mistaken for an empty source.
-    fn history_body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn history_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         match &self.active {
             None => render_empty_body(
                 EmptySpec {
@@ -1126,7 +1321,7 @@ impl Proofread {
                     "proofread-history-body",
                 ),
             },
-            Some(ActiveSource::Local) => self.local_history_body(cx),
+            Some(ActiveSource::Local) => self.local_history_body(window, cx),
             Some(ActiveSource::Forge { provider }) => {
                 let provider = provider.clone();
                 let (declared, title, error, selected, reviews) = {
@@ -1194,7 +1389,7 @@ impl Proofread {
     /// repository, a path that is not a repository, a page that could not be
     /// read, and the commits themselves. Each says what happened and what the
     /// user can do next, and none of them replaces the rest of the window.
-    fn local_history_body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn local_history_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         enum LocalView {
             Opening(String),
             Failed {
@@ -1206,9 +1401,10 @@ impl Proofread {
                 head: String,
             },
             Ready {
-                sections: Vec<ReviewSection>,
+                rows: usize,
                 has_more: bool,
                 problem: Option<String>,
+                notice: Option<String>,
             },
             Closed,
         }
@@ -1232,12 +1428,14 @@ impl Proofread {
                     has_more,
                     problem,
                     summary,
+                    ..
                 } => LocalView::Ready {
-                    sections: review_source::local_sections(history),
+                    rows: history.len(),
                     has_more: *has_more,
                     problem: problem
                         .clone()
                         .map(|problem| format!("{}: {problem}", summary.display_name())),
+                    notice: self.history_notice.clone(),
                 },
             }
         };
@@ -1275,9 +1473,10 @@ impl Proofread {
                 cx,
             ),
             LocalView::Ready {
-                sections,
+                rows,
                 has_more,
                 problem,
+                notice,
             } => {
                 if let Some(problem) = problem {
                     return history_message(
@@ -1288,7 +1487,7 @@ impl Proofread {
                         cx,
                     );
                 }
-                if sections.iter().all(|section| section.rows.is_empty()) {
+                if rows == 0 {
                     return history_message(
                         "proofread-repository-loading",
                         "Reading this repository's history…",
@@ -1297,19 +1496,101 @@ impl Proofread {
                         cx,
                     );
                 }
-                let trailing = has_more.then(|| {
-                    Button::new("proofread-history-more")
-                        .small()
-                        .outline()
-                        .label("Load more commits")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.local.update(cx, |local, cx| local.load_more(cx));
-                        }))
-                        .into_any_element()
-                });
-                self.comparison_list_body_with(sections, trailing, cx)
+                self.local_graph_body(rows, has_more, notice, window, cx)
             }
         }
+    }
+
+    /// The virtualized commit graph of the open repository.
+    ///
+    /// Only the rows in view are built, so a long history costs the same per
+    /// frame as a short one. Every row is both a graph cell and a commit, and
+    /// the row's identity is the commit's, so paging and re-rendering cannot
+    /// move the graph away from the commits it describes.
+    fn local_graph_body(
+        &self,
+        rows: usize,
+        has_more: bool,
+        notice: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let row_height = window.rem_size() * history::ROW_HEIGHT_REMS;
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(vec![size(px(0.), row_height); rows]);
+        let scroll = self.history_scroll.clone();
+        let entity = cx.entity();
+        let list = v_virtual_list(
+            entity,
+            "proofread-commit-list",
+            sizes,
+            move |this, range, window, cx| {
+                let on_select: history::SelectHandler =
+                    Rc::new(cx.listener(|this, id: &ComparisonId, _, cx| {
+                        this.select_comparison(id.clone(), cx)
+                    }));
+                let local = this.local.read(cx);
+                let entries = local.history_entries();
+                let graph = local.graph_rows();
+                let selected = this.selected.clone();
+                let mut built = Vec::with_capacity(range.len());
+                for index in range {
+                    let (Some(entry), Some(graph_row)) = (entries.get(index), graph.get(index))
+                    else {
+                        continue;
+                    };
+                    built.push(history::commit_row(
+                        entry,
+                        graph_row,
+                        selected.as_ref() == Some(&entry.comparison_id()),
+                        on_select.clone(),
+                        window,
+                        cx,
+                    ));
+                }
+                built
+            },
+        )
+        .track_scroll(&scroll);
+        let trailing = (has_more || notice.is_some()).then(|| {
+            div()
+                .flex_shrink_0()
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .when_some(notice, |this, notice| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(notice),
+                    )
+                })
+                .when(has_more, |this| {
+                    this.child(
+                        Button::new("proofread-history-more")
+                            .small()
+                            .outline()
+                            .label("Load more commits")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.local.update(cx, |local, cx| local.load_more(cx));
+                            })),
+                    )
+                })
+                .into_any_element()
+        });
+        div()
+            .id("proofread-history-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(div().flex().flex_1().min_w_0().min_h_0().child(list))
+            .children(trailing)
+            .into_any_element()
     }
 
     /// The scrolling comparison list of one source.
@@ -1377,8 +1658,8 @@ impl Proofread {
             .into_any_element()
     }
 
-    fn render_history_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = self.history_body(cx);
+    fn render_history_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.history_body(window, cx);
         render_pane(
             PaneSpec {
                 pane_id: "proofread-history-pane",
@@ -1407,6 +1688,10 @@ impl Proofread {
             body,
             cx,
         )
+        .on_action(
+            cx.listener(|this, _: &SelectPreviousRefTip, _, cx| this.select_ref_tip(false, cx)),
+        )
+        .on_action(cx.listener(|this, _: &SelectNextRefTip, _, cx| this.select_ref_tip(true, cx)))
         .on_action(
             cx.listener(|this, _: &SelectPreviousCommit, _, cx| this.select_previous_commit(cx)),
         )
@@ -1788,7 +2073,7 @@ impl Proofread {
                         resizable_panel()
                             .size(HISTORY_INITIAL_WIDTH.to_pixels(rem))
                             .size_range(HISTORY_MIN_WIDTH.to_pixels(rem)..Pixels::MAX)
-                            .child(self.render_history_pane(cx)),
+                            .child(self.render_history_pane(window, cx)),
                     )
                     .child(
                         resizable_panel()
