@@ -36,6 +36,15 @@ impl Fixture {
         self.dir.path()
     }
 
+    /// The directory name the chrome shows for this repository.
+    fn display_name(&self) -> String {
+        self.path()
+            .file_name()
+            .expect("a directory name")
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn signature() -> git2::Signature<'static> {
         git2::Signature::new(
             "Ada Lovelace",
@@ -192,6 +201,65 @@ impl Fixture {
             worktree: self.worktree_bytes(at),
         }
     }
+}
+
+/// The durable state of a checkout opened directly, for fixtures that build
+/// their layout by hand.
+fn snapshot_at(path: &Path) -> Snapshot {
+    let repository = git2::Repository::open(path).expect("the checkout");
+    let head = repository
+        .head()
+        .expect("a head")
+        .target()
+        .expect("a target");
+    let head_name = repository
+        .find_reference("HEAD")
+        .expect("HEAD")
+        .symbolic_target()
+        .expect("a symbolic head")
+        .map(str::to_owned);
+    let mut refs: Vec<(String, git2::Oid)> = repository
+        .references()
+        .expect("refs")
+        .map(|reference| {
+            let reference = reference.expect("a reference");
+            (
+                reference.name().unwrap_or("").to_owned(),
+                reference.target().unwrap_or(git2::Oid::ZERO_SHA1),
+            )
+        })
+        .collect();
+    refs.sort();
+    let index = std::fs::read(repository.path().join("index")).expect("the index");
+    let mut worktree = Vec::new();
+    collect(path, path, &mut worktree);
+    worktree.sort();
+    Snapshot {
+        head,
+        head_name,
+        refs,
+        index,
+        worktree,
+    }
+}
+
+/// Initialise an unrelated repository at `path` with one commit.
+fn unrelated_repository_at(path: &Path, branch: &str, subject: &str, file: &str) {
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head(branch);
+    let repository = git2::Repository::init_opts(path, &options).expect("an unrelated repository");
+    std::fs::write(path.join(file), "another repository\n").expect("a file");
+    let signature = Fixture::signature();
+    let mut index = repository.index().expect("an index");
+    index
+        .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+        .expect("stage");
+    let tree_id = index.write_tree().expect("a tree");
+    index.write().expect("write the index");
+    let tree = repository.find_tree(tree_id).expect("tree");
+    repository
+        .commit(Some("HEAD"), &signature, &signature, subject, &tree, &[])
+        .expect("an unrelated commit");
 }
 
 fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
@@ -1302,4 +1370,668 @@ fn a_checkout_in_the_middle_of_a_merge_refuses_and_changes_nothing(cx: &mut Test
         before,
         "the merge state, conflict entries, refs, HEAD, and files are untouched"
     );
+}
+
+/// Create a linked-worktree record by hand, exactly as Git stores it.
+///
+/// Used where Git's own API cannot express the name: a worktree's name is a
+/// directory name under `.git/worktrees/`, and a legal Linux name can be bytes
+/// that are not UTF-8.
+fn record_worktree(repository: &git2::Repository, name: &std::ffi::OsStr, checkout: &Path) {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let admin = repository.path().join("worktrees").join(name);
+    std::fs::create_dir_all(&admin).expect("a worktree administrative directory");
+    std::fs::create_dir_all(checkout).expect("a checkout directory");
+    std::fs::write(admin.join("commondir"), b"../..\n").expect("a commondir file");
+    std::fs::write(
+        admin.join("gitdir"),
+        admin.join("gitdir").as_os_str().as_bytes(),
+    )
+    .expect("a placeholder");
+    // `gitdir` points at the checkout's own `.git` file, which points back.
+    std::fs::write(
+        admin.join("gitdir"),
+        format!("{}\n", checkout.join(".git").display()),
+    )
+    .expect("a gitdir file");
+    std::fs::write(
+        checkout.join(".git"),
+        format!("gitdir: {}\n", admin.display()),
+    )
+    .expect("a checkout gitdir file");
+}
+
+#[gpui_kit::test]
+fn a_worktree_name_git_cannot_represent_refuses_rather_than_freeing_the_branch(
+    cx: &mut TestAppContext,
+) {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let (fixture, root, _head) = checkout_fixture();
+    // A checkout directory whose name is legal on Linux and not valid UTF-8.
+    let holder = TempDir::new().expect("a temporary directory");
+    let raw = std::ffi::OsString::from_vec(b"owner\xffname".to_vec());
+    let checkout = holder.path().join(&raw);
+    record_worktree(&fixture.repository, &raw, &checkout);
+    std::fs::write(
+        fixture
+            .repository
+            .path()
+            .join("worktrees")
+            .join(&raw)
+            .join("HEAD"),
+        b"ref: refs/heads/review\n",
+    )
+    .expect("a worktree HEAD");
+    let recorded = std::fs::read(
+        fixture
+            .repository
+            .path()
+            .join("worktrees")
+            .join(&raw)
+            .join("HEAD"),
+    )
+    .expect("the recorded HEAD");
+    let before = fixture.snapshot(fixture.path());
+
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    choose_checkout(cx, handle, "review");
+    settle_until(cx, handle, |window| checkout_notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let notice = checkout_notice(window).expect("the refusal is explained");
+        assert!(
+            notice.contains("cannot be confirmed"),
+            "the unrepresentable owner is not treated as a free branch: {notice}"
+        );
+        assert!(
+            notice.contains("UTF-8"),
+            "the reason names the unrepresentable name: {notice}"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main"),
+            "the checkout that asked did not move"
+        );
+    })
+    .expect("the refused checkout");
+    assert_eq!(
+        fixture.snapshot(fixture.path()),
+        before,
+        "HEAD, refs, the index, and every file are untouched"
+    );
+    assert_eq!(
+        std::fs::read(
+            fixture
+                .repository
+                .path()
+                .join("worktrees")
+                .join(&raw)
+                .join("HEAD")
+        )
+        .expect("the recorded HEAD"),
+        recorded,
+        "the unrepresentable owner's own HEAD is untouched"
+    );
+    assert!(
+        fixture
+            .repository
+            .find_reference("refs/heads/review")
+            .expect("the branch")
+            .target()
+            .is_some_and(|oid| oid == root),
+        "the branch still names the commit it named before"
+    );
+}
+
+#[gpui_kit::test]
+fn a_detached_checkout_refuses_a_branch_another_worktree_owns(cx: &mut TestAppContext) {
+    let (fixture, _root, head) = checkout_fixture();
+    let (_checkout, linked) = fixture.link_worktree("owner", head);
+    // The current checkout is detached, which is exactly the state in which
+    // libgit2's own publication-time occupancy check does not run.
+    let detached = fixture.head(fixture.path());
+    fixture
+        .repository
+        .set_head_detached(detached)
+        .expect("a detached HEAD");
+    assert_eq!(
+        fixture.head_name(fixture.path()),
+        None,
+        "the fixture is detached"
+    );
+    let main_before = fixture.snapshot(fixture.path());
+    let linked_before = fixture.snapshot(&linked);
+
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    choose_checkout(cx, handle, "owner");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("owner")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch owner"),
+            "the checkout that owns the branch is opened"
+        );
+    })
+    .expect("the opened checkout");
+    assert_eq!(
+        fixture.snapshot(fixture.path()),
+        main_before,
+        "the detached checkout and its HEAD are untouched"
+    );
+    assert_eq!(
+        fixture.snapshot(&linked),
+        linked_before,
+        "no second checkout claims the branch"
+    );
+    assert_eq!(
+        fixture.head_name(&linked).as_deref(),
+        Some("refs/heads/owner"),
+        "exactly one checkout stands on the branch"
+    );
+}
+
+#[gpui_kit::test]
+fn a_branch_the_main_checkout_owns_is_opened_from_a_linked_checkout(cx: &mut TestAppContext) {
+    let (fixture, root, head) = checkout_fixture();
+    let (_checkout, linked) = fixture.link_worktree("side", root);
+    let main_before = fixture.snapshot(fixture.path());
+    let linked_before = fixture.snapshot(&linked);
+
+    // Review from the linked checkout, then ask for the branch the main
+    // checkout already has.
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, &linked);
+    })
+    .expect("open the linked checkout");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch side"),
+            "the linked checkout is the one shown"
+        );
+    })
+    .expect("render the linked checkout");
+
+    choose_checkout(cx, handle, "main");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch main")
+            && window.find("proofread-crumb-worktree").label() != Some("side")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_ne!(
+            window.find("proofread-crumb-worktree").label(),
+            Some("side"),
+            "the checkout that owns the branch is opened instead"
+        );
+        let notice = checkout_notice(window).expect("the routing is explained");
+        assert!(
+            notice.contains("already checked out"),
+            "the explanation names the ownership rule: {notice}"
+        );
+    })
+    .expect("the opened main checkout");
+    assert_eq!(
+        fixture.snapshot(fixture.path()),
+        main_before,
+        "the main checkout, which already owns the branch, is untouched"
+    );
+    assert_eq!(
+        fixture.snapshot(&linked),
+        linked_before,
+        "the linked checkout that asked is untouched"
+    );
+    assert_eq!(
+        fixture.head(fixture.path()),
+        head,
+        "the main checkout still stands where it did"
+    );
+}
+
+#[gpui_kit::test]
+fn a_linked_checkout_whose_main_checkout_cannot_be_identified_refuses(cx: &mut TestAppContext) {
+    // A repository whose Git directory lives away from its main checkout, so
+    // the main checkout cannot be located from the Git directory.
+    let holder = TempDir::new().expect("a temporary directory");
+    let main = holder.path().join("main");
+    let store = holder.path().join("gitstore");
+    let fixture = Fixture::empty();
+    let root = fixture.commit("Root", &[("notes.txt", Some("alpha\n"))]);
+    let head = fixture.commit("Second", &[("notes.txt", Some("alpha\nbeta\n"))]);
+    std::fs::create_dir_all(&main).expect("a main checkout directory");
+    std::fs::rename(fixture.repository.path(), &store).expect("move the Git directory");
+    std::fs::write(main.join(".git"), format!("gitdir: {}\n", store.display()))
+        .expect("a gitdir file");
+    std::fs::rename(fixture.path().join("notes.txt"), main.join("notes.txt"))
+        .expect("move the working file");
+
+    // A linked checkout of that repository, somewhere else again.
+    let linked_holder = TempDir::new().expect("a temporary directory");
+    let linked = linked_holder.path().join("linked");
+    {
+        let repository =
+            git2::Repository::open(&main).expect("the repository with a separate Git dir");
+        {
+            let commit = repository.find_commit(root).expect("the root commit");
+            repository
+                .branch("linked", &commit, false)
+                .expect("a branch for the linked checkout");
+        }
+        let reference = repository
+            .find_reference("refs/heads/linked")
+            .expect("the linked branch");
+        let mut options = git2::WorktreeAddOptions::new();
+        options.reference(Some(&reference));
+        repository
+            .worktree("linked", &linked, Some(&options))
+            .expect("create a linked worktree");
+    }
+
+    let before = snapshot_at(&main);
+    let linked_before = snapshot_at(&linked);
+
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, &linked);
+    })
+    .expect("open the linked checkout");
+    // The branch that main owns is still in this checkout's list, and the
+    // history read here covers both branches.
+    settle_until(cx, handle, |window| row_count(window) == 2);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch linked"),
+            "the linked checkout is the one shown"
+        );
+    })
+    .expect("render the linked checkout");
+
+    choose_checkout(cx, handle, "main");
+    settle_until(cx, handle, |window| checkout_notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let notice = checkout_notice(window).expect("the refusal is explained");
+        assert!(
+            notice.contains("cannot be identified"),
+            "the owner that cannot be located is named as such: {notice}"
+        );
+        assert!(
+            notice.contains("cannot be confirmed"),
+            "the branch is not assumed free: {notice}"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch linked"),
+            "the checkout that asked stays where it was"
+        );
+    })
+    .expect("the refused checkout");
+    assert_eq!(
+        snapshot_at(&linked),
+        linked_before,
+        "the linked checkout is untouched"
+    );
+    assert_eq!(
+        snapshot_at(&main),
+        before,
+        "the main checkout, whose ownership could not be confirmed, is untouched"
+    );
+    assert_eq!(
+        snapshot_at(&main).head,
+        head,
+        "the main checkout still stands on its own branch"
+    );
+}
+
+#[gpui_kit::test]
+fn a_recorded_checkout_replaced_by_another_repository_refuses(cx: &mut TestAppContext) {
+    let (fixture, _root, head) = checkout_fixture();
+    let (_checkout, linked) = fixture.link_worktree("owner", head);
+    // The recorded checkout is replaced by an unrelated repository.
+    std::fs::remove_dir_all(&linked).expect("remove the linked checkout");
+    std::fs::create_dir_all(&linked).expect("recreate the directory");
+    unrelated_repository_at(&linked, "elsewhere", "Another repository", "other.txt");
+    let before = fixture.snapshot(fixture.path());
+    let replaced_before = snapshot_at(&linked);
+
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    choose_checkout(cx, handle, "owner");
+    settle_until(cx, handle, |window| checkout_notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let notice = checkout_notice(window).expect("the refusal is explained");
+        assert!(
+            notice.contains("different repository") || notice.contains("cannot be confirmed"),
+            "the replaced checkout is not treated as an owner: {notice}"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main"),
+            "the checkout that asked did not move"
+        );
+    })
+    .expect("the refused checkout");
+    assert_eq!(
+        fixture.snapshot(fixture.path()),
+        before,
+        "HEAD, refs, the index, and every file of the asking checkout are untouched"
+    );
+    assert_eq!(
+        snapshot_at(&linked),
+        replaced_before,
+        "the unrelated repository now at that path is untouched"
+    );
+}
+
+#[gpui_kit::test]
+fn a_head_lock_that_stops_the_publish_reports_the_state_it_left(cx: &mut TestAppContext) {
+    let (fixture, root, head) = checkout_fixture();
+    let before = fixture.snapshot(fixture.path());
+    // Another process holds the `HEAD` lock, which no public preflight can
+    // see: the working tree and the index move, publication cannot, and the
+    // workspace must report what is actually there.
+    let lock = fixture.repository.path().join("HEAD.lock");
+    std::fs::write(&lock, b"").expect("a HEAD lock");
+
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    choose_checkout(cx, handle, "review");
+    settle_until(cx, handle, |window| checkout_notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let notice = checkout_notice(window).expect("the failure is explained");
+        assert!(
+            notice.contains("could not be published"),
+            "the notice names the step that failed: {notice}"
+        );
+        assert!(
+            notice.contains("left as it is"),
+            "the notice says the repository was read back: {notice}"
+        );
+        assert!(
+            !notice.contains("Checked out"),
+            "no success is claimed: {notice}"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main"),
+            "the workspace reports the branch actually checked out"
+        );
+    })
+    .expect("the partially failed checkout");
+
+    // The delta is the real one: `HEAD` and every ref are unchanged, the working
+    // tree and the index are the target's, and nothing was rolled back.
+    let after = fixture.snapshot(fixture.path());
+    assert_eq!(after.head, before.head, "HEAD did not move");
+    assert_eq!(after.head_name, before.head_name, "HEAD still names main");
+    assert_eq!(after.refs, before.refs, "no ref moved or was created");
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("notes.txt")).expect("the working file"),
+        "alpha\n",
+        "the target tree was written before publication failed"
+    );
+    assert_ne!(
+        after.index, before.index,
+        "the index followed the working tree"
+    );
+    assert_eq!(
+        fixture.head(fixture.path()),
+        head,
+        "the branch still stands where it did"
+    );
+    assert!(
+        fixture
+            .repository
+            .find_reference("refs/heads/review")
+            .expect("the branch")
+            .target()
+            .is_some_and(|oid| oid == root),
+        "the branch that was requested is untouched"
+    );
+    std::fs::remove_file(&lock).ok();
+}
+
+#[gpui_kit::test]
+fn an_index_lock_that_stops_the_publish_reports_the_state_it_left(cx: &mut TestAppContext) {
+    let (fixture, _root, head) = checkout_fixture();
+    let before = fixture.snapshot(fixture.path());
+    // Another process holds the index lock: libgit2 writes the working files
+    // first and updates the index last, so this is a different partial state
+    // from a held `HEAD` lock.
+    let lock = fixture.repository.path().join("index.lock");
+    std::fs::write(&lock, b"").expect("an index lock");
+
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    choose_checkout(cx, handle, "review");
+    settle_until(cx, handle, |window| checkout_notice(window).is_some());
+    let notice = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let notice = checkout_notice(window).expect("the failure is explained");
+            assert!(
+                notice.contains("could not be switched")
+                    || notice.contains("could not be published"),
+                "the notice names the step that failed: {notice}"
+            );
+            assert_eq!(
+                window.find("proofread-repository-head").label(),
+                Some("branch main"),
+                "the workspace reports the branch actually checked out"
+            );
+            notice
+        })
+        .expect("the partially failed checkout");
+
+    // Record what this partial state actually is, rather than assuming it
+    // matches the held-`HEAD`-lock case.
+    let after = fixture.snapshot(fixture.path());
+    assert_eq!(after.head, before.head, "HEAD did not move");
+    assert_eq!(after.refs, before.refs, "no ref moved or was created");
+    // libgit2 writes the working files first and the index last, so this partial
+    // state differs from the held-`HEAD`-lock one: the files moved and the index
+    // did not. Both are recorded as they are, not as either case would wish.
+    assert!(
+        after.worktree != before.worktree,
+        "the working files were written before the index write failed: {notice}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("notes.txt")).expect("the working file"),
+        "alpha\n",
+        "the target tree's content is on disk"
+    );
+    assert!(
+        after.index == before.index,
+        "the index write was the step that failed, so the index is unchanged"
+    );
+    assert_eq!(
+        fixture.head(fixture.path()),
+        head,
+        "the branch still stands where it did"
+    );
+    std::fs::remove_file(&lock).ok();
+}
+
+#[gpui_kit::test]
+fn checking_out_a_branch_whose_ref_moved_refuses_and_keeps_the_shown_commit(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, root, _head) = checkout_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    // The branch moves to a different commit with *the same tree*: no working
+    // file, index entry, or status can reveal it, so only the captured commit id
+    // can.
+    let root_commit = fixture
+        .repository
+        .find_commit(root)
+        .expect("the root commit");
+    let tree = root_commit.tree().expect("the root tree");
+    let signature = Fixture::signature();
+    // The new commit keeps the root commit as its first parent, which moving the
+    // branch requires, and carries the root tree unchanged.
+    let moved = fixture
+        .repository
+        .commit(
+            Some("refs/heads/review"),
+            &signature,
+            &signature,
+            "Same tree",
+            &tree,
+            &[&root_commit],
+        )
+        .expect("a same-tree commit");
+    assert_ne!(moved, root, "the branch names another commit");
+    assert_eq!(
+        fixture
+            .repository
+            .find_commit(moved)
+            .expect("the new commit")
+            .tree_id(),
+        fixture
+            .repository
+            .find_commit(root)
+            .expect("the old commit")
+            .tree_id(),
+        "both commits carry identical trees"
+    );
+    let external = fixture.snapshot(fixture.path());
+
+    choose_checkout(cx, handle, "review");
+    settle_until(cx, handle, |window| checkout_notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let notice = checkout_notice(window).expect("the refusal is explained");
+        assert!(
+            notice.contains("now points at"),
+            "the refusal names the moved branch: {notice}"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main"),
+            "the workspace reports the branch actually checked out"
+        );
+    })
+    .expect("the refused checkout");
+    assert_eq!(
+        fixture.snapshot(fixture.path()),
+        external,
+        "an identical tree is not an excuse to check out a commit nobody was shown"
+    );
+}
+
+#[gpui_kit::test]
+fn a_late_checkout_outcome_does_not_replace_a_newer_repository_context(cx: &mut TestAppContext) {
+    let (fixture, _root, head) = checkout_fixture();
+    let other = Fixture::empty();
+    other.commit("Elsewhere", &[("other.txt", Some("other\n"))]);
+    let other_before = other.snapshot(other.path());
+
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    // The checkout is requested and, while it is still running, the reviewer
+    // opens another repository: the write keeps running, the newer context wins.
+    choose_checkout(cx, handle, "review");
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, other.path());
+    })
+    .expect("open the second repository while the checkout runs");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-crumb-repository").label() == Some(other.display_name().as_str())
+    });
+    // Let the checkout finish, whatever it decided.
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-checkout-busy").is_none()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-crumb-repository").label(),
+            Some(other.display_name().as_str()),
+            "the repository the reviewer opened is still the one shown"
+        );
+        assert!(
+            checkout_notice(window).is_none(),
+            "a status from the other repository is not shown here: {:?}",
+            checkout_notice(window)
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main"),
+            "the branch shown belongs to the repository shown"
+        );
+    })
+    .expect("the newer context");
+
+    // The write itself was not abandoned: it completed in its own checkout.
+    assert_eq!(
+        fixture.head_name(fixture.path()).as_deref(),
+        Some("refs/heads/review"),
+        "the checkout finished in the repository that asked for it"
+    );
+    assert_eq!(
+        fixture.head(fixture.path()),
+        fixture
+            .repository
+            .find_reference("refs/heads/review")
+            .expect("the review branch")
+            .target()
+            .expect("a branch target"),
+        "the checkout stands on the branch's commit"
+    );
+    assert_eq!(
+        other.snapshot(other.path()),
+        other_before,
+        "the repository the reviewer opened is untouched"
+    );
+    let _ = head;
 }
