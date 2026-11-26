@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use proofread_git::{
-    CommitReview, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog, RefTip,
-    RepositoryId, RepositoryOpen, RepositorySummary,
+    CommitReview, ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog,
+    RefTip, RepositoryId, RepositoryOpen, RepositorySummary,
 };
 use proofread_review::{ComparisonId, ComparisonTools};
 
@@ -98,6 +98,29 @@ struct PreviousContext {
 
 /// How many visited repositories the in-memory picker keeps.
 const MAX_KNOWN_REPOSITORIES: usize = 8;
+/// One commit comparison the workspace asked for.
+///
+/// The commit's own identity says which history row is being reviewed; the base
+/// says which of its parents the comparison is against. Both are part of the
+/// request, so an answer for an abandoned parent cannot be taken for the
+/// current one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreparingCommit {
+    commit: ComparisonId,
+    base: ComparisonBase,
+}
+
+impl PreparingCommit {
+    /// The commit's own comparison identity, which is its history row.
+    pub(crate) fn commit(&self) -> &ComparisonId {
+        &self.commit
+    }
+
+    /// The baseline the comparison is being prepared against.
+    pub(crate) fn base(&self) -> &ComparisonBase {
+        &self.base
+    }
+}
 
 /// What changed in the local-repository capability.
 #[derive(Clone)]
@@ -106,17 +129,17 @@ pub(crate) enum LocalGitEvent {
     RepositoryChanged,
     /// A commit's comparison is prepared and ready to display.
     Prepared {
-        /// The comparison this result belongs to.
-        comparison: ComparisonId,
-        /// The commit's metadata and explicit comparison.
+        /// The commit this result belongs to, whatever baseline it used.
+        commit: ComparisonId,
+        /// The commit's metadata, parents, and explicit comparison.
         review: Box<CommitReview>,
         /// The presentation computed off the UI thread.
         presentation: Box<ComparisonPresentation>,
     },
     /// A commit's comparison could not be prepared.
     PreparationFailed {
-        /// The comparison this failure belongs to.
-        comparison: ComparisonId,
+        /// The commit this failure belongs to.
+        commit: ComparisonId,
         /// Why it could not be prepared.
         message: String,
     },
@@ -129,7 +152,7 @@ pub(crate) struct LocalGit {
     /// older generation are dropped.
     generation: u64,
     /// The comparison currently being prepared, if any.
-    preparing: Option<ComparisonId>,
+    preparing: Option<PreparingCommit>,
     /// The full name of the ref whose history is being inspected, or `None` for
     /// the workspace's default history (every available tip).
     target: Option<String>,
@@ -188,6 +211,11 @@ impl LocalGit {
     /// The current state.
     pub(crate) fn state(&self) -> &LocalRepositoryState {
         &self.state
+    }
+
+    /// The comparison being prepared, while one is.
+    pub(crate) fn preparing(&self) -> Option<&PreparingCommit> {
+        self.preparing.as_ref()
     }
 
     /// The opened repository, when one is open either way.
@@ -791,7 +819,8 @@ impl LocalGit {
     /// result no request will ever produce.
     pub(crate) fn request_commit(
         &mut self,
-        comparison: &ComparisonId,
+        commit: &ComparisonId,
+        base: ComparisonBase,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
@@ -801,7 +830,7 @@ impl LocalGit {
         let Some(oid) = self
             .history_entries()
             .iter()
-            .find(|entry| &entry.comparison_id() == comparison)
+            .find(|entry| &entry.comparison_id() == commit)
             .map(|entry| entry.oid().to_owned())
         else {
             self.preparing = None;
@@ -810,13 +839,16 @@ impl LocalGit {
             );
         };
         let generation = self.generation;
-        let requested = comparison.clone();
+        let requested = PreparingCommit {
+            commit: commit.clone(),
+            base: base.clone(),
+        };
         let tools = Arc::clone(&self.tools);
         self.preparing = Some(requested.clone());
         self.commit_task = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_spawn(async move {
-                    let review = proofread_git::read_commit(&path, &oid)
+                    let review = proofread_git::read_commit_based(&path, &oid, &base)
                         .map_err(|problem| problem.message().to_owned())?;
                     let presentation =
                         ComparisonPresentation::prepare(review.comparison(), &tools)?;
@@ -834,24 +866,27 @@ impl LocalGit {
     fn finish_commit(
         &mut self,
         generation: u64,
-        comparison: ComparisonId,
+        requested: PreparingCommit,
         prepared: Result<(CommitReview, ComparisonPresentation), String>,
         cx: &mut Context<Self>,
     ) {
-        if generation != self.generation || self.preparing.as_ref() != Some(&comparison) {
+        // The whole request is compared, not just the commit: a late answer for
+        // a parent the user has already replaced is dropped, exactly like an
+        // answer for another commit.
+        if generation != self.generation || self.preparing.as_ref() != Some(&requested) {
             return;
         }
         self.preparing = None;
         match prepared {
             Ok((review, presentation)) => {
                 cx.emit(LocalGitEvent::Prepared {
-                    comparison,
+                    commit: requested.commit,
                     review: Box::new(review),
                     presentation: Box::new(presentation),
                 });
             }
             Err(message) => cx.emit(LocalGitEvent::PreparationFailed {
-                comparison,
+                commit: requested.commit,
                 message,
             }),
         }
@@ -1049,7 +1084,9 @@ mod tests {
         cx.update(|cx| {
             let local = cx.new(|cx| LocalGit::new(Arc::new(ComparisonTools::new()), cx));
             let unknown = ComparisonId::new("git/0000000000000000000000000000000000000000");
-            let outcome = local.update(cx, |local, cx| local.request_commit(&unknown, cx));
+            let outcome = local.update(cx, |local, cx| {
+                local.request_commit(&unknown, ComparisonBase::FirstParent, cx)
+            });
             let problem = outcome.expect_err("no repository is open, so nothing can be read");
             assert!(
                 problem.contains("No repository is open"),

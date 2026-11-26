@@ -518,11 +518,11 @@ impl Render for ReviewDetail {
                     .id("proofread-comparison-loading")
                     .role(Role::Status)
                     .test_support()
-                    .aria_label("Preparing this commit's changes…")
+                    .aria_label("Preparing this comparison…")
                     .p_4()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Preparing this commit's changes…"),
+                    .child("Preparing this comparison…"),
             );
         }
         if let Some(error) = &self.error {

@@ -30,7 +30,10 @@ use gpui_kit::{
 use proofread_extensions::{
     ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
 };
-use proofread_git::{CommitReview, HeadState, RefKind, RefTip, commit_comparison_id};
+use proofread_git::{
+    CommitReview, ComparisonBase, ComparisonParent, HeadState, RefKind, RefTip,
+    commit_comparison_id,
+};
 use proofread_review::{
     Comparison, ComparisonId, FileId, GroupId, ReviewGroup, ReviewMetadata, ReviewSet,
     SourceProvenance,
@@ -40,6 +43,7 @@ use proofread_sample::{SampleCommit, SampleReview};
 use crate::detail::ReviewDetail;
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::history;
+use crate::identity;
 use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
 use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::tools;
@@ -47,9 +51,10 @@ use crate::{
     APP_NAME, ChooseWorktree, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
     HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory,
     OpenRepository, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
-    SelectNextCommit, SelectNextGroup, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
-    SelectPreviousRefTip, ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange,
-    ShowPreviousFile, ShowPreviousGroupMember, WORKSPACE_KEY_CONTEXT,
+    SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip, SelectPreviousCommit,
+    SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip, ShowNextChange, ShowNextFile,
+    ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
+    WORKSPACE_KEY_CONTEXT,
 };
 
 /// The workspace context shown while no review source is open.
@@ -517,15 +522,16 @@ impl Proofread {
                 cx.notify();
             }
             LocalGitEvent::Prepared {
-                comparison,
+                commit,
                 review,
                 presentation,
             } => {
                 // Only the commit the workspace still selects may replace what
                 // the detail shows: a late answer for an abandoned selection is
-                // dropped, not displayed.
+                // dropped, not displayed. The local capability has already
+                // refused an answer for a parent that was replaced.
                 if self.active != Some(ActiveSource::Local)
-                    || self.selected.as_ref() != Some(&comparison)
+                    || self.selected.as_ref() != Some(&commit)
                 {
                     return;
                 }
@@ -537,16 +543,15 @@ impl Proofread {
                 });
                 cx.notify();
             }
-            LocalGitEvent::PreparationFailed {
-                comparison,
-                message,
-            } => {
+            LocalGitEvent::PreparationFailed { commit, message } => {
                 if self.active != Some(ActiveSource::Local)
-                    || self.selected.as_ref() != Some(&comparison)
+                    || self.selected.as_ref() != Some(&commit)
                 {
                     return;
                 }
-                self.local_review = None;
+                // The commit's own facts — its metadata and its parents — stay
+                // on screen, so the parent choices it really has remain usable
+                // while the failure is stated in the comparison region.
                 self.detail
                     .update(cx, |detail, cx| detail.show_problem(message, cx));
                 cx.notify();
@@ -676,9 +681,9 @@ impl Proofread {
             self.local_review = None;
             self.detail
                 .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
-            let started = self
-                .local
-                .update(cx, |local, cx| local.request_commit(&id, cx));
+            let started = self.local.update(cx, |local, cx| {
+                local.request_commit(&id, ComparisonBase::FirstParent, cx)
+            });
             if let Err(problem) = started {
                 // The detail was just told this comparison is being prepared, so
                 // a request that could not start must be answered here rather
@@ -702,6 +707,101 @@ impl Proofread {
         self.detail
             .update(cx, |detail, cx| detail.show(&comparison, cx));
         cx.notify();
+    }
+
+    /// Compare the selected commit with one of the parents it really has.
+    ///
+    /// A parent is an explicit baseline: the comparison identity, both snapshot
+    /// identities, and the prepared content all follow from it. The comparison
+    /// on screen and the plugin work that belonged to it are invalidated before
+    /// the fallible read starts, and the local capability drops a late answer
+    /// for a parent the user has already replaced.
+    fn select_parent(&mut self, parent: &ComparisonParent, cx: &mut Context<Self>) {
+        if self.active != Some(ActiveSource::Local) {
+            return;
+        }
+        let Some(commit) = self.selected.clone() else {
+            return;
+        };
+        // Asking again for the comparison already shown, or already being
+        // prepared, changes nothing.
+        let pending = self.pending_parent(cx);
+        if pending.as_ref() == Some(parent) {
+            return;
+        }
+        if pending.is_none()
+            && self
+                .local_review
+                .as_ref()
+                .is_some_and(|review| review.baseline() == Some(parent))
+        {
+            return;
+        }
+        self.detail
+            .update(cx, |detail, cx| detail.begin_comparison(&commit, cx));
+        let base = ComparisonBase::Parent(parent.clone());
+        let started = self
+            .local
+            .update(cx, |local, cx| local.request_commit(&commit, base, cx));
+        if let Err(problem) = started {
+            // The comparison region was just told this comparison is being
+            // prepared, so a request that could not start must be answered here
+            // rather than left waiting for a result that will never arrive.
+            self.detail
+                .update(cx, |detail, cx| detail.show_problem(problem, cx));
+        }
+        cx.notify();
+    }
+
+    /// Move to the previous or next parent of the selected commit.
+    ///
+    /// A commit with one parent, and a root commit, have no alternative
+    /// baseline: the command does nothing instead of presenting a choice that
+    /// does not exist.
+    fn step_parent(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.active != Some(ActiveSource::Local) {
+            return;
+        }
+        let Some(review) = self.local_review.as_ref() else {
+            return;
+        };
+        let parents = review.parents().to_vec();
+        let baseline = review.baseline().cloned();
+        if parents.len() < 2 {
+            return;
+        }
+        let current = self
+            .pending_parent(cx)
+            .or(baseline)
+            .and_then(|parent| {
+                parents
+                    .iter()
+                    .position(|candidate| candidate.oid() == parent.oid())
+            })
+            .unwrap_or(0);
+        let target = (current as isize + delta).clamp(0, parents.len() as isize - 1) as usize;
+        if target == current {
+            return;
+        }
+        let parent = parents[target].clone();
+        self.select_parent(&parent, cx);
+    }
+
+    /// The parent whose comparison is being prepared, when one is.
+    ///
+    /// The band names this comparison while it loads, so the visible target and
+    /// the selected parent choice describe the request rather than the previous
+    /// answer.
+    fn pending_parent(&self, cx: &App) -> Option<ComparisonParent> {
+        let local = self.local.read(cx);
+        let preparing = local.preparing()?;
+        if self.selected.as_ref() != Some(preparing.commit()) {
+            return None;
+        }
+        match preparing.base() {
+            ComparisonBase::Parent(parent) => Some(parent.clone()),
+            ComparisonBase::FirstParent => None,
+        }
     }
 
     /// The group the outline currently selects, from the current host state.
@@ -1176,7 +1276,7 @@ impl Proofread {
                 let review = self
                     .local_review
                     .as_ref()
-                    .filter(|review| review.comparison().id() == id)?;
+                    .filter(|review| review.commit_comparison() == id)?;
                 Some(SelectedEntry::Local(review.clone()))
             }
             Some(ActiveSource::Sample) => self
@@ -2491,14 +2591,15 @@ impl Proofread {
     }
 
     /// The selected entry's metadata band.
-    fn render_metadata(&self, entry: &SelectedEntry, cx: &App) -> AnyElement {
+    fn render_metadata(&self, entry: &SelectedEntry, cx: &mut Context<Self>) -> AnyElement {
         match entry {
             SelectedEntry::Sample(commit) => self.render_sample_metadata(commit, cx),
             SelectedEntry::Forge { review, comparison } => {
                 render_forge_metadata(review, comparison, cx)
             }
             SelectedEntry::Local(review) => {
-                render_commit_metadata(review.metadata(), review.comparison(), cx)
+                let pending = self.pending_parent(cx);
+                render_commit_metadata(review, pending.as_ref(), cx)
             }
         }
     }
@@ -2657,6 +2758,10 @@ impl Render for Proofread {
             .on_action(cx.listener(|this, _: &InspectRef, window, cx| {
                 this.open_picker(PickerKind::Ref, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &SelectPreviousParent, _, cx| this.step_parent(-1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SelectNextParent, _, cx| this.step_parent(1, cx)))
             .flex()
             .flex_col()
             .size_full()
@@ -2911,17 +3016,27 @@ fn render_empty_body(spec: EmptySpec, body_id: &'static str) -> gpui_kit::AnyEle
 /// full message, and the explicit comparison target — so both sources read
 /// alike. A long message scrolls inside the band rather than clipping the
 /// comparison below it.
+///
+/// A commit with more than one parent also offers the parent choices here: the
+/// target line above them names the comparison being shown (or the one being
+/// prepared), and each choice is the parent's own identity rather than a
+/// position in a list.
 fn render_commit_metadata(
-    metadata: &proofread_git::CommitMetadata,
-    comparison: &Comparison,
-    cx: &App,
+    review: &CommitReview,
+    pending: Option<&ComparisonParent>,
+    cx: &mut Context<Proofread>,
 ) -> AnyElement {
+    let metadata = review.metadata();
+    let comparison = review.comparison();
     let theme = cx.theme();
-    let target = format!(
-        "{} → {}",
-        comparison.original().label(),
-        comparison.modified().label()
-    );
+    let target = match pending {
+        Some(parent) => format!("{} → {}", parent.label(), metadata.short_id()),
+        None => format!(
+            "{} → {}",
+            comparison.original().label(),
+            comparison.modified().label()
+        ),
+    };
     let body = metadata.body().to_owned();
     // A short message is laid out at its natural height. A long one gets a
     // region of its own with a definite height, so it scrolls instead of
@@ -3031,7 +3146,7 @@ fn render_commit_metadata(
     if !body.is_empty() {
         band = band.child(message_region);
     }
-    band.child(
+    band = band.child(
         div()
             .id("proofread-comparison-target")
             .role(Role::Label)
@@ -3042,8 +3157,72 @@ fn render_commit_metadata(
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(target),
-    )
-    .into_any_element()
+    );
+    if review.parents().len() > 1 {
+        band = band.child(render_parent_choices(review, pending, cx));
+    }
+    band.into_any_element()
+}
+
+/// One choice per parent of a merge, in the commit's own parent order.
+///
+/// The comparison a commit starts from is its first parent; the other parents
+/// are alternatives it really has. A commit with one parent or none renders no
+/// choices at all, so no surface presents an enabled control that cannot do
+/// anything.
+fn render_parent_choices(
+    review: &CommitReview,
+    pending: Option<&ComparisonParent>,
+    cx: &mut Context<Proofread>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let commit = review.commit_comparison().clone();
+    // While a change is being prepared the requested parent is the selected
+    // choice: the band and the comparison region describe the same request.
+    let current = pending
+        .or(review.baseline())
+        .map(|parent| parent.oid().to_owned());
+    let mut choices = ButtonGroup::new("proofread-parents").compact().outline();
+    for parent in review.parents() {
+        let chosen = current.as_deref() == Some(parent.oid());
+        let name = format!(
+            "Compare with parent {} of {} · {}",
+            parent.position(),
+            parent.parent_count(),
+            parent.short_oid()
+        );
+        let pick = parent.clone();
+        choices = choices.child(
+            Button::new(identity::parent_choice(&commit, parent.oid()))
+                .xsmall()
+                .label(format!("{} {}", parent.position(), parent.short_oid()))
+                .selected(chosen)
+                .accessibility_label(name)
+                .tooltip(parent.label())
+                .on_click(cx.listener(move |this, _, _, cx| this.select_parent(&pick, cx))),
+        );
+    }
+    div()
+        .id("proofread-parent-choices")
+        .role(Role::Group)
+        .test_support()
+        .aria_label("Comparison parent")
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(div().flex_shrink_0().child("Compare with"))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .overflow_x_scrollbar()
+                .child(choices),
+        )
+        .into_any_element()
 }
 
 /// The last component of a path, for naming a directory the user chose.

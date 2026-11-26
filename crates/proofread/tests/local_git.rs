@@ -225,6 +225,83 @@ impl Fixture {
             .expect("a head target")
     }
 
+    /// A tree built from these files, without touching the index or the
+    /// working tree.
+    ///
+    /// It lets the fixture arrange a side branch, or a resolution no side has,
+    /// while the checkout stays on the branch the workspace opens.
+    fn tree(&self, files: &[(&str, &str)]) -> git2::Oid {
+        let mut builder = self
+            .repository
+            .treebuilder(None)
+            .expect("a fixture tree builder");
+        for (path, content) in files {
+            let blob = self
+                .repository
+                .blob(content.as_bytes())
+                .expect("a fixture blob");
+            builder
+                .insert(*path, blob, 0o100644)
+                .expect("a fixture tree entry");
+        }
+        builder.write().expect("a fixture tree")
+    }
+
+    /// Commit `tree` with explicit parents, updating `reference` when named.
+    ///
+    /// `None` leaves every ref alone, which is how the fixture makes a commit
+    /// reachable only as one parent of a merge.
+    fn commit_tree(
+        &self,
+        message: &str,
+        tree: git2::Oid,
+        parents: &[git2::Oid],
+        reference: Option<&str>,
+    ) -> git2::Oid {
+        let tree = self.repository.find_tree(tree).expect("a fixture tree");
+        let parents: Vec<git2::Commit<'_>> = parents
+            .iter()
+            .map(|oid| self.repository.find_commit(*oid).expect("a fixture parent"))
+            .collect();
+        let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+        let signature = self.signature();
+        self.repository
+            .commit(
+                reference,
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parent_refs,
+            )
+            .expect("a fixture commit")
+    }
+
+    fn signature(&self) -> git2::Signature<'static> {
+        git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature")
+    }
+
+    /// Remove one loose object, so a read that needs it fails.
+    ///
+    /// The fixture writes loose objects only, and this is a temporary
+    /// repository: nothing else in the workflow reads the object again.
+    fn remove_loose_object(&self, oid: git2::Oid) {
+        let id = oid.to_string();
+        let path = self
+            .repository
+            .path()
+            .join("objects")
+            .join(&id[..2])
+            .join(&id[2..]);
+        std::fs::remove_file(&path)
+            .unwrap_or_else(|error| panic!("remove the loose object {}: {error}", path.display()));
+    }
+
     fn refs(&self) -> Vec<(String, git2::Oid)> {
         let mut refs: Vec<(String, git2::Oid)> = self
             .repository
@@ -408,11 +485,661 @@ fn settle_until(
     panic!("the workspace did not reach the expected state within 30 s: {diagnostics}");
 }
 
+/// The commits of [`merge_fixture`].
+struct Merged {
+    root: git2::Oid,
+    main_side: git2::Oid,
+    side_side: git2::Oid,
+    docs_side: git2::Oid,
+    merge: git2::Oid,
+}
+
+impl Merged {
+    /// Every parent of the merge, in Git's own order.
+    fn parents(&self) -> [git2::Oid; 3] {
+        [self.main_side, self.side_side, self.docs_side]
+    }
+}
+
+/// A merge of three sides, whose tree differs from every one of its parents.
+///
+/// Each parent keeps a file neither other parent has, and the merge adds a
+/// resolution no parent has, so choosing a different parent has to recompute
+/// different content rather than relabel one comparison.
+fn merge_fixture() -> (Fixture, Merged) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit("Open the workspace", &[("base.txt", "base\n")]);
+    let main_side = fixture.commit("Add the main side", &[("main.txt", "main side only\n")]);
+    // The other sides exist only in the object store, so the checkout stays on
+    // `main` and the merge is the commit the workspace selects first.
+    let side_side = {
+        let tree = fixture.tree(&[("base.txt", "base\n"), ("side.txt", "side branch only\n")]);
+        fixture.commit_tree("Add the side branch", tree, &[root], None)
+    };
+    let docs_side = {
+        let tree = fixture.tree(&[("base.txt", "base\n"), ("docs.txt", "docs branch only\n")]);
+        fixture.commit_tree("Add the docs branch", tree, &[root], None)
+    };
+    let merge_tree = fixture.tree(&[
+        ("base.txt", "base\n"),
+        ("main.txt", "main side only\n"),
+        ("side.txt", "side branch only\n"),
+        ("docs.txt", "docs branch only\n"),
+        ("resolution.txt", "resolution kept by the merge\n"),
+    ]);
+    let merge = fixture.commit_tree(
+        "Merge every side",
+        merge_tree,
+        &[main_side, side_side, docs_side],
+        Some("HEAD"),
+    );
+    (
+        fixture,
+        Merged {
+            root,
+            main_side,
+            side_side,
+            docs_side,
+            merge,
+        },
+    )
+}
+
+/// A short object id, as the workspace labels a commit.
+fn short(oid: &git2::Oid) -> String {
+    oid.to_string()[..7].to_owned()
+}
+
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
     window
         .find_all_by_label(label)
         .iter()
         .any(|element| element.visible())
+}
+
+#[gpui_kit::test]
+fn a_merge_offers_every_parent_and_starts_with_the_first(cx: &mut TestAppContext) {
+    let (fixture, merged) = merge_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 5
+    });
+    let row = proofread_git_comparison(&merged.merge);
+    settle_until(cx, handle, |window| {
+        window
+            .try_find(proofread::identity::parent_choice(
+                &row,
+                &merged.parents()[0].to_string(),
+            ))
+            .is_some()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        // Opening the repository selected the merge, and a merge's comparison
+        // starts from its first parent with both endpoints named.
+        assert_eq!(
+            window.find("proofread-comparison-target").label(),
+            Some(
+                format!(
+                    "{} · first parent → {}",
+                    short(&merged.main_side),
+                    short(&merged.merge)
+                )
+                .as_str()
+            )
+        );
+
+        // Every parent the commit actually has is offered, in Git's order, and
+        // the one the comparison uses is the selected choice.
+        for (index, parent) in merged.parents().iter().enumerate() {
+            let choice = window.find(proofread::identity::parent_choice(
+                &row,
+                &parent.to_string(),
+            ));
+            assert_eq!(
+                choice.label(),
+                Some(
+                    format!("Compare with parent {} of 3 · {}", index + 1, short(parent)).as_str()
+                ),
+                "parent {} of 3 is offered by its own identity",
+                index + 1
+            );
+            assert_eq!(
+                choice.checked(),
+                Some(index == 0),
+                "parent {} of 3 is {}",
+                index + 1,
+                if index == 0 {
+                    "the baseline"
+                } else {
+                    "not the baseline"
+                }
+            );
+        }
+
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            visible_label(window, "side branch only"),
+            "the first parent's comparison shows what that parent lacks"
+        );
+        assert!(
+            visible_label(window, "docs branch only"),
+            "every side the merge brought in is shown"
+        );
+        assert!(
+            !visible_label(window, "main side only"),
+            "the first parent already has its own file"
+        );
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 3")
+        );
+
+        // A commit with one parent, and a root commit, offer no choice at all:
+        // an enabled parent control there would claim a choice that does not
+        // exist.
+        window.click(
+            proofread::identity::commit_row(&proofread_git_comparison(&merged.docs_side)),
+            cx,
+        );
+    })
+    .expect("the merge's parent choices");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label.ends_with(&short(&merged.docs_side)))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let row = proofread_git_comparison(&merged.docs_side);
+        assert_eq!(
+            window.find("proofread-comparison-target").label(),
+            Some(format!("{} → {}", short(&merged.root), short(&merged.docs_side)).as_str()),
+            "a single-parent commit names its parent without a choice"
+        );
+        assert!(
+            window
+                .try_find(proofread::identity::parent_choice(
+                    &row,
+                    &merged.root.to_string()
+                ))
+                .is_none(),
+            "a single-parent commit has no parent choices"
+        );
+        window.click(
+            proofread::identity::commit_row(&proofread_git_comparison(&merged.root)),
+            cx,
+        );
+    })
+    .expect("the single-parent commit");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label.starts_with("Empty tree → "))
+    });
+    cx.update_window(handle, |_, window, _| {
+        let row = proofread_git_comparison(&merged.root);
+        assert_eq!(
+            window.find("proofread-comparison-target").label(),
+            Some(format!("Empty tree → {}", short(&merged.root)).as_str())
+        );
+        assert!(
+            window
+                .try_find(proofread::identity::parent_choice(
+                    &row,
+                    &merged.root.to_string()
+                ))
+                .is_none(),
+            "a root commit has no parent to choose"
+        );
+    })
+    .expect("the root commit's ordinary target");
+}
+
+#[gpui_kit::test]
+fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anything(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, merged) = merge_fixture();
+    let refs_before = fixture.refs();
+    let head_before = fixture.head();
+    let index_before = fixture.index_bytes();
+    let worktree_before = fixture.worktree_bytes();
+    let empty_tree_before = fixture.has_empty_tree_object();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 5
+    });
+    let row = proofread_git_comparison(&merged.merge);
+    let parents = merged.parents();
+    let choice = |parent: &git2::Oid| proofread::identity::parent_choice(&row, &parent.to_string());
+
+    // The second parent by pointer: the comparison becomes that parent's, named
+    // by the parent itself.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(choice(&parents[1]), cx);
+    })
+    .expect("choose the second parent");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| {
+                label
+                    == format!(
+                        "{} · second parent → {}",
+                        short(&parents[1]),
+                        short(&merged.merge)
+                    )
+            })
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 3"),
+            "the whole comparison was recomputed against the chosen parent"
+        );
+        assert_eq!(
+            window.find("proofread-comparison-tool-text").checked(),
+            Some(true),
+            "the chosen parent is presented by the same comparison pipeline"
+        );
+        for (index, parent) in parents.iter().enumerate() {
+            assert_eq!(
+                window.find(choice(parent)).checked(),
+                Some(index == 1),
+                "parent {} of 3 is marked {}",
+                index + 1,
+                if index == 1 { "current" } else { "not current" }
+            );
+        }
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            visible_label(window, "main side only"),
+            "this parent lacks the file the main side kept"
+        );
+        assert!(visible_label(window, "docs branch only"));
+        assert!(
+            !visible_label(window, "side branch only"),
+            "the side branch's file is this parent's own"
+        );
+
+        // The third parent, still by pointer.
+        window.click(choice(&parents[2]), cx);
+    })
+    .expect("the second parent's comparison");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| {
+                label
+                    == format!(
+                        "{} · third parent → {}",
+                        short(&parents[2]),
+                        short(&merged.merge)
+                    )
+            })
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(visible_label(window, "main side only"));
+        assert!(
+            visible_label(window, "side branch only"),
+            "a parent keeps what it brought in"
+        );
+        assert!(
+            !visible_label(window, "docs branch only"),
+            "the docs branch's file belongs to this parent"
+        );
+
+        // Choosing the first parent returns to the commit's own comparison.
+        window.click(choice(&parents[0]), cx);
+    })
+    .expect("the third parent's comparison");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| {
+                label
+                    == format!(
+                        "{} · first parent → {}",
+                        short(&parents[0]),
+                        short(&merged.merge)
+                    )
+            })
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(visible_label(window, "side branch only"));
+        assert!(!visible_label(window, "main side only"));
+    })
+    .expect("the first parent's comparison");
+
+    // Reading a merge from three different baselines changed nothing durable.
+    assert_eq!(fixture.head(), head_before, "HEAD is unchanged");
+    assert_eq!(fixture.refs(), refs_before, "no ref was created or moved");
+    assert_eq!(
+        fixture.index_bytes(),
+        index_before,
+        "the index is unchanged"
+    );
+    assert_eq!(
+        fixture.worktree_bytes(),
+        worktree_before,
+        "no working file was touched"
+    );
+    assert_eq!(
+        fixture.has_empty_tree_object(),
+        empty_tree_before,
+        "no object was written while choosing parents"
+    );
+}
+
+#[gpui_kit::test]
+fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
+    let (fixture, merged) = merge_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 5
+    });
+    let row = proofread_git_comparison(&merged.merge);
+    let parents = merged.parents();
+    let parent_label = |index: usize| {
+        let ordinal = ["first", "second", "third"][index];
+        format!(
+            "{} · {ordinal} parent → {}",
+            short(&parents[index]),
+            short(&merged.merge)
+        )
+    };
+    // The keyboard owner starts in the history list; the command is the
+    // window's, so it works from where the user already is.
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == parent_label(0))
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-n", cx);
+    })
+    .expect("choose the next parent");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == parent_label(1))
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-n", cx);
+    })
+    .expect("choose the last parent");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == parent_label(2))
+    });
+
+    // There is no fourth parent: the command stays on the last one rather than
+    // wrapping to an endpoint the user did not ask for.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-n", cx);
+        assert_eq!(
+            window.find("proofread-comparison-target").label(),
+            Some(parent_label(2).as_str())
+        );
+        window.press("ctrl-p", cx);
+    })
+    .expect("the last parent");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == parent_label(1))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window
+                .find(proofread::identity::parent_choice(
+                    &row,
+                    &parents[1].to_string()
+                ))
+                .checked(),
+            Some(true),
+            "the keyboard choice is the comparison on screen"
+        );
+
+        // A single-parent commit ignores the same command: there is no second
+        // baseline to move to, and the target must not change.
+        window.click(
+            proofread::identity::commit_row(&proofread_git_comparison(&merged.docs_side)),
+            cx,
+        );
+    })
+    .expect("the second parent");
+    let single_parent_label = format!("{} → {}", short(&merged.root), short(&merged.docs_side));
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == single_parent_label)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-n", cx);
+        assert_eq!(
+            window.find("proofread-comparison-target").label(),
+            Some(single_parent_label.as_str()),
+            "a commit with one parent has nowhere else to compare from"
+        );
+    })
+    .expect("the single-parent commit");
+}
+
+#[gpui_kit::test]
+fn rapid_parent_changes_show_only_the_newest_comparison(cx: &mut TestAppContext) {
+    let (fixture, merged) = merge_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 5
+    });
+    let row = proofread_git_comparison(&merged.merge);
+    let parents = merged.parents();
+    let first_label = format!(
+        "{} · first parent → {}",
+        short(&parents[0]),
+        short(&merged.merge)
+    );
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == first_label)
+    });
+
+    // Ask for the third parent and then for the second before either read can
+    // be displayed: the second choice is the one that is still current.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            proofread::identity::parent_choice(&row, &parents[2].to_string()),
+            cx,
+        );
+        window.click(
+            proofread::identity::parent_choice(&row, &parents[1].to_string()),
+            cx,
+        );
+        // The band describes the request while it is in flight: it names the
+        // parent the workspace is comparing with, not the one it last showed.
+        assert_eq!(
+            window.find("proofread-comparison-target").label(),
+            Some(
+                format!(
+                    "{} · second parent → {}",
+                    short(&parents[1]),
+                    short(&merged.merge)
+                )
+                .as_str()
+            )
+        );
+    })
+    .expect("rapid parent changes");
+
+    let second_label = format!(
+        "{} · second parent → {}",
+        short(&parents[1]),
+        short(&merged.merge)
+    );
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == second_label)
+    });
+    // Let any abandoned read finish and be offered to the workspace.
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-comparison-target").label(),
+            Some(second_label.as_str()),
+            "the abandoned third-parent read never replaced the current one"
+        );
+        assert!(
+            window.try_find("proofread-detail-error").is_none(),
+            "a superseded read is not reported as a failure"
+        );
+        assert!(
+            visible_label(window, "docs branch only"),
+            "the current parent's comparison is the one displayed"
+        );
+        assert!(
+            !visible_label(window, "side branch only"),
+            "the superseded parent's comparison never reached the screen"
+        );
+        assert_eq!(
+            window
+                .find(proofread::identity::parent_choice(
+                    &row,
+                    &parents[1].to_string()
+                ))
+                .checked(),
+            Some(true)
+        );
+    })
+    .expect("the newest comparison");
+}
+
+#[gpui_kit::test]
+fn a_parent_that_cannot_be_read_is_reported_and_the_others_still_work(cx: &mut TestAppContext) {
+    let (fixture, merged) = merge_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 5
+    });
+    let row = proofread_git_comparison(&merged.merge);
+    let parents = merged.parents();
+
+    // The third parent's tree is removed from the fixture's object store, so
+    // choosing that parent cannot be read at all.
+    let third_tree = fixture
+        .repository
+        .find_commit(parents[2])
+        .expect("the third parent")
+        .tree()
+        .expect("its tree")
+        .id();
+    fixture.remove_loose_object(third_tree);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            proofread::identity::parent_choice(&row, &parents[2].to_string()),
+            cx,
+        );
+    })
+    .expect("choose the unreadable parent");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-detail-error").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let error = window
+            .find("proofread-detail-error")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            error.contains("could not be read"),
+            "the failure says the read failed: {error}"
+        );
+        assert!(
+            error.contains(&short(&parents[2])),
+            "the failure names the parent it could not compare with: {error}"
+        );
+        assert!(
+            window.try_find("proofread-parent-choices").is_some(),
+            "the parents the commit really has stay available after a failure"
+        );
+
+        // Both other parents still work from the same band.
+        window.click(
+            proofread::identity::parent_choice(&row, &parents[1].to_string()),
+            cx,
+        );
+    })
+    .expect("the failure");
+    let second_label = format!(
+        "{} · second parent → {}",
+        short(&parents[1]),
+        short(&merged.merge)
+    );
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == second_label)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-detail-error").is_none(),
+            "the recoverable failure is cleared by a readable comparison"
+        );
+        assert!(
+            visible_label(window, "main side only"),
+            "a readable parent works after the failure"
+        );
+    })
+    .expect("the recovery");
 }
 
 #[gpui_kit::test]

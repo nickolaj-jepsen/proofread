@@ -14,6 +14,14 @@ pub fn commit_row(id: &ComparisonId) -> ElementId {
     ElementId::Name(format!("proofread-commit-row/{}", id.as_str()).into())
 }
 
+/// The identity of the parent-choice control for one commit's parent.
+///
+/// The parent's own commit identity names the control, so a merge's choices
+/// keep their identity and selection state whatever order they are drawn in.
+pub fn parent_choice(commit: &ComparisonId, parent_oid: &str) -> ElementId {
+    ElementId::Name(format!("proofread-parent-choice/{}/{}", commit.as_str(), parent_oid).into())
+}
+
 /// The identity of one review's group in the history list.
 pub fn review_group(key: &str) -> ElementId {
     ElementId::Name(format!("proofread-review-group/{key}").into())

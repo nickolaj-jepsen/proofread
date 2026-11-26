@@ -43,6 +43,10 @@ gpui_kit::actions!(
         ShowPreviousChange,
         /// Reveal the next changed group of the displayed comparison.
         ShowNextChange,
+        /// Compare the selected commit with its previous parent.
+        SelectPreviousParent,
+        /// Compare the selected commit with its next parent.
+        SelectNextParent,
         /// Move the review outline to the previous group and show it.
         SelectPreviousGroup,
         /// Move the review outline to the next group and show it.
@@ -161,6 +165,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("right", ShowNextGroupMember, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("ctrl-up", SelectPreviousRefTip, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("ctrl-down", SelectNextRefTip, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-p", SelectPreviousParent, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-n", SelectNextParent, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-o", OpenRepository, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-w", ChooseWorktree, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", InspectRef, Some(WORKSPACE_KEY_CONTEXT)),
