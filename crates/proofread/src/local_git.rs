@@ -761,12 +761,13 @@ impl LocalGit {
             cx.emit(LocalGitEvent::CheckoutStatusChanged);
             return;
         }
-        // Success or failure, the checkout's own state is read back and shown —
-        // in the checkout it belongs to, whatever ref scope the reviewer has
-        // chosen since, and never by taking over another context.
-        if same_checkout {
-            self.refresh_checkout(written.clone(), cx);
-        }
+        // Success or failure, the checkout's own state is read back and
+        // recorded, unconditionally: the record is this write's own truth and it
+        // is what makes a stale landing read adopt the new branch. What may then
+        // be *shown* or *navigated* is decided later, inside the read, from the
+        // native identity and ownership it returns — never from what happened to
+        // be displayed when the write finished.
+        self.refresh_checkout(written.clone(), cx);
         // The re-read clears the status line; what the checkout could not do is
         // stated afterwards, tied to its own checkout so it is only shown beside
         // the state it describes.
@@ -832,9 +833,10 @@ impl LocalGit {
     /// superseded here rather than raced: the refresh reads the same scope from
     /// the state on disk, so its rows are the current ones.
     fn refresh_checkout(&mut self, written: RunningCheckout, cx: &mut Context<Self>) {
-        let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
-            return;
-        };
+        // The checkout the write belongs to, never the one on screen: the truth
+        // must be recorded even when the workspace is showing an `Opening` state
+        // with no summary yet, or another repository entirely.
+        let path = written.path.clone();
         let scope = self.target.clone();
         // A write's truth may never cancel a request the reviewer made after
         // asking for it. Only when nobody has asked for anything newer is it
@@ -1769,6 +1771,120 @@ mod tests {
             "the branches differ: {second}"
         );
         (dir, before, after)
+    }
+
+    /// Supplemental regression: the producer, not only the consumer.
+    ///
+    /// A finished write must record the checkout's actual branch even while the
+    /// workspace shows no summary at all (the reviewer reopened the same path),
+    /// and the landing read must show that branch. This is the wiring the pure
+    /// helpers cannot prove: a record that is never produced makes correct
+    /// adoption useless.
+    #[gpui_kit::test]
+    fn a_write_records_its_branch_even_while_nothing_is_displayed(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (dir, before, after) = real_summaries();
+        // `real_summaries` leaves the fixture on `review`; put it back on `main`
+        // so the write in this test has a real switch to perform.
+        {
+            let repository = git2::Repository::open(dir.path()).expect("the fixture");
+            repository
+                .set_head("refs/heads/main")
+                .expect("main as the checked-out branch");
+            let mut checkout = git2::build::CheckoutBuilder::new();
+            checkout.force();
+            repository
+                .checkout_head(Some(&mut checkout))
+                .expect("the main tree");
+        }
+        let review = after.head().clone();
+        let local = cx.new(|cx| LocalGit::new(Arc::new(ComparisonTools::new()), cx));
+        let path = before.path().to_path_buf();
+        cx.update(|cx| local.update(cx, |local, cx| local.open(path.clone(), cx)));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline
+            && cx.update(|cx| local.read(cx).catalog().is_none())
+        {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let tip = cx
+            .update(|cx| {
+                local.read(cx).catalog().and_then(|catalog| {
+                    catalog
+                        .refs()
+                        .iter()
+                        .find(|tip| tip.name() == "refs/heads/review")
+                        .cloned()
+                })
+            })
+            .expect("the review branch is in the catalog");
+        cx.update(|cx| {
+            local
+                .update(cx, |local, cx| local.checkout(&tip, cx))
+                .expect("the write starts")
+        });
+        // The reviewer reopens the very same checkout, so nothing is displayed
+        // while the write finishes.
+        cx.update(|cx| local.update(cx, |local, cx| local.open(path.clone(), cx)));
+        let opening =
+            cx.update(|cx| matches!(local.read(cx).state(), LocalRepositoryState::Opening { .. }));
+        assert!(
+            opening,
+            "the workspace shows no summary when the write finishes"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline
+            && cx.update(|cx| {
+                local
+                    .read(cx)
+                    .summary()
+                    .map(|summary| summary.head().clone())
+            }) != Some(review.clone())
+        {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cx.update(|cx| {
+            let local = local.read(cx);
+            assert_eq!(
+                local.summary().map(|summary| summary.head().clone()),
+                Some(review),
+                "the reopened checkout shows the branch the write landed on"
+            );
+            let fresh = local
+                .fresh
+                .as_ref()
+                .expect("the write recorded its actual branch");
+            assert_eq!(
+                CheckoutKey::of(&fresh.summary),
+                CheckoutKey::of(local.summary().expect("a summary")),
+                "the record names the checkout that is shown"
+            );
+            assert!(
+                local
+                    .history_entries()
+                    .iter()
+                    .any(|entry| entry.oid() == fresh.summary.head_oid().unwrap_or_default()),
+                "the rows were read after the write, not before it"
+            );
+            assert!(
+                local
+                    .ref_tips()
+                    .iter()
+                    .all(|tip| tip.kind() != crate::local_git::tests::head_kind()
+                        || tip.oid() == fresh.summary.head_oid().unwrap_or_default()),
+                "no tip still names the branch the checkout left"
+            );
+        });
+        drop(dir);
+    }
+
+    /// The reference kind whose tip is the checkout's own `HEAD`.
+    fn head_kind() -> proofread_git::RefKind {
+        proofread_git::RefKind::Head
     }
 
     /// Supplemental regression: the *production* decision about superseding
