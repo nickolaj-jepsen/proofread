@@ -40,6 +40,7 @@ use proofread_review::{
 };
 use proofread_sample::{SampleCommit, SampleReview};
 
+use crate::close_guard::CloseGuard;
 use crate::detail::ReviewDetail;
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::history;
@@ -286,6 +287,13 @@ pub struct Proofread {
     /// The one writer: writes are serialized so an older snapshot can never
     /// replace a newer one on disk.
     state_write: Option<Task<()>>,
+    /// The window's one normal-close guard, once the composition installed it.
+    ///
+    /// It is shared with the platform callback and with every other participant,
+    /// so this workspace's writer can complete a close the guard deferred
+    /// without replacing the callback a later owner (a native checkout write)
+    /// also contributes to.
+    close_guard: Option<CloseGuard>,
 }
 
 impl Proofread {
@@ -333,20 +341,30 @@ impl Proofread {
             cx.new(|cx| ReviewDetail::new(extensions, tools, cx))
         };
         let local = cx.new(|cx| LocalGit::new(tools, cx));
-        // A checkout that has started writing must not lose the window it
-        // belongs to. The normal close is the one close an application can
-        // intercept, so it waits while the write is running and the workspace
-        // says why instead of closing silently. This is one participant in the
-        // window's single close guard: a second reason to wait is added to this
-        // list, not registered as another callback.
+        // Two owners may have to finish something before this window goes away: a
+        // checkout that has started writing a repository must not lose the window
+        // it belongs to, and the workspace state this reviewer just changed must
+        // reach disk. The normal close is the one close an application can
+        // intercept, so both are participants in the window's single close guard
+        // — asked together, never as a second callback that would replace the
+        // first. Each states its own reason in its own region instead of the
+        // close happening silently.
         let closing_local = local.downgrade();
-        crate::close_guard::install(
+        let state_owner = cx.entity().downgrade();
+        let close_guard = crate::close_guard::install(
             window,
-            vec![Box::new(move |cx: &mut App| {
-                closing_local
-                    .update(cx, |local, cx| local.close_blocked_by_checkout(cx))
-                    .unwrap_or(false)
-            })],
+            vec![
+                Box::new(move |cx: &mut App| {
+                    closing_local
+                        .update(cx, |local, cx| local.close_blocked_by_checkout(cx))
+                        .unwrap_or(false)
+                }),
+                Box::new(move |cx: &mut App| {
+                    !state_owner
+                        .update(cx, |view, cx| view.state_flushed(cx))
+                        .unwrap_or(true)
+                }),
+            ],
             cx,
         );
         // The chrome's source selector and the history list both read the
@@ -396,6 +414,7 @@ impl Proofread {
             committed_context: None,
             pending_state: None,
             state_write: None,
+            close_guard: Some(close_guard),
         };
         // Applied before the first frame, so a saved width can never arrive late
         // and overwrite a layout the reviewer has already chosen here.
@@ -543,6 +562,23 @@ impl Proofread {
         SavedWorkspace::new(recents, active, self.saved_history_width_rem)
     }
 
+    /// Whether the workspace state the reviewer just changed is on disk.
+    ///
+    /// This is what a normal close waits for, and asking it is also the moment
+    /// to start a write that was queued but not begun, so a close can never wait
+    /// for a write nothing started. A failed write answers `true`: the window
+    /// must not be held open forever by a disk that will not take the file, and
+    /// the state already on disk stays valid because the replacement is atomic.
+    pub(crate) fn state_flushed(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.pending_state.is_some()
+            && self.state_write.is_none()
+            && let Some(store) = self.state_store.clone()
+        {
+            self.start_write(store, cx);
+        }
+        self.pending_state.is_none() && self.state_write.is_none()
+    }
+
     /// Write the newest pending state on the background executor.
     fn start_write(&mut self, store: StateStore, cx: &mut Context<Self>) {
         let Some(saved) = self.pending_state.take() else {
@@ -564,8 +600,31 @@ impl Proofread {
         if self.pending_state.is_some()
             && let Some(store) = self.state_store.clone()
         {
+            // A newer snapshot arrived while this write ran; it is the one that
+            // counts, and the close keeps waiting for it.
             self.start_write(store, cx);
+            return;
         }
+        self.complete_deferred_close(cx);
+    }
+
+    /// Complete a normal close this workspace deferred, now that its state is
+    /// written.
+    ///
+    /// The guard is asked in full again — another owner may still be busy — and
+    /// only a close that passes removes the window, so the reviewer's request is
+    /// honoured without a second click and without pre-empting someone else's
+    /// work. The removal runs after this update releases the view.
+    fn complete_deferred_close(&mut self, cx: &mut Context<Self>) {
+        let Some(guard) = self.close_guard.clone() else {
+            return;
+        };
+        if !guard.deferred() {
+            return;
+        }
+        // Completed after this update releases the view, so the guard can ask
+        // every participant (this workspace included) in full.
+        cx.defer(move |cx| guard.complete(cx));
     }
 
     /// The composed extension host, for callers that need its lifecycle state.
@@ -809,6 +868,12 @@ impl Proofread {
             LocalGitEvent::CheckoutStatusChanged => {
                 // The status line and the running command changed; what the
                 // workspace displays is untouched until the checkout reports.
+                // A write that ended — succeeded, was refused, or could not read
+                // its checkout back — may be the last participant a deferred
+                // close was waiting for, so the guard is asked again; it stays
+                // deferred while anything else, this workspace's save included,
+                // is still working.
+                self.complete_deferred_close(cx);
                 cx.notify();
             }
             LocalGitEvent::CheckoutFinished => {
@@ -878,6 +943,14 @@ impl Proofread {
                     }
                 }
                 self.history_notice = None;
+                // The write's own read is what the workspace now shows, so the
+                // context that belongs in the state file is this committed one —
+                // queued before the close is considered, so a deferred close
+                // never completes between a checkout finishing and its new
+                // context being saved. The save that this queues keeps the close
+                // waiting until it has drained.
+                self.note_committed_context(cx);
+                self.complete_deferred_close(cx);
                 cx.notify();
             }
             LocalGitEvent::PreparationFailed {

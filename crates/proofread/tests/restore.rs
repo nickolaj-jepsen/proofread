@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Pixels, Role, TestAppContext, point, px};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Pixels, Role, TestAppContext, VisualTestContext, point, px,
+};
 use proofread::{ExtensionSources, StateStore};
 use tempfile::TempDir;
 
@@ -1084,6 +1086,154 @@ fn a_repository_opened_by_a_relative_path_restores_after_a_restart(cx: &mut Test
         fixture.snapshot(),
         before,
         "opening by a relative path and restoring it moved nothing"
+    );
+}
+
+/// Wait, in bounded steps, until the window this test opened is gone.
+///
+/// A deferred close removes the window from the application's own update, so
+/// the test only observes it here; nothing in the test removes it.
+fn wait_until_closed(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        cx.run_until_parked();
+        if cx.windows().is_empty() {
+            return;
+        }
+        if cx
+            .update_window(handle, |_, window, cx| window.render_frame(cx))
+            .is_err()
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the window did not close within 30 s");
+}
+
+#[gpui_kit::test]
+fn a_normal_close_waits_for_the_queued_layout_then_the_window_goes(cx: &mut TestAppContext) {
+    let (fixture, _) = history_fixture();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+
+    // One uninterrupted sequence: the divider moves — which queues the save —
+    // and the platform is asked to close, before the writer has run.
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    let dragged = visual.update(|window, cx| {
+        let divider = window.find(("resizable-handle", 0_usize));
+        let start = divider.bounds().center();
+        window.drag(start, point(start.x + px(120.), start.y), cx);
+        window.render_frame(cx);
+        pane_width(window, "proofread-history-pane")
+    });
+    let closed = visual.simulate_close();
+    assert!(
+        !closed,
+        "the close waits while the layout it just changed is on its way to disk"
+    );
+    assert_eq!(
+        visual.windows().len(),
+        1,
+        "the window is still there while the queued state is written"
+    );
+
+    // The writer finishes and the close the reviewer asked for completes by
+    // itself: no second click, and no wait for anything else.
+    wait_until_closed(&mut visual, handle);
+
+    // The layout and the repository that were being written are what the next
+    // run restores.
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-repository").label() == Some(fixture.display_name().as_str())
+    });
+    settle_until(&mut restarted, handle, |window| {
+        (pane_width(window, "proofread-history-pane").as_f32() - dragged.as_f32()).abs() <= 1.
+    });
+}
+
+#[gpui_kit::test]
+fn a_normal_close_after_a_worktree_change_keeps_that_worktree(cx: &mut TestAppContext) {
+    let (fixture, [_, second, _]) = history_fixture();
+    let (_checkout, _linked) = fixture.link_worktree("review", second);
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-crumb-worktree", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the worktree picker");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-worktree/review").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-worktree/review", cx);
+    })
+    .expect("choose the linked worktree");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("review")
+    });
+
+    // The reviewer closes immediately after the navigation landed. Whether the
+    // queued save had already drained is not the test's to decide; either way
+    // the navigation was committed, so the next run must have it.
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    if visual.simulate_close() {
+        // A close the workspace does not defer is the platform's to perform.
+        cx.update_window(handle, |_, window, _| window.remove_window())
+            .expect("close the window the workspace allowed");
+    }
+    wait_until_closed(&mut visual, handle);
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("review")
+    });
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch review")
+    });
+}
+
+#[gpui_kit::test]
+fn a_normal_close_is_not_held_forever_when_the_state_cannot_be_written(cx: &mut TestAppContext) {
+    let root = Root::new();
+    // A state file whose directory cannot be created: its parent is a file.
+    let blocker = root.dir.path().join("not-a-directory");
+    std::fs::write(&blocker, b"a file, not a directory").expect("a blocking file");
+    let store = StateStore::at(blocker.join("workspace.json"));
+    cx.update(proofread::init);
+    let (handle, _view) = cx
+        .update(|cx| proofread::open_with_state(root.sources(), Some(store), cx))
+        .expect("open the production Proofread window");
+
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        let divider = window.find(("resizable-handle", 0_usize));
+        let start = divider.bounds().center();
+        window.drag(start, point(start.x + px(120.), start.y), cx);
+        window.render_frame(cx);
+    });
+    let closed = visual.simulate_close();
+    assert!(!closed, "the close waits for the write that was queued");
+    wait_until_closed(&mut visual, handle);
+    assert!(
+        !blocker.join("workspace.json").exists(),
+        "the failed write left nothing behind, and the close was not held for ever"
     );
 }
 
