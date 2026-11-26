@@ -186,11 +186,19 @@ fn unified_patch(file: &ChangedFile) -> (String, Vec<ChangedLines>) {
     let path = modified_path.or(original_path).unwrap_or("");
     let old_name = original_path.unwrap_or(path);
     let new_name = modified_path.unwrap_or(path);
-    let original_label =
-        original_path.map_or_else(|| "/dev/null".to_owned(), |path| format!("a/{path}"));
-    let modified_label =
-        modified_path.map_or_else(|| "/dev/null".to_owned(), |path| format!("b/{path}"));
-    let mut patch = format!("diff --git a/{old_name} b/{new_name}\n");
+    let original_label = original_path.map_or_else(
+        || MISSING_SIDE.to_owned(),
+        |path| patch_path(&format!("a/{path}")),
+    );
+    let modified_label = modified_path.map_or_else(
+        || MISSING_SIDE.to_owned(),
+        |path| patch_path(&format!("b/{path}")),
+    );
+    let mut patch = format!(
+        "diff --git {} {}\n",
+        patch_path(&format!("a/{old_name}")),
+        patch_path(&format!("b/{new_name}"))
+    );
     patch.push_str(&metadata_headers(
         file.original(),
         file.modified(),
@@ -212,6 +220,53 @@ fn unified_patch(file: &ChangedFile) -> (String, Vec<ChangedLines>) {
         changes.push(hunk.changed);
     }
     (patch, changes)
+}
+
+/// The sentinel a patch uses for the side a file does not have.
+const MISSING_SIDE: &str = "/dev/null";
+
+/// Serialises one display path for a unified patch.
+///
+/// The patch is read by the Diff component's public parser, which treats a
+/// path that starts with a quote as a C-escaped quoted token and decodes it,
+/// and which cannot parse a header whose path merely ends with a quote. So a
+/// display path that contains a quote — or a backslash, whitespace or a control
+/// character, all of which are ambiguous in a patch line — is written quoted
+/// with those characters escaped. The parser then decodes the token back to
+/// exactly this display string: a backslash is doubled so one decode returns
+/// one backslash, never an octal byte, and a quote is escaped so it cannot end
+/// the token early. Ordinary paths stay unquoted, as in Git's own output.
+fn patch_path(path: &str) -> String {
+    let ambiguous = path.is_empty()
+        || path.chars().any(|character| {
+            character == '"'
+                || character == '\\'
+                || character.is_whitespace()
+                || character.is_control()
+        });
+    if !ambiguous {
+        return path.to_owned();
+    }
+    let mut quoted = String::with_capacity(path.len() + 2);
+    quoted.push('"');
+    for character in path.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            control if control.is_control() => {
+                let mut buffer = [0u8; 4];
+                for byte in control.encode_utf8(&mut buffer).as_bytes() {
+                    quoted.push_str(&format!("\\{byte:03o}"));
+                }
+            }
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// The extended headers that describe what changed besides the text.
@@ -254,7 +309,11 @@ fn metadata_headers(
                     headers.push_str("similarity index 100%\n");
                 }
                 if let (Some(old), Some(new)) = (original_path, modified_path) {
-                    headers.push_str(&format!("rename from {old}\nrename to {new}\n"));
+                    headers.push_str(&format!(
+                        "rename from {}\nrename to {}\n",
+                        patch_path(old),
+                        patch_path(new)
+                    ));
                 }
             }
         }
@@ -460,6 +519,29 @@ mod tests {
     use proofread_review::{
         ChangedFile, ComparisonId, Content, FileId, SideFacts, Snapshot, SnapshotId,
     };
+
+    /// One modified text file whose both sides have the given path.
+    fn comparison_with(original: Option<&str>, modified: Option<&str>) -> PreparedComparison {
+        let side = |text: Option<&str>| match text {
+            Some(path) => FileSide::present(path, Content::text("old\n")),
+            None => FileSide::Missing,
+        };
+        let modified_side = |path: Option<&str>| match path {
+            Some(path) => FileSide::present(path, Content::text("new\n")),
+            None => FileSide::Missing,
+        };
+        let path = modified.or(original).unwrap_or("notes.txt");
+        TextComparisonTool.prepare(&Comparison::new(
+            ComparisonId::new("test/quoted"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new(path),
+                side(original),
+                modified_side(modified),
+            )],
+        ))
+    }
 
     /// One comparison whose single file has the given two sides.
     fn comparison(original: Option<&str>, modified: Option<&str>) -> Comparison {
@@ -668,13 +750,56 @@ mod tests {
         );
         let prepared = TextComparisonTool.prepare(&comparison);
         let patch = prepared.files()[0].patch();
+        // The display paths contain backslashes, so each token is quoted and
+        // its backslashes doubled: the parser decodes it once, back to the
+        // display path, never into an octal byte.
         assert!(
-            patch.contains("rename from records/x\\376.record"),
+            patch.contains("rename from \"records/x\\\\376.record\""),
             "the path it had is kept: {patch}"
         );
         assert!(
-            patch.contains("rename to records/x\\375.record"),
+            patch.contains("rename to \"records/x\\\\375.record\""),
             "the path it has is kept: {patch}"
+        );
+    }
+
+    #[test]
+    fn a_path_that_would_confuse_the_patch_parser_is_quoted() {
+        // A really named `note"` cannot be written unquoted: the header would
+        // end with a quote and the parser would look for a quoted second path.
+        let quoted = comparison_with(Some("note\""), Some("note\""));
+        assert_eq!(
+            quoted.files()[0].patch(),
+            "diff --git \"a/note\\\"\" \"b/note\\\"\"\n--- \"a/note\\\"\"\n+++ \"b/note\\\"\"\n@@ -1,1 +1,1 @@\n-old\n+new\n"
+        );
+
+        // A space, a backslash and a control character are each ambiguous in a
+        // patch line; quoting escapes them so one decode restores the text.
+        let space = comparison_with(Some("notes with space.txt"), Some("notes with space.txt"));
+        let patch = space.files()[0].patch();
+        assert!(
+            patch.starts_with(
+                "diff --git \"a/notes with space.txt\" \"b/notes with space.txt\"\n--- \"a/notes with space.txt\"\n+++ \"b/notes with space.txt\"\n"
+            ),
+            "a spaced path is one quoted token: {patch}"
+        );
+
+        let backslash = comparison_with(Some("x\\376.record"), Some("x\\376.record"));
+        let patch = backslash.files()[0].patch();
+        assert!(
+            patch.contains("--- \"a/x\\\\376.record\"\n+++ \"b/x\\\\376.record\"\n"),
+            "a backslash is doubled, not read as an escape: {patch}"
+        );
+
+        // A tab cannot appear raw in a patch line; it is written as an escape
+        // the parser understands.
+        let control = comparison_with(Some("a\tb.txt"), Some("a\tb.txt"));
+        assert!(
+            control.files()[0]
+                .patch()
+                .starts_with("diff --git \"a/a\\tb.txt\" \"b/a\\tb.txt\"\n"),
+            "a control character is escaped: {}",
+            control.files()[0].patch()
         );
     }
 
