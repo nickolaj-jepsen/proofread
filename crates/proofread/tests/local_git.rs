@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 use tempfile::TempDir;
 
 /// A temporary real repository, created with libgit2.
@@ -395,6 +395,7 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
             window.find("proofread-file-indicator").label(),
             Some("File 1 of 1")
         );
+
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(
@@ -782,4 +783,96 @@ fn a_large_file_is_summarised_with_its_real_size_not_shown_as_empty(cx: &mut Tes
         );
     })
     .expect("render the Proofread window");
+}
+
+/// Every metadata line keeps its own height, at the sizes the workspace is for.
+///
+/// The band is a column of single lines; if a line were compressed, the glyphs
+/// clip and the comparison's baseline — which snapshot pair the patch is against
+/// — becomes unreadable. This asserts resolved geometry, not the presence of a
+/// label: the attribution and the target must each have at least one text line's
+/// height and lie inside the detail pane, for a normal commit and for a root
+/// commit whose target names the empty tree.
+fn assert_metadata_lines_are_readable(window: &gpui_kit::Window, context: &str) {
+    let pane = window.find("proofread-detail-pane").bounds();
+    let one_line = window.find("proofread-commit-subject").bounds().size.height;
+    assert!(
+        one_line >= px(10.),
+        "{context}: the subject line has a text line's height: {one_line:?}"
+    );
+    for id in [
+        "proofread-commit-attribution",
+        "proofread-comparison-target",
+    ] {
+        let line = window.find(id).bounds();
+        assert!(
+            line.size.height >= px(10.),
+            "{context}: {id} keeps its line: {line:?} (subject {one_line:?})"
+        );
+        assert!(
+            line.top() >= pane.top() && line.bottom() <= pane.bottom(),
+            "{context}: {id} lies inside the detail pane: {line:?} pane={pane:?}"
+        );
+    }
+    let region = window.find("proofread-comparison-region").bounds();
+    assert!(
+        region.size.height >= window.rem_size() * 8.,
+        "{context}: the comparison keeps its floor beside the metadata: {region:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn metadata_lines_stay_readable_for_normal_and_root_commits(cx: &mut TestAppContext) {
+    let (fixture, commits) = history_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 3
+    });
+
+    cx.update_window(handle, |_, window, _| {
+        assert_metadata_lines_are_readable(window, "normal commit");
+    })
+    .expect("the newest commit's metadata");
+
+    // The root commit's target names the empty tree, and must stay readable too.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            proofread::identity::commit_row(&proofread_git_comparison(&commits.root)),
+            cx,
+        );
+    })
+    .expect("select the root commit");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label.starts_with("Empty tree → "))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_metadata_lines_are_readable(window, "root commit");
+    })
+    .expect("the root commit's metadata");
+
+    // A larger window, the way a reviewer would size it.
+    cx.simulate_window_resize(handle.into(), gpui_kit::size(px(1400.), px(1000.)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_metadata_lines_are_readable(window, "root commit at 1400x1000");
+    })
+    .expect("the resized window");
+
+    // Zoomed in: the band's lines follow the interface scale instead of
+    // clipping, because nothing in the band is measured in fixed pixels.
+    cx.update_window(handle, |_, window, cx| {
+        gpui_kit::component::Theme::update(cx, |theme| {
+            theme.font_size = px(20.);
+        });
+        window.render_frame(cx);
+        assert_metadata_lines_are_readable(window, "root commit at 20px rem");
+    })
+    .expect("the zoomed window");
 }

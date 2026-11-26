@@ -2091,7 +2091,52 @@ fn render_commit_metadata(
         comparison.original().label(),
         comparison.modified().label()
     );
-    div()
+    let body = metadata.body().to_owned();
+    // A short message is laid out at its natural height. A long one gets a
+    // region of its own with a definite height, so it scrolls instead of
+    // growing the band: the line naming the comparison's baseline below it must
+    // keep its own line, and the comparison keeps the surplus height.
+    let message_region = if body.lines().count() <= 2 {
+        div()
+            .id("proofread-commit-message-region")
+            .test_support()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .id("proofread-commit-message")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(body.clone())
+                    .whitespace_normal()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(body.clone()),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .id("proofread-commit-message-region")
+            .test_support()
+            .flex_shrink_0()
+            .h_16()
+            .overflow_y_scrollbar()
+            .child(
+                div()
+                    .id("proofread-commit-message")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(body.clone())
+                    .whitespace_normal()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(body.clone()),
+            )
+            .into_any_element()
+    };
+    // Every line of this band keeps its own height: the band never shrinks its
+    // children, so neither the attribution nor the comparison's baseline can be
+    // clipped to a few glyph pixels when the detail pane is short.
+    let mut band = div()
         .id("proofread-commit-metadata")
         .role(Role::Group)
         .test_support()
@@ -2107,16 +2152,17 @@ fn render_commit_metadata(
         .child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .truncate()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(
                     div()
                         .id("proofread-commit-id")
                         .test_support()
+                        .flex_shrink_0()
                         .aria_label(metadata.short_id().to_owned())
                         .child(metadata.short_id().to_owned()),
                 )
@@ -2124,6 +2170,9 @@ fn render_commit_metadata(
                     div()
                         .id("proofread-commit-attribution")
                         .test_support()
+                        .min_w_0()
+                        .flex_shrink_1()
+                        .truncate()
                         .aria_label(format!(
                             "{} · {}",
                             metadata.author(),
@@ -2141,43 +2190,29 @@ fn render_commit_metadata(
                 .id("proofread-commit-subject")
                 .role(Role::Heading)
                 .test_support()
+                .flex_shrink_0()
                 .aria_label(metadata.subject().to_owned())
                 .text_sm()
                 .font_medium()
                 .text_color(theme.foreground)
                 .child(metadata.subject().to_owned()),
-        )
-        .child(
-            // A long commit message has its own bounded scroll region, so the
-            // comparison keeps the surplus height instead of being pushed out.
-            div()
-                .id("proofread-commit-message-scroll")
-                .max_h_16()
-                .overflow_y_scrollbar()
-                .child(
-                    div()
-                        .id("proofread-commit-message")
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(metadata.body().to_owned())
-                        .whitespace_normal()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(metadata.body().to_owned()),
-                ),
-        )
-        .child(
-            div()
-                .id("proofread-comparison-target")
-                .role(Role::Label)
-                .test_support()
-                .aria_label(target.clone())
-                .truncate()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(target),
-        )
-        .into_any_element()
+        );
+    if !body.is_empty() {
+        band = band.child(message_region);
+    }
+    band.child(
+        div()
+            .id("proofread-comparison-target")
+            .role(Role::Label)
+            .test_support()
+            .flex_shrink_0()
+            .aria_label(target.clone())
+            .truncate()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(target),
+    )
+    .into_any_element()
 }
 
 /// The last component of a path, for naming a directory the user chose.
