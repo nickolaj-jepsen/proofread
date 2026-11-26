@@ -278,10 +278,18 @@ pub(crate) struct BridgeState {
     selection: ComparisonToolSelection,
     generation: u64,
     /// The comparison's preparation, independent of which plugin (if any) is
-    /// loaded. `None` means it is still being prepared; a request is built
-    /// from a ready artifact once a plugin tool is selected, so loading or
-    /// unloading a plugin does not discard the comparison context.
+    /// loaded. `None` means nothing is being prepared for this comparison — the
+    /// workspace has not selected an artifact, or it has none — which is
+    /// different from a preparation that is still running; `preparing` below
+    /// says which. Loading or unloading a plugin does not discard this
+    /// context.
     prepared: Option<Prepared>,
+    /// Whether a host preparation for the current comparison is still running.
+    ///
+    /// Only a genuinely in-flight preparation is presented as loading. A
+    /// comparison with no explicit artifact, or one whose detail failed to
+    /// present, has no work pending and must not claim any.
+    preparing: bool,
     request: Option<ActiveRequest>,
     result: Option<PluginComparisonResult>,
     error: Option<PluginComparisonError>,
@@ -435,10 +443,26 @@ impl BridgeState {
     pub(crate) fn begin_comparison(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1).max(1);
         self.prepared = None;
+        self.preparing = false;
         self.request = None;
         self.result = None;
         self.error = None;
         self.generation
+    }
+
+    /// Records that the host has started preparing `generation`'s artifact.
+    ///
+    /// This is what a region may call loading. It is cleared by the preparation
+    /// applying, and by the comparison being replaced.
+    pub(crate) fn mark_preparing(&mut self, generation: u64) {
+        if generation == self.generation {
+            self.preparing = true;
+        }
+    }
+
+    /// Whether a host preparation for the current comparison is running.
+    pub(crate) fn preparing(&self) -> bool {
+        self.preparing
     }
 
     /// Applies a prepared artifact only if its comparison is still current.
@@ -454,6 +478,7 @@ impl BridgeState {
         if generation != self.generation {
             return false;
         }
+        self.preparing = false;
         self.prepared = Some(match prepared {
             Ok(input) => Prepared::Ready(Box::new(input)),
             Err(summary) => Prepared::Unsupported(summary),

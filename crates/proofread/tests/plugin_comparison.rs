@@ -749,8 +749,8 @@ fn a_failing_artifact_parser_is_surfaced_without_taking_the_host_down(cx: &mut T
     cx.update_window(handle, |_, window, cx| {
         reload_fixture(window, cx, &fixtures, |source| {
             source.replace(
-                "  const before = parseRecord(originalBytes, originalMedia, originalSchema, \"original\");",
-                "  throw new Error(\"fixture artifact parser refused\");",
+                "  const before = content(",
+                "  throw new Error(\"fixture artifact parser refused\");\n  const before = content(",
             )
         });
 
@@ -1011,8 +1011,16 @@ fn replacing_the_comparison_invalidates_previous_plugin_work(cx: &mut TestAppCon
             "the replaced comparison's native result is no longer displayed"
         );
         assert!(
-            window.find("proofread-plugin-comparison-pending").visible(),
-            "the host is loading the new comparison, not showing old work"
+            window
+                .find("proofread-plugin-comparison-unavailable")
+                .visible(),
+            "with no artifact selected nothing is loading, and the region says so"
+        );
+        assert!(
+            window
+                .try_find("proofread-plugin-comparison-pending")
+                .is_none(),
+            "the region must not claim a preparation that does not exist"
         );
     })
     .unwrap();

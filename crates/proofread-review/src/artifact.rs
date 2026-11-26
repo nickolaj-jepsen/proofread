@@ -18,7 +18,12 @@ use crate::id::{ComparisonId, FileId, SnapshotId};
 ///
 /// Bumped when either side of the exchange changes shape. A tool that does not
 /// recognise the version refuses the request rather than guessing.
-pub const ARTIFACT_CONTRACT_VERSION: u32 = 1;
+///
+/// Version 2 spells each side's bytes as a canonical base64 string with an
+/// explicit `encoding`, instead of one plain number per byte: the script
+/// runtime marshals a callback's arguments value by value, so a byte array spent
+/// the whole envelope on the first few kilobytes.
+pub const ARTIFACT_CONTRACT_VERSION: u32 = 2;
 
 /// The most bytes one artifact side may carry.
 ///
@@ -26,10 +31,12 @@ pub const ARTIFACT_CONTRACT_VERSION: u32 = 1;
 /// artifact, not for whole binaries or media. A side over the bound is refused
 /// rather than silently truncated.
 ///
-/// The plugin-answer direction is tighter than this: a review set returned by a
-/// provider is plain data the runtime marshals value by value, so its approved
-/// content is also bounded by that envelope (observed in
-/// `proofread`'s lifecycle UI test).
+/// This is the bound the boundary enforces on decoded content, in both
+/// directions. Content crosses the script runtime as a canonical base64 string
+/// (`proofread-extensions`'s `wire` module), so the encoded form is checked
+/// against this bound before anything is allocated or decoded; the runtime's own
+/// per-value limits then apply to the encoded text, which spends them on one
+/// string rather than one node per byte.
 pub const MAX_ARTIFACT_SIDE_BYTES: usize = 64 * 1024;
 
 /// One side of the selected artifact, as plain data.

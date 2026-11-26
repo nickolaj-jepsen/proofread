@@ -223,10 +223,19 @@ fn render_surface(
                     title: title.unwrap_or_else(|| "Plugin comparison".to_owned()),
                 }
             }
-        } else {
+        } else if state.preparing() {
             Step::Message {
                 id: "proofread-plugin-comparison-pending",
                 text: "Preparing the comparison…".to_owned(),
+                alert: false,
+            }
+        } else {
+            // The tool is selected but there is no artifact and nothing is being
+            // prepared: this comparison supplies no file for it. Saying
+            // "preparing" here would claim work that does not exist.
+            Step::Message {
+                id: "proofread-plugin-comparison-unavailable",
+                text: "This comparison has no artifact for the selected tool.".to_owned(),
                 alert: false,
             }
         }
@@ -275,9 +284,12 @@ fn render_surface(
 /// Calls the plugin's computation with the explicit request.
 ///
 /// Arguments are positional because the runtime's callback boundary carries
-/// plain scalars and arrays, not records: generation, comparison, both
-/// snapshot identities, the path, and each side's declared media type, schema
-/// and approved bytes. The host never interprets the bytes.
+/// plain scalars, not records: generation, comparison, both snapshot
+/// identities, the path, and each side's declared media type, schema, encoding
+/// and approved bytes. Bytes cross as one canonical base64 string, not one plain
+/// number per byte: the runtime marshals a value node by node, so a byte array
+/// would spend its whole envelope on the first few kilobytes. The host never
+/// interprets the bytes.
 fn invoke_compute(
     compute: &ComponentDataCallback,
     request: &ActiveRequest,
@@ -289,12 +301,8 @@ fn invoke_compute(
         [
             ComponentCallbackArgument::String(side.media_type().to_owned()),
             ComponentCallbackArgument::String(side.schema().to_owned()),
-            ComponentCallbackArgument::Array(
-                side.bytes()
-                    .iter()
-                    .map(|byte| ComponentCallbackArgument::Number(f64::from(*byte)))
-                    .collect(),
-            ),
+            ComponentCallbackArgument::String(crate::wire::CONTENT_ENCODING_BASE64.to_owned()),
+            ComponentCallbackArgument::String(crate::wire::encode(side.bytes())),
         ]
     };
     let original = side(input.original());
@@ -309,9 +317,11 @@ fn invoke_compute(
         original[0].clone(),
         original[1].clone(),
         original[2].clone(),
+        original[3].clone(),
         modified[0].clone(),
         modified[1].clone(),
         modified[2].clone(),
+        modified[3].clone(),
     ];
     compute.snapshot_with(&arguments, window, cx)
 }

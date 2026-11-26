@@ -15,10 +15,16 @@
 // plugin organizes both the built-in sample and its own forge reviews.
 //
 // The structured artifact is deliberately not text. The host hands this script
-// both sides' declared media type, schema and approved bytes as plain callback
-// data; only this script knows that `PRR1` is a version byte, a little-endian
-// field count, and length-prefixed ASCII fields. The host never parses or
-// compares the bytes.
+// both sides' declared media type, schema, content encoding and approved bytes
+// as plain callback data; only this script knows that `PRR1` is a version byte,
+// a little-endian field count, and length-prefixed ASCII fields. The host never
+// parses or compares the bytes.
+//
+// Content crosses the runtime boundary as canonical base64 text, in both
+// directions, because the runtime marshals a returned value node by node and
+// would otherwise spend its whole envelope on one plain number per byte. This
+// script encodes its own answers and decodes the host's requests with the
+// helpers below; no Node `Buffer` is available or assumed.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { ComparisonSurface, ForgeReviews, GroupingSurface } from "proofread-native";
@@ -36,13 +42,14 @@ const REVISION = "revision 1";
 const PROVIDER = "fixture-forge";
 const PROVIDER_TITLE = "Fixture forge";
 
-const REVIEW_SET_SCHEMA = "proofread.forge-reviews/1";
+const REVIEW_SET_SCHEMA = "proofread.forge-reviews/2";
 const CONTRIBUTION = "artifact-diff";
 
 const GROUP_PROVIDER = "fixture-groups";
 const GROUP_PROVIDER_TITLE = "Fixture review groups";
 const GROUP_SCHEMA = "proofread.review-groups/1";
 const GROUP_CONTRACT = 1;
+const COMPARISON_CONTRACT = 2;
 
 // Each topic names a meaning the review can be organized around. `keep` decides
 // whether a supplied changed file belongs to it; a topic with no matching file
@@ -78,6 +85,61 @@ const MEDIA = "application/vnd.proofread.review-record";
 const SCHEMA = "proofread.review-record/1";
 const MAGIC = [0x50, 0x52, 0x52, 0x31]; // "PRR1"
 
+// The one content encoding the host contract carries.
+const ENCODING = "base64";
+const BASE64 =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// Canonical, padded base64. Written here rather than taken from a runtime
+// global so a plugin author can see exactly what crosses the boundary.
+function base64Encode(bytes) {
+  let out = "";
+  for (let index = 0; index < bytes.length; index += 3) {
+    const b0 = bytes[index] & 0xff;
+    const b1 = index + 1 < bytes.length ? bytes[index + 1] & 0xff : 0;
+    const b2 = index + 2 < bytes.length ? bytes[index + 2] & 0xff : 0;
+    out += BASE64[b0 >> 2];
+    out += BASE64[((b0 & 0x03) << 4) | (b1 >> 4)];
+    out += index + 1 < bytes.length ? BASE64[((b1 & 0x0f) << 2) | (b2 >> 6)] : "=";
+    out += index + 2 < bytes.length ? BASE64[b2 & 0x3f] : "=";
+  }
+  return out;
+}
+
+// One table lookup per character keeps decoding a large side linear; the work
+// still runs on the render thread, inside the runtime's layout budget.
+const BASE64_VALUES = (() => {
+  const table = [];
+  for (let code = 0; code < 256; code += 1) table.push(-1);
+  for (let index = 0; index < BASE64.length; index += 1) {
+    table[BASE64.charCodeAt(index)] = index;
+  }
+  return table;
+})();
+
+// Strict decode: anything that is not canonical base64 is an error this script
+// reports, never a silently repaired value.
+function base64Decode(text) {
+  const bytes = [];
+  let buffer = 0;
+  let bits = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 61) break; // "="
+    const value = BASE64_VALUES[code];
+    if (value < 0) {
+      throw new Error(`invalid base64 character ${JSON.stringify(text[index])}`);
+    }
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((buffer >> bits) & 0xff);
+    }
+  }
+  return bytes;
+}
+
 // ASCII bytes of a supplied string, the review content contract's text form.
 function textBytes(text) {
   const bytes = [];
@@ -88,24 +150,36 @@ function textBytes(text) {
 }
 
 function textSide(text) {
-  return { media: "text/plain", schema: "text/plain", bytes: textBytes(text) };
+  return {
+    media: "text/plain",
+    schema: "text/plain",
+    encoding: ENCODING,
+    bytes: base64Encode(textBytes(text)),
+  };
 }
 
 // The fixture's own record format, written here rather than by the host.
 function record(fields) {
   const bytes = [...MAGIC, 1];
   bytes.push(fields.length & 0xff, (fields.length >> 8) & 0xff);
+  // Appended one byte at a time rather than spread: a field may be tens of
+  // kilobytes, and spreading one would exceed the engine's argument limit.
   for (const [key, value] of fields) {
     bytes.push(key.length & 0xff);
-    bytes.push(...textBytes(key));
+    for (const byte of textBytes(key)) bytes.push(byte);
     bytes.push(value.length & 0xff, (value.length >> 8) & 0xff);
-    bytes.push(...textBytes(value));
+    for (const byte of textBytes(value)) bytes.push(byte);
   }
   return bytes;
 }
 
 function recordSide(fields) {
-  return { media: MEDIA, schema: SCHEMA, bytes: record(fields) };
+  return {
+    media: MEDIA,
+    schema: SCHEMA,
+    encoding: ENCODING,
+    bytes: base64Encode(record(fields)),
+  };
 }
 
 function file(path, original, modified) {
@@ -241,12 +315,30 @@ function digest(bytes) {
   return hash.toString(16).padStart(8, "0");
 }
 
+// Chunked so a long field stays linear: one character at a time is quadratic in
+// the interpreter and would spend the whole layout budget on a large side.
 function text(bytes, at, length) {
   let value = "";
-  for (let index = 0; index < length; index += 1) {
-    value += String.fromCharCode(bytes[at + index] & 0xff);
+  for (let offset = 0; offset < length; offset += 4096) {
+    const end = Math.min(offset + 4096, length);
+    const codes = [];
+    for (let index = offset; index < end; index += 1) {
+      codes.push(bytes[at + index] & 0xff);
+    }
+    value += String.fromCharCode.apply(null, codes);
   }
   return value;
+}
+
+// One supplied side, decoded from the host's content encoding. The decoded
+// bytes are what this script digests and parses; the encoded text is only how
+// they crossed the boundary.
+function content(bytes, media, schema, encoding, side) {
+  if (encoding !== ENCODING) {
+    throw new Error(`${side}: unsupported content encoding ${encoding}`);
+  }
+  const decoded = base64Decode(bytes);
+  return { bytes: decoded, fields: parseRecord(decoded, media, schema, side) };
 }
 
 // Parses the fixture's own format; any mismatch is a plugin error the host
@@ -293,22 +385,36 @@ function compare(
   path,
   originalMedia,
   originalSchema,
+  originalEncoding,
   originalBytes,
   modifiedMedia,
   modifiedSchema,
+  modifiedEncoding,
   modifiedBytes,
 ) {
-  if (contract !== 1) {
+  if (contract !== COMPARISON_CONTRACT) {
     throw new Error(`unsupported comparison contract ${contract}`);
   }
-  const before = parseRecord(originalBytes, originalMedia, originalSchema, "original");
-  const after = parseRecord(modifiedBytes, modifiedMedia, modifiedSchema, "modified");
-  const keys = new Set([...before.keys(), ...after.keys()]);
+  const before = content(
+    originalBytes,
+    originalMedia,
+    originalSchema,
+    originalEncoding,
+    "original",
+  );
+  const after = content(
+    modifiedBytes,
+    modifiedMedia,
+    modifiedSchema,
+    modifiedEncoding,
+    "modified",
+  );
+  const keys = new Set([...before.fields.keys(), ...after.fields.keys()]);
   const rows = [];
   let changed = 0;
   for (const key of keys) {
-    const was = before.get(key) ?? "";
-    const is = after.get(key) ?? "";
+    const was = before.fields.get(key) ?? "";
+    const is = after.fields.get(key) ?? "";
     if (was === is) continue;
     changed += 1;
     if (rows.length < 32) {
@@ -319,8 +425,8 @@ function compare(
     schema: "proofread.comparison-result/1",
     request: generation,
     summary: `${path}: ${REVISION} · ${changed} changed fields · ${comparison}`,
-    original_digest: digest(originalBytes),
-    modified_digest: digest(modifiedBytes),
+    original_digest: digest(before.bytes),
+    modified_digest: digest(after.bytes),
     rows,
   };
 }

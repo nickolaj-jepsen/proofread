@@ -31,9 +31,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui_kit::{App, Global};
 use gpui_shell::ComponentDataValue;
 use proofread_review::{
-    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, MAX_ARTIFACT_SIDE_BYTES,
-    Review, ReviewId, ReviewMetadata, ReviewSet, ReviewSource, ReviewSourceId, Snapshot,
-    SnapshotId, SourceProvenance,
+    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, Review, ReviewId,
+    ReviewMetadata, ReviewSet, ReviewSource, ReviewSourceId, Snapshot, SnapshotId,
+    SourceProvenance,
 };
 
 /// The function a plugin calls from its view's `init` to declare its forge
@@ -45,7 +45,13 @@ pub const REGISTER_PROVIDER_FUNCTION: &str = "register_forge_provider";
 pub const COMPONENT: &str = "ForgeReviews";
 
 /// The schema string a supplied review set must carry.
-pub const RESULT_SCHEMA: &str = "proofread.forge-reviews/1";
+///
+/// Version 2 carries approved content as canonical base64 strings with an
+/// explicit `encoding` discriminator beside them, instead of one plain number
+/// per byte. The earlier shape spent the runtime's whole return envelope on the
+/// first few kilobytes; the script runtime marshals a returned value node by
+/// node and counts every array element.
+pub const RESULT_SCHEMA: &str = "proofread.forge-reviews/2";
 
 /// The most forge providers one plugin load may declare.
 const MAX_PROVIDERS: usize = 2;
@@ -102,7 +108,7 @@ const MAX_CONTENT_IDENTITY: usize = 128;
 /// set is a different encoding of the content, not a larger host bound;
 /// `plugin_lifecycle`'s envelope test observes the runtime refusing a review set
 /// of that size.
-const MAX_RESULT_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_RESULT_BYTES: usize = 512 * 1024;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
@@ -614,9 +620,17 @@ fn translate_side(
         return Ok(None);
     }
     let fields = as_object(value, at)?;
-    only(fields, &["media", "schema", "bytes"], at)?;
+    only(fields, &["media", "schema", "encoding", "bytes"], at)?;
     let media = as_string(field(fields, "media", at)?, &format!("{at} media"))?;
     let schema = as_string(field(fields, "schema", at)?, &format!("{at} schema"))?;
+    let encoding = as_string(field(fields, "encoding", at)?, &format!("{at} encoding"))?;
+    if encoding != crate::wire::CONTENT_ENCODING_BASE64 {
+        return Err(format!(
+            "{at} declares content encoding {encoding:?}; this contract carries 
+             `{}`",
+            crate::wire::CONTENT_ENCODING_BASE64
+        ));
+    }
     for (name, value) in [("media", media), ("schema", schema)] {
         if value.is_empty()
             || value.len() > MAX_CONTENT_IDENTITY
@@ -629,19 +643,8 @@ fn translate_side(
             ));
         }
     }
-    let bytes = content_bytes(field(fields, "bytes", at)?, at)?;
-    if bytes.len() > MAX_ARTIFACT_SIDE_BYTES {
-        return Err(format!(
-            "{at} content is {} bytes; at most {MAX_ARTIFACT_SIDE_BYTES} are accepted",
-            bytes.len()
-        ));
-    }
-    if bytes.len() > *budget {
-        return Err(format!(
-            "the review set carries more than {MAX_RESULT_BYTES} bytes of approved content"
-        ));
-    }
-    *budget -= bytes.len();
+    let encoded = as_string(field(fields, "bytes", at)?, &format!("{at} bytes"))?;
+    let bytes = crate::wire::decode(encoded, &format!("{at} content"), budget)?;
     if media == Content::TEXT_MEDIA_TYPE && schema == Content::TEXT_SCHEMA {
         let text = String::from_utf8(bytes)
             .map_err(|_| format!("{at} content is declared text but is not valid UTF-8"))?;
@@ -725,27 +728,6 @@ fn text(value: &ComponentDataValue, name: &str, at: &str, max: usize) -> Result<
     Ok(trimmed.to_owned())
 }
 
-fn content_bytes(value: &ComponentDataValue, at: &str) -> Result<Vec<u8>, String> {
-    let values = as_array(value, &format!("{at} bytes"))?;
-    let mut bytes = Vec::with_capacity(values.len());
-    for (index, value) in values.iter().enumerate() {
-        match value {
-            ComponentDataValue::Number(number)
-                if number.is_finite() && number.fract() == 0. && (0. ..=255.).contains(number) =>
-            {
-                bytes.push(*number as u8);
-            }
-            other => {
-                return Err(format!(
-                    "{at} byte {index} must be a whole number in 0..=255, got {}",
-                    describe(other)
-                ));
-            }
-        }
-    }
-    Ok(bytes)
-}
-
 fn describe(value: &ComponentDataValue) -> &'static str {
     match value {
         ComponentDataValue::Null => "null",
@@ -822,15 +804,12 @@ mod tests {
         ComponentDataValue::Number(value)
     }
 
-    fn bytes(value: &[u8]) -> ComponentDataValue {
-        array(value.iter().map(|byte| number(f64::from(*byte))).collect())
-    }
-
     fn side(media: &str, schema: &str, content: &[u8]) -> ComponentDataValue {
         object(vec![
             ("media", string(media)),
             ("schema", string(schema)),
-            ("bytes", bytes(content)),
+            ("encoding", string(crate::wire::CONTENT_ENCODING_BASE64)),
+            ("bytes", string(&crate::wire::encode(content))),
         ])
     }
 
@@ -1045,7 +1024,7 @@ mod tests {
 
         let mut wrong_schema = result(&request, vec![]);
         if let ComponentDataValue::Object(fields) = &mut wrong_schema {
-            fields[0].1 = string("proofread.forge-reviews/2");
+            fields[0].1 = string("proofread.forge-reviews/1");
         }
         let error = translate_result(&wrong_schema, &request).expect_err("version is enforced");
         assert!(error.contains(RESULT_SCHEMA), "{error}");
@@ -1107,7 +1086,7 @@ mod tests {
     #[test]
     fn oversized_content_is_refused_rather_than_truncated() {
         let (_state, request) = request();
-        let oversized = vec![b'x'; MAX_ARTIFACT_SIDE_BYTES + 1];
+        let oversized = vec![b'x'; proofread_review::MAX_ARTIFACT_SIDE_BYTES + 1];
         let value = result(
             &request,
             vec![review(
@@ -1123,7 +1102,11 @@ mod tests {
             )],
         );
         let error = translate_result(&value, &request).expect_err("one side is bounded");
-        assert!(error.contains("bytes"), "{error}");
+        assert!(error.contains("at most"), "{error}");
+        assert!(
+            error.contains(&proofread_review::MAX_ARTIFACT_SIDE_BYTES.to_string()),
+            "{error}"
+        );
     }
 
     #[test]

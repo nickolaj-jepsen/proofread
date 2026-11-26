@@ -95,6 +95,7 @@ mod host;
 mod slot;
 mod sources;
 mod surface;
+mod wire;
 
 pub use bridge::{
     ComparisonResultRow, ComparisonToolContribution, ComparisonToolSelection,

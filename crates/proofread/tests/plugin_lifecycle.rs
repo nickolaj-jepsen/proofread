@@ -153,6 +153,47 @@ fn select_tool(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     render(window, cx);
 }
 
+/// A history row for one comparison identity.
+fn commit_row(id: &str) -> gpui_kit::ElementId {
+    proofread::identity::commit_row(&proofread_review::ComparisonId::new(id))
+}
+
+/// The fixture's own `PRR1` record format, written here independently of the
+/// plugin so the digests and lengths it asserts have an outside source.
+fn record(fields: &[(&str, &str)]) -> Vec<u8> {
+    let mut bytes = b"PRR1".to_vec();
+    bytes.push(1);
+    bytes.extend_from_slice(&(fields.len() as u16).to_le_bytes());
+    for (key, value) in fields {
+        bytes.push(key.len() as u8);
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.extend_from_slice(&(value.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(value.as_bytes());
+    }
+    bytes
+}
+
+/// FNV-1a over bytes, the digest the fixture documents.
+fn fnv1a_hex(bytes: &[u8]) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in bytes {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("{hash:08x}")
+}
+
+/// The value length that makes one `note` field fill a side exactly to the
+/// contract's bound: seven header bytes, one key-length byte, a four-byte key
+/// and a two-byte value length leave this much for the value.
+const LARGE_NOTE_BYTES: usize = proofread_review::MAX_ARTIFACT_SIDE_BYTES - 14;
+
+/// A `PRR1` record of exactly one side bound's worth of bytes.
+fn large_record(fill: u8) -> Vec<u8> {
+    let note = String::from_utf8(vec![fill; LARGE_NOTE_BYTES]).expect("ascii");
+    record(&[("note", note.as_str())])
+}
+
 fn alert_label(window: &gpui_kit::Window, id: &'static str) -> String {
     let element = window.find(id);
     assert_eq!(element.role(), Some(Role::Alert), "{id} is an alert");
@@ -178,7 +219,7 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
              import { readFile } from \"fs/promises\";",
         );
         source.replace(
-            "  const before = parseRecord(",
+            "  const before = content(",
             "  const denials = [];\n\
              const attempt = (what, run) => {\n\
                try {\n\
@@ -194,7 +235,7 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
              attempt(\"subprocess\", () => process.run(\"git\", [\"status\"]));\n\
              attempt(\"exit\", () => process.exit(1));\n\
              throw new Error(denials.join(\" | \"));\n\
-             const before = parseRecord(",
+             const before = content(",
         )
     });
     let (handle, view) = open(cx, &fixtures);
@@ -268,15 +309,27 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
     });
 }
 
+/// The fixture's `review-12/v1` file entry the large-artifact tests add to.
+const FORGE_RECORD_ENTRY: &str = "            file(\n              \"fixtures/forge.record\",\n              recordSide(RECORD_V1),\n              recordSide(RECORD_V2),\n            ),";
+
+const DOC_V1: &str = "# Fixture forge review\n\n- Supplied by the plugin's forge provider.\n";
+
+/// Add one more file to the fixture's `review-12/v1` comparison.
+fn with_extra_file(source: &str, name: &str, original: &str, modified: &str) -> String {
+    let extra =
+        format!("{FORGE_RECORD_ENTRY}\n            file({name:?}, {original}, {modified}),");
+    assert!(
+        source.contains(FORGE_RECORD_ENTRY),
+        "the fixture's forge record entry must be where this test expects it"
+    );
+    source.replace(FORGE_RECORD_ENTRY, &extra)
+}
+
 #[gpui_kit::test]
-fn a_review_set_beyond_the_runtime_return_envelope_is_refused_and_the_source_recovers(
-    cx: &mut TestAppContext,
-) {
+fn review_content_of_several_kilobytes_crosses_the_boundary_byte_for_byte(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new();
-    // The provider answers with one side of about four kilobytes. That is
-    // inside the host contract's own per-side bound, but the runtime carries a
-    // returned value as plain data and counts every array element, so the
-    // answer crosses a smaller envelope than the contract states.
+    // Four kilobytes on one side: far past what one plain number per byte could
+    // carry before the content encoding changed, and well inside the side bound.
     fixtures.rewrite(|source| {
         source.replace("textSide(DOC_V1)", "textSide(DOC_V1 + \"x\".repeat(4000))")
     });
@@ -289,14 +342,184 @@ fn a_review_set_beyond_the_runtime_return_envelope_is_refused_and_the_source_rec
         window.click("proofread-source-forge/fixture-forge", cx);
         settle(window, cx);
 
+        if let Some(error) = window.try_find("proofread-forge-error") {
+            panic!(
+                "a few kilobytes of content is inside the contract: {:?}",
+                error.label()
+            );
+        }
+        // The built-in text route presents the supplied document, so this is a
+        // usable review and not just a stored answer.
+        window.click(
+            commit_row("forge/fixture-forge/comparison/review-12/v1"),
+            cx,
+        );
+        render(window, cx);
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 2"),
+            "the supplied comparison is presented with both of its files"
+        );
+        assert!(window.find("proofread-next-change").visible());
+    })
+    .unwrap();
+
+    // The bytes the host kept are exactly the bytes the provider encoded.
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        let reviews = host.forge_reviews().expect("the supplied reviews");
+        let comparison = reviews
+            .comparison(&proofread_review::ComparisonId::new(
+                "forge/fixture-forge/comparison/review-12/v1",
+            ))
+            .expect("the first comparison");
+        let file = comparison
+            .files()
+            .iter()
+            .find(|file| file.path() == "docs/forge.md")
+            .expect("the supplied document");
+        let side = |side: &proofread_review::FileSide| {
+            side.version()
+                .expect("both sides exist")
+                .content()
+                .bytes()
+                .to_vec()
+        };
+        let expected = format!("{DOC_V1}{}", "x".repeat(4000));
+        assert_eq!(String::from_utf8(side(file.original())).unwrap(), expected);
+        assert_eq!(
+            String::from_utf8(side(file.modified())).unwrap(),
+            DOC_V2_LITERAL
+        );
+    });
+}
+
+/// The fixture's unchanged second document, written out here so the assertion
+/// has an outside source of truth.
+const DOC_V2_LITERAL: &str = "# Fixture forge review\n\n- Supplied by the plugin's forge provider.\n- The plugin computed this review data.\n";
+
+#[gpui_kit::test]
+fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
+    cx: &mut TestAppContext,
+) {
+    let fixtures = Fixtures::new();
+    // One side of exactly the contract's per-side bound, supplied by the
+    // provider and then carried back to the tool as the selected artifact.
+    let note = LARGE_NOTE_BYTES;
+    fixtures.rewrite(|source| {
+        with_extra_file(
+            source,
+            "fixtures/large.record",
+            &format!("recordSide([['note', 'x'.repeat({note})]])"),
+            &format!("recordSide([['note', 'y'.repeat({note})]])"),
+        )
+    });
+    let (handle, view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        render(window, cx);
+        open_sample(window, cx);
+        approve_fixture(window, cx);
+        window.click("proofread-source-forge/fixture-forge", cx);
+        settle(window, cx);
+        assert!(window.try_find("proofread-forge-error").is_none());
+
+        // The large file is the third file of the first comparison.
+        window.click(
+            commit_row("forge/fixture-forge/comparison/review-12/v1"),
+            cx,
+        );
+        render(window, cx);
+        window.click("proofread-next-file", cx);
+        render(window, cx);
+        window.click("proofread-next-file", cx);
+        render(window, cx);
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 3 of 3"),
+            "the large artifact is the selected file"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        select_tool(window, cx);
+        let summary = match window.try_find("proofread-plugin-comparison-summary") {
+            Some(element) => element.label().unwrap_or_default().to_string(),
+            None => panic!(
+                "the plugin must compute on the 64 KiB artifact; host says {:?}",
+                view.read(cx).extensions().read(cx).comparison_error()
+            ),
+        };
+        assert!(
+            summary.contains("fixtures/large.record") && summary.contains("1 changed fields"),
+            "the plugin parsed the artifact it was given: {summary}"
+        );
+        let digests = window
+            .find("proofread-plugin-comparison-digests")
+            .label()
+            .expect("the plugin's digests")
+            .to_string();
+        // The digest of 65536 bytes can only be right if every byte arrived.
+        assert_eq!(
+            digests,
+            format!(
+                "original {} \u{b7} modified {}",
+                fnv1a_hex(&large_record(b'x')),
+                fnv1a_hex(&large_record(b'y'))
+            ),
+            "the plugin's digest covers the whole artifact"
+        );
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        let result = host.comparison_result().expect("the computed result");
+        assert_eq!(result.path(), "fixtures/large.record");
+        assert_eq!(result.original_digest(), fnv1a_hex(&large_record(b'x')));
+        assert_eq!(result.modified_digest(), fnv1a_hex(&large_record(b'y')));
+        let rows = result.rows();
+        assert_eq!(rows.len(), 1, "one changed field");
+        assert!(
+            rows[0].text().starts_with("note: xxx"),
+            "{}",
+            rows[0].text()
+        );
+        assert!(rows[0].is_changed());
+    });
+}
+
+#[gpui_kit::test]
+fn an_artifact_over_the_side_bound_is_refused_without_truncation(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new();
+    // Two fields of forty kilobytes: one side past the per-side bound. The
+    // answer is refused, never truncated to fit.
+    fixtures.rewrite(|source| {
+        with_extra_file(
+            source,
+            "fixtures/large.record",
+            "recordSide([['note', 'x'.repeat(40000)], ['other', 'x'.repeat(40000)]])",
+            "recordSide([['note', 'y'.repeat(40000)], ['other', 'y'.repeat(40000)]])",
+        )
+    });
+    let (handle, view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        render(window, cx);
+        open_sample(window, cx);
+        approve_fixture(window, cx);
+        window.click("proofread-source-forge/fixture-forge", cx);
+        settle(window, cx);
+
         let message = alert_label(window, "proofread-forge-error");
         assert!(
-            message.contains("too many values"),
-            "the runtime's own envelope is named: {message}"
+            message.contains("at most") && message.contains("bytes per side"),
+            "the refusal names the side bound: {message}"
         );
 
-        // The failure is the source's, not the workspace's: the rest of the
-        // window still works and the built-in source is one click away.
+        // The failure belongs to the source: the built-in review still works.
         window.click("proofread-open-sample", cx);
         render(window, cx);
         assert_eq!(
@@ -309,9 +532,128 @@ fn a_review_set_beyond_the_runtime_return_envelope_is_refused_and_the_source_rec
 
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
+        assert!(
+            host.forge_reviews().is_none(),
+            "no truncated answer is kept"
+        );
+        assert!(host.forge_error().is_some());
+        assert!(host.loaded().is_some(), "the provider is still loaded");
+    });
+}
+
+#[gpui_kit::test]
+fn a_side_that_is_not_canonical_base64_is_refused_with_the_encoding_named(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new();
+    fixtures.rewrite(|source| {
+        with_extra_file(
+            source,
+            "fixtures/large.record",
+            "({ media: MEDIA, schema: SCHEMA, encoding: 'base64', bytes: 'not base64!' })",
+            "recordSide([['note', 'y']])",
+        )
+    });
+    let (handle, view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        render(window, cx);
+        open_sample(window, cx);
+        approve_fixture(window, cx);
+        window.click("proofread-source-forge/fixture-forge", cx);
+        settle(window, cx);
+
+        let message = alert_label(window, "proofread-forge-error");
+        assert!(
+            message.contains("base64"),
+            "the refusal names the content encoding: {message}"
+        );
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
         assert!(host.forge_reviews().is_none());
         assert!(host.forge_error().is_some());
         assert!(host.loaded().is_some(), "the provider is still loaded");
+    });
+}
+
+#[gpui_kit::test]
+fn a_comparison_with_no_artifact_is_not_presented_as_pending_work(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new();
+    let (handle, view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        render(window, cx);
+        open_sample(window, cx);
+        approve_fixture(window, cx);
+        window.click("proofread-source-forge/fixture-forge", cx);
+        settle(window, cx);
+
+        // A real plugin result on a real artifact first, so the empty
+        // comparison below has something obsolete to invalidate.
+        window.click(
+            commit_row("forge/fixture-forge/comparison/review-12/v1"),
+            cx,
+        );
+        render(window, cx);
+        window.click("proofread-next-file", cx);
+        render(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        select_tool(window, cx);
+        assert!(window.find("proofread-plugin-comparison").visible());
+    })
+    .unwrap();
+
+    // The supplied empty comparison has no file at all: the tool stays
+    // selected, nothing is prepared, and no old result may answer it.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            commit_row("forge/fixture-forge/comparison/review-13/empty"),
+            cx,
+        );
+        settle(window, cx);
+
+        assert!(
+            window.try_find("proofread-plugin-comparison").is_none(),
+            "the previous comparison's result does not answer the empty one"
+        );
+        assert!(
+            window
+                .try_find("proofread-plugin-comparison-pending")
+                .is_none(),
+            "nothing is preparing, so the region must not claim it is"
+        );
+        let message = window.find("proofread-plugin-comparison-unavailable");
+        assert!(message.visible());
+        assert!(
+            message
+                .label()
+                .unwrap_or_default()
+                .contains("no artifact for the selected tool"),
+            "{:?}",
+            message.label()
+        );
+        // The detail region and the rest of the workspace stay usable, and the
+        // built-in tool is one click away.
+        assert!(window.find("proofread-history-pane").visible());
+        window.click("proofread-comparison-tool-text", cx);
+        render(window, cx);
+        assert!(
+            window
+                .try_find("proofread-plugin-comparison-unavailable")
+                .is_none(),
+            "the built-in tool does not claim a plugin artifact either"
+        );
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        assert!(host.comparison_result().is_none());
+        assert!(host.comparison_error().is_none());
     });
 }
 
@@ -415,8 +757,8 @@ fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_rec
     // returns. The runtime's frame budget is the only thing that can stop it.
     fixtures.rewrite(|source| {
         source.replace(
-            "  const before = parseRecord(",
-            "  for (;;) {}\n  const before = parseRecord(",
+            "  const before = content(",
+            "  for (;;) {}\n  const before = content(",
         )
     });
     let (handle, view) = open(cx, &fixtures);

@@ -617,10 +617,14 @@ impl ExtensionHost {
         self.refresh_loaded_view(cx);
         cx.notify();
         let Some(file) = file.cloned() else {
-            // No explicit artifact yet; drop any in-flight preparation.
+            // No explicit artifact yet; drop any in-flight preparation. Nothing
+            // is being prepared now, so the plugin region must not say it is.
             self.preparation = None;
             return;
         };
+        // From here on a host preparation really is running; that is the one
+        // state a region may present as loading.
+        self.bridge.borrow_mut().mark_preparing(generation);
         let comparison = comparison.clone();
         let preparation = cx.spawn(async move |this, cx| {
             let prepared = cx
@@ -647,7 +651,6 @@ impl ExtensionHost {
         self.refresh_loaded_view(cx);
         cx.notify();
     }
-
     /// Applies a background preparation only if its comparison is current.
     fn apply_preparation(
         &mut self,
