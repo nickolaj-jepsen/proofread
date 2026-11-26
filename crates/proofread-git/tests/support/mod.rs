@@ -1,0 +1,217 @@
+//! Temporary real repositories for the adapter's tests.
+//!
+//! Every fixture is a fresh repository under a unique temporary directory: the
+//! adapter's tests never read or write a developer's own repositories.
+
+use std::path::{Path, PathBuf};
+
+use git2::{Oid, Repository, Signature, Time};
+use tempfile::TempDir;
+
+/// Who authored every fixture commit, and when.
+///
+/// A fixed identity and timestamp make the expected metadata an independent
+/// literal instead of a value recomputed the way the adapter reads it.
+pub const AUTHOR: &str = "Ada Lovelace";
+pub const AUTHOR_MAIL: &str = "ada@example.com";
+/// 2024-03-04 09:12:00Z.
+pub const AUTHORED_SECONDS: i64 = 1_709_543_520;
+pub const AUTHORED_OFFSET_MINUTES: i32 = 60;
+pub const AUTHORED_AT: &str = "2024-03-04 10:12";
+
+/// One change a fixture commit makes.
+pub enum Change {
+    /// Write a text file with this content.
+    Text(&'static str, &'static str),
+    /// Write a file with these bytes.
+    Bytes(&'static str, &'static [u8]),
+    /// Delete a file.
+    Delete(&'static str),
+}
+
+/// A temporary repository on disk.
+pub struct Fixture {
+    dir: TempDir,
+    repository: Repository,
+}
+
+impl Fixture {
+    /// Create an empty repository whose `HEAD` is the unborn `main` branch.
+    pub fn empty() -> Self {
+        let dir = TempDir::new().expect("a temporary directory");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository = Repository::init_opts(dir.path(), &options).expect("a new repository");
+        Self { dir, repository }
+    }
+
+    /// The directory holding the repository and its working tree.
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The repository handle, for arranging fixture state.
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+
+    /// Write and stage `changes`, then commit them on `HEAD`.
+    pub fn commit(&self, message: &str, changes: &[Change]) -> Oid {
+        for change in changes {
+            match change {
+                Change::Text(path, content) => {
+                    self.write(path, content.as_bytes());
+                }
+                Change::Bytes(path, bytes) => {
+                    self.write(path, bytes);
+                }
+                Change::Delete(path) => {
+                    std::fs::remove_file(self.path().join(path)).expect("delete a fixture file");
+                }
+            }
+        }
+        self.stage_all();
+        let tree_id = {
+            let mut index = self.repository.index().expect("a fixture index");
+            index.write().expect("write the fixture index");
+            index.write_tree().expect("write a fixture tree")
+        };
+        let tree = self.repository.find_tree(tree_id).expect("a fixture tree");
+        let signature = self.signature();
+        let parents: Vec<git2::Commit<'_>> = match self.repository.head() {
+            Ok(head) => vec![head.peel_to_commit().expect("a head commit")],
+            Err(_) => Vec::new(),
+        };
+        let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+        self.repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parent_refs,
+            )
+            .expect("a fixture commit")
+    }
+
+    /// Commit a merge of two commits whose trees are already in the store.
+    ///
+    /// The merge commit's tree is the first parent's, so the fixture proves the
+    /// adapter compares a merge against the parent it names rather than against
+    /// whichever side happens to differ.
+    pub fn merge(&self, first: Oid, second: Oid, message: &str) -> Oid {
+        let signature = self.signature();
+        let first = self.repository.find_commit(first).expect("a merge parent");
+        let second = self.repository.find_commit(second).expect("a merge parent");
+        let tree = first.tree().expect("a merge tree");
+        self.repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &[&first, &second],
+            )
+            .expect("a merge commit")
+    }
+
+    /// The commit `HEAD` currently names, or `None` while it is unborn.
+    pub fn head_oid(&self) -> Option<Oid> {
+        self.repository.head().ok().and_then(|head| head.target())
+    }
+
+    /// The bytes of every file in the working tree, keyed by relative path.
+    pub fn worktree_bytes(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        collect(self.path(), self.path(), &mut files);
+        files.sort();
+        files
+    }
+
+    /// Every ref's name and target, as durable repository state.
+    pub fn refs(&self) -> Vec<(String, Oid)> {
+        let mut refs: Vec<(String, Oid)> = self
+            .repository
+            .references()
+            .expect("fixture refs")
+            .map(|reference| {
+                let reference = reference.expect("a fixture reference");
+                (
+                    reference.name().unwrap_or("").to_owned(),
+                    reference.target().unwrap_or(Oid::ZERO_SHA1),
+                )
+            })
+            .collect();
+        refs.sort();
+        refs
+    }
+
+    /// The raw index file, or `None` before anything was staged.
+    pub fn index_bytes(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.repository.path().join("index")).ok()
+    }
+
+    /// Whether the empty-tree object exists in this repository's object store.
+    pub fn has_empty_tree_object(&self) -> bool {
+        let empty_tree =
+            Oid::from_str("4b825dc642cb6eb9a060e54bf8d69288fbee4904").expect("a tree id");
+        self.repository
+            .odb()
+            .expect("a fixture object database")
+            .exists(empty_tree)
+    }
+
+    fn signature(&self) -> Signature<'static> {
+        Signature::new(
+            AUTHOR,
+            AUTHOR_MAIL,
+            &Time::new(AUTHORED_SECONDS, AUTHORED_OFFSET_MINUTES),
+        )
+        .expect("a fixture signature")
+    }
+
+    fn write(&self, path: &str, bytes: &[u8]) {
+        let full = self.path().join(path);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).expect("a fixture directory");
+        }
+        std::fs::write(full, bytes).expect("write a fixture file");
+    }
+
+    /// Stage every working file, including deletions.
+    fn stage_all(&self) {
+        let mut index = self.repository.index().expect("a fixture index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage fixture files");
+        index
+            .update_all(["*"].iter(), None)
+            .expect("refresh fixture files");
+        index.write().expect("write the fixture index");
+    }
+}
+
+fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries {
+        let entry = entry.expect("a fixture entry");
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".git") {
+            continue;
+        }
+        if path.is_dir() {
+            collect(root, &path, files);
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            files.push((
+                path.strip_prefix(root)
+                    .expect("a relative path")
+                    .to_path_buf(),
+                bytes,
+            ));
+        }
+    }
+}

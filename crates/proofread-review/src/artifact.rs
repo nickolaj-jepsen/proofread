@@ -192,6 +192,15 @@ impl ArtifactProblem {
 }
 
 fn ensure_bound(path: &str, side: &str, version: &FileVersion) -> Result<(), ArtifactProblem> {
+    if let Some(unloaded) = version.content().as_unloaded() {
+        return Err(ArtifactProblem::new(format!(
+            "{path}: the {side} side was not loaded ({} ({}), {} bytes); this boundary \
+             carries content the source actually supplied.",
+            unloaded.media_type(),
+            unloaded.schema(),
+            unloaded.size()
+        )));
+    }
     let len = version.content().bytes().len();
     if len > MAX_ARTIFACT_SIDE_BYTES {
         return Err(ArtifactProblem::new(format!(

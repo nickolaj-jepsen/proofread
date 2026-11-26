@@ -79,6 +79,14 @@ fn describe_side(side: &FileSide) -> String {
         return "absent".to_owned();
     };
     let content = version.content();
+    if let Some(unloaded) = content.as_unloaded() {
+        return format!(
+            "{} ({}, {} bytes), content not loaded",
+            unloaded.media_type(),
+            unloaded.schema(),
+            unloaded.size()
+        );
+    }
     match content.as_artifact() {
         Some(artifact) => format!(
             "{} ({}, {} bytes)",
@@ -399,6 +407,43 @@ mod tests {
             "test.record/1",
             "4 bytes",
             "does not present this artifact",
+        ] {
+            assert!(
+                summary.contains(expected),
+                "the summary names `{expected}`: {summary}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_side_the_source_did_not_load_is_named_instead_of_shown_as_an_empty_change() {
+        let comparison = Comparison::new(
+            ComparisonId::new("test/unloaded"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("image.bin"),
+                FileSide::present(
+                    "image.bin",
+                    Content::unloaded("application/octet-stream", "git/blob", 2_097_152),
+                ),
+                FileSide::present("image.bin", Content::text("rewritten")),
+            )],
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
+        let file = &prepared.files()[0];
+        assert!(
+            file.is_unsupported(),
+            "content the source did not load is not presented as text"
+        );
+        assert_eq!(file.patch(), "", "no text patch is invented");
+        let summary = file.unsupported_summary().expect("a named summary");
+        for expected in [
+            "image.bin",
+            "application/octet-stream",
+            "git/blob",
+            "2097152 bytes",
+            "not loaded",
         ] {
             assert!(
                 summary.contains(expected),

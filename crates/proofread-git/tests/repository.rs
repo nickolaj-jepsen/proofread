@@ -1,0 +1,448 @@
+//! The adapter against temporary real repositories.
+//!
+//! Expected values are literals written from the fixture's own content, not
+//! recomputed the way the adapter reads them.
+
+mod support;
+
+use proofread_git::{HeadState, RepositoryOpen, open, read_commit, read_history};
+use proofread_review::{Content, FileStatus};
+use support::{AUTHOR, AUTHORED_AT, Change, Fixture};
+
+/// A fixture repository with three linear commits on `main`.
+fn linear() -> Fixture {
+    let fixture = Fixture::empty();
+    fixture.commit(
+        "Open the workspace\n\nAdd the first window and its manifest.",
+        &[
+            Change::Text("Cargo.toml", "[workspace]\n"),
+            Change::Text("notes.txt", "alpha\nbeta\n"),
+        ],
+    );
+    fixture.commit(
+        "Split the workspace",
+        &[Change::Text("src/view.rs", "pub fn render() {}\n")],
+    );
+    fixture.commit(
+        "Explain the sample",
+        &[Change::Text("README.md", "# Proofread\n")],
+    );
+    fixture
+}
+
+#[test]
+fn opening_a_repository_names_its_worktree_and_checked_out_branch() {
+    let fixture = linear();
+    let opened = open(fixture.path());
+    let RepositoryOpen::Ready(summary) = opened else {
+        panic!("a repository with commits opens as ready: {opened:?}");
+    };
+    assert_eq!(summary.path(), fixture.path());
+    assert_eq!(
+        summary.display_name(),
+        fixture
+            .path()
+            .file_name()
+            .expect("a directory name")
+            .to_string_lossy()
+    );
+    assert_eq!(summary.workdir(), Some(fixture.path()));
+    assert_eq!(
+        summary.head(),
+        &HeadState::Branch {
+            name: "main".to_owned()
+        }
+    );
+    assert!(
+        summary.id().as_str().ends_with(".git"),
+        "the identity is the repository's own Git directory: {}",
+        summary.id()
+    );
+}
+
+#[test]
+fn an_unborn_repository_opens_and_says_it_has_no_commits_yet() {
+    let fixture = Fixture::empty();
+    match open(fixture.path()) {
+        RepositoryOpen::Unborn(summary) => {
+            assert_eq!(
+                summary.head(),
+                &HeadState::Unborn {
+                    branch: Some("main".to_owned())
+                }
+            );
+            assert!(
+                read_history(fixture.path(), None, 10)
+                    .expect("an unborn repository has an empty history")
+                    .entries()
+                    .is_empty()
+            );
+        }
+        other => panic!("an unborn repository is reported as unborn: {other:?}"),
+    }
+}
+
+#[test]
+fn a_directory_that_is_not_a_repository_is_refused_with_a_reason() {
+    let directory = tempfile::TempDir::new().expect("a temporary directory");
+    match open(directory.path()) {
+        RepositoryOpen::Unusable { path, problem } => {
+            assert_eq!(path, directory.path());
+            assert!(
+                problem.contains("does not look like a Git repository"),
+                "the reason says what the directory is not: {problem}"
+            );
+            assert!(
+                problem.contains(&directory.path().display().to_string()),
+                "the reason names the directory the user chose: {problem}"
+            );
+        }
+        other => panic!("a plain directory is not opened as a repository: {other:?}"),
+    }
+}
+
+#[test]
+fn history_is_read_newest_first_and_one_page_at_a_time() {
+    let fixture = linear();
+    let first = read_history(fixture.path(), None, 2).expect("the first page");
+    assert_eq!(first.entries().len(), 2);
+    assert!(first.has_more(), "a third commit remains on disk");
+    assert_eq!(first.entries()[0].subject(), "Explain the sample");
+    assert_eq!(first.entries()[1].subject(), "Split the workspace");
+    assert_eq!(first.entries()[0].author(), AUTHOR);
+    assert_eq!(first.entries()[0].authored_at(), AUTHORED_AT);
+    assert_eq!(first.entries()[0].short_oid().len(), 7);
+
+    // The next page resumes below the last commit of the first page, so no row
+    // is repeated and none is skipped.
+    let cursor = first.entries()[1].oid().to_owned();
+    let second = read_history(fixture.path(), Some(&cursor), 2).expect("the second page");
+    assert_eq!(second.entries().len(), 1);
+    assert_eq!(second.entries()[0].subject(), "Open the workspace");
+    assert!(!second.has_more());
+
+    // Every row's comparison identity is derived from the commit id, so it
+    // survives re-reading the history.
+    let again = read_history(fixture.path(), None, 2).expect("the first page again");
+    assert_eq!(
+        again.entries()[0].comparison_id().as_str(),
+        format!("git/{}", again.entries()[0].oid())
+    );
+}
+
+#[test]
+fn a_root_commit_is_reviewed_against_the_empty_tree_without_writing_one() {
+    let fixture = Fixture::empty();
+    let oid = fixture.commit(
+        "Open the workspace",
+        &[
+            Change::Text("Cargo.toml", "[workspace]\nmembers = []\n"),
+            Change::Text("src/lib.rs", "pub fn open() {}\n"),
+        ],
+    );
+    assert!(
+        !fixture.has_empty_tree_object(),
+        "the fixture repository does not contain Git's empty tree"
+    );
+
+    let review = read_commit(fixture.path(), &oid.to_string()).expect("the root commit");
+    let comparison = review.comparison();
+    assert_eq!(comparison.original().label(), "Empty tree");
+    assert_eq!(comparison.modified().label(), &oid.to_string()[..7]);
+    assert_eq!(comparison.files().len(), 2);
+    let manifest = comparison
+        .files()
+        .iter()
+        .find(|file| file.path() == "Cargo.toml")
+        .expect("the added manifest");
+    assert_eq!(manifest.status(), FileStatus::Added);
+    assert!(manifest.original().is_missing());
+    assert_eq!(
+        manifest
+            .modified()
+            .version()
+            .expect("the committed side")
+            .content()
+            .as_text(),
+        Some("[workspace]\nmembers = []\n")
+    );
+
+    assert_eq!(review.metadata().short_id(), &oid.to_string()[..7]);
+    assert_eq!(review.metadata().author(), AUTHOR);
+    assert_eq!(review.metadata().authored_at(), AUTHORED_AT);
+    assert_eq!(review.metadata().subject(), "Open the workspace");
+    assert!(
+        !fixture.has_empty_tree_object(),
+        "reviewing a root commit must not create Git's empty tree object"
+    );
+}
+
+#[test]
+fn a_commit_is_compared_with_its_parent_and_presents_every_changed_file() {
+    let fixture = Fixture::empty();
+    let root = fixture.commit(
+        "Open the workspace",
+        &[
+            Change::Text("app.txt", "alpha\nbeta\n"),
+            Change::Text("notes.txt", "kept as it is\n"),
+            Change::Text("gone.txt", "removed later\n"),
+            Change::Bytes("image.bin", &[0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]),
+        ],
+    );
+    let second = fixture.commit(
+        "Split the workspace\n\nAdd the source view and rename the notes.",
+        &[
+            Change::Text("app.txt", "alpha\nBETA\n"),
+            Change::Text("src/view.rs", "pub fn render() {}\n"),
+            Change::Delete("gone.txt"),
+            Change::Text("notes.txt", "kept as it is, renamed\n"),
+            Change::Bytes("image.bin", &[0x89, 0x50, 0x4e, 0x47, 0x00, 0x03]),
+        ],
+    );
+
+    let review = read_commit(fixture.path(), &second.to_string()).expect("the second commit");
+    let comparison = review.comparison();
+    assert_eq!(comparison.id().as_str(), format!("git/{second}"));
+    assert_eq!(comparison.original().label(), &root.to_string()[..7]);
+    assert_eq!(comparison.modified().label(), &second.to_string()[..7]);
+    assert_eq!(
+        review.metadata().subject(),
+        "Split the workspace",
+        "the metadata subject is the commit's first line"
+    );
+    assert_eq!(
+        review.metadata().body(),
+        "Add the source view and rename the notes.",
+        "the body is the rest of the message"
+    );
+
+    let file = |path: &str| {
+        comparison
+            .files()
+            .iter()
+            .find(|file| file.path() == path)
+            .unwrap_or_else(|| {
+                panic!(
+                    "`{path}` is a changed file; present: {:?}",
+                    comparison
+                        .files()
+                        .iter()
+                        .map(|file| file.path().to_owned())
+                        .collect::<Vec<_>>()
+                )
+            })
+    };
+
+    // A modified text file carries both real sides.
+    let app = file("app.txt");
+    assert_eq!(app.status(), FileStatus::Modified);
+    assert_eq!(
+        app.original()
+            .version()
+            .expect("the parent side")
+            .content()
+            .as_text(),
+        Some("alpha\nbeta\n")
+    );
+    assert_eq!(
+        app.modified()
+            .version()
+            .expect("the commit side")
+            .content()
+            .as_text(),
+        Some("alpha\nBETA\n")
+    );
+
+    // An added file has no original side, a deleted file no modified side.
+    let added = file("src/view.rs");
+    assert_eq!(added.status(), FileStatus::Added);
+    assert!(added.original().is_missing());
+    let deleted = file("gone.txt");
+    assert_eq!(deleted.status(), FileStatus::Deleted);
+    assert!(deleted.modified().is_missing());
+
+    // A binary file is a real change that no text tool may present as empty:
+    // both sides are described with their declared size and no loaded bytes.
+    let binary = file("image.bin");
+    assert_eq!(binary.status(), FileStatus::Modified);
+    // The fixture wrote 7 bytes to the parent and 6 to the commit.
+    for (side, size) in [(binary.original(), 7), (binary.modified(), 6)] {
+        let content = side.version().expect("a present side").content();
+        let unloaded = content
+            .as_unloaded()
+            .expect("binary content is described, not loaded");
+        assert_eq!(unloaded.media_type(), "application/octet-stream");
+        assert_eq!(unloaded.schema(), "git/blob");
+        assert_eq!(unloaded.size(), size);
+        assert!(
+            content.as_text().is_none(),
+            "binary bytes are never presented as text"
+        );
+    }
+}
+
+#[test]
+fn a_merge_is_compared_with_its_explicitly_identified_first_parent() {
+    let fixture = Fixture::empty();
+    let base = fixture.commit("Open the workspace", &[Change::Text("app.txt", "one\n")]);
+    let first = fixture.commit("First side", &[Change::Text("app.txt", "first\n")]);
+    // A second parent that is not checked out: the adapter names the first
+    // parent, so the second one cannot decide what the comparison shows.
+    let second_tree = {
+        let mut index = fixture.repository().index().expect("a fixture index");
+        let blob = fixture
+            .repository()
+            .blob(b"second\n")
+            .expect("a fixture blob");
+        let mut builder = fixture
+            .repository()
+            .treebuilder(None)
+            .expect("a fixture tree builder");
+        builder
+            .insert("app.txt", blob, 0o100644)
+            .expect("a fixture tree entry");
+        let tree = builder.write().expect("a fixture tree");
+        index.clear().expect("clear the fixture index");
+        tree
+    };
+    let _ = second_tree;
+    let second = fixture
+        .repository()
+        .commit(
+            None,
+            &fixture_signature(),
+            &fixture_signature(),
+            "Second side",
+            &fixture
+                .repository()
+                .find_tree(
+                    fixture
+                        .repository()
+                        .treebuilder(None)
+                        .expect("a tree builder")
+                        .write()
+                        .expect("an empty tree"),
+                )
+                .expect("a tree"),
+            &[&fixture
+                .repository()
+                .find_commit(base)
+                .expect("the base commit")],
+        )
+        .expect("a second parent");
+
+    let merge = fixture.merge(first, second, "Merge the first side");
+    let review = read_commit(fixture.path(), &merge.to_string()).expect("the merge commit");
+    let comparison = review.comparison();
+    assert_eq!(
+        comparison.original().label(),
+        format!("{} · first parent", &first.to_string()[..7]),
+        "a merge says which parent it is compared with"
+    );
+    // The merge tree is the first parent's, so the merge itself introduces no
+    // change: the presentation says so instead of inventing one.
+    assert!(
+        comparison.files().is_empty(),
+        "the merge tree equals its first parent's, so there is nothing to review"
+    );
+}
+
+fn fixture_signature() -> git2::Signature<'static> {
+    git2::Signature::new(
+        support::AUTHOR,
+        support::AUTHOR_MAIL,
+        &git2::Time::new(support::AUTHORED_SECONDS, support::AUTHORED_OFFSET_MINUTES),
+    )
+    .expect("a fixture signature")
+}
+
+#[test]
+fn reading_a_repository_changes_no_refs_index_head_or_working_file() {
+    let fixture = linear();
+    let root = fixture.commit("Root only", &[Change::Text("extra.txt", "extra\n")]);
+    let head_before = fixture.head_oid();
+    let refs_before = fixture.refs();
+    let index_before = fixture.index_bytes();
+    let worktree_before = fixture.worktree_bytes();
+    let empty_tree_before = fixture.has_empty_tree_object();
+
+    // Open, list, and review every commit the workspace can reach.
+    let opened = open(fixture.path());
+    assert!(matches!(opened, RepositoryOpen::Ready(_)));
+    let page = read_history(fixture.path(), None, 10).expect("the history");
+    for entry in page.entries() {
+        read_commit(fixture.path(), entry.oid()).expect("every listed commit is reviewable");
+    }
+    read_commit(fixture.path(), &root.to_string()).expect("the newest commit");
+
+    assert_eq!(fixture.head_oid(), head_before, "HEAD is unchanged");
+    assert_eq!(fixture.refs(), refs_before, "no ref was created or moved");
+    assert_eq!(
+        fixture.index_bytes(),
+        index_before,
+        "the index is unchanged"
+    );
+    assert_eq!(
+        fixture.worktree_bytes(),
+        worktree_before,
+        "no working file was touched"
+    );
+    assert_eq!(
+        fixture.has_empty_tree_object(),
+        empty_tree_before,
+        "no object was written by reading"
+    );
+}
+
+#[test]
+fn a_renamed_file_shows_the_path_it_had_on_each_side() {
+    let fixture = Fixture::empty();
+    fixture.commit(
+        "Open the workspace",
+        &[Change::Text("notes.txt", "alpha\nbeta\ngamma\ndelta\n")],
+    );
+    let second = fixture.commit(
+        "Rename the notes",
+        &[
+            Change::Delete("notes.txt"),
+            Change::Text("journal.txt", "alpha\nbeta\ngamma\ndelta\n"),
+        ],
+    );
+    let review = read_commit(fixture.path(), &second.to_string()).expect("the rename commit");
+    let file = review
+        .comparison()
+        .files()
+        .iter()
+        .find(|file| {
+            file.original()
+                .version()
+                .is_some_and(|version| version.path() == "notes.txt")
+        })
+        .expect("the renamed file keeps the path it had in the parent");
+    assert_eq!(file.path(), "journal.txt");
+    assert_eq!(
+        file.original()
+            .version()
+            .expect("the parent side")
+            .content()
+            .as_text(),
+        Some("alpha\nbeta\ngamma\ndelta\n")
+    );
+    assert_eq!(
+        file.modified()
+            .version()
+            .expect("the commit side")
+            .content()
+            .as_text(),
+        Some("alpha\nbeta\ngamma\ndelta\n")
+    );
+    assert_eq!(
+        file.status(),
+        FileStatus::Modified,
+        "a rename is a change with two different paths, not an unrelated pair"
+    );
+    assert!(matches!(
+        file.original().version().unwrap().content(),
+        Content::Text(_)
+    ));
+}

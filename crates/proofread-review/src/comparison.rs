@@ -88,6 +88,48 @@ impl ArtifactContent {
     }
 }
 
+/// A file side a source can describe without supplying its bytes.
+///
+/// A repository blob the source did not load — a binary file, a side larger
+/// than the reader's bound, or a submodule pointer — is present in its
+/// snapshot: it is not missing, and it is not an empty file. The declared
+/// media type, schema, and size are the facts the source has; a comparison
+/// tool reports that it cannot present the content instead of inventing a
+/// change it never saw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnloadedContent {
+    media_type: Arc<str>,
+    schema: Arc<str>,
+    size: u64,
+}
+
+impl UnloadedContent {
+    /// Creates a description of content the source has not loaded.
+    pub fn new(media_type: impl Into<Arc<str>>, schema: impl Into<Arc<str>>, size: u64) -> Self {
+        Self {
+            media_type: media_type.into(),
+            schema: schema.into(),
+            size,
+        }
+    }
+
+    /// The media type the source declares for this content.
+    pub fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
+    /// The schema the source declares for this content.
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    /// How many bytes this content has in its source, which the review layer
+    /// did not read.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+}
+
 /// Approved artifact content of one file side.
 ///
 /// Content arrives from the owning source already approved for review. The
@@ -101,6 +143,11 @@ pub enum Content {
     Text(Arc<str>),
     /// Opaque structured or binary artifact bytes with a declared identity.
     Artifact(ArtifactContent),
+    /// Content the source describes but has not loaded.
+    ///
+    /// The side exists; its bytes are simply not part of this review, so no
+    /// tool may present it as text or as an empty file.
+    Unloaded(UnloadedContent),
 }
 
 impl Content {
@@ -124,19 +171,37 @@ impl Content {
         Self::Artifact(ArtifactContent::new(media_type, schema, bytes))
     }
 
+    /// Describes content the source has not loaded.
+    pub fn unloaded(
+        media_type: impl Into<Arc<str>>,
+        schema: impl Into<Arc<str>>,
+        size: u64,
+    ) -> Self {
+        Self::Unloaded(UnloadedContent::new(media_type, schema, size))
+    }
+
     /// The text content, when this side is text.
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
-            Self::Artifact(_) => None,
+            Self::Artifact(_) | Self::Unloaded(_) => None,
         }
     }
 
     /// The artifact, when this side is a non-text artifact.
     pub fn as_artifact(&self) -> Option<&ArtifactContent> {
         match self {
-            Self::Text(_) => None,
+            Self::Text(_) | Self::Unloaded(_) => None,
             Self::Artifact(artifact) => Some(artifact),
+        }
+    }
+
+    /// The description of content the source did not load, when this side is
+    /// one.
+    pub fn as_unloaded(&self) -> Option<&UnloadedContent> {
+        match self {
+            Self::Unloaded(unloaded) => Some(unloaded),
+            Self::Text(_) | Self::Artifact(_) => None,
         }
     }
 
@@ -145,6 +210,7 @@ impl Content {
         match self {
             Self::Text(_) => Self::TEXT_MEDIA_TYPE,
             Self::Artifact(artifact) => artifact.media_type(),
+            Self::Unloaded(unloaded) => unloaded.media_type(),
         }
     }
 
@@ -153,14 +219,19 @@ impl Content {
         match self {
             Self::Text(_) => Self::TEXT_SCHEMA,
             Self::Artifact(artifact) => artifact.schema(),
+            Self::Unloaded(unloaded) => unloaded.schema(),
         }
     }
 
     /// The approved bytes of this side.
+    ///
+    /// Empty for [`Content::Unloaded`]: no bytes were supplied, and the
+    /// declared size is what the source reports.
     pub fn bytes(&self) -> &[u8] {
         match self {
             Self::Text(text) => text.as_bytes(),
             Self::Artifact(artifact) => artifact.bytes(),
+            Self::Unloaded(_) => &[],
         }
     }
 }
@@ -353,5 +424,29 @@ impl Comparison {
     /// One changed file by its stable identity.
     pub fn file(&self, id: &FileId) -> Option<&ChangedFile> {
         self.files.iter().find(|file| file.id() == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_side_the_source_describes_without_loading_keeps_its_declared_identity() {
+        let content = Content::unloaded("application/octet-stream", "git/blob", 5_242_880);
+        assert_eq!(content.media_type(), "application/octet-stream");
+        assert_eq!(content.schema(), "git/blob");
+        assert_eq!(
+            content.as_text(),
+            None,
+            "a described side is not text a tool may present"
+        );
+        assert!(content.as_artifact().is_none(), "no bytes were supplied");
+        let unloaded = content
+            .as_unloaded()
+            .expect("the side reports that it was not loaded");
+        assert_eq!(unloaded.media_type(), "application/octet-stream");
+        assert_eq!(unloaded.schema(), "git/blob");
+        assert_eq!(unloaded.size(), 5_242_880);
     }
 }

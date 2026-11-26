@@ -1,0 +1,90 @@
+//! Proofread's local Git adapter.
+//!
+//! This crate is the only place that talks to Git. It reads a real repository
+//! through [git2] (Rust bindings to libgit2, never the Git command line) and
+//! returns owned, plain review data: a repository summary, bounded history
+//! pages, and one commit's metadata with its common-model [`Comparison`]. No
+//! Git handle, tree, diff, or libgit2 type leaves this crate, so the review
+//! contracts and the application never depend on Git.
+//!
+//! # Reads, never writes
+//!
+//! Every operation here is a read of the object store: opening a repository,
+//! listing commits reachable from `HEAD`, and comparing two trees. The adapter
+//! never touches the index, the working files, refs, or `HEAD`; it does not
+//! stage, commit, check out, stash, branch, fetch, or push, and the crate is
+//! built without network features. A root commit is compared against libgit2's
+//! null tree, so reviewing it does not create the empty-tree object either.
+//!
+//! Attribute lookup during diffing may read `.gitattributes` from the working
+//! tree and the user's Git configuration; that is still a read, and it keeps
+//! the diff honest about text/binary rules.
+//!
+//! # Threading
+//!
+//! libgit2 handles borrow the repository and are not `Send`. The application
+//! runs these functions on a background thread, where each call opens its own
+//! [`git2::Repository`], does its work, and drops it. Everything returned is
+//! owned and `Send`, which is what lets the UI apply a result only when the
+//! request that produced it is still current.
+//!
+//! # What a file side means
+//!
+//! A text side within [`MAX_TEXT_SIDE_BYTES`] carries its UTF-8 content as
+//! [`Content::Text`]. Anything else — a binary blob, a side whose bytes are
+//! larger than the adapter loads, a submodule pointer — is
+//! [`Content::Unloaded`]: the side exists with a declared media type and size,
+//! and the built-in text tool reports that it cannot present it instead of
+//! showing an empty change.
+
+mod commit;
+mod history;
+mod open;
+mod problem;
+mod time;
+
+pub use commit::{CommitMetadata, CommitReview, read_commit};
+pub use history::{HISTORY_PAGE_SIZE, HistoryEntry, HistoryPage, read_history};
+pub use open::{HeadState, RepositoryOpen, RepositorySummary, open};
+pub use problem::Problem;
+
+use proofread_review::ComparisonId;
+
+/// The largest blob side this adapter reads into a review, in bytes.
+///
+/// A larger side is described instead of loaded, so opening a commit with a
+/// large binary file never stalls on its content.
+pub const MAX_TEXT_SIDE_BYTES: usize = 512 * 1024;
+
+/// The stable identity of an opened repository: its Git directory.
+///
+/// A repository and a worktree are separate concepts: this identity names the
+/// shared history, while [`RepositorySummary::workdir`] names the checkout the
+/// user opened. Two worktrees of one repository therefore report one identity.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RepositoryId(String);
+
+impl RepositoryId {
+    pub(crate) fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The domain value this identity was created from.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for RepositoryId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// The comparison identity of one commit in the workspace's review model.
+///
+/// It is derived from the full object id, so a row's identity survives
+/// reordering, paging, and re-rendering.
+pub fn commit_comparison_id(oid: &str) -> ComparisonId {
+    ComparisonId::new(format!("git/{oid}"))
+}

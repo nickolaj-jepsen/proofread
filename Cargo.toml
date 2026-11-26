@@ -3,6 +3,7 @@ members = [
     "crates/proofread",
     "crates/proofread-app",
     "crates/proofread-extensions",
+    "crates/proofread-git",
     "crates/proofread-review",
     "crates/proofread-sample",
     "crates/proofread-text-diff",
@@ -22,6 +23,10 @@ gpui-kit = "=0.11.0"
 # and WebView features are off: Proofread renders a plugin's own script-authored
 # view in a native slot and does not ship a component marketplace or a browser.
 gpui-shell = { version = "=0.11.0", default-features = false, features = ["quickjs"] }
+# The local Git backend. The Rust git2 library links libgit2 from the Nix
+# environment; default features are off so no ssh, https, or credential
+# machinery is compiled in. Proofread reads local objects only.
+git2 = { version = "=0.21.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

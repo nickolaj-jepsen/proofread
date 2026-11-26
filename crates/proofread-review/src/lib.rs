@@ -30,6 +30,7 @@ pub use artifact::{
 };
 pub use comparison::{
     ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion, Snapshot,
+    UnloadedContent,
 };
 pub use group::{
     GroupMember, GroupReference, REVIEW_GROUP_CONTRACT_VERSION, ReviewGroup, ReviewGroups,

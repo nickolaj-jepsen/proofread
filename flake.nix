@@ -12,13 +12,15 @@
       ];
       eachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # Libraries the GPUI Linux backend links against or loads at runtime.
+      # Libraries the GPUI Linux backend links against or loads at runtime,
+      # plus the libgit2 the local Git adapter links through libgit2-sys.
       nativeLibraries =
         pkgs:
         with pkgs;
         [
           fontconfig
           freetype
+          libgit2
           libx11
           libxcb
           libxcursor
@@ -38,6 +40,8 @@
 
           cargoLock.lockFile = ./Cargo.lock;
 
+          # pkg-config lets libgit2-sys use the pinned system libgit2 instead
+          # of building a bundled copy.
           nativeBuildInputs = with pkgs; [
             makeWrapper
             pkg-config

@@ -1,0 +1,20 @@
+[package]
+name = "proofread-git"
+description = "Proofread's local Git adapter: read-only repository, history, and commit review data through libgit2."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# Local object-store reads only: no ssh, https, credential, or network support is
+# compiled in, so the adapter cannot fetch even by accident.
+git2 = { workspace = true }
+proofread-review = { path = "../proofread-review" }
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[lints]
+workspace = true
