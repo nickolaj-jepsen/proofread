@@ -121,6 +121,20 @@ struct RunningCheckout {
     path: PathBuf,
     /// The branch name as the user reads it.
     branch: String,
+    /// The user's navigation intent when the write was requested.
+    ///
+    /// An outcome may describe or re-read the context it came from, but it may
+    /// never replace a context the user chose after asking for it.
+    intent: u64,
+}
+
+/// A status line about one checkout.
+///
+/// It is tied to the checkout it describes, so a reason from one repository or
+/// worktree is never shown beside another.
+struct CheckoutNotice {
+    path: PathBuf,
+    message: String,
 }
 
 /// How many visited repositories the in-memory picker keeps.
@@ -235,7 +249,12 @@ pub(crate) struct LocalGit {
     checkout: Option<RunningCheckout>,
     checkout_task: Option<Task<()>>,
     /// What the last checkout could not do, or what it is waiting on.
-    checkout_notice: Option<String>,
+    checkout_notice: Option<CheckoutNotice>,
+    /// Incremented whenever the user asks for a different context.
+    ///
+    /// A checkout outcome is applied to the context it belongs to, which is not
+    /// necessarily the context on screen when it arrives.
+    intent: u64,
     open_task: Option<Task<()>>,
     /// Whether a history page is already being read.
     ///
@@ -265,6 +284,7 @@ impl LocalGit {
             checkout: None,
             checkout_task: None,
             checkout_notice: None,
+            intent: 0,
             open_task: None,
             page_in_flight: false,
             history_task: None,
@@ -309,6 +329,7 @@ impl LocalGit {
     /// Any previous repository, its history, and its prepared comparison are
     /// replaced: an answer about another repository may not stay live.
     pub(crate) fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.begin_navigation();
         self.begin_request();
         // The catalog belongs to the repository and checkout, so a different
         // repository always abandons the previous read.
@@ -359,6 +380,7 @@ impl LocalGit {
         }
         let expected = summary.id().clone();
         let previous = self.previous_context();
+        self.begin_navigation();
         self.begin_request();
         // A different checkout is a different repository identity for the
         // catalog (its worktree list and heads), so its read is abandoned; the
@@ -405,6 +427,7 @@ impl LocalGit {
         }
         let path = summary.path().to_path_buf();
         let previous = self.previous_context();
+        self.begin_navigation();
         self.begin_request();
         let generation = self.generation;
         self.target = target.clone();
@@ -515,6 +538,7 @@ impl LocalGit {
         self.checkout = Some(RunningCheckout {
             path: summary.path().to_path_buf(),
             branch: branch.clone(),
+            intent: self.intent,
         });
         self.checkout_notice = None;
         cx.emit(LocalGitEvent::CheckoutStatusChanged);
@@ -531,7 +555,12 @@ impl LocalGit {
 
     /// Record why a checkout could not even be started, and return the reason.
     fn refuse(&mut self, reason: String, cx: &mut Context<Self>) -> String {
-        self.checkout_notice = Some(reason.clone());
+        if let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) {
+            self.checkout_notice = Some(CheckoutNotice {
+                path,
+                message: reason.clone(),
+            });
+        }
         cx.emit(LocalGitEvent::CheckoutStatusChanged);
         cx.notify();
         reason
@@ -542,16 +571,25 @@ impl LocalGit {
         self.checkout.is_some()
     }
 
-    /// The branch a running checkout is switching to.
+    /// The branch a running checkout is switching to, when it belongs to the
+    /// checkout on screen.
     pub(crate) fn checkout_branch(&self) -> Option<&str> {
-        self.checkout
-            .as_ref()
-            .map(|running| running.branch.as_str())
+        let running = self.checkout.as_ref()?;
+        self.is_shown_checkout(&running.path)
+            .then_some(running.branch.as_str())
     }
 
-    /// What the last checkout could not do, or why a close was deferred.
+    /// What the last checkout could not do, or why a close was deferred, when
+    /// it is about the checkout on screen.
     pub(crate) fn checkout_notice(&self) -> Option<&str> {
-        self.checkout_notice.as_deref()
+        let notice = self.checkout_notice.as_ref()?;
+        self.is_shown_checkout(&notice.path)
+            .then_some(notice.message.as_str())
+    }
+
+    /// Whether `path` is the checkout the workspace is showing.
+    fn is_shown_checkout(&self, path: &std::path::Path) -> bool {
+        self.summary().is_some_and(|summary| summary.path() == path)
     }
 
     /// Stop a window close while a checkout is running.
@@ -564,48 +602,86 @@ impl LocalGit {
         let Some(running) = &self.checkout else {
             return false;
         };
-        self.checkout_notice = Some(format!(
-            "Checking out `{}` is still running. The window stays open until it finishes.",
-            running.branch
-        ));
+        self.checkout_notice = Some(CheckoutNotice {
+            path: running.path.clone(),
+            message: format!(
+                "Checking out `{}` is still running. The window stays open until it finishes.",
+                running.branch
+            ),
+        });
         cx.emit(LocalGitEvent::CheckoutStatusChanged);
         cx.notify();
         true
     }
 
     fn finish_checkout(&mut self, outcome: CheckoutOutcome, cx: &mut Context<Self>) {
-        let written = self.checkout.take().map(|running| running.path);
+        let Some(written) = self.checkout.take() else {
+            return;
+        };
         self.checkout_task = None;
+        // The write always finishes; what it may do to the workspace is another
+        // question. An outcome belongs to the checkout it was requested for and
+        // to the navigation intent that requested it, so a reviewer who opened
+        // another repository or worktree meanhwhile keeps the context they
+        // chose.
+        let same_context = self.is_shown_checkout(&written.path) && self.intent == written.intent;
+        // Everything on screen described the checkout as it was before the
+        // attempt: the selected comparison, the inspected scope, and any
+        // prepared plugin result are invalidated before the actual repository is
+        // read again. That is true of the context the write belongs to; another
+        // context was read after the write started and is already its own.
+        if same_context {
+            cx.emit(LocalGitEvent::CheckoutFinished);
+        }
         let occupied = match &outcome {
             CheckoutOutcome::Occupied { path, name, .. } => Some((path.clone(), name.clone())),
             _ => None,
         };
-        // Everything on screen described the checkout as it was before the
-        // attempt: the selected comparison, the inspected scope, and any
-        // prepared plugin result are invalidated before the actual repository is
-        // read again.
-        cx.emit(LocalGitEvent::CheckoutFinished);
         if let Some((path, name)) = occupied {
-            self.checkout_notice = outcome.explanation();
-            self.switch_worktree(path, name, cx);
+            // Opening the checkout that owns the branch is navigation, so it is
+            // only performed when the request that asked for it is still the
+            // context on screen.
+            if same_context {
+                self.switch_worktree(path.clone(), name, cx);
+                // The explanation belongs to the checkout the reviewer is now
+                // in: it says why that checkout was opened instead of switching
+                // this one.
+                self.checkout_notice = self.notice_for(&path, outcome.explanation());
+            }
+            cx.emit(LocalGitEvent::CheckoutStatusChanged);
             return;
         }
         // Success or failure, the workspace shows what the repository actually
-        // contains now — never a label it hoped for. A checkout the user
-        // navigated away from while it ran is still re-read when they return to
-        // it; the context now on screen belongs to a different checkout and was
-        // read after the write started.
-        let current = self.summary().map(|summary| summary.path().to_path_buf());
-        if let (Some(written), Some(current)) = (written, current)
-            && written == current
-        {
-            self.open(current, cx);
+        // contains now — never a label it hoped for.
+        if same_context {
+            self.open(written.path.clone(), cx);
         }
-        // The re-read clears the status line; what the checkout could not do is
-        // stated afterwards so the workspace shows the reason beside the state
-        // that was actually read.
-        self.checkout_notice = outcome.explanation();
+        // The re-read (and any navigation) clears the status line; what the
+        // checkout could not do is stated afterwards, tied to its own checkout so
+        // it is only shown beside the state it describes.
+        self.checkout_notice = self.notice_for(&written.path, outcome.explanation());
         cx.emit(LocalGitEvent::CheckoutStatusChanged);
+    }
+
+    /// A status line for `path`, when there is something to say about it.
+    fn notice_for(
+        &self,
+        path: &std::path::Path,
+        message: Option<String>,
+    ) -> Option<CheckoutNotice> {
+        message.map(|message| CheckoutNotice {
+            path: path.to_path_buf(),
+            message,
+        })
+    }
+
+    /// Record that the user asked for a different context.
+    ///
+    /// A status line described the checkout that was showing, so it belongs to
+    /// that context and is not carried into the one the user chose.
+    fn begin_navigation(&mut self) {
+        self.intent = self.intent.wrapping_add(1);
+        self.checkout_notice = None;
     }
 
     /// Cancel every in-flight request and start a new generation.

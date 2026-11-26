@@ -4,6 +4,7 @@
 //! desktop binary. Tests and future hosts compose the same window through
 //! [`init`] and [`open`], so the exercised view is the one Proofread ships.
 
+mod close_guard;
 mod detail;
 mod graph;
 mod groups;

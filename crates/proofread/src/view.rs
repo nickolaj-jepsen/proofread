@@ -297,15 +297,20 @@ impl Proofread {
         let local = cx.new(|cx| LocalGit::new(tools, cx));
         // A checkout that has started writing must not lose the window it
         // belongs to. The normal close is the one close an application can
-        // intercept, so it is vetoed while the write is running and the
-        // workspace says why instead of closing silently. Forced quit, a crash,
-        // or power loss remain outside what this can promise.
+        // intercept, so it waits while the write is running and the workspace
+        // says why instead of closing silently. This is one participant in the
+        // window's single close guard: a second reason to wait is added to this
+        // list, not registered as another callback.
         let closing_local = local.downgrade();
-        window.on_window_should_close(cx, move |_window, cx| {
-            closing_local
-                .update(cx, |local, cx| !local.close_blocked_by_checkout(cx))
-                .unwrap_or(true)
-        });
+        crate::close_guard::install(
+            window,
+            vec![Box::new(move |cx: &mut App| {
+                closing_local
+                    .update(cx, |local, cx| local.close_blocked_by_checkout(cx))
+                    .unwrap_or(false)
+            })],
+            cx,
+        );
         // The chrome's source selector and the history list both read the
         // host, so the root observes it: a declared provider, an arriving
         // review set, and an unload are all visible without another event.
