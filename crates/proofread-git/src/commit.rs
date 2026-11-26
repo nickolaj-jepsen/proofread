@@ -6,6 +6,7 @@
 //! same explicit snapshot pair — a root commit against the empty tree, a merge
 //! against its first parent.
 
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use proofread_review::{
@@ -319,15 +320,25 @@ pub fn read_commit_based(
 
     let mut options = git2::DiffOptions::new();
     // Bounded: a side over the read cap is reported as content the adapter did
-    // not load, and libgit2 never materializes a larger blob for the diff.
+    // not load, and libgit2 generates no patch content for it.
     options.max_size(MAX_TEXT_SIDE_BYTES as i64);
     options.context_lines(3);
     options.include_typechange(true);
     let mut diff = repository
         .diff_tree_to_tree(baseline_tree.as_ref(), Some(&tree), Some(&mut options))
         .map_err(|error| Problem::new(format!("Commit {oid} could not be compared: {error}")))?;
+    // Rename detection is the one place libgit2 reads blobs the diff's read cap
+    // does not bound: it loads every added and deleted candidate whose sizes
+    // are within a factor of eight (libgit2 1.9.7 `diff_tform.c`,
+    // `similarity_sig`/`similarity_measure`), ignoring `max_size` and the
+    // binary flag. Only a similarity pass whose candidates are all within the
+    // bound this adapter reads anyway may load them; otherwise ask libgit2 for
+    // exact object-id matches, which it answers before computing a signature.
     let mut find = git2::DiffFindOptions::new();
     find.renames(true);
+    if !similarity_candidates_are_bounded(&repository, &diff) {
+        find.exact_match_only(true);
+    }
     diff.find_similar(Some(&mut find)).map_err(|error| {
         Problem::new(format!(
             "Commit {oid}'s renames could not be found: {error}"
@@ -351,7 +362,9 @@ pub fn read_commit_based(
             .or_else(|| old.path())
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_else(|| "unknown path".to_owned());
-        let original = if matches!(status, git2::Delta::Added) {
+        let added = matches!(status, git2::Delta::Added);
+        let deleted = matches!(status, git2::Delta::Deleted);
+        let original = if added {
             FileSide::Missing
         } else {
             FileSide::present_with(
@@ -360,7 +373,7 @@ pub fn read_commit_based(
                 side_facts(&old),
             )
         };
-        let modified = if matches!(status, git2::Delta::Deleted) {
+        let modified = if deleted {
             FileSide::Missing
         } else {
             FileSide::present_with(
@@ -369,7 +382,11 @@ pub fn read_commit_based(
                 side_facts(&new),
             )
         };
-        files.push(ChangedFile::new(FileId::new(path), original, modified));
+        let id = file_id(
+            (!added).then(|| old.path()).flatten(),
+            (!deleted).then(|| new.path()).flatten(),
+        );
+        files.push(ChangedFile::new(id, original, modified));
     }
 
     let comparison = Comparison::new(
@@ -496,6 +513,71 @@ fn comparison_id(oid: &str, baseline: &Option<ComparisonParent>) -> ComparisonId
         }
         _ => commit_comparison_id(oid),
     }
+}
+
+/// The largest added or deleted side whose content libgit2 may read while
+/// looking for renames.
+///
+/// It is the same bound the adapter reads content at anyway, so a similarity
+/// pass can never load a side the review itself would have described instead.
+const MAX_RENAME_SIMILARITY_SIDE_BYTES: usize = MAX_TEXT_SIDE_BYTES;
+
+/// Whether every added and deleted side a similarity pass would read is within
+/// [`MAX_RENAME_SIMILARITY_SIDE_BYTES`].
+///
+/// The size comes from the object header, which is authoritative and reads no
+/// content. A candidate whose header cannot be read is treated as unbounded:
+/// the adapter then asks for exact matches only rather than risk loading
+/// content it cannot measure.
+fn similarity_candidates_are_bounded(repository: &git2::Repository, diff: &git2::Diff<'_>) -> bool {
+    let Ok(odb) = repository.odb() else {
+        return false;
+    };
+    for index in 0..diff.deltas().len() {
+        let Some(delta) = diff.deltas().nth(index) else {
+            return false;
+        };
+        let side = match delta.status() {
+            git2::Delta::Added => delta.new_file(),
+            git2::Delta::Deleted => delta.old_file(),
+            // Similarity only considers added and deleted plain blobs (copies
+            // from unmodified and rewrite splitting are not requested).
+            _ => continue,
+        };
+        match odb.read_header(side.id()) {
+            Ok((size, _)) if (size as u64) <= MAX_RENAME_SIMILARITY_SIDE_BYTES as u64 => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// The stable identity of one changed file inside its comparison.
+///
+/// It is derived from the *raw* paths the file had and from which of those
+/// sides exist — never from a list position and never from the lossy display
+/// string. Two different byte paths can render identically (`to_string_lossy`
+/// replaces every invalid sequence with the same replacement character), and a
+/// deleted path is not the file that was renamed onto that path, so a display
+/// string is not an identity. The framed bytes are hashed with Git's own object
+/// hashing, which is in memory and writes no object: the identity is compact,
+/// stable across reordering, and collision-resistant.
+fn file_id(original: Option<&Path>, modified: Option<&Path>) -> FileId {
+    let mut framed = Vec::with_capacity(64);
+    for side in [original, modified] {
+        match side {
+            Some(path) => {
+                let bytes = path.as_os_str().as_bytes();
+                framed.push(1);
+                framed.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+                framed.extend_from_slice(bytes);
+            }
+            None => framed.push(0),
+        }
+    }
+    let oid = git2::Oid::hash_object(git2::ObjectType::Blob, &framed)
+        .expect("hashing a path pair in memory cannot fail");
+    FileId::new(format!("git/file/{oid}"))
 }
 
 /// The path this side had, which differs from the row's path after a rename.

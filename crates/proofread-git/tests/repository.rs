@@ -951,6 +951,276 @@ fn a_binary_blob_over_the_artifact_bound_is_described_with_its_real_size() {
     assert!(content.as_artifact().is_none(), "no truncated bytes");
 }
 
+/// A binary candidate pair the adapter may not load to guess a rename.
+///
+/// Rename detection is a content-similarity pass inside libgit2: it reads the
+/// full blobs of added and deleted candidates (the diff's read cap and binary
+/// flag do not bound it) and only skips pairs whose declared sizes differ by
+/// more than a factor of eight. A deleted 600 KiB blob and a similar-sized
+/// added one would therefore both be materialized. The adapter asks for
+/// similarity only when every candidate is within the content bound it reads
+/// anyway; otherwise it asks for exact object matches only, so the pair is an
+/// honest delete plus add rather than a guessed rename.
+#[test]
+fn a_large_binary_pair_is_not_guessed_to_be_a_rename() {
+    let fixture = Fixture::empty();
+    let mut first = String::new();
+    for line in 0..40_000 {
+        first.push_str(&format!("record {line:06}: an unchanged body line\n"));
+    }
+    let second = format!(
+        "{}record 999999: the only edited line\n",
+        &first[..first.len() - 46]
+    );
+    assert!(first.len() > proofread_git::MAX_TEXT_SIDE_BYTES);
+    assert!(second.len() > proofread_git::MAX_TEXT_SIDE_BYTES);
+    fixture.commit(
+        "Add the large record",
+        &[Change::OwnedText("records/old.bin", first.clone())],
+    );
+    let head = fixture.commit(
+        "Replace the large record",
+        &[
+            Change::Delete("records/old.bin"),
+            Change::OwnedText("records/new.bin", second.clone()),
+        ],
+    );
+
+    let review = read_commit(fixture.path(), &head.to_string()).expect("the replacement commit");
+    let paths: Vec<&str> = review
+        .comparison()
+        .files()
+        .iter()
+        .map(|file| file.path())
+        .collect();
+    assert_eq!(
+        paths,
+        vec!["records/new.bin", "records/old.bin"],
+        "the two large blobs are separate added and deleted files"
+    );
+    for file in review.comparison().files() {
+        assert_ne!(
+            file.status(),
+            FileStatus::Renamed,
+            "a rename is not guessed from unloaded content: {file:?}"
+        );
+    }
+    let added = &review.comparison().files()[0];
+    assert_eq!(added.status(), FileStatus::Added);
+    let unloaded = added
+        .modified()
+        .version()
+        .expect("the added side")
+        .content()
+        .as_unloaded()
+        .expect("an over-bound side stays described, not loaded");
+    assert_eq!(unloaded.size(), Some(second.len() as u64));
+    let deleted = &review.comparison().files()[1];
+    assert_eq!(deleted.status(), FileStatus::Deleted);
+    assert!(deleted.modified().is_missing());
+}
+
+/// An object-identical rename of a large blob is still recognised, without
+/// reading it: libgit2 compares object ids before it would compute similarity.
+#[test]
+fn an_exact_large_rename_is_recognised_without_reading_the_blob() {
+    let fixture = Fixture::empty();
+    let blob: &'static [u8] = Box::leak(
+        std::iter::repeat_n(b'\0', 600 * 1024)
+            .chain(b"PRR1".iter().copied())
+            .collect::<Vec<u8>>()
+            .into_boxed_slice(),
+    );
+    fixture.commit(
+        "Add the large blob",
+        &[Change::Bytes("records/old.bin", blob)],
+    );
+    let head = fixture.commit(
+        "Move the large blob",
+        &[
+            Change::Delete("records/old.bin"),
+            Change::Bytes("records/moved.bin", blob),
+        ],
+    );
+
+    let review = read_commit(fixture.path(), &head.to_string()).expect("the rename commit");
+    assert_eq!(review.comparison().files().len(), 1, "one moved file");
+    let file = &review.comparison().files()[0];
+    assert_eq!(file.status(), FileStatus::Renamed);
+    assert_eq!(file.path(), "records/moved.bin");
+    let original = file.original().version().expect("the parent side");
+    let modified = file.modified().version().expect("the commit side");
+    assert_eq!(original.path(), "records/old.bin");
+    assert_eq!(modified.path(), "records/moved.bin");
+    assert_eq!(
+        original.identity(),
+        modified.identity(),
+        "an exact rename keeps one object id on both sides"
+    );
+    let unloaded = modified
+        .content()
+        .as_unloaded()
+        .expect("a 600 KiB side is described, not read");
+    assert_eq!(unloaded.size(), Some(blob.len() as u64));
+}
+
+/// A small rename whose text also changed is still detected by similarity.
+#[test]
+fn a_small_rename_with_edits_is_recognised_with_both_sides() {
+    let fixture = Fixture::empty();
+    fixture.commit(
+        "Open the workspace",
+        &[Change::Text(
+            "notes.txt",
+            "alpha\nbeta\ngamma\ndelta\nepsilon\n",
+        )],
+    );
+    let head = fixture.commit(
+        "Move and revise the notes",
+        &[
+            Change::Delete("notes.txt"),
+            Change::Text("journal.txt", "alpha\nbeta\ngamma\ndelta\nEPSILON\n"),
+        ],
+    );
+
+    let review = read_commit(fixture.path(), &head.to_string()).expect("the moved commit");
+    let file = review
+        .comparison()
+        .files()
+        .iter()
+        .find(|file| file.path() == "journal.txt")
+        .expect("the moved file is presented under its new path");
+    assert_eq!(
+        file.status(),
+        FileStatus::Renamed,
+        "a small rename with an edited line is still a rename"
+    );
+    let original = file.original().version().expect("the parent side");
+    let modified = file.modified().version().expect("the commit side");
+    assert_eq!(original.path(), "notes.txt");
+    assert_eq!(
+        original.content().as_text(),
+        Some("alpha\nbeta\ngamma\ndelta\nepsilon\n")
+    );
+    assert_eq!(
+        modified.content().as_text(),
+        Some("alpha\nbeta\ngamma\ndelta\nEPSILON\n")
+    );
+}
+
+/// The replacement case named in review: an old path whose content is taken
+/// from another file while that other file is deleted.
+///
+/// Observed through the production `read_commit` (default flags, no rewrite or
+/// rename-from-rewrite detection): a tree-to-tree diff has one delta per path,
+/// so this is a modified path plus a deleted file, not a "delete X" with a
+/// "rename Y→X" beside it. Their identities differ and no row is a rename.
+#[test]
+fn a_replaced_path_and_a_deleted_file_stay_distinct_rows() {
+    let fixture = Fixture::empty();
+    fixture.commit(
+        "Open the workspace",
+        &[
+            Change::Text("records/state.record", "version one\n"),
+            Change::Text("records/old.record", "version zero\n"),
+        ],
+    );
+    let head = fixture.commit(
+        "Replace the state",
+        &[
+            Change::Text("records/state.record", "version zero\n"),
+            Change::Delete("records/old.record"),
+        ],
+    );
+    let review = read_commit(fixture.path(), &head.to_string()).expect("the commit");
+    let comparison = review.comparison();
+    assert_eq!(comparison.files().len(), 2);
+    let row = |path: &str| {
+        comparison
+            .files()
+            .iter()
+            .find(|file| file.path() == path)
+            .unwrap_or_else(|| panic!("`{path}` is a row"))
+    };
+    let state = row("records/state.record");
+    assert_eq!(state.status(), FileStatus::Modified);
+    let old = row("records/old.record");
+    assert_eq!(old.status(), FileStatus::Deleted);
+    assert_ne!(state.id(), old.id(), "two rows are two identities");
+    assert_eq!(comparison.file(state.id()), Some(state));
+    assert_eq!(comparison.file(old.id()), Some(old));
+}
+
+/// Two raw paths that only the lossy display conversion makes equal.
+///
+/// Git paths are bytes; `0xfe` and `0xfd` are not valid UTF-8 and both render
+/// as the same replacement character. One file is deleted while another is
+/// moved onto a third raw path that renders identically, so the rows share a
+/// display path. Their identities still differ, and each identity resolves to
+/// its own row and sides — which is what a selected artifact follows.
+#[test]
+fn files_whose_display_paths_collide_keep_distinct_identities() {
+    let fixture = Fixture::empty();
+    fixture.commit(
+        "Open the workspace",
+        &[
+            Change::RawPath(b"records/x\xff.record", b"a deleted record\n"),
+            Change::RawPath(b"records/x\xfe.record", b"moved bytes\n"),
+        ],
+    );
+    let head = fixture.commit(
+        "Move one raw record",
+        &[
+            Change::DeleteRawPath(b"records/x\xff.record"),
+            Change::DeleteRawPath(b"records/x\xfe.record"),
+            Change::RawPath(b"records/x\xfd.record", b"moved bytes\n"),
+        ],
+    );
+    let review = read_commit(fixture.path(), &head.to_string()).expect("the commit");
+    let comparison = review.comparison();
+    assert_eq!(comparison.files().len(), 2, "one deleted, one moved");
+    let deleted = comparison
+        .files()
+        .iter()
+        .find(|file| file.status() == FileStatus::Deleted)
+        .expect("the deleted record is a row");
+    assert!(deleted.path().contains('\u{FFFD}'));
+    let moved = comparison
+        .files()
+        .iter()
+        .find(|file| file.id() != deleted.id())
+        .expect("the moved record is a separate row");
+    assert_eq!(
+        deleted.path(),
+        moved.path(),
+        "the display paths really do collide, which is why display text is not identity"
+    );
+    assert!(
+        moved.path().contains('\u{FFFD}'),
+        "the moved row's display path is the same lossy form: {:?}",
+        moved.path()
+    );
+    // The moved row is the file libgit2 paired as a rename; the model's path
+    // vocabulary is text, so with identical display paths it reports the same
+    // content rather than claiming a rename it cannot name.
+    let original = moved.original().version().expect("the parent side");
+    let modified = moved.modified().version().expect("the new side");
+    assert_eq!(
+        original.identity(),
+        modified.identity(),
+        "the moved content is one object on both sides"
+    );
+    assert_eq!(original.content().as_text(), Some("moved bytes\n"));
+    assert_eq!(modified.content().as_text(), Some("moved bytes\n"));
+    assert_ne!(
+        deleted.id(),
+        moved.id(),
+        "a deleted path and a path moved onto it are different files"
+    );
+    assert_eq!(comparison.file(deleted.id()), Some(deleted));
+    assert_eq!(comparison.file(moved.id()), Some(moved));
+}
+
 /// The object id of `path` in `commit`'s tree.
 fn blob_id(fixture: &Fixture, commit: git2::Oid, path: &str) -> String {
     fixture

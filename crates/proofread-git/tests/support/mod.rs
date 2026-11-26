@@ -35,6 +35,11 @@ pub enum Change {
     Delete(&'static str),
     /// Mark a working file executable, so its staged entry carries mode 100755.
     Executable(&'static str),
+    /// Write a file whose path is raw bytes, which Git allows and UTF-8 text
+    /// cannot always spell.
+    RawPath(&'static [u8], &'static [u8]),
+    /// Delete a file whose path is raw bytes.
+    DeleteRawPath(&'static [u8]),
 }
 
 /// A temporary repository on disk.
@@ -88,6 +93,8 @@ impl Fixture {
                     std::fs::remove_file(self.path().join(path)).expect("delete a fixture file");
                 }
                 Change::Executable(path) => self.make_executable(path),
+                Change::RawPath(path, bytes) => self.write_raw(path, bytes),
+                Change::DeleteRawPath(path) => self.remove_raw(path),
             }
         }
         self.stage_all();
@@ -275,6 +282,26 @@ impl Fixture {
             &Time::new(AUTHORED_SECONDS, AUTHORED_OFFSET_MINUTES),
         )
         .expect("a fixture signature")
+    }
+
+    /// Write one file whose path is raw bytes.
+    fn write_raw(&self, path: &[u8], bytes: &[u8]) {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let relative = std::path::PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()));
+        let full = self.path().join(relative);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).expect("a fixture directory");
+        }
+        std::fs::write(full, bytes).expect("write a raw-path fixture file");
+    }
+
+    /// Delete one file whose path is raw bytes.
+    fn remove_raw(&self, path: &[u8]) {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let relative = std::path::PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()));
+        std::fs::remove_file(self.path().join(relative)).expect("delete a raw-path fixture file");
     }
 
     /// Mark `path` executable in the working tree; staging records the mode.

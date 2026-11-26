@@ -49,6 +49,26 @@
 //! id it holds and its file mode. A presentation uses those to describe a
 //! change Git records without a textual hunk — a pure rename, a mode-only
 //! change, a submodule pointer — instead of drawing it as an empty diff.
+//!
+//! # Bounded rename detection
+//!
+//! `git_diff_find_similar` is the one libgit2 operation that reads blobs the
+//! diff's own read cap does not bound: it loads every added and deleted
+//! candidate whose declared sizes are within a factor of eight, ignoring
+//! `max_size` and the binary flag. The adapter therefore runs a content
+//! similarity pass only when every candidate side is within
+//! [`MAX_TEXT_SIDE_BYTES`]; otherwise it asks libgit2 for exact object-id
+//! matches only, which compares identifiers before any signature is computed.
+//! A small rename with edits is still recognised; an oversized pair is reported
+//! as an honest delete and add rather than a guessed rename.
+//!
+//! # File identity
+//!
+//! A [`proofread_review::FileId`] here is derived from the raw paths a file had
+//! and which of those sides exist, then hashed with Git's in-memory object
+//! hashing (no object is written). It is not the display path: different byte
+//! paths can render identically, and a deleted path is not a file renamed onto
+//! it, so display text cannot be the identity.
 
 mod commit;
 mod history;

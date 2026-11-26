@@ -3282,8 +3282,21 @@ fn a_binary_change_is_summarised_with_its_media_instead_of_looking_empty(cx: &mu
     render_settled(cx, handle);
 
     cx.update_window(handle, |_, window, _| {
+        // The row is addressed by the file identity the review model derives,
+        // so the assertion does not re-state the adapter's string form.
+        let review = proofread_git::read_commit(fixture.path(), &fixture.head().to_string())
+            .expect("the commit's review");
+        let record = review
+            .comparison()
+            .files()
+            .iter()
+            .find(|file| file.path() == "image.bin")
+            .expect("the binary is a changed file");
         let summary = window
-            .find("proofread-unsupported-artifact/image.bin")
+            .find(format!(
+                "proofread-unsupported-artifact/{}",
+                record.id().as_str()
+            ))
             .label()
             .unwrap_or_default()
             .to_owned();
