@@ -1704,13 +1704,15 @@ impl Proofread {
         }
     }
 
-    fn render_chrome(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_chrome(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let is_local = self.active == Some(ActiveSource::Local);
         let local_context = is_local.then(|| self.render_local_context(cx));
-        // The wordmark yields to navigation before the review context does: at
-        // the minimum window the breadcrumb (repository, checkout, actual
-        // branch, inspected ref, Stop) is the information a reviewer acts on.
-        let show_title = window.viewport_size().width >= window.rem_size() * 48.;
+        // A local repository's breadcrumb REPLACES the wordmark: the window
+        // title still names the application, and the band's space belongs to
+        // the repository, checkout, actual branch, inspected ref, and Stop —
+        // the information a reviewer acts on, at every width. Other sources keep
+        // the wordmark beside their context.
+        let show_title = !is_local;
         let theme = cx.theme();
         let (context, provenance) = self.source_identity(cx);
         let notice = match provenance {
@@ -2661,7 +2663,7 @@ impl Render for Proofread {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(self.render_chrome(window, cx))
+            .child(self.render_chrome(cx))
             .child(self.render_workspace(window, cx))
     }
 }
