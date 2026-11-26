@@ -62,13 +62,20 @@
 //! A small rename with edits is still recognised; an oversized pair is reported
 //! as an honest delete and add rather than a guessed rename.
 //!
-//! # File identity
+//! # Paths and file identity
 //!
-//! A [`proofread_review::FileId`] here is derived from the raw paths a file had
-//! and which of those sides exist, then hashed with Git's in-memory object
-//! hashing (no object is written). It is not the display path: different byte
-//! paths can render identically, and a deleted path is not a file renamed onto
-//! it, so display text cannot be the identity.
+//! Git paths are bytes and the review model speaks text, so this adapter
+//! escapes a path losslessly for display: printable UTF-8 stays literal, `\`
+//! and `"` are escaped, and a control byte or a byte that is not part of valid
+//! UTF-8 becomes `\NNN`. Distinct byte paths therefore always have distinct
+//! display paths, and a rename between two names that a lossy conversion would
+//! collapse is still a rename. Ordinary paths are unchanged.
+//!
+//! A [`proofread_review::FileId`] is derived separately, from the raw paths a
+//! file had and which of those sides exist, then hashed with Git's in-memory
+//! object hashing (no object is written). It is not the display path: a
+//! deleted path is not a file renamed onto it, so display text cannot be the
+//! identity.
 
 mod commit;
 mod history;

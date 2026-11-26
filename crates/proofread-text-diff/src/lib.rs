@@ -642,6 +642,43 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_patch_keeps_both_escaped_paths_distinct() {
+        // The display paths a Git source supplies for invalid bytes are already
+        // escaped; the tool must embed them as they are, not normalise them
+        // back into one lossy string.
+        let comparison = Comparison::new(
+            ComparisonId::new("test/raw-rename"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("git/file/one"),
+                facted(
+                    "records/x\\376.record",
+                    "moved bytes\n",
+                    "blob-one",
+                    "100644",
+                ),
+                facted(
+                    "records/x\\375.record",
+                    "moved bytes\n",
+                    "blob-one",
+                    "100644",
+                ),
+            )],
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
+        let patch = prepared.files()[0].patch();
+        assert!(
+            patch.contains("rename from records/x\\376.record"),
+            "the path it had is kept: {patch}"
+        );
+        assert!(
+            patch.contains("rename to records/x\\375.record"),
+            "the path it has is kept: {patch}"
+        );
+    }
+
+    #[test]
     fn a_renamed_artifact_names_the_path_it_had_as_well_as_the_new_one() {
         let bytes = Content::artifact(
             "application/octet-stream",

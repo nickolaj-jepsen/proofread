@@ -360,7 +360,7 @@ pub fn read_commit_based(
         let path = new
             .path()
             .or_else(|| old.path())
-            .map(|path| path.to_string_lossy().into_owned())
+            .map(display_path)
             .unwrap_or_else(|| "unknown path".to_owned());
         let added = matches!(status, git2::Delta::Added);
         let deleted = matches!(status, git2::Delta::Deleted);
@@ -555,13 +555,11 @@ fn similarity_candidates_are_bounded(repository: &git2::Repository, diff: &git2:
 /// The stable identity of one changed file inside its comparison.
 ///
 /// It is derived from the *raw* paths the file had and from which of those
-/// sides exist — never from a list position and never from the lossy display
-/// string. Two different byte paths can render identically (`to_string_lossy`
-/// replaces every invalid sequence with the same replacement character), and a
-/// deleted path is not the file that was renamed onto that path, so a display
-/// string is not an identity. The framed bytes are hashed with Git's own object
-/// hashing, which is in memory and writes no object: the identity is compact,
-/// stable across reordering, and collision-resistant.
+/// sides exist — never from a list position and never from a display string: a
+/// deleted path is not the file that was renamed onto that path, so display
+/// text cannot be the identity. The framed bytes are hashed with Git's own
+/// object hashing, which is in memory and writes no object: the identity is
+/// compact, stable across reordering, and collision-resistant.
 fn file_id(original: Option<&Path>, modified: Option<&Path>) -> FileId {
     let mut framed = Vec::with_capacity(64);
     for side in [original, modified] {
@@ -580,11 +578,78 @@ fn file_id(original: Option<&Path>, modified: Option<&Path>) -> FileId {
     FileId::new(format!("git/file/{oid}"))
 }
 
-/// The path this side had, which differs from the row's path after a rename.
+/// The path this side had, in the same escaped display form as the row's path.
 fn side_path(file: &git2::DiffFile<'_>, fallback: &str) -> String {
     file.path()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(display_path)
         .unwrap_or_else(|| fallback.to_owned())
+}
+
+/// A lossless, readable display form of one raw Git path.
+///
+/// Git paths are bytes, and the review model speaks text, so the conversion has
+/// to be reversible or two different paths can render the same and a real
+/// rename looks like an unchanged file. This is the C-style escape Git itself
+/// uses for unusual paths, applied per byte:
+///
+/// - a printable character of valid UTF-8 stays literal, so ordinary paths are
+///   unchanged and non-ASCII names stay readable;
+/// - `\` becomes `\\` and `"` becomes `\"`, so a path that merely *looks*
+///   like an escape sequence cannot be confused with one;
+/// - a control byte or a byte that is not part of valid UTF-8 becomes `\NNN`
+///   (three octal digits).
+///
+/// Every emitted `\` therefore introduces exactly one escape, which makes the
+/// conversion injective: distinct byte paths always produce distinct display
+/// paths. The identity of a file is still derived from the raw bytes, not from
+/// this string.
+fn display_path(path: &Path) -> String {
+    let bytes = path.as_os_str().as_bytes();
+    let mut display = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                push_visible(&mut display, text);
+                return display;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                if valid > 0 {
+                    let text = std::str::from_utf8(&rest[..valid])
+                        .expect("a prefix from_utf8 already accepted");
+                    push_visible(&mut display, text);
+                }
+                let invalid = error.error_len().unwrap_or(rest.len() - valid);
+                for byte in &rest[valid..valid + invalid] {
+                    push_escape(&mut display, *byte);
+                }
+                rest = &rest[valid + invalid..];
+            }
+        }
+    }
+}
+
+/// Appends valid text, escaping only what could be confused with an escape.
+fn push_visible(display: &mut String, text: &str) {
+    for character in text.chars() {
+        match character {
+            '\\' => display.push_str("\\\\"),
+            '"' => display.push_str("\\\""),
+            control if control.is_control() => {
+                let mut buffer = [0u8; 4];
+                for byte in control.encode_utf8(&mut buffer).as_bytes() {
+                    push_escape(display, *byte);
+                }
+            }
+            other => display.push(other),
+        }
+    }
+}
+
+/// Appends one byte as a three-digit octal escape.
+fn push_escape(display: &mut String, byte: u8) {
+    display.push_str(&format!("\\{byte:03o}"));
 }
 
 /// What the tree declares about one side besides its content: the object id it

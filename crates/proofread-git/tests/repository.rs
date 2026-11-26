@@ -1151,15 +1151,15 @@ fn a_replaced_path_and_a_deleted_file_stay_distinct_rows() {
     assert_eq!(comparison.file(old.id()), Some(old));
 }
 
-/// Two raw paths that only the lossy display conversion makes equal.
+/// A rename between raw paths that are not valid UTF-8 is presented as a
+/// rename, with two distinct lossless paths.
 ///
-/// Git paths are bytes; `0xfe` and `0xfd` are not valid UTF-8 and both render
-/// as the same replacement character. One file is deleted while another is
-/// moved onto a third raw path that renders identically, so the rows share a
-/// display path. Their identities still differ, and each identity resolves to
-/// its own row and sides — which is what a selected artifact follows.
+/// Git paths are bytes; `0xfe` and `0xfd` are not valid UTF-8, so a lossy text
+/// conversion would render both the same and the change would look like an
+/// unchanged file. The adapter escapes each invalid byte (`\\NNN`), so the two
+/// paths are distinct, the row is a rename, and the file identities stay unique.
 #[test]
-fn files_whose_display_paths_collide_keep_distinct_identities() {
+fn a_raw_path_rename_keeps_lossless_distinct_display_paths() {
     let fixture = Fixture::empty();
     fixture.commit(
         "Open the workspace",
@@ -1178,33 +1178,31 @@ fn files_whose_display_paths_collide_keep_distinct_identities() {
     );
     let review = read_commit(fixture.path(), &head.to_string()).expect("the commit");
     let comparison = review.comparison();
-    assert_eq!(comparison.files().len(), 2, "one deleted, one moved");
+    assert_eq!(comparison.files().len(), 2, "one deleted, one renamed");
     let deleted = comparison
         .files()
         .iter()
         .find(|file| file.status() == FileStatus::Deleted)
         .expect("the deleted record is a row");
-    assert!(deleted.path().contains('\u{FFFD}'));
-    let moved = comparison
+    let renamed = comparison
         .files()
         .iter()
-        .find(|file| file.id() != deleted.id())
-        .expect("the moved record is a separate row");
+        .find(|file| file.status() == FileStatus::Renamed)
+        .expect("the moved record is presented as a rename");
     assert_eq!(
         deleted.path(),
-        moved.path(),
-        "the display paths really do collide, which is why display text is not identity"
+        "records/x\\377.record",
+        "an invalid byte is escaped as three octal digits"
     );
-    assert!(
-        moved.path().contains('\u{FFFD}'),
-        "the moved row's display path is the same lossy form: {:?}",
-        moved.path()
+    let original = renamed.original().version().expect("the parent side");
+    let modified = renamed.modified().version().expect("the new side");
+    assert_eq!(original.path(), "records/x\\376.record");
+    assert_eq!(modified.path(), "records/x\\375.record");
+    assert_ne!(
+        original.path(),
+        modified.path(),
+        "a rename names the path it had and the path it has"
     );
-    // The moved row is the file libgit2 paired as a rename; the model's path
-    // vocabulary is text, so with identical display paths it reports the same
-    // content rather than claiming a rename it cannot name.
-    let original = moved.original().version().expect("the parent side");
-    let modified = moved.modified().version().expect("the new side");
     assert_eq!(
         original.identity(),
         modified.identity(),
@@ -1212,13 +1210,45 @@ fn files_whose_display_paths_collide_keep_distinct_identities() {
     );
     assert_eq!(original.content().as_text(), Some("moved bytes\n"));
     assert_eq!(modified.content().as_text(), Some("moved bytes\n"));
-    assert_ne!(
-        deleted.id(),
-        moved.id(),
-        "a deleted path and a path moved onto it are different files"
-    );
+    assert_ne!(deleted.id(), renamed.id());
     assert_eq!(comparison.file(deleted.id()), Some(deleted));
-    assert_eq!(comparison.file(moved.id()), Some(moved));
+    assert_eq!(comparison.file(renamed.id()), Some(renamed));
+}
+
+/// A path that merely looks like an escape is not one.
+///
+/// `records/x\376.record` (a literal backslash and digits) and `records/x\xfe.record`
+/// (one invalid byte) must stay distinguishable in the display form, or the
+/// escape could be confused with a real path and two files could share a label.
+#[test]
+fn an_escape_looking_path_stays_distinct_from_an_invalid_byte() {
+    let fixture = Fixture::empty();
+    let head = fixture.commit(
+        "Add two look-alike records",
+        &[
+            Change::RawPath(br"records/x\376.record", b"literal escape name\n"),
+            Change::RawPath(b"records/x\xfe.record", b"invalid byte name\n"),
+        ],
+    );
+    let review = read_commit(fixture.path(), &head.to_string()).expect("the commit");
+    let comparison = review.comparison();
+    assert_eq!(comparison.files().len(), 2);
+    let literal = comparison
+        .files()
+        .iter()
+        .find(|file| file.path().contains("\\\\376"))
+        .expect("the literal escape name is escaped once more");
+    let invalid = comparison
+        .files()
+        .iter()
+        .find(|file| file.path().contains("\\376") && file.id() != literal.id())
+        .expect("the invalid byte is written as its octal escape");
+    assert_eq!(literal.path(), "records/x\\\\376.record");
+    assert_eq!(invalid.path(), "records/x\\376.record");
+    assert_ne!(literal.path(), invalid.path());
+    assert_ne!(literal.id(), invalid.id());
+    assert_eq!(comparison.file(literal.id()), Some(literal));
+    assert_eq!(comparison.file(invalid.id()), Some(invalid));
 }
 
 /// The object id of `path` in `commit`'s tree.

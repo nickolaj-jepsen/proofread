@@ -176,6 +176,26 @@ impl Fixture {
             .expect("a merge commit")
     }
 
+    /// Write one file whose path is raw bytes, which Git allows and UTF-8
+    /// text cannot always spell.
+    fn write_raw(&self, path: &[u8], bytes: &[u8]) {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let relative = PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()));
+        let full = self.path().join(relative);
+        std::fs::create_dir_all(full.parent().expect("a fixture directory"))
+            .expect("a fixture directory");
+        std::fs::write(full, bytes).expect("write a raw-path fixture file");
+    }
+
+    /// Delete one file whose path is raw bytes.
+    fn remove_raw(&self, path: &[u8]) {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let relative = PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()));
+        std::fs::remove_file(self.path().join(relative)).expect("delete a raw-path fixture file");
+    }
+
     /// Delete one file from the working tree before the next commit.
     fn remove(&self, path: &str) {
         std::fs::remove_file(self.path().join(path)).expect("delete a fixture file");
@@ -3374,4 +3394,50 @@ fn a_text_change_is_navigable_and_copyable_through_the_diff_component(cx: &mut T
         "alpha\nbeta\ngamma",
         "copying the original side yields the file the parent recorded"
     );
+}
+
+/// A rename between raw paths that are not valid UTF-8 is presented as a
+/// rename, not as a file whose content happens to be the same.
+///
+/// A lossy text conversion renders `0xfe` and `0xfd` identically, which made a
+/// real filename change look like an unchanged file. The Git adapter's escaped
+/// display form keeps both paths, and the production comparison parses and
+/// states the rename.
+#[gpui_kit::test]
+fn a_raw_path_rename_states_both_paths_instead_of_looking_unchanged(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    fixture.write_raw(b"records/x\xfe.record", b"moved bytes\n");
+    fixture.commit_bytes("Open the workspace", &[]);
+    fixture.remove_raw(b"records/x\xfe.record");
+    fixture.write_raw(b"records/x\xfd.record", b"moved bytes\n");
+    fixture.commit_bytes("Move one raw record", &[]);
+    let handle = open_and_settle(cx, &fixture, 1);
+    render_settled(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-change-indicator").label(),
+            Some(
+                "Renamed records/x\\376.record → records/x\\375.record · same content on both sides"
+            ),
+            "both raw paths are named, so the rename does not look like no change"
+        );
+        assert!(
+            window.try_find("proofread-detail-error").is_none(),
+            "the escaped paths are a patch the Diff component parses"
+        );
+        assert!(
+            window.find("file-header").visible(),
+            "the component draws the renamed file"
+        );
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 1")
+        );
+        assert!(
+            window.try_find("proofread-comparison-empty").is_none(),
+            "a rename is a change, not an empty comparison"
+        );
+    })
+    .expect("render the Proofread window");
 }
