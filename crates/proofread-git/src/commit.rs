@@ -8,7 +8,9 @@
 
 use std::path::Path;
 
-use proofread_review::{ChangedFile, Comparison, Content, FileId, FileSide, Snapshot, SnapshotId};
+use proofread_review::{
+    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, Snapshot, SnapshotId,
+};
 
 use crate::history::message_text;
 use crate::open::{open_repository, short};
@@ -56,10 +58,106 @@ impl CommitMetadata {
     }
 }
 
+/// One parent of a commit, as the workspace can choose between the others.
+///
+/// The parent's own commit identity is what names it: its position exists only
+/// to say "second parent" to a reader, so a reordering of a commit's parents
+/// cannot make two choices share an identity. Only a commit the adapter read
+/// produces one, which is why a choice cannot name a commit that is not a
+/// parent at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComparisonParent {
+    oid: String,
+    short_oid: String,
+    position: usize,
+    count: usize,
+}
+
+impl ComparisonParent {
+    fn new(oid: String, position: usize, count: usize) -> Self {
+        Self {
+            short_oid: short(&oid),
+            oid,
+            position,
+            count,
+        }
+    }
+
+    /// The parent commit's full identity.
+    pub fn oid(&self) -> &str {
+        &self.oid
+    }
+
+    /// The parent's abbreviated identity, as Git displays it.
+    pub fn short_oid(&self) -> &str {
+        &self.short_oid
+    }
+
+    /// The parent's 1-based position in the commit's own parent order.
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    /// How many parents the commit has, so a reader can place this one.
+    pub fn parent_count(&self) -> usize {
+        self.count
+    }
+
+    /// Whether this is the commit's first parent, which is its default baseline.
+    pub fn is_first(&self) -> bool {
+        self.position == 1
+    }
+
+    /// The label naming this parent as one side of a comparison.
+    ///
+    /// A merge's parents are numbered; a normal commit's single parent is
+    /// simply named, because there is nothing to choose between.
+    pub fn label(&self) -> String {
+        if self.count > 1 {
+            format!("{} · {}", self.short_oid, ordinal_parent(self.position))
+        } else {
+            self.short_oid.clone()
+        }
+    }
+}
+
+/// "first parent", "second parent", … for the parents a merge can have.
+fn ordinal_parent(position: usize) -> String {
+    let word = match position {
+        1 => "first",
+        2 => "second",
+        3 => "third",
+        4 => "fourth",
+        5 => "fifth",
+        6 => "sixth",
+        7 => "seventh",
+        8 => "eighth",
+        9 => "ninth",
+        10 => "tenth",
+        other => return format!("parent {other}"),
+    };
+    format!("{word} parent")
+}
+
+/// Which baseline a commit's changes are compared with.
+///
+/// A root commit has no parent and is compared with Git's empty tree either
+/// way; naming a parent for it is refused rather than silently ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComparisonBase {
+    /// The commit's own first parent: the baseline a commit review starts from.
+    FirstParent,
+    /// One parent the commit has, chosen explicitly.
+    Parent(ComparisonParent),
+}
+
 /// One commit's metadata and its explicit original/modified comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitReview {
+    commit: ComparisonId,
     metadata: CommitMetadata,
+    parents: Vec<ComparisonParent>,
+    baseline: Option<ComparisonParent>,
     comparison: Comparison,
 }
 
@@ -73,6 +171,27 @@ impl CommitReview {
     pub fn comparison(&self) -> &Comparison {
         &self.comparison
     }
+
+    /// The commit's own comparison identity: this commit against its first
+    /// parent, or against the empty tree when it is a root commit.
+    ///
+    /// It is the identity the workspace's history row carries, so it stays the
+    /// same whichever parent the user chose to look through.
+    pub fn commit_comparison(&self) -> &ComparisonId {
+        &self.commit
+    }
+
+    /// Every parent the commit has, in Git's own order.
+    pub fn parents(&self) -> &[ComparisonParent] {
+        &self.parents
+    }
+
+    /// The parent this review compares against.
+    ///
+    /// `None` only for a root commit, whose baseline is the empty tree.
+    pub fn baseline(&self) -> Option<&ComparisonParent> {
+        self.baseline.as_ref()
+    }
 }
 
 /// Read one commit as a review of its changes.
@@ -80,8 +199,23 @@ impl CommitReview {
 /// An ordinary commit is compared with its sole parent; a root commit with
 /// Git's empty tree, which is passed as libgit2's null tree so reviewing it
 /// never writes an object; a merge with its first parent, labelled as such
-/// until another parent can be chosen.
+/// until another parent is chosen with [`read_commit_based`].
 pub fn read_commit(path: impl AsRef<Path>, oid: &str) -> Result<CommitReview, Problem> {
+    read_commit_based(path, oid, &ComparisonBase::FirstParent)
+}
+
+/// Read one commit against an explicitly chosen baseline.
+///
+/// This is the same read as [`read_commit`] with the baseline named: the same
+/// diff, the same file sides, and the same comparison the workspace already
+/// presents. Choosing a merge's first parent is the commit's own comparison;
+/// another parent is a distinct comparison identity whose original snapshot is
+/// that parent's tree.
+pub fn read_commit_based(
+    path: impl AsRef<Path>,
+    oid: &str,
+    base: &ComparisonBase,
+) -> Result<CommitReview, Problem> {
     let repository = open_repository(path.as_ref())?;
     let oid = git2::Oid::from_str(oid)
         .map_err(|error| Problem::new(format!("`{oid}` is not a commit id: {error}")))?;
@@ -91,26 +225,32 @@ pub fn read_commit(path: impl AsRef<Path>, oid: &str) -> Result<CommitReview, Pr
     let tree = commit
         .tree()
         .map_err(|error| Problem::new(format!("Commit {oid}'s tree could not be read: {error}")))?;
+    let parents = parents_of(&commit, oid)?;
+    let baseline = choose_baseline(&parents, base, oid)?;
 
-    let (baseline, baseline_label) = if commit.parent_count() == 0 {
+    let (baseline_tree, baseline_label) = match &baseline {
         // `None` is libgit2's empty tree. Building the empty tree object would
         // write to the object store, and reviewing must not mutate a repository.
-        (None, "Empty tree".to_owned())
-    } else {
-        let parent = commit.parent(0).map_err(|error| {
-            Problem::new(format!("Commit {oid}'s parent could not be read: {error}"))
-        })?;
-        let parent_tree = parent.tree().map_err(|error| {
-            Problem::new(format!(
-                "Commit {oid}'s parent tree could not be read: {error}"
-            ))
-        })?;
-        let label = if commit.parent_count() > 1 {
-            format!("{} · first parent", short(&parent.id().to_string()))
-        } else {
-            short(&parent.id().to_string())
-        };
-        (Some(parent_tree), label)
+        None => (None, "Empty tree".to_owned()),
+        Some(parent) => {
+            let parent_oid = git2::Oid::from_str(parent.oid()).map_err(|error| {
+                Problem::new(format!("`{}` is not a commit id: {error}", parent.oid()))
+            })?;
+            let parent_commit = commit.parent(parent.position() - 1).map_err(|error| {
+                Problem::new(format!(
+                    "Commit {oid}'s {} could not be read: {error}",
+                    parent.label()
+                ))
+            })?;
+            debug_assert_eq!(parent_commit.id(), parent_oid);
+            let parent_tree = parent_commit.tree().map_err(|error| {
+                Problem::new(format!(
+                    "Commit {oid}'s {} tree could not be read: {error}",
+                    parent.label()
+                ))
+            })?;
+            (Some(parent_tree), parent.label())
+        }
     };
 
     let mut options = git2::DiffOptions::new();
@@ -120,7 +260,7 @@ pub fn read_commit(path: impl AsRef<Path>, oid: &str) -> Result<CommitReview, Pr
     options.context_lines(3);
     options.include_typechange(true);
     let mut diff = repository
-        .diff_tree_to_tree(baseline.as_ref(), Some(&tree), Some(&mut options))
+        .diff_tree_to_tree(baseline_tree.as_ref(), Some(&tree), Some(&mut options))
         .map_err(|error| Problem::new(format!("Commit {oid} could not be compared: {error}")))?;
     let mut find = git2::DiffFindOptions::new();
     find.renames(true);
@@ -161,9 +301,9 @@ pub fn read_commit(path: impl AsRef<Path>, oid: &str) -> Result<CommitReview, Pr
     }
 
     let comparison = Comparison::new(
-        commit_comparison_id(&oid.to_string()),
+        comparison_id(&oid.to_string(), &baseline),
         Snapshot::new(
-            SnapshotId::new(match &baseline {
+            SnapshotId::new(match &baseline_tree {
                 Some(tree) => format!("git/tree/{}", tree.id()),
                 None => "git/empty-tree".to_owned(),
             }),
@@ -196,6 +336,7 @@ pub fn read_commit(path: impl AsRef<Path>, oid: &str) -> Result<CommitReview, Pr
     let author = commit.author();
     let when = author.when();
     Ok(CommitReview {
+        commit: commit_comparison_id(&oid.to_string()),
         metadata: CommitMetadata {
             short_id: short(&oid.to_string()),
             author: author.name().unwrap_or("unknown author").to_owned(),
@@ -203,8 +344,77 @@ pub fn read_commit(path: impl AsRef<Path>, oid: &str) -> Result<CommitReview, Pr
             subject: message_subject,
             body,
         },
+        parents,
+        baseline,
         comparison,
     })
+}
+
+/// Every parent of `commit`, in Git's own order.
+fn parents_of(commit: &git2::Commit<'_>, oid: git2::Oid) -> Result<Vec<ComparisonParent>, Problem> {
+    let count = commit.parent_count();
+    let mut parents = Vec::with_capacity(count);
+    for index in 0..count {
+        let parent = commit.parent(index).map_err(|error| {
+            Problem::new(format!(
+                "Commit {oid}'s parent {} could not be read: {error}",
+                index + 1
+            ))
+        })?;
+        parents.push(ComparisonParent::new(
+            parent.id().to_string(),
+            index + 1,
+            count,
+        ));
+    }
+    Ok(parents)
+}
+
+/// The parent one review compares against, from the choice the caller named.
+///
+/// A choice is resolved against the commit's real parents: the parent's own
+/// identity decides, so a choice that names a commit this commit does not have
+/// as a parent is refused instead of quietly comparing against another one.
+fn choose_baseline(
+    parents: &[ComparisonParent],
+    base: &ComparisonBase,
+    oid: git2::Oid,
+) -> Result<Option<ComparisonParent>, Problem> {
+    match base {
+        ComparisonBase::FirstParent => Ok(parents.first().cloned()),
+        ComparisonBase::Parent(chosen) => {
+            if parents.is_empty() {
+                return Err(Problem::new(format!(
+                    "Commit {oid} is a root commit, so it has no parent to compare with."
+                )));
+            }
+            parents
+                .iter()
+                .find(|parent| parent.oid() == chosen.oid())
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| {
+                    Problem::new(format!(
+                        "{} is not a parent of commit {oid}.",
+                        short(chosen.oid())
+                    ))
+                })
+        }
+    }
+}
+
+/// The comparison identity of `oid` against one baseline.
+///
+/// The first parent is the commit's own comparison: choosing it explicitly
+/// must not create a second identity for the same content. Another parent is
+/// named after itself, so two baselines of one commit can never be confused.
+fn comparison_id(oid: &str, baseline: &Option<ComparisonParent>) -> ComparisonId {
+    match baseline {
+        Some(parent) if !parent.is_first() => {
+            ComparisonId::new(format!("git/{oid}/parent/{}", parent.oid()))
+        }
+        _ => commit_comparison_id(oid),
+    }
 }
 
 /// The path this side had, which differs from the row's path after a rename.

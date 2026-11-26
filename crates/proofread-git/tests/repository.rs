@@ -5,8 +5,10 @@
 
 mod support;
 
-use proofread_git::{HeadState, RepositoryOpen, open, read_commit, read_history};
-use proofread_review::{Content, FileStatus};
+use proofread_git::{
+    ComparisonBase, HeadState, RepositoryOpen, open, read_commit, read_commit_based, read_history,
+};
+use proofread_review::{ComparisonId, Content, FileStatus, SnapshotId};
 use support::{AUTHOR, AUTHORED_AT, Change, Fixture};
 
 /// A fixture repository with three linear commits on `main`.
@@ -411,6 +413,231 @@ fn a_merge_is_compared_with_its_explicitly_identified_first_parent() {
     assert!(
         comparison.files().is_empty(),
         "the merge tree equals its first parent's, so there is nothing to review"
+    );
+}
+
+/// A merge commit whose tree differs from every one of its parents.
+///
+/// Each parent lacks something the merge has and keeps something the other
+/// parent does not have, so comparing with one parent shows different content
+/// than comparing with the other.
+struct Divergent {
+    base: git2::Oid,
+    main_side: git2::Oid,
+    side_side: git2::Oid,
+    merge: git2::Oid,
+}
+
+fn divergent_merge() -> (Fixture, Divergent) {
+    let fixture = Fixture::empty();
+    let base = fixture.commit("Open the workspace", &[Change::Text("base.txt", "base\n")]);
+    let main_side = fixture.commit(
+        "Add the main side",
+        &[Change::Text("main.txt", "main side\n")],
+    );
+    // The second parent is written to the object store only, so the checkout
+    // stays on `main` and the merge below is what a workspace opening this
+    // repository selects first.
+    let side_tree = fixture.tree(&[("base.txt", "base\n"), ("side.txt", "side side\n")]);
+    let side_side = fixture.commit_tree("Add the side", side_tree, &[base], None);
+    // The merge keeps both sides and adds a resolution neither parent has, so
+    // it does change something relative to each parent.
+    let merge_tree = fixture.tree(&[
+        ("base.txt", "base\n"),
+        ("main.txt", "main side\n"),
+        ("side.txt", "side side\n"),
+        ("resolution.txt", "resolution\n"),
+    ]);
+    let merge = fixture.commit_tree(
+        "Merge the side",
+        merge_tree,
+        &[main_side, side_side],
+        Some("HEAD"),
+    );
+    (
+        fixture,
+        Divergent {
+            base,
+            main_side,
+            side_side,
+            merge,
+        },
+    )
+}
+
+#[test]
+fn a_merge_names_every_parent_and_compares_with_its_first_one_by_default() {
+    let (fixture, merge) = divergent_merge();
+    let short = |oid: &git2::Oid| oid.to_string()[..7].to_owned();
+    let review = read_commit(fixture.path(), &merge.merge.to_string()).expect("the merge commit");
+
+    let parents = review.parents();
+    assert_eq!(parents.len(), 2, "a merge exposes both of its parents");
+    assert_eq!(parents[0].oid(), merge.main_side.to_string());
+    assert_eq!(parents[1].oid(), merge.side_side.to_string());
+    assert_eq!(parents[0].position(), 1);
+    assert_eq!(parents[1].position(), 2);
+    assert_eq!(
+        parents[0].label(),
+        format!("{} · first parent", short(&merge.main_side))
+    );
+    assert_eq!(
+        parents[1].label(),
+        format!("{} · second parent", short(&merge.side_side))
+    );
+
+    // The default is the first parent, and the review says which parent that is.
+    assert_eq!(
+        review.baseline().map(|parent| parent.oid().to_owned()),
+        Some(merge.main_side.to_string())
+    );
+    assert_eq!(
+        review.comparison().original().label(),
+        format!("{} · first parent", short(&merge.main_side))
+    );
+
+    // The commit's own identity is its history row, whatever baseline is shown.
+    let row = ComparisonId::new(format!("git/{}", merge.merge));
+    assert_eq!(review.commit_comparison(), &row);
+    assert_eq!(
+        review.comparison().id(),
+        &row,
+        "the default comparison is the commit's own, not a second identity"
+    );
+
+    // A single-parent commit and a root commit offer no choice at all, so no
+    // surface can present a misleading enabled one.
+    let normal = read_commit(fixture.path(), &merge.main_side.to_string()).expect("the main side");
+    assert_eq!(normal.parents().len(), 1);
+    assert_eq!(normal.parents()[0].label(), short(&merge.base));
+    let root = read_commit(fixture.path(), &merge.base.to_string()).expect("the root commit");
+    assert!(root.parents().is_empty(), "a root commit has no parent");
+    assert!(
+        root.baseline().is_none(),
+        "a root commit's baseline is the empty tree, not a parent"
+    );
+    assert_eq!(root.comparison().original().label(), "Empty tree");
+}
+
+#[test]
+fn choosing_another_merge_parent_compares_against_that_parent_explicitly() {
+    let (fixture, merge) = divergent_merge();
+    let short = |oid: &git2::Oid| oid.to_string()[..7].to_owned();
+    let default = read_commit(fixture.path(), &merge.merge.to_string()).expect("the merge commit");
+    let second = read_commit_based(
+        fixture.path(),
+        &merge.merge.to_string(),
+        &ComparisonBase::Parent(default.parents()[1].clone()),
+    )
+    .expect("the second parent's comparison");
+
+    // The choice is a different comparison, named after the parent it uses, and
+    // it is still the same commit's review.
+    assert_eq!(
+        second.comparison().id().as_str(),
+        format!("git/{}/parent/{}", merge.merge, merge.side_side)
+    );
+    assert_eq!(second.commit_comparison(), default.commit_comparison());
+    assert_eq!(
+        second.comparison().original().label(),
+        format!("{} · second parent", short(&merge.side_side))
+    );
+    let side_tree = fixture
+        .repository()
+        .find_commit(merge.side_side)
+        .expect("the second parent")
+        .tree()
+        .expect("its tree")
+        .id();
+    assert_eq!(
+        second.comparison().original().id(),
+        &SnapshotId::new(format!("git/tree/{side_tree}")),
+        "the original snapshot is the chosen parent's tree"
+    );
+    assert_eq!(
+        second.comparison().modified().id(),
+        default.comparison().modified().id(),
+        "both comparisons review the same commit"
+    );
+
+    // Each parent shows the changes that parent genuinely lacks, with the
+    // fixture's literal content.
+    let paths = |review: &proofread_git::CommitReview| {
+        let mut paths: Vec<String> = review
+            .comparison()
+            .files()
+            .iter()
+            .map(|file| file.path().to_owned())
+            .collect();
+        paths.sort();
+        paths
+    };
+    let added = |review: &proofread_git::CommitReview, path: &str| {
+        let file = review
+            .comparison()
+            .files()
+            .iter()
+            .find(|file| file.path() == path)
+            .unwrap_or_else(|| panic!("`{path}` is one of the changes"));
+        assert_eq!(file.status(), FileStatus::Added);
+        assert!(file.original().is_missing());
+        file.modified()
+            .version()
+            .expect("the commit side")
+            .content()
+            .as_text()
+            .expect("text")
+            .to_owned()
+    };
+    assert_eq!(
+        paths(&default),
+        vec!["resolution.txt".to_owned(), "side.txt".to_owned()]
+    );
+    assert_eq!(added(&default, "side.txt"), "side side\n");
+    assert_eq!(added(&default, "resolution.txt"), "resolution\n");
+    assert_eq!(
+        paths(&second),
+        vec!["main.txt".to_owned(), "resolution.txt".to_owned()]
+    );
+    assert_eq!(added(&second, "main.txt"), "main side\n");
+    assert_eq!(added(&second, "resolution.txt"), "resolution\n");
+}
+
+#[test]
+fn a_parent_a_commit_does_not_have_is_refused_rather_than_substituted() {
+    let (fixture, merge) = divergent_merge();
+    let normal = read_commit(fixture.path(), &merge.main_side.to_string()).expect("the main side");
+    let not_a_parent = normal.parents()[0].clone();
+    assert_eq!(not_a_parent.oid(), merge.base.to_string());
+    let refusal = read_commit_based(
+        fixture.path(),
+        &merge.merge.to_string(),
+        &ComparisonBase::Parent(not_a_parent.clone()),
+    )
+    .expect_err("the root commit is not a parent of the merge");
+    assert!(
+        refusal.message().contains("is not a parent of commit"),
+        "the refusal says what the chosen commit is not: {}",
+        refusal.message()
+    );
+
+    // A root commit has no parent to name, so naming one is refused instead of
+    // silently reviewing the empty tree.
+    let root = read_commit(fixture.path(), &merge.base.to_string()).expect("the root commit");
+    let refusal = read_commit_based(
+        fixture.path(),
+        &merge.base.to_string(),
+        &ComparisonBase::Parent(not_a_parent),
+    )
+    .expect_err("a root commit has no parent to compare with");
+    assert!(
+        refusal.message().contains("root commit"),
+        "the refusal names the reason: {}",
+        refusal.message()
+    );
+    assert!(
+        root.parents().is_empty(),
+        "reading it again still reports no parent"
     );
 }
 

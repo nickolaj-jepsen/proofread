@@ -150,6 +150,58 @@ impl Fixture {
             .expect("a merge commit")
     }
 
+    /// A tree built from these files, without touching the index or the
+    /// working tree.
+    ///
+    /// It lets a fixture arrange a second branch, or a resolution both sides
+    /// lack, while the checkout stays where it is.
+    pub fn tree(&self, files: &[(&str, &str)]) -> Oid {
+        let mut builder = self
+            .repository
+            .treebuilder(None)
+            .expect("a fixture tree builder");
+        for (path, content) in files {
+            let blob = self
+                .repository
+                .blob(content.as_bytes())
+                .expect("a fixture blob");
+            builder
+                .insert(*path, blob, 0o100644)
+                .expect("a fixture tree entry");
+        }
+        builder.write().expect("a fixture tree")
+    }
+
+    /// Commit `tree` with explicit parents, updating `ref` when one is named.
+    ///
+    /// `None` leaves every ref alone, which is how a fixture makes a commit
+    /// reachable only as another commit's parent.
+    pub fn commit_tree(
+        &self,
+        message: &str,
+        tree: Oid,
+        parents: &[Oid],
+        reference: Option<&str>,
+    ) -> Oid {
+        let tree = self.repository.find_tree(tree).expect("a fixture tree");
+        let parents: Vec<git2::Commit<'_>> = parents
+            .iter()
+            .map(|oid| self.repository.find_commit(*oid).expect("a fixture parent"))
+            .collect();
+        let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+        let signature = self.signature();
+        self.repository
+            .commit(
+                reference,
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parent_refs,
+            )
+            .expect("a fixture commit")
+    }
+
     /// The commit `HEAD` currently names, or `None` while it is unborn.
     pub fn head_oid(&self) -> Option<Oid> {
         self.repository.head().ok().and_then(|head| head.target())
