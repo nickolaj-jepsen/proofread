@@ -58,6 +58,14 @@ const MAX_CONTRIBUTION_TITLE: usize = 64;
 /// The longest media type a contribution may declare.
 const MAX_MEDIA_TYPE: usize = 128;
 
+/// The most additional source media types one contribution may accept.
+///
+/// A tool that parses a format it was not handed natively (for example the
+/// generic opaque bytes a Git adapter supplies) names the source media it
+/// accepts, so the host can route a real repository artifact to it without the
+/// adapter knowing the format.
+const MAX_SOURCE_MEDIA_TYPES: usize = 4;
+
 /// The most rows a comparison result may carry.
 const MAX_RESULT_ROWS: usize = 128;
 
@@ -82,14 +90,21 @@ pub struct ComparisonToolContribution {
     id: String,
     title: String,
     media_type: String,
+    source_media_types: Vec<String>,
 }
 
 impl ComparisonToolContribution {
-    fn new(id: impl Into<String>, title: impl Into<String>, media_type: impl Into<String>) -> Self {
+    fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        media_type: impl Into<String>,
+        source_media_types: impl IntoIterator<Item = String>,
+    ) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
             media_type: media_type.into(),
+            source_media_types: source_media_types.into_iter().collect(),
         }
     }
 
@@ -110,6 +125,24 @@ impl ComparisonToolContribution {
     /// artifact that happens to match.
     pub fn media_type(&self) -> &str {
         &self.media_type
+    }
+
+    /// Additional source media types this tool declared it accepts.
+    ///
+    /// The bytes are opaque to the host: a tool that declares a generic source
+    /// media such as `application/octet-stream` validates the format itself and
+    /// refuses content it does not recognise.
+    pub fn source_media_types(&self) -> &[String] {
+        &self.source_media_types
+    }
+
+    /// Whether this tool declared that it can receive `media_type`.
+    pub fn accepts_media(&self, media_type: &str) -> bool {
+        self.media_type == media_type
+            || self
+                .source_media_types
+                .iter()
+                .any(|accepted| accepted == media_type)
     }
 }
 
@@ -358,6 +391,7 @@ impl BridgeState {
         id: &str,
         title: &str,
         media_type: &str,
+        source_media_types: &[String],
     ) -> Result<u64, String> {
         let Some(plugin) = self.loading.clone() else {
             return Err(format!(
@@ -387,16 +421,23 @@ impl BridgeState {
             ));
         }
         let media_type = media_type.trim();
-        if media_type.is_empty()
-            || media_type.len() > MAX_MEDIA_TYPE
-            || !media_type
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '+' | '/' | '_'))
-        {
+        ensure_media_type(media_type, "an artifact media type")?;
+        if source_media_types.len() > MAX_SOURCE_MEDIA_TYPES {
             return Err(format!(
-                "a comparison tool needs an artifact media type of at most {MAX_MEDIA_TYPE} \
-                 token characters; got {media_type:?}"
+                "a comparison tool may accept at most {MAX_SOURCE_MEDIA_TYPES} additional \
+                 source media types"
             ));
+        }
+        let mut accepted = Vec::with_capacity(source_media_types.len());
+        for source in source_media_types {
+            let source = source.trim();
+            ensure_media_type(source, "a source media type")?;
+            if source == media_type || accepted.iter().any(|held| held == source) {
+                return Err(format!(
+                    "a comparison tool lists the source media type {source:?} more than once"
+                ));
+            }
+            accepted.push(source.to_owned());
         }
         if self.contributions.len() >= MAX_CONTRIBUTIONS {
             return Err(format!(
@@ -407,8 +448,9 @@ impl BridgeState {
             return Err(format!("comparison tool `{id}` is already declared"));
         }
         self.plugin = Some(plugin);
-        self.contributions
-            .push(ComparisonToolContribution::new(id, title, media_type));
+        self.contributions.push(ComparisonToolContribution::new(
+            id, title, media_type, accepted,
+        ));
         Ok(self.session)
     }
 
@@ -513,18 +555,31 @@ impl BridgeState {
             }
         };
         let selected_media = input.original().media_type();
-        let tool_media = self
+        let modified_media = input.modified().media_type();
+        let Some(tool) = self
             .contributions
             .iter()
             .find(|tool| tool.id == contribution)
-            .map(|tool| tool.media_type.clone())
-            .unwrap_or_default();
-        if selected_media != tool_media || input.modified().media_type() != tool_media {
+            .cloned()
+        else {
+            return;
+        };
+        if !tool.accepts_media(selected_media) || !tool.accepts_media(modified_media) {
+            let mut accepted = tool.media_type.clone();
+            for source in &tool.source_media_types {
+                accepted.push_str("` or `");
+                accepted.push_str(source);
+            }
+            let media = if tool.accepts_media(selected_media) {
+                modified_media
+            } else {
+                selected_media
+            };
             self.error = Some(PluginComparisonError::new(format!(
                 "{}: the selected artifact is `{}`, but this comparison tool compares `{}`.",
                 input.path(),
-                selected_media,
-                tool_media
+                media,
+                accepted
             )));
             return;
         }
@@ -651,6 +706,22 @@ impl BridgeState {
     pub(crate) fn grouping_state(&self) -> GroupingState {
         self.groups.state(self.plugin.is_some())
     }
+}
+
+/// Checks one declared media type: a bounded token, never empty.
+fn ensure_media_type(media_type: &str, what: &str) -> Result<(), String> {
+    if !media_type.is_empty()
+        && media_type.len() <= MAX_MEDIA_TYPE
+        && media_type
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '+' | '/' | '_'))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "a comparison tool needs {what} of at most {MAX_MEDIA_TYPE} token characters; \
+         got {media_type:?}"
+    ))
 }
 
 /// Validates one plugin result against the request it answers.

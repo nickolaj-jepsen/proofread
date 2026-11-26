@@ -20,9 +20,17 @@
 //! a plugin and names an artifact it cannot show rather than presenting it as
 //! empty changes.
 //!
+//! A tool may also declare the additional *source* media types it accepts, so a
+//! source that does not know the plugin's format can supply content neutrally:
+//! the local Git adapter hands small binary blobs over as
+//! `application/octet-stream` with its own schema, the host routes those bytes
+//! only to a tool that declared that source media, and the tool validates its
+//! own magic and version. The host still never guesses a format, grants raw
+//! repository access, or substitutes a file.
+//!
 //! The host never substitutes one file for another: it carries the file the
-//! detail has selected, refuses an artifact whose media type differs from the
-//! tool's with both named, and treats a comparison still being prepared as
+//! detail has selected, refuses an artifact whose media type the tool did not
+//! declare with both named, and treats a comparison still being prepared as
 //! loading rather than unsupported.
 //!
 //! Requests are stamped with the comparison generation and the plugin load

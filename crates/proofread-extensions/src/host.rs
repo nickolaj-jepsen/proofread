@@ -260,15 +260,17 @@ impl ExtensionHost {
             .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
                 register_contribution(&module_bridge, arguments)
             })
-            .function(REGISTER_PROVIDER_FUNCTION, move |arguments: &HostArguments| {
-                register_forge_provider(&module_forge, arguments)
-            })
+            .function(
+                REGISTER_PROVIDER_FUNCTION,
+                move |arguments: &HostArguments| register_forge_provider(&module_forge, arguments),
+            )
             .function(
                 group::GROUPING_HOST_FUNCTION,
                 move |arguments: &HostArguments| group::register_provider(&module_group, arguments),
             )
             .declarations(
-                "export function register_comparison_tool(id: string, title: string, mediaType: string): number;\n\
+                "export function register_comparison_tool(id: string, title: string, \
+                 mediaType: string, sourceMediaTypes?: string[]): number;\n\
                  export function register_forge_provider(id: string, title: string): number;\n\
                  export function register_grouping_provider(id: string, title: string): number;\n",
             );
@@ -772,11 +774,40 @@ fn register_contribution(
     let id = arguments.string(0)?;
     let title = arguments.string(1)?;
     let media_type = arguments.string(2)?;
+    let source_media_types = optional_strings(arguments, 3)?;
     let session = bridge
         .borrow_mut()
-        .register_contribution(id, title, media_type)
+        .register_contribution(id, title, media_type, &source_media_types)
         .map_err(HostError::new)?;
     Ok(HostValue::from(session))
+}
+
+/// An optional trailing argument that must be an array of strings.
+///
+/// A plugin that omits it declares no additional source media, which is what
+/// every tool that only compares its own format wants; a plugin that passes
+/// something other than an array is refused rather than silently ignored.
+fn optional_strings(arguments: &HostArguments, index: usize) -> Result<Vec<String>, HostError> {
+    let Some(value) = arguments.get(index) else {
+        return Ok(Vec::new());
+    };
+    let Some(values) = value.as_array() else {
+        return Err(HostError::new(format!(
+            "argument {} must be an array of strings",
+            index + 1
+        )));
+    };
+    let mut strings = Vec::with_capacity(values.len());
+    for value in values {
+        let Some(text) = value.as_str() else {
+            return Err(HostError::new(format!(
+                "argument {} must be an array of strings",
+                index + 1
+            )));
+        };
+        strings.push(text.to_owned());
+    }
+    Ok(strings)
 }
 
 /// The host function a plugin calls to declare its forge provider.

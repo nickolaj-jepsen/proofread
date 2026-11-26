@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
+use tempfile::TempDir;
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
@@ -1024,4 +1025,388 @@ fn replacing_the_comparison_invalidates_previous_plugin_work(cx: &mut TestAppCon
         );
     })
     .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// A real repository artifact, through the same tool contract.
+//
+// The comparison above comes from the built-in sample. This one comes from a
+// temporary real repository: the Git adapter hands the selected tool the exact
+// original and modified bytes the repository holds, under the one generic
+// source media it declares, and the tool validates the format itself.
+// ---------------------------------------------------------------------------
+
+/// One side of the fixture's own record format, written here so the test has an
+/// independent encoder: `PRR1`, a version byte, a little-endian field count,
+/// then length-prefixed key and value.
+fn prr1(fields: &[(&str, &str)]) -> Vec<u8> {
+    let mut bytes = b"PRR1".to_vec();
+    bytes.push(1);
+    bytes.extend_from_slice(&(fields.len() as u16).to_le_bytes());
+    for (key, value) in fields {
+        bytes.push(key.len() as u8);
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.extend_from_slice(&(value.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(value.as_bytes());
+    }
+    bytes
+}
+
+/// The record path inside the repository. `docs/` sorts before `fixtures/`, so
+/// the commit's text file is the first row the detail selects.
+const REPO_RECORD_PATH: &str = "fixtures/forge.record";
+const REPO_TEXT_PATH: &str = "docs/notes.md";
+
+/// A temporary real repository whose HEAD commit changes a text file and the
+/// record artifact.
+struct RecordRepository {
+    dir: TempDir,
+    repository: git2::Repository,
+    head: git2::Oid,
+}
+
+impl RecordRepository {
+    fn new(original: &[u8], modified: &[u8]) -> Self {
+        let dir = TempDir::new().expect("a temporary directory");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository =
+            git2::Repository::init_opts(dir.path(), &options).expect("a new repository");
+        let this = Self {
+            dir,
+            repository,
+            head: git2::Oid::ZERO_SHA1,
+        };
+        this.commit(
+            "Add the review record",
+            &[
+                (REPO_TEXT_PATH, b"# Review notes\n\nDraft.\n"),
+                (REPO_RECORD_PATH, original),
+            ],
+        );
+        let head = this.commit(
+            "Update the review record",
+            &[
+                (REPO_TEXT_PATH, b"# Review notes\n\nReady for review.\n"),
+                (REPO_RECORD_PATH, modified),
+            ],
+        );
+        Self { head, ..this }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn commit(&self, message: &str, files: &[(&str, &[u8])]) -> git2::Oid {
+        for (path, bytes) in files {
+            let full = self.path().join(path);
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent).expect("a fixture directory");
+            }
+            fs::write(full, bytes).expect("a fixture file");
+        }
+        let mut index = self.repository.index().expect("a fixture index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage fixture files");
+        let tree_id = index.write_tree().expect("a fixture tree");
+        index.write().expect("write the fixture index");
+        let tree = self.repository.find_tree(tree_id).expect("a tree");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let parent = self
+            .repository
+            .head()
+            .ok()
+            .and_then(|head| head.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        self.repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parents,
+            )
+            .expect("a fixture commit")
+    }
+
+    /// Every ref's name and target, as durable repository state.
+    fn refs(&self) -> Vec<(String, git2::Oid)> {
+        let mut refs: Vec<(String, git2::Oid)> = self
+            .repository
+            .references()
+            .expect("fixture refs")
+            .map(|reference| {
+                let reference = reference.expect("a fixture reference");
+                (
+                    reference.name().unwrap_or("").to_owned(),
+                    reference.target().unwrap_or(git2::Oid::ZERO_SHA1),
+                )
+            })
+            .collect();
+        refs.sort();
+        refs
+    }
+
+    fn index_bytes(&self) -> Option<Vec<u8>> {
+        fs::read(self.repository.path().join("index")).ok()
+    }
+
+    fn worktree_bytes(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        collect_files(self.path(), self.path(), &mut files);
+        files.sort();
+        files
+    }
+}
+
+fn collect_files(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries {
+        let entry = entry.expect("a fixture entry");
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".git") {
+            continue;
+        }
+        if path.is_dir() {
+            collect_files(root, &path, files);
+        } else if let Ok(bytes) = fs::read(&path) {
+            files.push((
+                path.strip_prefix(root)
+                    .expect("a relative path")
+                    .to_path_buf(),
+                bytes,
+            ));
+        }
+    }
+}
+
+/// Open `path` through the production repository command and its path dialog.
+fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
+    window.click("proofread-open-repository", cx);
+    window.render_frame(cx);
+    window.click("proofread-repository-path", cx);
+    window.input(path.to_string_lossy().as_ref(), cx);
+    window.click("proofread-repository-open", cx);
+}
+
+/// Run queued work until `done` observes the expected state, with a wall-clock
+/// bound: repository reads and comparison preparation are background work.
+fn settle_until(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    mut done: impl FnMut(&mut gpui_kit::Window) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        let reached = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window)
+            })
+            .expect("render the Proofread window");
+        if reached {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the workspace did not reach the expected state within 30 s");
+}
+
+#[gpui_kit::test]
+fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the_repository(
+    cx: &mut TestAppContext,
+) {
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let original = prr1(&[
+        ("title", "Repository review record"),
+        ("status", "draft"),
+        ("reviewers", "2"),
+    ]);
+    let modified = prr1(&[
+        ("title", "Repository review record"),
+        ("status", "review"),
+        ("reviewers", "3"),
+        ("owner", "grace"),
+    ]);
+    let repository = RecordRepository::new(&original, &modified);
+    let refs_before = repository.refs();
+    let index_before = repository.index_bytes();
+    let worktree_before = repository.worktree_bytes();
+    let head_before = repository.head;
+
+    let (handle, view) = open(cx, &fixtures);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_repository(window, cx, repository.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label.contains(" → "))
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 2"),
+            "the commit's text file is selected first"
+        );
+        approve_fixture(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // The selected text file is still the built-in route's ordinary work: the
+    // plugin tool refuses it by name instead of silently comparing the record.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let message = window
+            .find("proofread-plugin-comparison-error")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            message.contains(REPO_TEXT_PATH) && message.contains("text/plain"),
+            "the selected file and its media are named: {message}"
+        );
+
+        // Selecting the record is an explicit user action; its bytes come from
+        // the repository, not from a sample.
+        window.click("proofread-next-file", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 2 of 2")
+        );
+        let Some(summary) = window.try_find("proofread-plugin-comparison-summary") else {
+            let error = window
+                .try_find("proofread-plugin-comparison-error")
+                .and_then(|element| element.label().map(str::to_owned));
+            panic!("the plugin's computed result is displayed; region error: {error:?}");
+        };
+        let result = summary.label().unwrap_or_default().to_owned();
+        assert!(
+            result.contains(REPO_RECORD_PATH),
+            "the result names the repository's artifact: {result}"
+        );
+        // The fields the plugin read are the repository's fields.
+        for (row, expected) in [
+            ("status: draft → review", true),
+            ("reviewers: 2 → 3", true),
+            ("owner:  → grace", true),
+            (
+                "title: Repository review record → Repository review record",
+                false,
+            ),
+        ] {
+            let found = window
+                .find_all_by_label(row)
+                .iter()
+                .any(|element| element.visible());
+            assert_eq!(found, expected, "the plugin row `{row}` is presented");
+        }
+        let digests = window
+            .find("proofread-plugin-comparison-digests")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert_eq!(
+            digests,
+            format!(
+                "original {} · modified {}",
+                fnv1a_hex(&original),
+                fnv1a_hex(&modified)
+            ),
+            "the digests are the plugin's own computation over the repository's bytes"
+        );
+    })
+    .unwrap();
+
+    // The selected file is the repository's record, and the plugin's request
+    // carried exactly the two sides the repository holds.
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        let result = host.comparison_result().expect("the record's result");
+        assert_eq!(result.path(), REPO_RECORD_PATH);
+        assert!(host.comparison_error().is_none());
+    });
+
+    // Unloading removes the plugin's result and leaves the built-in route: the
+    // record is still named as an artifact no text presentation covers.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-plugin-unload", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-plugin-comparison").is_none(),
+            "an unloaded plugin's result is gone"
+        );
+        assert!(
+            window
+                .try_find(format!("proofread-comparison-tool/{CONTRIBUTION}"))
+                .is_none(),
+            "the contributed tool is no longer offered"
+        );
+        assert!(
+            window.find("proofread-comparison-tool-text").visible(),
+            "the built-in text tool remains selected and usable"
+        );
+        assert!(
+            window
+                .find(format!("proofread-unsupported-artifact/{REPO_RECORD_PATH}"))
+                .visible(),
+            "the built-in route still names the artifact accurately"
+        );
+        assert!(
+            visible_text(window, "Ready for review."),
+            "the text file is still reviewable"
+        );
+    })
+    .unwrap();
+
+    // Reading and reviewing the repository changed nothing in it.
+    assert_eq!(
+        repository.refs(),
+        refs_before,
+        "no ref was created or moved"
+    );
+    assert_eq!(
+        repository.index_bytes(),
+        index_before,
+        "the index is untouched"
+    );
+    assert_eq!(
+        repository.worktree_bytes(),
+        worktree_before,
+        "no working file was written"
+    );
+    assert_eq!(repository.head, head_before, "HEAD is unchanged");
+}
+
+fn visible_text(window: &gpui_kit::Window, text: &str) -> bool {
+    window
+        .find_all_by_label(text)
+        .iter()
+        .any(|element| element.visible())
 }

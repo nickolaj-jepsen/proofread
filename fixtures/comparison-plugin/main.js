@@ -83,6 +83,14 @@ const GROUP_TOPICS = [
 
 const MEDIA = "application/vnd.proofread.review-record";
 const SCHEMA = "proofread.review-record/1";
+
+// A repository supplies small binary content as opaque approved bytes under one
+// generic media type; the host never guesses a format. This tool declares that
+// it accepts those bytes and validates its own magic and version below, which is
+// what lets a real commit's record reach the same comparison as a forge review.
+const OPAQUE_MEDIA = "application/octet-stream";
+const OPAQUE_SCHEMA = "git/blob";
+
 const MAGIC = [0x50, 0x52, 0x52, 0x31]; // "PRR1"
 
 // The one content encoding the host contract carries.
@@ -344,7 +352,13 @@ function content(bytes, media, schema, encoding, side) {
 // Parses the fixture's own format; any mismatch is a plugin error the host
 // must surface, not a guessed comparison.
 function parseRecord(bytes, media, schema, side) {
-  if (media !== MEDIA || schema !== SCHEMA) {
+  // Either this script's own declared format, or the generic opaque bytes a
+  // source such as the repository adapter supplies. The declared identity says
+  // only where the bytes came from; the magic and version below decide whether
+  // they are this tool's record.
+  const native = media === MEDIA && schema === SCHEMA;
+  const opaque = media === OPAQUE_MEDIA && schema === OPAQUE_SCHEMA;
+  if (!native && !opaque) {
     throw new Error(`${side}: unsupported artifact ${media} (${schema})`);
   }
   if (bytes.length < 7) throw new Error(`${side}: truncated record header`);
@@ -444,6 +458,7 @@ export default class FixtureComparison extends View {
       CONTRIBUTION,
       "Fixture artifact comparison",
       MEDIA,
+      [OPAQUE_MEDIA],
     );
     this.compute = compare;
     this.provide = (generation, provider, _cx) => {
