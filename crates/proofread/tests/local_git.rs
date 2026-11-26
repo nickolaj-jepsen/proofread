@@ -858,7 +858,7 @@ fn metadata_lines_stay_readable_for_normal_and_root_commits(cx: &mut TestAppCont
     .expect("the root commit's metadata");
 
     // A larger window, the way a reviewer would size it.
-    cx.simulate_window_resize(handle.into(), gpui_kit::size(px(1400.), px(1000.)));
+    cx.simulate_window_resize(handle, gpui_kit::size(px(1400.), px(1000.)));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_metadata_lines_are_readable(window, "root commit at 1400x1000");
