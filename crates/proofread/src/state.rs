@@ -283,7 +283,7 @@ impl SavedRepository {
         Self {
             repository: repository.into(),
             name: name.into(),
-            worktree: worktree.into(),
+            worktree: absolute_checkout(worktree.into()),
         }
     }
 
@@ -314,7 +314,7 @@ impl SavedWorktree {
     pub(crate) fn new(repository: impl Into<String>, worktree: impl Into<PathBuf>) -> Self {
         Self {
             repository: repository.into(),
-            worktree: worktree.into(),
+            worktree: absolute_checkout(worktree.into()),
         }
     }
 
@@ -413,6 +413,43 @@ impl Document {
             active,
             history_width_rem,
         }
+    }
+}
+
+/// The absolute form of a checkout a repository was opened by.
+///
+/// Opening a repository accepts a path relative to the working directory
+/// (`.`, `../project`), and the summary keeps exactly the text that was typed.
+/// That text would name something else — or nothing — to the next run, so the
+/// state records the checkout it resolved to now. The restart opens that
+/// location and reads the repository there again; nothing about the checkout is
+/// trusted from the record.
+fn absolute_checkout(path: PathBuf) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path
+    } else {
+        match std::path::absolute(&path) {
+            Ok(absolute) => absolute,
+            Err(_) => return path,
+        }
+    };
+    // Resolve `.` and `..` lexically. The working directory this was resolved
+    // against is the kernel's own resolved path, so nothing here needs the file
+    // system, and the file keeps the directory instead of the route to it.
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        PathBuf::from("/")
+    } else {
+        normalized
     }
 }
 
@@ -570,6 +607,39 @@ mod tests {
             StateStore::at(&path).load().history_width_rem(),
             None,
             "an impossible width is dropped, the rest of the document is kept"
+        );
+    }
+
+    /// Supplemental: a typed relative path is remembered as the checkout it
+    /// resolved to, with the working directory's own route stripped.
+    #[test]
+    fn a_relative_checkout_is_remembered_as_the_directory_it_names() {
+        let cwd = std::env::current_dir().expect("a working directory");
+        let relative = PathBuf::from("..").join("sibling");
+        let saved = SavedWorkspace::new(
+            vec![SavedRepository::new(
+                "/work/project/.git",
+                "project",
+                &relative,
+            )],
+            Some(SavedWorktree::new("/work/project/.git", &relative)),
+            None,
+        );
+        let expected = cwd
+            .parent()
+            .expect("the working directory's parent")
+            .join("sibling");
+        assert_eq!(saved.recents()[0].worktree(), expected);
+        assert_eq!(saved.active_worktree(), Some(expected.as_path()));
+
+        // An absolute path is only cleaned, never moved.
+        assert_eq!(
+            absolute_checkout(PathBuf::from("/work/a/./b/../project")),
+            PathBuf::from("/work/a/project")
+        );
+        assert_eq!(
+            absolute_checkout(PathBuf::from("/../project")),
+            PathBuf::from("/project")
         );
     }
 

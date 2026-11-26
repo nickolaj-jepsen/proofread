@@ -245,6 +245,34 @@ fn history_fixture() -> (Fixture, [git2::Oid; 3]) {
     (fixture, [root, second, head])
 }
 
+/// `target` written relative to this test process's working directory.
+///
+/// The path is computed from the two absolute paths, so the working directory
+/// itself is never changed: a test that moved it would be mutating process
+/// state every other test shares.
+fn relative_from_cwd(target: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().expect("a working directory");
+    let target = target
+        .canonicalize()
+        .expect("the checkout's canonical path");
+    let mut cwd_parts: Vec<std::path::Component<'_>> = cwd.components().collect();
+    let mut target_parts: Vec<std::path::Component<'_>> = target.components().collect();
+    while let (Some(left), Some(right)) = (cwd_parts.first(), target_parts.first())
+        && left == right
+    {
+        cwd_parts.remove(0);
+        target_parts.remove(0);
+    }
+    let mut relative = PathBuf::new();
+    for _ in &cwd_parts {
+        relative.push("..");
+    }
+    for part in target_parts {
+        relative.push(part.as_os_str());
+    }
+    relative
+}
+
 /// The application-owned state every run of a test keeps to itself.
 ///
 /// It stands in for `${XDG_STATE_HOME}`: a temporary directory outside every
@@ -396,8 +424,16 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
         "the state names the checkout the reviewer was in: {text}"
     );
     assert!(
-        !linked.starts_with(root.dir.path()) || !state.starts_with(&linked),
-        "the state is not inside the repository it describes"
+        state.starts_with(root.dir.path()),
+        "the state lives in this run's own application state directory: {state:?}"
+    );
+    assert!(
+        !state.starts_with(fixture.path()),
+        "the state is not inside the main checkout: {state:?}"
+    );
+    assert!(
+        !state.starts_with(&linked),
+        "the state is not inside the linked checkout: {state:?}"
     );
     assert_eq!(
         text.matches("\"name\"").count(),
@@ -977,4 +1013,232 @@ fn a_restart_states_the_branch_that_is_actually_checked_out(cx: &mut TestAppCont
         "ref: refs/heads/review",
         "the restart read the checkout instead of moving it back"
     );
+}
+
+#[gpui_kit::test]
+fn a_repository_opened_by_a_relative_path_restores_after_a_restart(cx: &mut TestAppContext) {
+    let (fixture, _) = history_fixture();
+    let before = fixture.snapshot();
+    let root = Root::new();
+    let relative = relative_from_cwd(fixture.path());
+    assert!(
+        !relative.is_absolute(),
+        "the test opens a path relative to its working directory: {relative:?}"
+    );
+
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, &relative);
+    })
+    .expect("open a repository by a relative path");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    settle_until(cx, handle, |window| {
+        window.find("proofread-crumb-repository").label() == Some(fixture.display_name().as_str())
+    });
+    cx.run_until_parked();
+
+    // What is written is the actual checkout, not the relative text that was
+    // typed: a path relative to this process's working directory would mean
+    // nothing to the next run.
+    let text = std::fs::read_to_string(root.state_file()).expect("the workspace state was written");
+    let checkout = fixture
+        .path()
+        .canonicalize()
+        .expect("the checkout's canonical path");
+    assert!(
+        text.contains(&checkout.to_string_lossy().to_string()),
+        "the actual checkout the relative path named is stored: {text}"
+    );
+    assert!(
+        !text.contains(&format!("\"worktree\": \"{}\"", relative.display())),
+        "the relative text is not itself stored as a location: {text}"
+    );
+    let stored: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("\"worktree\""))
+        .collect();
+    assert!(!stored.is_empty(), "a checkout was recorded: {text}");
+    for line in stored {
+        assert!(
+            line.contains(": \"/"),
+            "every recorded checkout is an absolute path: {line}"
+        );
+    }
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-repository").label() == Some(fixture.display_name().as_str())
+    });
+    settle_until(&mut restarted, handle, |window| row_count(window) == 3);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-repository-head").label(),
+                Some("branch main"),
+                "the restored checkout states the branch it actually holds"
+            );
+        })
+        .expect("render the restarted window");
+    assert_eq!(
+        fixture.snapshot(),
+        before,
+        "opening by a relative path and restoring it moved nothing"
+    );
+}
+
+/// A repository with one commit on `main`.
+fn one_commit_fixture() -> Fixture {
+    let fixture = Fixture::empty();
+    fixture.commit("Only commit", &[("README.md", "hello\n")]);
+    fixture
+}
+
+/// Assert that the repository picker draws these rows in this order.
+fn picker_repository_order(window: &mut gpui_kit::Window, paths: &[&Path]) {
+    let mut drawn: Vec<(f32, String)> = Vec::new();
+    for path in paths {
+        let id = format!("proofread-repository/{}", path.display());
+        if let Some(row) = window.try_find(id) {
+            drawn.push((
+                row.bounds().top().as_f32(),
+                path.file_name()
+                    .expect("a directory name")
+                    .to_string_lossy()
+                    .into_owned(),
+            ));
+        }
+    }
+    drawn.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let names: Vec<&str> = drawn.iter().map(|(_, name)| name.as_str()).collect();
+    let expected: Vec<String> = paths
+        .iter()
+        .filter_map(|path| {
+            drawn
+                .iter()
+                .find(|(_, name)| {
+                    Some(name.as_str())
+                        == path
+                            .file_name()
+                            .map(|n| n.to_str().unwrap_or_default())
+                            .map(str::to_owned)
+                            .as_deref()
+                })
+                .map(|(_, name)| name.clone())
+        })
+        .collect();
+    assert_eq!(
+        names,
+        expected.iter().map(String::as_str).collect::<Vec<&str>>(),
+        "the restored recents are drawn most recent first: {drawn:?}"
+    );
+    for window_pair in drawn.windows(2) {
+        assert!(
+            window_pair[0].0 < window_pair[1].0,
+            "picker rows are distinct and ordered: {drawn:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
+    cx: &mut TestAppContext,
+) {
+    let fixtures: Vec<Fixture> = (0..9).map(|_| one_commit_fixture()).collect();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    for fixture in &fixtures {
+        cx.update_window(handle, |_, window, cx| {
+            open_repository(window, cx, fixture.path());
+        })
+        .expect("open a repository through the command");
+        settle_until(cx, handle, |window| {
+            window.find("proofread-crumb-repository").label()
+                == Some(fixture.display_name().as_str())
+        });
+        settle_until(cx, handle, |window| row_count(window) == 1);
+    }
+    cx.run_until_parked();
+
+    // Eight most recent, newest first: the oldest visit fell out of the list the
+    // navigator keeps, so the restart restores exactly that window of history.
+    let newest_first: Vec<&Fixture> = fixtures.iter().rev().take(8).collect();
+    let paths: Vec<&Path> = newest_first.iter().map(|fixture| fixture.path()).collect();
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-repository").label()
+            == Some(fixtures[8].display_name().as_str())
+    });
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-crumb-repository", cx);
+            window.render_frame(cx);
+            for fixture in &newest_first {
+                assert!(
+                    window
+                        .try_find(format!("proofread-repository/{}", fixture.path().display()))
+                        .is_some(),
+                    "{} is offered after the restart",
+                    fixture.display_name()
+                );
+            }
+            assert!(
+                window
+                    .try_find(format!(
+                        "proofread-repository/{}",
+                        fixtures[0].path().display()
+                    ))
+                    .is_none(),
+                "the ninth repository is past what the navigator keeps"
+            );
+            picker_repository_order(window, &paths);
+            // Choosing a restored recent opens it through the ordinary path.
+            window.click(
+                format!("proofread-repository/{}", fixtures[4].path().display()),
+                cx,
+            );
+        })
+        .expect("choose a restored recent repository");
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-repository").label()
+            == Some(fixtures[4].display_name().as_str())
+    });
+    settle_until(&mut restarted, handle, |window| row_count(window) == 1);
+    restarted.run_until_parked();
+
+    // Revisiting a repository that is already recent moves it up instead of
+    // listing it twice, and the list stays bounded.
+    let mut third = cx.new_app();
+    let handle = open_app(&mut third, &root);
+    settle_until(&mut third, handle, |window| {
+        window.find("proofread-crumb-repository").label()
+            == Some(fixtures[4].display_name().as_str())
+    });
+    let expected: Vec<&Fixture> = std::iter::once(&fixtures[4])
+        .chain(
+            fixtures[3..]
+                .iter()
+                .rev()
+                .filter(|fixture| fixture.path() != fixtures[4].path()),
+        )
+        .collect();
+    third
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-crumb-repository", cx);
+            window.render_frame(cx);
+            for fixture in &expected {
+                assert!(
+                    window
+                        .try_find(format!("proofread-repository/{}", fixture.path().display()))
+                        .is_some(),
+                    "{} is offered again",
+                    fixture.display_name()
+                );
+            }
+            let paths: Vec<&Path> = expected.iter().map(|fixture| fixture.path()).collect();
+            picker_repository_order(window, &paths);
+        })
+        .expect("open the restored recents");
 }
