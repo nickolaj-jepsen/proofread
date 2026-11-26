@@ -407,7 +407,8 @@ pub enum FileStatus {
     Modified,
     /// The file exists in both snapshots under different paths.
     Renamed,
-    /// The content is the same on both sides; only the declared mode differs.
+    /// Both sides declare a mode, the modes differ, and the content they hold
+    /// is proven the same (equal declared identities, or equal loaded bytes).
     ModeChanged,
 }
 
@@ -459,7 +460,9 @@ impl ChangedFile {
             (Some(original), Some(modified)) => {
                 if original.path() != modified.path() {
                     FileStatus::Renamed
-                } else if self.content_is_unchanged() {
+                } else if self.modes_differ() && self.content_is_unchanged() {
+                    // A mode change is only claimed from two declared modes
+                    // that really differ, over content both sides prove equal.
                     FileStatus::ModeChanged
                 } else {
                     FileStatus::Modified
@@ -469,13 +472,30 @@ impl ChangedFile {
         }
     }
 
+    /// Whether both sides declare modes, and they differ.
+    ///
+    /// A mode nobody declared proves nothing: a source that does not know the
+    /// mode must not have a metadata change invented for it.
+    fn modes_differ(&self) -> bool {
+        let (Some(original), Some(modified)) = (self.original.version(), self.modified.version())
+        else {
+            return false;
+        };
+        matches!(
+            (original.mode(), modified.mode()),
+            (Some(before), Some(after)) if before != after
+        )
+    }
+
     /// Whether both sides hold the same content, as their source declares.
     ///
     /// The declared content identity is authoritative when both sides have
     /// one: two different identities are two different contents, even for
-    /// sides whose bytes the source did not load. Without identities only
-    /// loaded content can be compared, and content that was not loaded is
-    /// never claimed to be unchanged.
+    /// sides whose bytes the source did not load, and equal identities are the
+    /// same object. Without identities only *loaded* content can be compared;
+    /// two [`Content::Unloaded`] descriptions with equal media, schema and size
+    /// describe two things to load, not two equal byte strings, so they never
+    /// count as unchanged.
     fn content_is_unchanged(&self) -> bool {
         let (Some(original), Some(modified)) = (self.original.version(), self.modified.version())
         else {
@@ -483,7 +503,11 @@ impl ChangedFile {
         };
         match (original.identity(), modified.identity()) {
             (Some(before), Some(after)) => before == after,
-            (None, None) => original.content() == modified.content(),
+            (None, None) => match (original.content(), modified.content()) {
+                (Content::Text(before), Content::Text(after)) => before == after,
+                (Content::Artifact(before), Content::Artifact(after)) => before == after,
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -661,6 +685,173 @@ mod tests {
             file.status(),
             FileStatus::Modified,
             "two different blobs are an edit, not a mode-only change"
+        );
+    }
+
+    #[test]
+    fn a_mode_change_needs_two_declared_modes_that_differ_and_same_content() {
+        // The same text and the same mode is not a metadata change.
+        let same_mode = ChangedFile::new(
+            FileId::new("tool.sh"),
+            side(
+                "tool.sh",
+                Content::text("#!/bin/sh\n"),
+                "blob-one",
+                "100644",
+            ),
+            side(
+                "tool.sh",
+                Content::text("#!/bin/sh\n"),
+                "blob-one",
+                "100644",
+            ),
+        );
+        assert_eq!(same_mode.status(), FileStatus::Modified);
+
+        // Facts a source did not declare prove nothing: no declared mode on
+        // either side is not a mode change.
+        let no_modes = ChangedFile::new(
+            FileId::new("tool.sh"),
+            FileSide::present("tool.sh", Content::text("#!/bin/sh\n")),
+            FileSide::present("tool.sh", Content::text("#!/bin/sh\n")),
+        );
+        assert_eq!(
+            no_modes.status(),
+            FileStatus::Modified,
+            "with no declared modes there is no mode change to report"
+        );
+
+        // One side declaring a mode and the other not is still unproven.
+        let one_mode = ChangedFile::new(
+            FileId::new("tool.sh"),
+            side(
+                "tool.sh",
+                Content::text("#!/bin/sh\n"),
+                "blob-one",
+                "100644",
+            ),
+            FileSide::present("tool.sh", Content::text("#!/bin/sh\n")),
+        );
+        assert_eq!(one_mode.status(), FileStatus::Modified);
+
+        // Two declared, differing modes over the same text are a mode change.
+        let differing = ChangedFile::new(
+            FileId::new("tool.sh"),
+            side(
+                "tool.sh",
+                Content::text("#!/bin/sh\n"),
+                "blob-one",
+                "100644",
+            ),
+            side(
+                "tool.sh",
+                Content::text("#!/bin/sh\n"),
+                "blob-one",
+                "100755",
+            ),
+        );
+        assert_eq!(differing.status(), FileStatus::ModeChanged);
+    }
+
+    #[test]
+    fn an_unloaded_placeholder_is_not_proof_that_the_content_is_unchanged() {
+        // A source may describe both sides without loading either. Equal
+        // media/schema/size says nothing about the bytes, so with different
+        // declared identities this is an ordinary edit, not a mode change.
+        let file = ChangedFile::new(
+            FileId::new("image.bin"),
+            side(
+                "image.bin",
+                Content::unloaded("application/octet-stream", "git/blob", 7),
+                "blob-one",
+                "100644",
+            ),
+            side(
+                "image.bin",
+                Content::unloaded("application/octet-stream", "git/blob", 7),
+                "blob-two",
+                "100755",
+            ),
+        );
+        assert_eq!(file.status(), FileStatus::Modified);
+    }
+
+    #[test]
+    fn unloaded_sides_without_identities_never_claim_unchanged_content() {
+        let described = Content::unloaded("application/octet-stream", "git/blob", 7);
+        let file = ChangedFile::new(
+            FileId::new("image.bin"),
+            FileSide::present_with(
+                "image.bin",
+                described.clone(),
+                SideFacts::new().with_mode("100644"),
+            ),
+            FileSide::present_with("image.bin", described, SideFacts::new().with_mode("100755")),
+        );
+        assert_eq!(
+            file.status(),
+            FileStatus::Modified,
+            "equal placeholders are not equal content, so no mode change is claimed"
+        );
+    }
+
+    #[test]
+    fn equal_known_content_with_differing_modes_is_a_mode_change_for_any_source() {
+        // A source other than Git (an artifact source) supplies the same
+        // loaded bytes and differing modes.
+        let artifact = Content::artifact(
+            "application/vnd.test.record",
+            "test.record/1",
+            [0x50u8, 0x52, 0x52, 0x31],
+        );
+        let file = ChangedFile::new(
+            FileId::new("record.bin"),
+            FileSide::present_with(
+                "record.bin",
+                artifact.clone(),
+                SideFacts::new().with_mode("100644"),
+            ),
+            FileSide::present_with("record.bin", artifact, SideFacts::new().with_mode("100755")),
+        );
+        assert_eq!(file.status(), FileStatus::ModeChanged);
+
+        // Different loaded bytes with differing modes are an edit.
+        let edited = ChangedFile::new(
+            FileId::new("record.bin"),
+            FileSide::present_with(
+                "record.bin",
+                Content::artifact("application/vnd.test.record", "test.record/1", [1u8, 2]),
+                SideFacts::new().with_mode("100644"),
+            ),
+            FileSide::present_with(
+                "record.bin",
+                Content::artifact("application/vnd.test.record", "test.record/1", [1u8, 3]),
+                SideFacts::new().with_mode("100755"),
+            ),
+        );
+        assert_eq!(edited.status(), FileStatus::Modified);
+    }
+
+    #[test]
+    fn a_single_declared_identity_does_not_prove_unchanged_content() {
+        let file = ChangedFile::new(
+            FileId::new("tool.sh"),
+            side(
+                "tool.sh",
+                Content::text("#!/bin/sh\n"),
+                "blob-one",
+                "100644",
+            ),
+            FileSide::present_with(
+                "tool.sh",
+                Content::text("#!/bin/sh\n"),
+                SideFacts::new().with_mode("100755"),
+            ),
+        );
+        assert_eq!(
+            file.status(),
+            FileStatus::Modified,
+            "one side's identity cannot be compared with an undeclared one"
         );
     }
 

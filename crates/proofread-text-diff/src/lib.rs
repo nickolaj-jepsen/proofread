@@ -113,9 +113,19 @@ fn side_is_text(side: &FileSide) -> bool {
 }
 
 /// An accurate one-line description of a file this tool cannot show as text.
+///
+/// A moved artifact names the path it had as well as the one it has: the row is
+/// keyed by the modified path, so without that the original path would simply
+/// disappear from the description.
 fn unsupported_summary(file: &ChangedFile) -> String {
+    let moved = match (file.original().version(), file.modified().version()) {
+        (Some(original), Some(modified)) if original.path() != modified.path() => {
+            format!(" (renamed from {})", original.path())
+        }
+        _ => String::new(),
+    };
     format!(
-        "{} · original: {} · modified: {} — the built-in text comparison does not \
+        "{}{moved} · original: {} · modified: {} — the built-in text comparison does not \
          present this artifact",
         file.path(),
         describe_side(file.original()),
@@ -629,6 +639,34 @@ mod tests {
                 "the summary names `{expected}`: {summary}"
             );
         }
+    }
+
+    #[test]
+    fn a_renamed_artifact_names_the_path_it_had_as_well_as_the_new_one() {
+        let bytes = Content::artifact(
+            "application/octet-stream",
+            "git/blob",
+            [0x50u8, 0x52, 0x52, 0x31, 0x00],
+        );
+        let comparison = Comparison::new(
+            ComparisonId::new("test/artifact-rename"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("journal.bin"),
+                FileSide::present("notes.bin", bytes.clone()),
+                FileSide::present("journal.bin", bytes),
+            )],
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
+        let summary = prepared.files()[0]
+            .unsupported_summary()
+            .expect("an artifact is named")
+            .to_owned();
+        assert!(
+            summary.contains("journal.bin") && summary.contains("renamed from notes.bin"),
+            "the moved artifact keeps the path it had: {summary}"
+        );
     }
 
     #[test]
