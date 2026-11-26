@@ -211,6 +211,7 @@ fn graph_label(graph: &GraphRow, entry: &HistoryEntry) -> String {
 fn graph_cell(
     entry: &HistoryEntry,
     graph: &GraphRow,
+    gutter_lanes: usize,
     theme: &gpui_kit::component::Theme,
     rem: Pixels,
 ) -> AnyElement {
@@ -289,7 +290,9 @@ fn graph_cell(
         .relative()
         .flex_shrink_0()
         .h(row_height)
-        .w(lane_width * graph.lanes() as f32)
+        // The gutter is one width for the whole loaded history, so every
+        // row's subject starts on the same spine whichever lanes the row uses.
+        .w(lane_width * gutter_lanes.max(graph.lanes()) as f32)
         .children(marks)
         .into_any_element()
 }
@@ -303,6 +306,7 @@ fn graph_cell(
 pub(crate) fn commit_row(
     entry: &HistoryEntry,
     graph: &GraphRow,
+    gutter_lanes: usize,
     selected: bool,
     on_select: SelectHandler,
     window: &Window,
@@ -311,7 +315,7 @@ pub(crate) fn commit_row(
     let theme = cx.theme();
     let rem = window.rem_size();
     let row_height = rem * ROW_HEIGHT_REMS;
-    let cell = graph_cell(entry, graph, theme, rem);
+    let cell = graph_cell(entry, graph, gutter_lanes, theme, rem);
     let refs: Vec<AnyElement> = entry
         .refs()
         .iter()
@@ -369,6 +373,9 @@ pub(crate) fn commit_row(
                         .min_w_0()
                         .child(
                             div()
+                                .id(identity::row_subject(&entry.comparison_id()))
+                                .test_support()
+                                .aria_label(entry.subject().to_owned())
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()

@@ -157,6 +157,13 @@ pub struct Proofread {
     /// only the rows in view, so keyboard selection must be able to scroll to a
     /// row that does not exist yet.
     history_scroll: VirtualListScrollHandle,
+    /// The reference the reviewer explicitly asked to inspect.
+    ///
+    /// Inspection is an intent, not an inference: a clone whose `origin/main`
+    /// and `main` name one commit would otherwise look like an inspected remote
+    /// ref the moment the repository opened. Only ref-tip navigation sets this,
+    /// and any ordinary commit selection clears it.
+    inspected_ref: Option<RefTip>,
     /// A ref tip the user asked for whose row has not been read yet. Further
     /// pages are read until it arrives, so navigating to a cached ref never
     /// selects a different commit instead.
@@ -237,6 +244,7 @@ impl Proofread {
             repository_input: None,
             local_review: None,
             history_scroll: VirtualListScrollHandle::new(),
+            inspected_ref: None,
             pending_ref_tip: None,
             history_notice: None,
             observed_repository: None,
@@ -334,7 +342,8 @@ impl Proofread {
         self.selected_group = None;
         self.group_problem = None;
         // A ref tip belongs to the repository that was showing; another source
-        // must not inherit a reveal that was requested for it.
+        // must not inherit a reveal or an inspection requested for it.
+        self.inspected_ref = None;
         self.pending_ref_tip = None;
         self.history_notice = None;
         // The outline described the previous source. It is suspended until the
@@ -444,8 +453,7 @@ impl Proofread {
                         LocalRepositoryState::Opening { path } => {
                             Some(format!("opening:{}", path.display()))
                         }
-                        LocalRepositoryState::Open { summary, .. }
-                        | LocalRepositoryState::Unborn { summary } => {
+                        LocalRepositoryState::Open { summary, .. } => {
                             Some(summary.id().to_string())
                         }
                         LocalRepositoryState::Failed { path, .. } => {
@@ -611,6 +619,13 @@ impl Proofread {
     /// source supplied the comparison. The detail decides whether the content
     /// it already shows is the same comparison.
     fn select_comparison(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
+        // Choosing a commit is not inspecting a reference: whatever ref was
+        // being inspected no longer describes what is shown, and a reveal that
+        // was queued for it must not override this newer choice when its page
+        // arrives.
+        self.inspected_ref = None;
+        self.pending_ref_tip = None;
+        self.history_notice = None;
         if self.active == Some(ActiveSource::Local) {
             // A repository comparison is read and diffed on the background
             // executor. The detail states that it is loading and invalidates
@@ -983,7 +998,16 @@ impl Proofread {
         if self.active != Some(ActiveSource::Local) {
             return;
         }
-        let tips = self.local.read(cx).ref_tips().to_vec();
+        // Aliases — a local branch and a cached remote ref naming the same
+        // commit — are one destination when stepping, so a step never lands on
+        // the commit it is already on. Their labels stay on the row, and a
+        // picker can offer each separate identity later.
+        let mut tips: Vec<RefTip> = Vec::new();
+        for tip in self.local.read(cx).ref_tips() {
+            if !tips.iter().any(|kept| kept.oid() == tip.oid()) {
+                tips.push(tip.clone());
+            }
+        }
         if tips.is_empty() {
             return;
         }
@@ -1011,8 +1035,13 @@ impl Proofread {
         if loaded {
             self.pending_ref_tip = None;
             self.history_notice = None;
+            let inspected = (!self.is_checked_out(&tip, cx)).then(|| tip.clone());
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
+            // The selection above is an ordinary one and clears the intent, so
+            // the requested ref is recorded after it.
+            self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
+            cx.notify();
             return;
         }
         if self.local.read(cx).has_more() {
@@ -1038,6 +1067,7 @@ impl Proofread {
         let Some(tip) = self.pending_ref_tip.clone() else {
             return;
         };
+        let inspected = (!self.is_checked_out(&tip, cx)).then(|| tip.clone());
         if self
             .local
             .read(cx)
@@ -1048,6 +1078,7 @@ impl Proofread {
             self.pending_ref_tip = None;
             self.history_notice = None;
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
+            self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
         } else if self.local.read(cx).has_more() {
             self.local.update(cx, |local, cx| local.load_more(cx));
@@ -1061,39 +1092,26 @@ impl Proofread {
         }
     }
 
-    /// The reference the selected commit is a tip of, when it is not the branch
-    /// that is checked out.
+    /// The reference the reviewer asked to inspect, if any.
     ///
-    /// Selecting the checked-out branch's tip is not inspecting a ref: that
-    /// branch is the worktree's own state, and the chrome names it separately.
-    fn inspected_ref(&self, cx: &App) -> Option<RefTip> {
-        let selected = self.selected.as_ref()?;
-        let local = self.local.read(cx);
-        let oid = local
-            .history_entries()
-            .iter()
-            .find(|entry| &entry.comparison_id() == selected)?
-            .oid();
-        let checked_out = match local.summary().map(|summary| summary.head().clone()) {
-            Some(HeadState::Branch { name }) => Some(format!("refs/heads/{name}")),
-            _ => None,
-        };
-        let tips: Vec<&RefTip> = local
-            .ref_tips()
-            .iter()
-            .filter(|tip| tip.oid() == oid)
-            .collect();
-        tips.iter()
-            .copied()
-            .find(|tip| {
-                tip.kind() == RefKind::LocalBranch && Some(tip.name()) != checked_out.as_deref()
-            })
-            .or_else(|| {
-                tips.iter()
-                    .copied()
-                    .find(|tip| tip.kind() == RefKind::RemoteTracking)
-            })
-            .cloned()
+    /// It is stored intent rather than a guess about the selected commit: many
+    /// repositories have a local branch and a cached remote-tracking ref on the
+    /// same commit, and opening such a repository inspects neither.
+    fn inspected_ref(&self) -> Option<&RefTip> {
+        self.inspected_ref.as_ref()
+    }
+
+    /// Whether `tip` is the branch this checkout has checked out.
+    ///
+    /// Selecting that branch's tip is not an inspection: it is the worktree's
+    /// own state, which the chrome names separately.
+    fn is_checked_out(&self, tip: &RefTip, cx: &App) -> bool {
+        match self.local.read(cx).summary().map(|summary| summary.head()) {
+            Some(HeadState::Branch { name }) => {
+                tip.kind() == RefKind::LocalBranch && tip.name() == format!("refs/heads/{name}")
+            }
+            _ => false,
+        }
     }
 
     /// The comparison the detail region is showing, with its source metadata.
@@ -1143,8 +1161,7 @@ impl Proofread {
                 let title = match local.state() {
                     LocalRepositoryState::Closed => NO_REPOSITORY.to_owned(),
                     LocalRepositoryState::Opening { path } => display_name(path),
-                    LocalRepositoryState::Open { summary, .. }
-                    | LocalRepositoryState::Unborn { summary } => summary.display_name(),
+                    LocalRepositoryState::Open { summary, .. } => summary.display_name(),
                     LocalRepositoryState::Failed { path, .. } => display_name(path),
                 };
                 (title, Some(SourceProvenance::Repository))
@@ -1195,7 +1212,7 @@ impl Proofread {
         // Which ref is being inspected is a different fact from which branch is
         // checked out, so it is stated beside it rather than instead of it.
         let inspected = (self.active == Some(ActiveSource::Local))
-            .then(|| self.inspected_ref(cx))
+            .then(|| self.inspected_ref().cloned())
             .flatten();
         div()
             .id("proofread-titlebar")
@@ -1396,6 +1413,8 @@ impl Proofread {
                 path: String,
                 problem: String,
             },
+            /// A checkout whose `HEAD` names no commit and whose other refs
+            /// hold none either.
             Unborn {
                 name: String,
                 head: String,
@@ -1419,24 +1438,32 @@ impl Proofread {
                     path: path.display().to_string(),
                     problem: problem.clone(),
                 },
-                LocalRepositoryState::Unborn { summary } => LocalView::Unborn {
-                    name: summary.display_name(),
-                    head: local_git::head_label(summary.head()),
-                },
                 LocalRepositoryState::Open {
                     history,
                     has_more,
                     problem,
                     summary,
                     ..
-                } => LocalView::Ready {
-                    rows: history.len(),
-                    has_more: *has_more,
-                    problem: problem
-                        .clone()
-                        .map(|problem| format!("{}: {problem}", summary.display_name())),
-                    notice: self.history_notice.clone(),
-                },
+                } => {
+                    // "No commits yet" is an answer about the repository, not
+                    // about `HEAD`: an orphaned checkout whose other refs still
+                    // hold history must show that history instead.
+                    if history.is_empty() && !*has_more && local.is_unborn() {
+                        LocalView::Unborn {
+                            name: summary.display_name(),
+                            head: local_git::head_label(summary.head()),
+                        }
+                    } else {
+                        LocalView::Ready {
+                            rows: history.len(),
+                            has_more: *has_more,
+                            problem: problem
+                                .clone()
+                                .map(|problem| format!("{}: {problem}", summary.display_name())),
+                            notice: self.history_notice.clone(),
+                        }
+                    }
+                }
             }
         };
         match view {
@@ -1517,6 +1544,16 @@ impl Proofread {
     ) -> AnyElement {
         let theme = cx.theme();
         let row_height = window.rem_size() * history::ROW_HEIGHT_REMS;
+        // One gutter for the whole loaded history: a row's subject must not move
+        // because its commit happens to use fewer lanes than another.
+        let gutter_lanes = self
+            .local
+            .read(cx)
+            .graph_rows()
+            .iter()
+            .map(crate::graph::GraphRow::lanes)
+            .max()
+            .unwrap_or(1);
         let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(vec![size(px(0.), row_height); rows]);
         let scroll = self.history_scroll.clone();
         let entity = cx.entity();
@@ -1542,6 +1579,7 @@ impl Proofread {
                     built.push(history::commit_row(
                         entry,
                         graph_row,
+                        gutter_lanes,
                         selected.as_ref() == Some(&entry.comparison_id()),
                         on_select.clone(),
                         window,

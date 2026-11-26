@@ -86,10 +86,22 @@ fn an_unborn_repository_opens_and_says_it_has_no_commits_yet() {
 ///
 /// The repository here has commits on another branch, so Git's own
 /// "empty repository" answer is false; `HEAD` still points at a branch that does
-/// not exist, which is exactly an unborn checkout.
+/// not exist, which is exactly an unborn checkout. The checkout being unborn
+/// says nothing about the object store: `main` still names three commits.
 #[test]
 fn an_unborn_head_is_unborn_even_when_the_repository_holds_other_refs() {
     let fixture = linear();
+    // A cached remote-tracking ref too, so this covers both kinds of tip.
+    let head = fixture
+        .repository()
+        .head()
+        .expect("a head")
+        .target()
+        .expect("a head target");
+    fixture
+        .repository()
+        .reference("refs/remotes/origin/main", head, true, "cached remote ref")
+        .expect("create the cached remote ref");
     std::fs::write(
         fixture.repository().path().join("HEAD"),
         "ref: refs/heads/never-created\n",
@@ -105,11 +117,35 @@ fn an_unborn_head_is_unborn_even_when_the_repository_holds_other_refs() {
         ),
         other => panic!("an unborn HEAD is reported as unborn: {other:?}"),
     }
+    let refs_before = fixture.refs();
+    let head_before = std::fs::read(fixture.repository().path().join("HEAD")).expect("HEAD bytes");
+    let page = read_history(fixture.path(), None, 10)
+        .expect("an orphaned checkout still has the history its other refs reach");
+    // The checkout is unborn, but the repository is not empty: `main` and the
+    // cached remote-tracking ref name commits, and the graph must show them.
+    assert_eq!(
+        page.entries().len(),
+        3,
+        "every commit the repository's refs reach is readable"
+    );
+    assert_eq!(page.entries()[0].subject(), "Explain the sample");
     assert!(
-        read_history(fixture.path(), None, 10)
-            .expect("an unborn HEAD has no history")
-            .entries()
-            .is_empty()
+        page.ref_tips()
+            .iter()
+            .any(|tip| tip.name() == "refs/heads/main"),
+        "a branch the checkout does not have checked out is still a tip"
+    );
+    assert!(
+        page.ref_tips()
+            .iter()
+            .any(|tip| tip.name() == "refs/remotes/origin/main"),
+        "a cached remote-tracking ref is a tip as well"
+    );
+    assert_eq!(fixture.refs(), refs_before, "reading created no ref");
+    assert_eq!(
+        std::fs::read(fixture.repository().path().join("HEAD")).expect("HEAD bytes"),
+        head_before,
+        "`HEAD` is unchanged"
     );
 }
 

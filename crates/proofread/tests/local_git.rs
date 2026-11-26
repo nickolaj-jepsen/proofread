@@ -1424,3 +1424,294 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
     })
     .expect("the revealed row");
 }
+
+/// A clone's usual shape: the checked-out branch and its cached remote-tracking
+/// ref name the same commit.
+fn clone_shaped_fixture() -> Fixture {
+    let fixture = Fixture::empty();
+    fixture.commit_on_at(
+        "HEAD",
+        "Open the workspace",
+        &[("app.txt", "one\n")],
+        1_709_543_520,
+    );
+    let head = fixture.commit_on_at(
+        "HEAD",
+        "Add the graph",
+        &[("app.txt", "two\n")],
+        1_709_543_580,
+    );
+    fixture.branch_at("refs/remotes/origin/main", head);
+    fixture
+}
+
+#[gpui_kit::test]
+fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut TestAppContext) {
+    let fixture = clone_shaped_fixture();
+    let head = fixture.head();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() == 2
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        // Both labels are shown on the tip's row, and neither has been inspected:
+        // opening a repository is not a request to inspect a ref.
+        assert_eq!(
+            window
+                .find(proofread::identity::ref_chip(
+                    &proofread_git_comparison(&head),
+                    "refs/heads/main"
+                ))
+                .label(),
+            Some("main")
+        );
+        assert_eq!(
+            window
+                .find(proofread::identity::ref_chip(
+                    &proofread_git_comparison(&head),
+                    "refs/remotes/origin/main"
+                ))
+                .label(),
+            Some("origin/main")
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main")
+        );
+        assert!(
+            window.try_find("proofread-repository-inspected").is_none(),
+            "an ordinary open inspects no reference"
+        );
+
+        // Stepping visits each distinct commit once, so the alias cannot make
+        // the selection look like an inspection of `origin/main`.
+        window.click("proofread-history-pane", cx);
+        window.press("ctrl-down", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-repository-inspected").is_none(),
+            "stepping onto the checked-out branch's tip inspects nothing"
+        );
+    })
+    .expect("the clone-shaped repository");
+}
+
+/// Every loaded row's subject starts at the same x, whatever lanes it uses.
+///
+/// The graph gutter is one width for the whole history; if a row computed its
+/// own, a merge or a root commit would indent its subject by a lane and the
+/// column would drift. This asserts resolved geometry, not the presence of a
+/// label.
+fn assert_subject_spine(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    commits: &[git2::Oid],
+    context: &str,
+) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Resolved bounds from the real layout, not a recomputed constant.
+        let spines: Vec<gpui_kit::Pixels> = commits
+            .iter()
+            .map(|oid| {
+                window
+                    .find(proofread::identity::row_subject(&proofread_git_comparison(
+                        oid,
+                    )))
+                    .bounds()
+                    .left()
+            })
+            .collect();
+        let first = spines[0];
+        for (oid, spine) in commits.iter().zip(&spines) {
+            assert!(
+                (*spine - first).abs() <= px(0.5),
+                "{context}: commit {} starts at {spine:?}, not {first:?} (all: {spines:?})",
+                &oid.to_string()[..7]
+            );
+        }
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn history_rows_share_one_subject_spine_for_every_lane_count(cx: &mut TestAppContext) {
+    let GraphFixture {
+        fixture,
+        root,
+        topic,
+        released,
+        merge,
+    } = graph_fixture();
+    // The merge row uses two lanes and the root row three; their subjects must
+    // still line up.
+    let commits = [merge, topic, released, root];
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() == 5
+    });
+    assert_subject_spine(cx, handle, &commits, "default window");
+
+    // A wider window, then zoomed: the spine is rem-derived, so it must hold.
+    cx.simulate_window_resize(handle, gpui_kit::size(px(1400.), px(1000.)));
+    assert_subject_spine(cx, handle, &commits, "1400x1000");
+    cx.update_window(handle, |_, window, cx| {
+        gpui_kit::component::Theme::update(cx, |theme| {
+            theme.font_size = px(20.);
+        });
+        window.render_frame(cx);
+    })
+    .expect("zoom the window");
+    assert_subject_spine(cx, handle, &commits, "20px rem");
+}
+
+#[gpui_kit::test]
+fn an_orphaned_head_still_shows_the_history_its_other_refs_reach(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit_on_at("HEAD", "Root", &[("log.txt", "0\n")], 1_709_543_520);
+    let newest = fixture.commit_on_at("HEAD", "Newest", &[("log.txt", "1\n")], 1_709_543_580);
+    // A cached remote-tracking ref, so both kinds of tip are covered.
+    fixture.branch_at("refs/remotes/origin/main", newest);
+    // Orphan the checkout: `HEAD` names a branch nothing created.
+    std::fs::write(
+        fixture.repository.path().join("HEAD"),
+        "ref: refs/heads/deleted-branch\n",
+    )
+    .expect("point the fixture HEAD at a branch that does not exist");
+    let refs_before = fixture.refs();
+    let head_before = std::fs::read(fixture.repository.path().join("HEAD")).expect("HEAD bytes");
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() == 2
+    });
+    cx.update_window(handle, |_, window, _| {
+        // "No commits yet" would be a false claim about a repository that holds
+        // these commits.
+        assert!(
+            window.try_find("proofread-repository-unborn").is_none(),
+            "an orphaned HEAD does not hide the repository's history"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("unborn deleted-branch"),
+            "the checkout's own state is still stated"
+        );
+        assert_eq!(
+            window
+                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                    &newest
+                )))
+                .label(),
+            Some(format!("{} · Newest", &newest.to_string()[..7]).as_str())
+        );
+        assert_eq!(
+            window
+                .find(proofread::identity::ref_chip(
+                    &proofread_git_comparison(&newest),
+                    "refs/remotes/origin/main"
+                ))
+                .label(),
+            Some("origin/main")
+        );
+        assert!(
+            window
+                .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+                    &root
+                )))
+                .is_some(),
+            "the reachable root commit is listed too"
+        );
+    })
+    .expect("the orphaned checkout");
+    assert_eq!(fixture.refs(), refs_before, "reading created no ref");
+    assert_eq!(
+        std::fs::read(fixture.repository.path().join("HEAD")).expect("HEAD bytes"),
+        head_before,
+        "`HEAD` is unchanged"
+    );
+}
+
+#[gpui_kit::test]
+fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit_on_at("HEAD", "Root", &[("log.txt", "0\n")], 1_709_543_520);
+    fixture.branch_at("refs/remotes/origin/legacy", root);
+    for index in 1..60u32 {
+        fixture.commit_on_at(
+            "HEAD",
+            &format!("Commit {index}"),
+            &[("log.txt", &format!("{index}\n"))],
+            1_709_543_520 + i64::from(index) * 60,
+        );
+    }
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-history-more").is_some()
+    });
+
+    // Ask for the cached remote tip (whose page is not read), then choose a
+    // visible commit before that page can arrive.
+    let newest = fixture.head();
+    let chosen = fixture
+        .repository
+        .revparse_single("HEAD~3")
+        .expect("a visible commit")
+        .id();
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            proofread::identity::commit_row(&proofread_git_comparison(&newest)),
+            cx,
+        );
+        window.press("ctrl-down", cx);
+        window.click(
+            proofread::identity::commit_row(&proofread_git_comparison(&chosen)),
+            cx,
+        );
+    })
+    .expect("choose a commit after queuing a reveal");
+
+    // The page the reveal asked for does arrive: the whole history is read, so
+    // the load control goes away. Waiting on that keeps this test from touching
+    // the selection it is about to assert.
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-history-more").is_none()
+    });
+
+    cx.update_window(handle, |_, window, _| {
+        let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
+            &chosen,
+        )));
+        assert_eq!(
+            row.selected(),
+            Some(true),
+            "the reviewer's later choice stays selected"
+        );
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some("Commit 56"),
+            "the later choice is what the detail region shows"
+        );
+        assert!(
+            window.try_find("proofread-repository-inspected").is_none(),
+            "the abandoned reveal inspects no reference"
+        );
+    })
+    .expect("the later choice");
+}

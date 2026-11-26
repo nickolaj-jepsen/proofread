@@ -55,3 +55,11 @@ pub fn graph_cell(id: &ComparisonId) -> ElementId {
 pub fn ref_chip(id: &ComparisonId, ref_name: &str) -> ElementId {
     ElementId::Name(format!("proofread-ref-label/{}/{}", id.as_str(), ref_name).into())
 }
+
+/// The identity of the commit subject line inside one history row.
+///
+/// It exists so the shared subject spine can be measured: every row's subject
+/// must start at the same offset, whichever lane its commit sits in.
+pub fn row_subject(id: &ComparisonId) -> ElementId {
+    ElementId::Name(format!("proofread-row-subject/{}", id.as_str()).into())
+}

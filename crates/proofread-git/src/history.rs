@@ -303,19 +303,16 @@ pub fn read_history(
     // never lands inside one commit's own chain out of order.
     walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
         .map_err(|error| Problem::new(format!("The history could not be sorted: {error}")))?;
-    // An unborn repository has no commit to walk, so an empty page is the
-    // honest answer. A `HEAD` that exists but cannot be read or resolved is a
-    // failure and is reported as one: "no commits" would hide a broken checkout.
-    if matches!(head_state(&repository)?, HeadState::Unborn { .. }) {
-        return Ok(HistoryPage {
-            entries: Vec::new(),
-            has_more: false,
-            ref_tips,
-        });
-    }
     // One walk from every tip the repository already holds. Duplicate targets —
     // a local branch and its remote-tracking ref at the same commit — are
     // pushed once; they still appear as two labels on the commit's row below.
+    //
+    // The walk is decided by the tips, not by `HEAD`: a checkout whose `HEAD`
+    // names a branch that does not exist yet (unborn, or orphaned after a
+    // branch was deleted) still has whatever history its other refs reach, and
+    // hiding it would claim the object store is empty. Only a repository with
+    // no tip at all has nothing to read. A `HEAD` that exists but cannot be
+    // read or resolved is still a failure, reported as one by `head_state`.
     let mut pushed: Vec<git2::Oid> = Vec::new();
     for tip in &ref_tips {
         let oid = git2::Oid::from_str(tip.oid())
@@ -325,6 +322,8 @@ pub fn read_history(
         }
     }
     if pushed.is_empty() {
+        // No reference names a commit: an unborn checkout with nothing else in
+        // it. That is an empty history, not a failure.
         return Ok(HistoryPage {
             entries: Vec::new(),
             has_more: false,

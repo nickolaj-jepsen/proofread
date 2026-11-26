@@ -53,11 +53,6 @@ pub(crate) enum LocalRepositoryState {
         /// Why the next page could not be read, when it could not.
         problem: Option<String>,
     },
-    /// A readable repository whose `HEAD` has no commit yet.
-    Unborn {
-        /// The opened repository and the checkout it came from.
-        summary: RepositorySummary,
-    },
     /// The chosen path is not a repository Proofread can read.
     Failed {
         /// The path the user asked to open.
@@ -135,10 +130,22 @@ impl LocalGit {
     /// The opened repository, when one is open either way.
     pub(crate) fn summary(&self) -> Option<&RepositorySummary> {
         match &self.state {
-            LocalRepositoryState::Open { summary, .. }
-            | LocalRepositoryState::Unborn { summary } => Some(summary),
+            LocalRepositoryState::Open { summary, .. } => Some(summary),
             _ => None,
         }
+    }
+
+    /// Whether the checkout's `HEAD` names no commit yet.
+    ///
+    /// The checkout can be unborn while the repository still holds history: an
+    /// orphaned `HEAD` names a branch that does not exist, and the local
+    /// branches and cached remote-tracking refs remain readable. The history
+    /// region says "no commits yet" only when there is none to show.
+    pub(crate) fn is_unborn(&self) -> bool {
+        matches!(
+            self.summary().map(RepositorySummary::head),
+            Some(HeadState::Unborn { .. })
+        )
     }
 
     /// Open `path` as a local repository on the background executor.
@@ -188,7 +195,17 @@ impl LocalGit {
                 has_more: true,
                 problem: None,
             },
-            RepositoryOpen::Unborn(summary) => LocalRepositoryState::Unborn { summary },
+            // A checkout whose `HEAD` is unborn is still opened: its other refs
+            // may hold history that the workspace can show.
+            RepositoryOpen::Unborn(summary) => LocalRepositoryState::Open {
+                summary,
+                history: Vec::new(),
+                graph: Vec::new(),
+                lanes: GraphLanes::new(),
+                ref_tips: Vec::new(),
+                has_more: true,
+                problem: None,
+            },
             RepositoryOpen::Unusable { path, problem } => {
                 LocalRepositoryState::Failed { path, problem }
             }
