@@ -37,16 +37,41 @@
 //! [`git2::Repository::set_head`], which is also where libgit2 refuses to
 //! reassign a branch another worktree has checked out.
 //!
-//! A `HEAD` transaction (`lock_ref` → `set_symbolic_target` → `commit`) was the
-//! alternative. It is not used, for two reasons that matter more than the
-//! staged update: taking the `HEAD` lock and then calling `set_head` would
-//! contend with the application's own lock, and libgit2's `set_head` occupancy
-//! check only runs while the current `HEAD` is symbolic and skips checkout
-//! records it cannot open. Ownership is therefore decided here, before the
-//! first write, for every recorded checkout including the main one, read
-//! straight from the shared Git directory; an ownership that cannot be read is a
-//! refusal. Publication is then a single supported call with no lock held, so
-//! the two APIs are never mixed.
+//! # Why this publication path
+//!
+//! Publication is chosen for its supported semantics, not because the
+//! alternatives are unusable. `set_head` is libgit2's own answer to "move this
+//! checkout onto that branch": it writes the `HEAD` symbolic reference with the
+//! canonical `checkout: moving from … to …` reflog message, and it performs the
+//! branch-occupancy check libgit2 applies when `HEAD` is symbolic. Taking a
+//! `HEAD` transaction instead (`lock_ref` → `set_symbolic_target` → `commit`)
+//! is a legitimate alternative with its own ordering; using it *and* calling
+//! `set_head` would be wrong, but that combination is a mistake in one design,
+//! not a reason to reject transactions as a family.
+//!
+//! What the chosen path buys is the semantics a reviewer can observe: a real
+//! reflog entry, libgit2's own occupancy refusal, and one small, well-defined
+//! step whose failure is reportable. What it costs is the ability to fail
+//! *before* the working tree moves when something prevents the publication
+//! itself: a `HEAD` lock another process holds is not visible to any public
+//! preflight, so the tree and the index are already written when publication
+//! fails. That window is detected here and reported as [`CheckoutOutcome::Failed`]
+//! with the state actually read back, never retried with a force or undone with
+//! a reset, and this module makes no atomicity promise across processes or
+//! against a crash.
+//!
+//! Ownership is therefore decided here, before the first write, for every
+//! recorded checkout including the main one, read straight from the shared Git
+//! directory. That is necessary rather than redundant: libgit2's own check only
+//! runs while the current `HEAD` is symbolic, and it skips checkout records it
+//! cannot open, while an ownership that cannot be read must be a refusal here.
+//!
+//! What goes on disk is the tree of the commit id the caller captured, never the
+//! branch reference read again: resolving the reference after the checks would
+//! let a branch that moved in between be checked out even though it was never
+//! shown. The commit on disk is confirmed by full id after publication, so a
+//! branch that moved mid-write is a reported failure even when the trees happen
+//! to be identical and no working-tree status could reveal it.
 
 use std::path::{Path, PathBuf};
 
@@ -389,21 +414,31 @@ fn owner_worktree(repository: &git2::Repository, request: &CheckoutRequest) -> O
     }
     match repository.worktrees() {
         Ok(names) => {
-            for index in 0..names.len() {
-                let Ok(Some(name)) = names.get(index) else {
-                    continue;
+            // The recorded names are administrative file names, not interface
+            // strings. A legal Linux file name can be invalid UTF-8, so they are
+            // read as raw bytes and a name that cannot be represented is a
+            // refusal: skipping it would silently turn an unreadable owner into
+            // a "free" branch.
+            for name in names.iter_bytes() {
+                // `iter_bytes` yields the raw file names; `get_bytes` above it
+                // would have returned `None` only out of bounds, and the count
+                // comes from Git itself.
+                let Ok(name) = std::str::from_utf8(name) else {
+                    return Owner::Unknown {
+                        name: escaped(name),
+                        problem: "its administrative name is not valid UTF-8".to_owned(),
+                    };
                 };
                 match repository.find_worktree(name) {
                     Ok(worktree) => candidates.push(worktree.path().to_path_buf()),
                     Err(error) => {
-                        // A recorded checkout that cannot even be described is
-                        // ownership that cannot be ruled out.
-                        if !(error.code() == git2::ErrorCode::NotFound) {
-                            return Owner::Unknown {
-                                name: name.to_owned(),
-                                problem: error.message().to_owned(),
-                            };
-                        }
+                        // A record that appeared in the list a moment ago but
+                        // cannot be described now is external change, not proof
+                        // that the branch is free.
+                        return Owner::Unknown {
+                            name: escaped(name.as_bytes()),
+                            problem: error.message().to_owned(),
+                        };
                     }
                 }
             }
@@ -420,8 +455,8 @@ fn owner_worktree(repository: &git2::Repository, request: &CheckoutRequest) -> O
             continue;
         }
         let name = candidate.file_name().map_or_else(
-            || candidate.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
+            || escaped(candidate.as_os_str().as_encoded_bytes()),
+            |name| escaped(name.as_encoded_bytes()),
         );
         let checkout = match open_repository(&candidate) {
             Ok(checkout) => checkout,
@@ -466,6 +501,22 @@ fn owner_worktree(repository: &git2::Repository, request: &CheckoutRequest) -> O
 /// main working tree cannot be located from there.
 fn main_head(repository: &git2::Repository) -> Option<HeadState> {
     head_state(&open_repository(repository.commondir()).ok()?).ok()
+}
+
+/// A byte string as readable text, with every non-printable byte escaped.
+///
+/// Used for Git's own file names, which are bytes on disk: it keeps an
+/// unrepresentable name nameable in a message instead of replacing it with
+/// something that would mislead.
+fn escaped(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for byte in bytes {
+        match byte {
+            b' '..=b'~' => out.push(char::from(*byte)),
+            _ => out.push_str(&format!("\\x{byte:02x}")),
+        }
+    }
+    out
 }
 
 /// Whether `head` names `branch`, including a branch that has no commit yet.
@@ -645,18 +696,34 @@ fn state_name(state: git2::RepositoryState) -> &'static str {
 
 /// Check the target tree out, then publish `HEAD` on the branch.
 fn perform(repository: &git2::Repository, request: &CheckoutRequest) -> CheckoutOutcome {
-    // The full reference name is read directly: no revision expression, no
-    // shorthand, and no chance of a branch name being interpreted as something
-    // else.
+    // The tree is taken from the *captured* commit id, not from the branch
+    // reference read again: between the last validation and this line the
+    // reference can move, and checking out whatever it names now would write a
+    // commit the caller never saw. The captured id is what was validated, so it
+    // is the only authority for what goes on disk.
+    let captured = match git2::Oid::from_str(&request.oid) {
+        Ok(oid) => oid,
+        Err(error) => {
+            return CheckoutOutcome::Refused {
+                reason: format!(
+                    "`{}`'s commit id could not be read ({}). Nothing was changed.",
+                    request.branch_name(),
+                    error.message()
+                ),
+            };
+        }
+    };
     let tree = match repository
-        .find_reference(&request.branch)
-        .and_then(|reference| reference.peel_to_tree())
+        .find_commit(captured)
+        .and_then(|commit| commit.tree())
     {
         Ok(tree) => tree,
         Err(error) => {
             return CheckoutOutcome::Refused {
                 reason: format!(
-                    "`{}`'s tree could not be read ({}). Nothing was changed.",
+                    "The commit `{}` that `{}` was shown at could not be read ({}). Nothing was \
+                     changed.",
+                    short(Some(&request.oid)),
                     request.branch_name(),
                     error.message()
                 ),
@@ -753,6 +820,27 @@ fn perform(repository: &git2::Repository, request: &CheckoutRequest) -> Checkout
                 "`HEAD` reads {} after the switch, not `{}`",
                 describe(&head),
                 request.branch_name()
+            ),
+        );
+    }
+    // Success is a statement about a commit, not about a branch name: the branch
+    // can move while the working tree is being written, and the tree on disk is
+    // the captured commit's, so a different `HEAD` commit is a failure to state
+    // rather than a success to claim.
+    let actual = repository
+        .head()
+        .ok()
+        .and_then(|head| head.peel_to_commit().ok())
+        .map(|commit| commit.id().to_string());
+    if actual.as_deref() != Some(request.oid.as_str()) {
+        return partial(
+            repository,
+            format!(
+                "`{}` now names commit {} rather than the {} the working tree was checked out \
+                 at, so `HEAD` and the checkout do not agree",
+                request.branch_name(),
+                short(actual.as_deref()),
+                short(Some(&request.oid))
             ),
         );
     }
