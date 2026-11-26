@@ -2239,3 +2239,152 @@ fn a_finished_checkout_does_not_take_over_the_sample_source(cx: &mut TestAppCont
     })
     .expect("the sample source after the write");
 }
+
+#[gpui_kit::test]
+fn a_write_that_finishes_first_does_not_cancel_the_worktree_the_reviewer_chose(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, _root, head) = checkout_fixture();
+    let (_checkout, linked) = fixture.link_worktree("owner", head);
+    let linked_before = fixture.snapshot(&linked);
+
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    // The write starts, and the reviewer asks for another worktree of the same
+    // repository before that write has reported.
+    choose_checkout(cx, handle, "review");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-crumb-worktree", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the worktree picker");
+    cx.update_window(handle, |_, window, cx| {
+        // The ordering this test is about is observed, not assumed: the write
+        // has not reached the disk yet when the worktree is chosen.
+        assert_eq!(
+            fixture.head_name(fixture.path()).as_deref(),
+            Some("refs/heads/main"),
+            "the write is still running when the reviewer asks for the worktree"
+        );
+        window.click("proofread-worktree/owner", cx);
+    })
+    .expect("choose the worktree");
+
+    // The user's command is not lost: the worktree they asked for arrives, and
+    // the write's own report does not cancel it.
+    settle_until(cx, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("owner")
+            && window.try_find("proofread-checkout-busy").is_none()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-crumb-worktree").label(),
+            Some("owner"),
+            "the worktree the reviewer chose is the one shown"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch owner"),
+            "the label belongs to the checkout on screen"
+        );
+        assert!(
+            checkout_notice(window).is_none(),
+            "no status from the other checkout is shown here: {:?}",
+            checkout_notice(window)
+        );
+    })
+    .expect("the chosen worktree");
+
+    // The write still finished in the checkout that asked for it, and the one
+    // the reviewer opened was not touched.
+    assert_eq!(
+        fixture.head_name(fixture.path()).as_deref(),
+        Some("refs/heads/review"),
+        "the requested checkout completed"
+    );
+    assert_eq!(
+        fixture.snapshot(&linked),
+        linked_before,
+        "the opened worktree is unchanged"
+    );
+}
+
+#[gpui_kit::test]
+fn reopening_the_same_checkout_during_a_write_still_lands_the_actual_branch(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, root, _head) = checkout_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+
+    // The reviewer asks for the write, then reopens the very same checkout
+    // through the production dialog before the write reports.
+    choose_checkout(cx, handle, "review");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            fixture.head_name(fixture.path()).as_deref(),
+            Some("refs/heads/main"),
+            "the write is still running when the reopen is submitted"
+        );
+        window.press("ctrl-o", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(fixture.path().to_string_lossy().as_ref(), cx);
+    })
+    .expect("ask to reopen the same repository");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-repository-open", cx);
+    })
+    .expect("reopen the same repository");
+
+    // Whatever order the two reads land in, the branch shown is the one on disk.
+    settle_until(cx, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch review")
+            && row_count(window) == 2
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch review"),
+            "the reopened checkout shows the branch that is actually checked out"
+        );
+        assert_eq!(
+            row_count(window),
+            2,
+            "the rows are the repository's, read for the checkout on screen"
+        );
+    })
+    .expect("the reopened checkout");
+
+    // And the following checkout is a normal one, not a false external change.
+    choose_checkout(cx, handle, "main");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch main")
+    });
+    assert_eq!(
+        fixture.head(fixture.path()),
+        fixture
+            .repository
+            .find_reference("refs/heads/main")
+            .expect("the main branch")
+            .target()
+            .expect("a branch target"),
+        "the following checkout switched to the branch it was asked for"
+    );
+    assert_ne!(
+        fixture.head(fixture.path()),
+        root,
+        "the following checkout did not stay on the first branch"
+    );
+}
