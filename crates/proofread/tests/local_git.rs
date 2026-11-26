@@ -6,6 +6,8 @@
 //! created for each test with libgit2, never a developer's own repository, and
 //! their durable state is compared before and after the workflow.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -335,7 +337,7 @@ fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: 
     window.render_frame(cx);
     window.click("proofread-open-repository", cx);
     window.render_frame(cx);
-    window.click("proofread-repository-path", cx);
+    support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);
     window.click("proofread-repository-open", cx);
 }
@@ -607,13 +609,15 @@ fn an_unborn_repository_says_it_has_no_commits_yet(cx: &mut TestAppContext) {
         window.press("ctrl-o", cx);
         window.render_frame(cx);
         assert!(
-            window.find("proofread-repository-path").visible(),
+            support::picker_input(window)
+                .expect("picker query")
+                .visible(),
             "the open command's path field is shown"
         );
-        window.click("proofread-repository-path", cx);
+        support::click_picker_input(window, cx);
         window.input(fixture.path().to_string_lossy().as_ref(), cx);
         assert_eq!(
-            window.find("proofread-repository-path").value(),
+            support::picker_input(window).expect("picker query").value(),
             Some(fixture.path().to_string_lossy().as_ref()),
             "the path field holds the repository path that was typed"
         );

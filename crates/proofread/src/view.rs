@@ -15,9 +15,9 @@ use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
+    command::{Command, CommandItem, CommandState},
     dialog::Dialog,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
-    input::{Input, InputEvent, InputState},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
 };
@@ -107,16 +107,9 @@ impl PickerKind {
     }
 }
 
-/// A picker that is open: its kind, its search field, and their subscription.
+/// Retain one standard picker interaction owner for its whole modal lifetime.
 struct Picker {
-    kind: PickerKind,
-    input: Entity<InputState>,
-    /// The search text the list is filtered by, lowercased.
-    ///
-    /// It is captured when the field reports a change, so confirming the picker
-    /// does not depend on reading the field again at a later dispatch.
-    filter: String,
-    _subscription: Subscription,
+    command: Entity<CommandState>,
 }
 
 /// One destination a picker offers.
@@ -486,14 +479,6 @@ impl Proofread {
         self.history_notice = None;
         self.local
             .update(cx, |local, cx| local.switch_worktree(path, name, cx));
-    }
-
-    /// Read one ref-tip's first page into the current history scope.
-    ///
-    /// Used when the ref picker chooses a scope; the ordinary tip stepping keeps
-    /// its own pending-reveal path.
-    fn inspect_ref_scope(&mut self, tip: proofread_git::RefTip, cx: &mut Context<Self>) {
-        self.choose_ref(Some(tip), cx);
     }
 
     /// React to the local capability: an opened repository, a page, or a commit.
@@ -1365,66 +1350,29 @@ impl Proofread {
         context.into_any_element()
     }
 
-    /// Open one searchable navigation picker.
-    ///
-    /// The picker is the production dialog surface: it traps focus while open
-    /// and the window restores the previously focused region on dismissal, so
-    /// Escape returns the keyboard to where it was. Typing narrows the list;
-    /// Enter chooses the first match, and every row is also a clickable button.
+    /// Open the standard Kit command picker inside Root's modal focus scope.
     fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(kind.placeholder()));
-        let subscription =
-            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    // The field's own change is the moment its text is settled:
-                    // capture the filter here so the list and the confirm action
-                    // always agree about what is left.
-                    let text = this
-                        .picker
-                        .as_ref()
-                        .map(|picker| picker.input.read(cx).value().to_lowercase())
-                        .unwrap_or_default();
-                    if let Some(picker) = this.picker.as_mut() {
-                        picker.filter = text;
-                    }
-                    cx.notify();
-                }
-                let _ = window;
-            });
+        let command = cx.new(|cx| CommandState::new(window, cx));
         self.picker = Some(Picker {
-            kind,
-            input: input.clone(),
-            filter: String::new(),
-            _subscription: subscription,
+            command: command.clone(),
         });
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
             let view = this.clone();
             this.update(cx, |this, cx| {
-                this.render_picker_dialog(view, dialog, kind, &mut *cx)
+                this.render_picker_dialog(view, dialog, kind, cx)
             })
         });
-        // Typing must reach the search field without another click.
-        input.update(cx, |state, cx| state.focus(window, cx));
+        command.update(cx, |state, cx| state.focus(window, cx));
     }
 
-    /// The destinations one picker currently offers, filtered by its search.
+    /// The canonical, unfiltered model offered to the standard picker.
     fn picker_rows(&self, kind: PickerKind, cx: &App) -> Vec<PickerRow> {
-        let filter = self
-            .picker
-            .as_ref()
-            .map(|picker| picker.filter.clone())
-            .unwrap_or_default();
-        let matches =
-            |haystack: &str| filter.is_empty() || haystack.to_lowercase().contains(filter.as_str());
         let local = self.local.read(cx);
         match kind {
             PickerKind::Repository => local
                 .repositories()
                 .iter()
-                .filter(|entry| {
-                    matches(entry.name()) || matches(entry.path().display().to_string().as_str())
-                })
                 .map(|entry| PickerRow {
                     id: format!("proofread-repository/{}", entry.path().display()),
                     label: entry.name().to_owned(),
@@ -1442,10 +1390,6 @@ impl Proofread {
                 catalog
                     .worktrees()
                     .iter()
-                    .filter(|entry| {
-                        matches(entry.name())
-                            || matches(entry.path().display().to_string().as_str())
-                    })
                     .map(|entry| {
                         let state = entry
                             .head()
@@ -1476,42 +1420,23 @@ impl Proofread {
                     selected: local.target().is_none(),
                     choice: PickerChoice::Ref(None),
                 }];
-                rows.extend(
-                    catalog
-                        .refs()
-                        .iter()
-                        .filter(|entry| {
-                            matches(entry.name())
-                                || matches(entry.display().as_str())
-                                || matches(entry.short_oid().as_str())
-                        })
-                        .map(|entry| PickerRow {
-                            id: format!("proofread-ref/{}", entry.name()),
-                            label: format!(
-                                "Inspect {} · {}{}",
-                                entry.display(),
-                                entry.short_oid(),
-                                match entry.kind() {
-                                    RefKind::RemoteTracking => " · cached remote ref",
-                                    _ => "",
-                                }
-                            ),
-                            selected: local.target() == Some(entry.name()),
-                            choice: PickerChoice::Ref(Some(entry.clone())),
-                        }),
-                );
+                rows.extend(catalog.refs().iter().map(|entry| PickerRow {
+                    id: format!("proofread-ref/{}", entry.name()),
+                    label: format!(
+                        "Inspect {} · {}{}",
+                        entry.display(),
+                        entry.short_oid(),
+                        match entry.kind() {
+                            RefKind::RemoteTracking => " · cached remote ref",
+                            _ => "",
+                        }
+                    ),
+                    selected: local.target() == Some(entry.name()),
+                    choice: PickerChoice::Ref(Some(entry.clone())),
+                }));
                 rows
             }
         }
-    }
-
-    /// The first destination the picker offers, for Enter.
-    fn first_picker_choice(&self, cx: &App) -> Option<PickerChoice> {
-        let kind = self.picker.as_ref()?.kind;
-        self.picker_rows(kind, cx)
-            .into_iter()
-            .next()
-            .map(|row| row.choice)
     }
 
     /// Apply one chosen destination.
@@ -1523,7 +1448,9 @@ impl Proofread {
         }
     }
 
-    /// Draw the open picker: a search field and one row per destination.
+    /// Command owns query, filtering, highlighted selection and keyboard/pointer
+    /// confirmation. The captured model maps its unfiltered positions to canonical
+    /// destinations; an abandoned picker/context cannot confirm in its successor.
     fn render_picker_dialog(
         &self,
         this: Entity<Proofread>,
@@ -1531,157 +1458,168 @@ impl Proofread {
         kind: PickerKind,
         cx: &mut App,
     ) -> Dialog {
-        let theme = cx.theme();
-        let rows = self.picker_rows(kind, cx);
+        let Some(picker) = &self.picker else {
+            return dialog;
+        };
+        let command = picker.command.clone();
+        let owner = command.entity_id();
+        let context = self.local.read(cx).context_key();
+        let rows = Rc::new(self.picker_rows(kind, cx));
+        let items = rows
+            .iter()
+            .map(|row| {
+                let label = row.label.clone();
+                let id = row.id.clone();
+                let active = row.selected;
+                let keywords = match &row.choice {
+                    PickerChoice::Repository(path) | PickerChoice::Worktree { path, .. } => {
+                        path.display().to_string()
+                    }
+                    PickerChoice::Ref(Some(tip)) => format!("{} {}", tip.name(), tip.short_oid()),
+                    PickerChoice::Ref(None) => "HEAD".to_owned(),
+                };
+                CommandItem::new()
+                    .label(label.clone())
+                    .keywords([keywords])
+                    .checked(active)
+                    .child(move |_, cx| {
+                        div()
+                            .id(id.clone())
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(label.clone())
+                            .aria_toggled(if active {
+                                gpui_kit::Toggled::True
+                            } else {
+                                gpui_kit::Toggled::False
+                            })
+                            .w_full()
+                            .text_sm()
+                            .when(active, |this| this.text_color(cx.theme().primary))
+                            .child(label.clone())
+                    })
+            })
+            .collect::<Vec<_>>();
+        let empty_message = match kind {
+            PickerKind::Repository => {
+                "No visited repository matches. Type a path and choose Open.".to_owned()
+            }
+            _ => self.local.read(cx).catalog_problem().map_or_else(
+                || {
+                    if self.local.read(cx).catalog().is_none() {
+                        "Reading navigation destinations…".to_owned()
+                    } else {
+                        "No matching destinations.".to_owned()
+                    }
+                },
+                |problem| format!("Navigation destinations could not be read: {problem}"),
+            ),
+        };
+        let confirm_view = this.clone();
         let mut content = div()
             .id("proofread-picker")
+            .test_support()
             .flex()
             .flex_col()
             .gap_2()
-            .p_4()
             .min_w_0()
-            .max_h(rems(26.));
-        if let Some(picker) = &self.picker {
-            let input_id = match kind {
-                // The open command's path field keeps its documented identity:
-                // it is the same field, now beside the repositories it filters.
-                PickerKind::Repository => "proofread-repository-path",
-                _ => "proofread-picker-search",
-            };
-            content = content.child(Input::new(&picker.input).id(input_id).w_full());
-        }
-        if rows.is_empty() {
-            let (id, message) = match kind {
-                PickerKind::Repository => (
-                    "proofread-picker-empty-repository",
-                    "No repository visited in this session matches. Type a path and choose Open."
-                        .to_owned(),
-                ),
-                PickerKind::Worktree => (
-                    "proofread-picker-empty-worktree",
-                    self.local.read(cx).catalog_problem().map_or_else(
-                        || "Reading this repository's worktrees…".to_owned(),
-                        |problem| format!("The worktrees could not be read: {problem}"),
-                    ),
-                ),
-                PickerKind::Ref => (
-                    "proofread-picker-empty-ref",
-                    self.local.read(cx).catalog_problem().map_or_else(
-                        || "Reading this repository's refs…".to_owned(),
-                        |problem| format!("The refs could not be read: {problem}"),
-                    ),
-                ),
-            };
+            .child(
+                Command::new(&command)
+                    .items(items)
+                    .placeholder(kind.placeholder())
+                    .max_h(rems(20.))
+                    .empty(move |_, _, cx| {
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(empty_message.clone())
+                    })
+                    .on_confirm(move |index, window, cx| {
+                        let Some(row) = rows.get(index.row) else {
+                            return;
+                        };
+                        let choice = row.choice.clone();
+                        confirm_view.update(cx, |view, cx| {
+                            if view
+                                .picker
+                                .as_ref()
+                                .is_none_or(|picker| picker.command.entity_id() != owner)
+                                || view.local.read(cx).context_key() != context
+                            {
+                                return;
+                            }
+                            window.close_dialog(cx);
+                            view.choose_picker_row(choice, cx);
+                        });
+                    }),
+            );
+        if kind == PickerKind::Repository {
             content = content.child(
                 div()
-                    .id(id)
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(message.clone())
                     .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(message),
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Enter chooses the highlighted repository. Open reads the typed path."),
             );
-        } else {
-            let mut list = div()
-                .id("proofread-picker-list")
-                .flex()
-                .flex_col()
-                .gap_1()
-                .max_h(rems(20.))
-                .overflow_y_scrollbar();
-            for row in rows {
-                let choice = row.choice.clone();
-                let this = this.clone();
-                list = list.child(
-                    Button::new(row.id.clone())
-                        .w_full()
-                        .justify_start()
-                        .small()
-                        .when(row.selected, |button| button.outline())
-                        // A button reports its pressed/selected state through
-                        // `toggled` (aria-pressed), which is what a screen
-                        // reader hears for the destination currently shown.
-                        .toggled(row.selected)
-                        .label(row.label.clone())
-                        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            window.close_dialog(cx);
-                            let choice = choice.clone();
-                            this.update(cx, |this, cx| this.choose_picker_row(choice, cx));
-                        }),
-                );
-            }
-            content = content.child(list);
         }
-
         let close = {
             let this = this.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
-                this.update(cx, |this, _| this.picker = None);
+                this.update(cx, |view, _| view.picker = None);
             }
         };
-        // Enter is the dialog's confirm action, so it chooses the first
-        // destination the filter left — the same thing typing and pressing
-        // Enter does when the field itself owns the key.
-        let confirm = {
+        let mut footer = gpui_kit::base::h_flex().justify_end().gap_2().child(
+            Button::new(if kind == PickerKind::Repository {
+                "proofread-repository-cancel"
+            } else {
+                "proofread-picker-cancel"
+            })
+            .small()
+            .ghost()
+            .label("Cancel")
+            .on_click(close),
+        );
+        if kind == PickerKind::Repository {
             let this = this.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| -> bool {
-                let choice = this.update(cx, |view, cx| view.first_picker_choice(cx));
-                if let Some(choice) = choice {
-                    window.close_dialog(cx);
-                    this.update(cx, |view, cx| view.choose_picker_row(choice, cx));
-                }
-                // The picker closes itself only after a destination was chosen.
-                false
-            }
-        };
-        let mut dialog = dialog.title(kind.title()).child(content).on_ok(confirm);
-        dialog = match kind {
-            PickerKind::Repository => {
-                let open = self.picker.as_ref().map(|picker| {
-                    let input = picker.input.clone();
-                    let this = this.clone();
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        let path = input.read(cx).value().trim().to_owned();
+            footer = footer.child(
+                Button::new("proofread-repository-open")
+                    .small()
+                    .outline()
+                    .label("Open")
+                    .on_click(move |_, window, cx| {
+                        let path = command.read(cx).query(cx).trim().to_owned();
                         if path.is_empty() {
                             return;
                         }
-                        window.close_dialog(cx);
-                        this.update(cx, |this, cx| {
-                            this.open_repository(path, cx);
+                        this.update(cx, |view, cx| {
+                            if view
+                                .picker
+                                .as_ref()
+                                .is_none_or(|picker| picker.command.entity_id() != owner)
+                            {
+                                return;
+                            }
+                            window.close_dialog(cx);
+                            view.open_repository(path, cx);
                         });
+                    }),
+            );
+        }
+        dialog
+            .title(kind.title())
+            .child(content)
+            .footer(footer)
+            .on_close(move |_, _, cx| {
+                this.update(cx, |view, _| {
+                    if view
+                        .picker
+                        .as_ref()
+                        .is_some_and(|picker| picker.command.entity_id() == owner)
+                    {
+                        view.picker = None;
                     }
                 });
-                let mut footer = gpui_kit::base::h_flex().justify_end().gap_2().child(
-                    Button::new("proofread-repository-cancel")
-                        .small()
-                        .ghost()
-                        .label("Cancel")
-                        .on_click(close.clone()),
-                );
-                if let Some(open) = open {
-                    footer = footer.child(
-                        Button::new("proofread-repository-open")
-                            .small()
-                            .outline()
-                            .label("Open")
-                            .on_click(open),
-                    );
-                }
-                dialog.footer(footer)
-            }
-            _ => dialog.footer(
-                gpui_kit::base::h_flex().justify_end().gap_2().child(
-                    Button::new("proofread-picker-cancel")
-                        .small()
-                        .ghost()
-                        .label("Cancel")
-                        .on_click(close),
-                ),
-            ),
-        };
-        dialog
+            })
     }
 
     fn source_identity(&self, cx: &App) -> (String, Option<SourceProvenance>) {

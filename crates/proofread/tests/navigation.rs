@@ -7,6 +7,8 @@
 //! and the durable state of every checkout is compared before and after the
 //! workflow: inspecting a ref or opening another worktree changes nothing.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -226,7 +228,7 @@ fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: 
     window.render_frame(cx);
     window.click("proofread-open-repository", cx);
     window.render_frame(cx);
-    window.click("proofread-repository-path", cx);
+    support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);
     window.click("proofread-repository-open", cx);
 }
@@ -405,7 +407,7 @@ fn switching_to_an_existing_worktree_opens_its_review_context_without_moving_any
             "the linked checkout's own branch is stated"
         );
         assert!(
-            window.try_find("proofread-picker-search").is_none(),
+            support::picker_input(window).is_none(),
             "choosing a destination closes the picker"
         );
     })
@@ -629,7 +631,11 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
         // The picker is reachable from the keyboard wherever focus sits.
         window.press("ctrl-shift-w", cx);
         window.render_frame(cx);
-        assert!(window.find("proofread-picker-search").visible());
+        assert!(
+            support::picker_input(window)
+                .expect("picker query")
+                .visible()
+        );
     })
     .expect("open the worktree picker from the keyboard");
     let main_row = format!("proofread-worktree/{}", fixture.display_name());
@@ -645,9 +651,7 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
         window.press("escape", cx);
     })
     .expect("dismiss the picker");
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-picker-search").is_none()
-    });
+    settle_until(cx, handle, |window| support::picker_input(window).is_none());
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window.find("proofread-history-pane").focused(),
@@ -679,15 +683,13 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
         window.press("ctrl-shift-b", cx);
         window.render_frame(cx);
         assert!(
-            window.try_find("proofread-picker-search").is_some(),
+            support::picker_input(window).is_some(),
             "the ref picker opens from the keyboard"
         );
         window.press("escape", cx);
     })
     .expect("open and dismiss the ref picker from the keyboard");
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-picker-search").is_none()
-    });
+    settle_until(cx, handle, |window| support::picker_input(window).is_none());
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window.find("proofread-history-pane").focused(),
@@ -854,7 +856,7 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-o", cx);
         window.render_frame(cx);
-        window.click("proofread-repository-path", cx);
+        support::click_picker_input(window, cx);
         window.input(second.path().to_string_lossy().as_ref(), cx);
         window.click("proofread-repository-open", cx);
     })
@@ -873,19 +875,30 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-crumb-repository", cx);
         window.render_frame(cx);
-        window.click("proofread-repository-path", cx);
+        support::click_picker_input(window, cx);
         window.input(first.display_name().as_str(), cx);
         window.render_frame(cx);
         assert_eq!(
-            window.find("proofread-repository-path").value(),
+            support::picker_input(window).expect("picker query").value(),
             Some(first.display_name().as_str())
         );
-        window.click(
-            format!("proofread-repository/{}", first.path().display()),
-            cx,
-        );
     })
-    .expect("choose the first repository by name");
+    .expect("search the first repository by name");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(format!("proofread-repository/{}", second.path().display()))
+                .is_none()
+        );
+        support::assert_highlighted(
+            window,
+            &format!("proofread-repository/{}", first.path().display()),
+        );
+        window.press("enter", cx);
+    })
+    .expect("confirm the first repository by name");
     settle_until(cx, handle, |window| {
         window.find("proofread-crumb-repository").label() == Some(first.display_name().as_str())
     });
@@ -952,6 +965,223 @@ fn an_explicitly_chosen_ref_is_stated_even_at_the_checked_out_commit(cx: &mut Te
         );
     })
     .expect("the explicit same-commit inspection");
+}
+
+#[gpui_kit::test]
+fn keyboard_search_confirms_the_matching_worktree(cx: &mut TestAppContext) {
+    let (fixture, [_, second, _]) = history_fixture();
+    let (_checkout, linked) = fixture.link_worktree("review", second);
+    let refs_before = fixture.refs();
+    let head_before = fixture.head(fixture.path());
+    let linked_head_before = fixture.head(&linked);
+    let bytes_before = fixture.worktree_bytes(&linked);
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-history-pane", cx);
+        window.press("ctrl-shift-w", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-worktree/review").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            support::picker_input(window)
+                .expect("picker query")
+                .focused(),
+            Some(true)
+        );
+        window.input("review", cx);
+    })
+    .unwrap();
+    // Subscriptions are deferred: leave the window update before asserting.
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            support::picker_input(window).expect("picker query").value(),
+            Some("review")
+        );
+        assert!(
+            window
+                .try_find(format!("proofread-worktree/{}", fixture.display_name()))
+                .is_none(),
+            "typing removes the nonmatching main checkout"
+        );
+        support::assert_highlighted(window, "proofread-worktree/review");
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("review")
+    });
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    assert_eq!(fixture.refs(), refs_before);
+    assert_eq!(fixture.head(fixture.path()), head_before);
+    assert_eq!(fixture.head(&linked), linked_head_before);
+    assert_eq!(fixture.worktree_bytes(&linked), bytes_before);
+}
+
+#[gpui_kit::test]
+fn keyboard_search_inspects_the_matching_cached_ref_not_head(cx: &mut TestAppContext) {
+    let (fixture, [root, _, head]) = history_fixture();
+    fixture.cache_remote_ref("topic", root);
+    fixture.cache_remote_ref("main", head);
+    let refs_before = fixture.refs();
+    let head_before = fixture.head(fixture.path());
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("proofread-repository-inspected").is_none());
+        window.press("ctrl-shift-b", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-ref/refs/remotes/origin/topic")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            support::picker_input(window)
+                .expect("picker query")
+                .focused(),
+            Some(true)
+        );
+        window.input("origin/topic", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-ref-head").is_none(),
+            "HEAD is not a match for origin/topic"
+        );
+        assert!(
+            window
+                .try_find("proofread-ref/refs/remotes/origin/main")
+                .is_none()
+        );
+        support::assert_highlighted(window, "proofread-ref/refs/remotes/origin/topic");
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-repository-inspected")
+            .and_then(|e| e.label().map(str::to_owned))
+            .as_deref()
+            == Some("inspecting origin/topic")
+    });
+    settle_until(cx, handle, |window| row_count(window) == 1);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main")
+        );
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some("Open the workspace")
+        );
+    })
+    .unwrap();
+    assert_eq!(fixture.refs(), refs_before);
+    assert_eq!(fixture.head(fixture.path()), head_before);
+}
+
+#[gpui_kit::test]
+fn keyboard_picker_moves_the_highlight_and_keeps_same_oid_inspection_explicit(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, [root, _, head]) = history_fixture();
+    fixture.cache_remote_ref("main", head);
+    fixture.cache_remote_ref("topic", root);
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("proofread-repository-inspected").is_none());
+        window.click("proofread-history-pane", cx);
+        window.press("ctrl-shift-b", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-ref/refs/remotes/origin/topic")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        // Physical key pairs exercise the normal binding/input-handler route.
+        for key in ["o", "r", "i", "g", "i", "n"] {
+            window.press(key, cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        support::assert_highlighted(window, "proofread-ref/refs/remotes/origin/main");
+        window.press("down", cx);
+        support::assert_highlighted(window, "proofread-ref/refs/remotes/origin/topic");
+        window.press("up", cx);
+        support::assert_highlighted(window, "proofread-ref/refs/remotes/origin/main");
+        // Standard Command clears its query before dismissing the modal.
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(support::picker_input(window).unwrap().value(), Some(""));
+        window.press("escape", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| support::picker_input(window).is_none());
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(window.find("proofread-history-pane").focused(), Some(true));
+        window.press("ctrl-shift-b", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| support::picker_input(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.input("origin/main", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        support::assert_highlighted(window, "proofread-ref/refs/remotes/origin/main");
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-repository-inspected")
+            .and_then(|e| e.label().map(str::to_owned))
+            .as_deref()
+            == Some("inspecting origin/main")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main")
+        );
+        assert_eq!(fixture.head(fixture.path()), head);
+    })
+    .unwrap();
 }
 
 /// The local chrome keeps its controls inside the band at the sizes it targets.
