@@ -215,6 +215,33 @@ fn history_fixture() -> (Fixture, [git2::Oid; 3]) {
     (fixture, [root, second, head])
 }
 
+/// Initialise an unrelated repository at `path` with one commit.
+///
+/// Used to prove that a worktree path replaced by another repository is never
+/// adopted as part of the repository the reviewer is browsing.
+fn unrelated_repository_at(path: &Path, branch: &str, subject: &str, file: &str) {
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head(branch);
+    let repository = git2::Repository::init_opts(path, &options).expect("an unrelated repository");
+    std::fs::write(path.join(file), "another repository\n").expect("a file");
+    let signature = git2::Signature::new(
+        "Mallory",
+        "mallory@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .expect("a signature");
+    let mut index = repository.index().expect("an index");
+    index
+        .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+        .expect("stage");
+    let tree_id = index.write_tree().expect("a tree");
+    index.write().expect("write the index");
+    let tree = repository.find_tree(tree_id).expect("tree");
+    repository
+        .commit(Some("HEAD"), &signature, &signature, subject, &tree, &[])
+        .expect("an unrelated commit");
+}
+
 fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(proofread::init);
     let (handle, _view) = cx
@@ -282,6 +309,13 @@ fn settle_until(
         })
         .unwrap_or_else(|error| format!("window gone: {error}"));
     panic!("the workspace did not reach the expected state within 30 s: {diagnostics}");
+}
+
+fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
+    window
+        .find_all_by_label(label)
+        .iter()
+        .any(|element| element.visible())
 }
 
 fn row_count(window: &gpui_kit::Window) -> usize {
@@ -1182,6 +1216,234 @@ fn keyboard_picker_moves_the_highlight_and_keeps_same_oid_inspection_explicit(
         assert_eq!(fixture.head(fixture.path()), head);
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn choosing_a_worktree_that_became_another_repository_keeps_the_current_context(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, [_, second, _]) = history_fixture();
+    let (_checkout, linked) = fixture.link_worktree("review", second);
+    let refs_before = fixture.refs();
+    let head_before = fixture.head(fixture.path());
+    let worktree_before = fixture.worktree_bytes(fixture.path());
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+
+    // The catalog lists the linked checkout while it still belongs here.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-crumb-worktree", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the worktree picker");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-worktree/review").is_some()
+    });
+
+    // The path is replaced by an unrelated repository before the stale row is
+    // chosen.
+    std::fs::remove_dir_all(&linked).expect("remove the linked checkout");
+    unrelated_repository_at(&linked, "intruder", "Intruder commit", "intruder.txt");
+    let intruder_head = git2::Repository::open(&linked)
+        .expect("the replacement repository")
+        .head()
+        .expect("a head")
+        .target()
+        .expect("a head target");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-worktree/review", cx);
+    })
+    .expect("choose the stale worktree row");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-navigation-problem").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let notice = window
+            .find("proofread-navigation-problem")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            notice.contains("no longer belongs"),
+            "the refusal explains the replaced path: {notice}"
+        );
+        assert_eq!(
+            row_count(window),
+            3,
+            "the current checkout's history is still shown"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main"),
+            "the active branch did not change"
+        );
+        assert_eq!(
+            window.find("proofread-crumb-repository").label(),
+            Some(fixture.display_name().as_str())
+        );
+        assert!(
+            !visible_label(window, "Intruder commit"),
+            "no commit from the other repository is shown"
+        );
+    })
+    .expect("the preserved context");
+
+    assert_eq!(fixture.refs(), refs_before, "no ref was created or moved");
+    assert_eq!(
+        fixture.head(fixture.path()),
+        head_before,
+        "HEAD is unchanged"
+    );
+    assert_eq!(
+        fixture.worktree_bytes(fixture.path()),
+        worktree_before,
+        "no working file was touched"
+    );
+    assert_eq!(
+        git2::Repository::open(&linked)
+            .expect("the replacement repository")
+            .head()
+            .expect("a head")
+            .target(),
+        Some(intruder_head),
+        "the other repository is unchanged"
+    );
+}
+
+#[gpui_kit::test]
+fn a_separate_git_dir_repository_never_offers_a_neighbouring_repository_as_main(
+    cx: &mut TestAppContext,
+) {
+    let root = TempDir::new().expect("a temporary root");
+    let other = root.path().join("other");
+    {
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("unrelated");
+        let repository =
+            git2::Repository::init_opts(&other, &options).expect("an unrelated repository");
+        let signature = git2::Signature::new(
+            "Mallory",
+            "mallory@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let empty = repository
+            .treebuilder(None)
+            .expect("a tree builder")
+            .write()
+            .expect("an empty tree");
+        let tree = repository.find_tree(empty).expect("tree");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Unrelated repository",
+                &tree,
+                &[],
+            )
+            .expect("an unrelated commit");
+    }
+    let gitdir = other.join("separate-a.gitdir");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.bare(true).initial_head("main");
+    let repository =
+        git2::Repository::init_opts(&gitdir, &options).expect("the separate git directory");
+    repository
+        .config()
+        .expect("config")
+        .set_bool("core.bare", false)
+        .expect("core.bare=false");
+    let main = root.path().join("main-a");
+    std::fs::create_dir_all(&main).expect("the main checkout");
+    std::fs::write(main.join(".git"), format!("gitdir: {}\n", gitdir.display()))
+        .expect("the main checkout's .git file");
+    let main_repository = git2::Repository::open_ext(
+        &main,
+        git2::RepositoryOpenFlags::NO_SEARCH,
+        std::iter::empty::<&std::ffi::OsStr>(),
+    )
+    .expect("the main checkout");
+    std::fs::write(main.join("notes.txt"), "main checkout\n").expect("a file");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .expect("a signature");
+    let mut index = main_repository.index().expect("an index");
+    index
+        .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+        .expect("stage");
+    let tree_id = index.write_tree().expect("a tree");
+    index.write().expect("write the index");
+    let tree = main_repository.find_tree(tree_id).expect("tree");
+    main_repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Main checkout",
+            &tree,
+            &[],
+        )
+        .expect("a main commit");
+    let head = main_repository.head().unwrap().peel_to_commit().unwrap();
+    main_repository
+        .branch("topic", &head, false)
+        .expect("a topic branch");
+    let reference = main_repository
+        .find_reference("refs/heads/topic")
+        .expect("the topic ref");
+    let linked = root.path().join("linked-a");
+    let mut options = git2::WorktreeAddOptions::new();
+    options.reference(Some(&reference));
+    main_repository
+        .worktree("linked-a", &linked, Some(&options))
+        .expect("a linked worktree");
+
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, &linked);
+    })
+    .expect("open the linked checkout");
+    settle_until(cx, handle, |window| row_count(window) > 0);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-crumb-worktree", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the worktree picker");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-worktree/linked-a").is_some()
+            || window
+                .try_find("proofread-picker-catalog-problem")
+                .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-worktree/other").is_none(),
+            "the neighbouring repository is not offered as this repository's main checkout"
+        );
+        let problem = window
+            .try_find("proofread-picker-catalog-problem")
+            .and_then(|element| element.label().map(str::to_owned))
+            .unwrap_or_default();
+        assert!(
+            problem.contains("main checkout cannot be identified"),
+            "the picker explains the missing main checkout: {problem}"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch topic"),
+            "the linked checkout's own branch is stated"
+        );
+    })
+    .expect("the separate-git-dir catalog");
 }
 
 /// The local chrome keeps its controls inside the band at the sizes it targets.

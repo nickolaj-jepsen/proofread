@@ -270,3 +270,273 @@ fn a_detached_checkout_is_reported_as_detached_in_the_catalog() {
         main.head()
     );
 }
+
+/// A repository whose Git directory lives outside its working tree.
+///
+/// This is the layout `git init --separate-git-dir` produces: the working tree
+/// holds a `.git` file pointing at a Git directory somewhere else, and that Git
+/// directory's parent can be an unrelated repository. It has no `core.worktree`
+/// (git does not write one), so the main checkout cannot be recovered from it.
+struct SeparateGitDir {
+    _root: tempfile::TempDir,
+    main: std::path::PathBuf,
+    linked: std::path::PathBuf,
+    other: std::path::PathBuf,
+    gitdir: std::path::PathBuf,
+}
+
+fn separate_git_dir_fixture() -> SeparateGitDir {
+    let root = tempfile::TempDir::new().expect("a temporary root");
+    let other = root.path().join("other");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("unrelated");
+    let unrelated = git2::Repository::init_opts(&other, &options).expect("an unrelated repo");
+    {
+        std::fs::write(other.join("unrelated.txt"), "another repository\n")
+            .expect("an unrelated file");
+        let signature = unrelated
+            .signature()
+            .or_else(|_| {
+                git2::Signature::new(
+                    "Ada Lovelace",
+                    "ada@example.com",
+                    &git2::Time::new(1_709_543_520, 60),
+                )
+            })
+            .expect("a signature");
+        let mut index = unrelated.index().expect("an index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage");
+        let tree_id = index.write_tree().expect("a tree");
+        index.write().expect("write the index");
+        let tree = unrelated.find_tree(tree_id).expect("tree");
+        unrelated
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Unrelated repository",
+                &tree,
+                &[],
+            )
+            .expect("an unrelated commit");
+    }
+
+    let gitdir = other.join("separate-a.gitdir");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.bare(true).initial_head("main");
+    let repo = git2::Repository::init_opts(&gitdir, &options).expect("the separate git directory");
+    repo.config()
+        .expect("config")
+        .set_bool("core.bare", false)
+        .expect("core.bare=false");
+
+    let main = root.path().join("main-a");
+    std::fs::create_dir_all(&main).expect("the main checkout");
+    std::fs::write(main.join(".git"), format!("gitdir: {}\n", gitdir.display()))
+        .expect("the main checkout's .git file");
+
+    let main_repo = git2::Repository::open_ext(
+        &main,
+        git2::RepositoryOpenFlags::NO_SEARCH,
+        std::iter::empty::<&std::ffi::OsStr>(),
+    )
+    .expect("open the main checkout");
+    {
+        std::fs::write(main.join("notes.txt"), "main checkout\n").expect("a main file");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let mut index = main_repo.index().expect("an index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage");
+        let tree_id = index.write_tree().expect("a tree");
+        index.write().expect("write the index");
+        let tree = main_repo.find_tree(tree_id).expect("tree");
+        main_repo
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Main checkout",
+                &tree,
+                &[],
+            )
+            .expect("a main commit");
+    }
+    let head = main_repo.head().unwrap().peel_to_commit().unwrap();
+    main_repo
+        .branch("topic", &head, false)
+        .expect("a topic branch");
+    let reference = main_repo
+        .find_reference("refs/heads/topic")
+        .expect("the topic ref");
+    let linked = root.path().join("linked-a");
+    let mut options = git2::WorktreeAddOptions::new();
+    options.reference(Some(&reference));
+    main_repo
+        .worktree("linked-a", &linked, Some(&options))
+        .expect("a linked worktree");
+
+    SeparateGitDir {
+        _root: root,
+        main,
+        linked,
+        other,
+        gitdir,
+    }
+}
+
+#[test]
+fn a_separate_git_dir_linked_worktree_never_names_an_unrelated_repository_as_main() {
+    let fixture = separate_git_dir_fixture();
+    // The two checkouts are one repository; the directory beside the shared Git
+    // directory is a different repository that merely looks like a candidate.
+    let main_open = proofread_git::open(&fixture.main);
+    let linked_open = proofread_git::open(&fixture.linked);
+    let unrelated_open = proofread_git::open(&fixture.other);
+    assert_eq!(
+        main_open.summary().map(|summary| summary.id()),
+        linked_open.summary().map(|summary| summary.id()),
+        "the main and linked checkouts share one repository identity"
+    );
+    assert_ne!(
+        linked_open.summary().map(|summary| summary.id()),
+        unrelated_open.summary().map(|summary| summary.id()),
+        "the directory beside the shared Git directory is another repository"
+    );
+
+    // Read from the linked checkout: the main checkout is not recoverable from
+    // this layout, and the unrelated repository must not be presented as it.
+    let catalog = read_navigation(&fixture.linked).expect("a readable catalog");
+    assert!(
+        !catalog
+            .worktrees()
+            .iter()
+            .any(|entry| entry.path() == fixture.other),
+        "the unrelated repository is not listed as a checkout: {:?}",
+        catalog
+            .worktrees()
+            .iter()
+            .map(|entry| entry.path().to_path_buf())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !catalog.worktrees().iter().any(|entry| entry.is_main()),
+        "no checkout is claimed as the repository's main one"
+    );
+    assert!(
+        catalog
+            .worktrees()
+            .iter()
+            .any(|entry| entry.path() == fixture.linked
+                && matches!(entry.head(), Some(proofread_git::HeadState::Branch { name }) if name == "topic")),
+        "the selected linked checkout stays usable"
+    );
+    let problem = catalog.problem().unwrap_or_default();
+    assert!(
+        problem.contains("main checkout cannot be identified"),
+        "the catalog explains why no main checkout is listed: {problem}"
+    );
+
+    // Read from the main checkout: it knows its own working tree, and still does
+    // not adopt the neighbouring repository.
+    let own = read_navigation(&fixture.main).expect("a readable catalog");
+    assert!(own.worktrees().iter().any(|entry| entry.is_main()
+        && entry.path() == fixture.main
+        && matches!(entry.head(), Some(proofread_git::HeadState::Branch { name }) if name == "main")));
+    assert!(
+        own.worktrees()
+            .iter()
+            .any(|entry| entry.path() == fixture.linked)
+    );
+    assert!(
+        !own.worktrees()
+            .iter()
+            .any(|entry| entry.path() == fixture.other)
+    );
+
+    // The Git directory itself is not a checkout either.
+    assert!(
+        !own.worktrees()
+            .iter()
+            .any(|entry| entry.path() == fixture.gitdir)
+    );
+}
+
+#[test]
+fn a_bare_repository_lists_no_invented_main_checkout() {
+    let root = tempfile::TempDir::new().expect("a temporary root");
+    let bare = root.path().join("bare.git");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.bare(true).initial_head("main");
+    git2::Repository::init_opts(&bare, &options).expect("a bare repository");
+
+    let catalog = read_navigation(&bare).expect("a readable catalog");
+    assert!(
+        catalog.worktrees().is_empty(),
+        "a bare repository has no checkout to list: {:?}",
+        catalog
+            .worktrees()
+            .iter()
+            .map(|entry| entry.path().to_path_buf())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(catalog.problem(), None);
+}
+
+#[test]
+fn a_linked_worktree_replaced_by_another_repository_is_reported_not_offered() {
+    let fixture = linear();
+    let (_checkout, linked) = linked_worktree(&fixture, "review");
+    std::fs::remove_dir_all(&linked).expect("remove the linked checkout");
+    // The path now holds an unrelated repository, while the main repository
+    // still records a worktree there.
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("intruder");
+    let intruder = git2::Repository::init_opts(&linked, &options).expect("a replacement repo");
+    {
+        std::fs::write(linked.join("intruder.txt"), "not proofread\n").expect("a file");
+        let signature = git2::Signature::new(
+            "Mallory",
+            "mallory@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let mut index = intruder.index().expect("an index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage");
+        let tree_id = index.write_tree().expect("a tree");
+        index.write().expect("write the index");
+        let tree = intruder.find_tree(tree_id).expect("tree");
+        intruder
+            .commit(Some("HEAD"), &signature, &signature, "Intruder", &tree, &[])
+            .expect("an intruder commit");
+    }
+
+    let catalog = read_navigation(fixture.path()).expect("a readable catalog");
+    let review = catalog
+        .worktrees()
+        .iter()
+        .find(|entry| entry.name() == "review")
+        .expect("the replaced path is still recorded");
+    assert_eq!(review.head(), None, "its unrelated head is not reported");
+    let problem = review.problem().unwrap_or_default();
+    assert!(
+        problem.contains("different repository"),
+        "the entry says the checkout belongs to another repository: {problem}"
+    );
+    let main = catalog
+        .worktrees()
+        .iter()
+        .find(|entry| entry.is_main())
+        .expect("the main checkout");
+    assert_eq!(main.problem(), None);
+    assert!(main.head().is_some());
+}

@@ -1560,6 +1560,20 @@ impl Proofread {
                     .text_color(cx.theme().muted_foreground)
                     .child("Enter chooses the highlighted repository. Open reads the typed path."),
             );
+        } else if let Some(problem) = self.local.read(cx).catalog_problem() {
+            // A checkout the catalog could not attribute to this repository,
+            // or a main checkout it cannot identify, is stated here rather than
+            // silently missing from the list.
+            content = content.child(
+                div()
+                    .id("proofread-picker-catalog-problem")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(problem.to_owned())
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(problem.to_owned()),
+            );
         }
         let close = {
             let this = this.clone();

@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::RepositoryId;
 use crate::history::read_ref_tips;
 use crate::open::{head_state, open_repository};
 use crate::problem::Problem;
@@ -111,24 +112,33 @@ impl NavigationCatalog {
 /// stored on disk.
 pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Problem> {
     let repository = open_repository(path.as_ref())?;
-    // The main checkout is the one sharing this repository's Git directory,
-    // unless the repository *is* the main checkout, in which case it is the
-    // directory the user opened. A linked worktree's administrative directory
-    // lives under the main repository's `.git`, whose parent is that checkout.
-    let main_path = if repository.is_worktree() {
-        repository.commondir().parent().map(Path::to_path_buf)
-    } else {
-        repository.workdir().map(Path::to_path_buf)
-    };
+    let expected = repository_id(&repository);
 
     let mut worktrees: Vec<WorktreeEntry> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut problem: Option<String> = None;
 
-    if let Some(main_path) = main_path {
-        let key = canonical(&main_path);
-        seen.push(key);
-        worktrees.push(describe_checkout(main_path, true));
+    // The main checkout is the one sharing this repository's Git directory. It
+    // is only offered once its own canonical Git directory has been confirmed to
+    // be *this* repository's: a directory that merely sits beside the shared Git
+    // directory can easily be another repository altogether.
+    match main_checkout(&repository, &expected) {
+        MainCheckout::Found(main_path) => {
+            seen.push(canonical(&main_path));
+            // The candidate was validated above, so its head is readable.
+            worktrees.push(describe_checkout(main_path, true, &expected));
+        }
+        MainCheckout::Unknown => {
+            // The Git directory holds no back-pointer to the main working tree
+            // (a repository created with `--separate-git-dir` and no
+            // `core.worktree` is one), so there is nothing truthful to list.
+            problem = Some(
+                "This repository's main checkout cannot be identified from its Git \
+                 directory, so only existing worktrees are listed."
+                    .to_owned(),
+            );
+        }
+        MainCheckout::NotACheckout => {}
     }
 
     let names = repository
@@ -149,7 +159,7 @@ pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Prob
                     continue;
                 }
                 seen.push(key);
-                linked.push(describe_checkout(path, false));
+                linked.push(describe_checkout(path, false, &expected));
             }
             Err(error) => {
                 // A worktree the repository still records but cannot describe
@@ -179,33 +189,131 @@ pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Prob
     })
 }
 
+/// Where the repository's main checkout is, as far as the Git directory says.
+enum MainCheckout {
+    /// A directory whose canonical Git directory is this same repository.
+    Found(PathBuf),
+    /// The repository's own Git directory names no working tree for it.
+    Unknown,
+    /// The repository was opened from a bare Git directory: it has no main
+    /// checkout, and inventing one would be a lie.
+    NotACheckout,
+}
+
+/// Resolve the main checkout of `repository`, validating repository identity.
+///
+/// A linked worktree's shared Git directory has no general back-pointer to the
+/// main working tree: the conventional layout puts it in the parent directory,
+/// but a repository created with `--separate-git-dir` stores its Git directory
+/// wherever the user asked, so that parent may be an unrelated repository. The
+/// only candidates considered are (in order) the public `core.worktree`
+/// configuration when it is set, and the conventional parent directory; each is
+/// opened and its canonical Git directory compared with `expected`. A candidate
+/// that belongs to another repository is never classified as a worktree.
+fn main_checkout(repository: &git2::Repository, expected: &RepositoryId) -> MainCheckout {
+    if !repository.is_worktree() {
+        // The repository was opened through its own working tree, so that
+        // directory is the main checkout by construction.
+        return match repository.workdir() {
+            Some(workdir) => MainCheckout::Found(workdir.to_path_buf()),
+            None => MainCheckout::NotACheckout,
+        };
+    }
+    // A configured working tree is the repository's own statement about where
+    // its main checkout lives; it still has to pass the same identity check.
+    if let Some(hinted) = configured_worktree(repository)
+        && let Some(found) = opens_as(hinted, expected)
+    {
+        return MainCheckout::Found(found);
+    }
+    match repository.commondir().parent() {
+        Some(parent) => match opens_as(parent.to_path_buf(), expected) {
+            Some(found) => MainCheckout::Found(found),
+            None => MainCheckout::Unknown,
+        },
+        None => MainCheckout::Unknown,
+    }
+}
+
+/// `core.worktree`, resolved against the shared Git directory, when it is set.
+///
+/// The configuration of a repository is a read of its own files; nothing here
+/// writes or repairs it.
+fn configured_worktree(repository: &git2::Repository) -> Option<PathBuf> {
+    let configured = repository.config().ok()?.get_path("core.worktree").ok()?;
+    Some(if configured.is_absolute() {
+        configured
+    } else {
+        repository.commondir().join(configured)
+    })
+}
+
+/// The path when it opens as `expected`, so a guessed directory is never
+/// accepted as a checkout of an unrelated repository.
+fn opens_as(path: PathBuf, expected: &RepositoryId) -> Option<PathBuf> {
+    let repository = open_repository(&path).ok()?;
+    (repository_id(&repository) == *expected).then_some(path)
+}
+
+/// This repository's identity: the canonical path of its shared Git directory.
+///
+/// It is the same value [`crate::open`] reports, so a candidate checkout can be
+/// compared with the repository the user asked about.
+fn repository_id(repository: &git2::Repository) -> RepositoryId {
+    RepositoryId::new(
+        repository
+            .commondir()
+            .canonicalize()
+            .unwrap_or_else(|_| repository.commondir().to_path_buf())
+            .display()
+            .to_string(),
+    )
+}
+
 /// Describe one checkout by reading its own `HEAD`.
 ///
-/// The handle is opened and dropped here: a missing directory or a moved
-/// checkout produces an entry with a problem, while a readable one reports the
-/// branch or detached commit it actually has.
-fn describe_checkout(path: PathBuf, is_main: bool) -> WorktreeEntry {
+/// The handle is opened and dropped here. A checkout whose canonical Git
+/// directory is a different repository is reported as unavailable — its head is
+/// never shown as part of this repository — and a missing directory produces an
+/// entry with a problem instead of quietly vanishing from the list.
+fn describe_checkout(path: PathBuf, is_main: bool, expected: &RepositoryId) -> WorktreeEntry {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    match open_repository(&path) {
-        Ok(repository) => match head_state(&repository) {
-            Ok(head) => WorktreeEntry::new(path, name, Some(head), None, is_main),
-            Err(error) => {
-                WorktreeEntry::new(path, name, None, Some(error.message().to_owned()), is_main)
-            }
-        },
-        Err(error) => WorktreeEntry::new(
+    let repository = match open_repository(&path) {
+        Ok(repository) => repository,
+        Err(error) => {
+            return WorktreeEntry::new(
+                path,
+                name,
+                None,
+                Some(format!(
+                    "This checkout could not be opened: {}",
+                    error.message()
+                )),
+                is_main,
+            );
+        }
+    };
+    if repository_id(&repository) != *expected {
+        return WorktreeEntry::new(
             path,
             name,
             None,
-            Some(format!(
-                "This checkout could not be opened: {}",
-                error.message()
-            )),
+            Some(
+                "This checkout now belongs to a different repository, so it cannot be \
+                 opened as part of this one."
+                    .to_owned(),
+            ),
             is_main,
-        ),
+        );
+    }
+    match head_state(&repository) {
+        Ok(head) => WorktreeEntry::new(path, name, Some(head), None, is_main),
+        Err(error) => {
+            WorktreeEntry::new(path, name, None, Some(error.message().to_owned()), is_main)
+        }
     }
 }
 

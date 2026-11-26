@@ -19,7 +19,7 @@ use std::sync::Arc;
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use proofread_git::{
     CommitReview, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog, RefTip,
-    RepositoryOpen, RepositorySummary,
+    RepositoryId, RepositoryOpen, RepositorySummary,
 };
 use proofread_review::{ComparisonId, ComparisonTools};
 
@@ -251,6 +251,7 @@ impl LocalGit {
         if summary.path() == path {
             return;
         }
+        let expected = summary.id().clone();
         let previous = self.previous_context();
         self.begin_request();
         let generation = self.generation;
@@ -261,7 +262,12 @@ impl LocalGit {
                 .background_spawn(async move { proofread_git::open(&path) })
                 .await;
             this.update(cx, |this, cx| {
-                this.finish_open(generation, opened, Some((summary_name, previous)), cx)
+                this.finish_open(
+                    generation,
+                    opened,
+                    Some((summary_name, expected, previous)),
+                    cx,
+                )
             })
             .ok();
         }));
@@ -423,7 +429,7 @@ impl LocalGit {
         &mut self,
         generation: u64,
         opened: RepositoryOpen,
-        switching: Option<(String, PreviousContext)>,
+        switching: Option<(String, RepositoryId, PreviousContext)>,
         cx: &mut Context<Self>,
     ) {
         if generation != self.generation {
@@ -431,7 +437,7 @@ impl LocalGit {
         }
         if let RepositoryOpen::Unusable { path, problem } = opened {
             match switching {
-                Some((name, previous)) => {
+                Some((name, _expected, previous)) => {
                     self.restore(previous);
                     self.notice = Some(format!(
                         "{name} could not be opened as a worktree: {problem}"
@@ -479,6 +485,26 @@ impl LocalGit {
             }
             _ => return,
         };
+        // A worktree selection must stay inside the repository the user was
+        // reviewing. The path can be replaced by an unrelated repository between
+        // the catalog read and this open; committing it would silently move the
+        // reviewer into that other repository.
+        if let Some((name, expected, previous)) = switching
+            && self
+                .summary()
+                .is_some_and(|summary| summary.id() != &expected)
+        {
+            self.restore(previous);
+            self.notice = Some(format!(
+                "{name} no longer belongs to the repository being reviewed. The current \
+                 checkout is still shown."
+            ));
+            self.page_in_flight = false;
+            self.history_task = None;
+            cx.emit(LocalGitEvent::RepositoryChanged);
+            cx.notify();
+            return;
+        }
         self.target = None;
         self.catalog = None;
         self.catalog_problem = None;
