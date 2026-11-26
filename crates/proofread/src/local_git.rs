@@ -98,6 +98,13 @@ struct PreviousContext {
 
 /// How many visited repositories the in-memory picker keeps.
 const MAX_KNOWN_REPOSITORIES: usize = 8;
+/// A comparison that was prepared, with its commit's facts and presentation.
+type PreparedComparison = (CommitReview, ComparisonPresentation);
+
+/// Why a comparison could not be prepared, with the commit's own facts when the
+/// commit itself could be read.
+type PreparationFailure = (Option<Box<CommitDescription>>, String);
+
 /// One commit comparison the workspace asked for.
 ///
 /// The commit's own identity says which history row is being reviewed; the base
@@ -871,7 +878,7 @@ impl LocalGit {
                     )?;
                     let presentation = ComparisonPresentation::prepare(review.comparison(), &tools)
                         .map_err(|message| (Some(Box::new(description)), message))?;
-                    Ok::<_, (Option<Box<CommitDescription>>, String)>((review, presentation))
+                    Ok::<_, PreparationFailure>((review, presentation))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -886,10 +893,7 @@ impl LocalGit {
         &mut self,
         generation: u64,
         requested: PreparingCommit,
-        prepared: Result<
-            (CommitReview, ComparisonPresentation),
-            (Option<Box<CommitDescription>>, String),
-        >,
+        prepared: Result<PreparedComparison, PreparationFailure>,
         cx: &mut Context<Self>,
     ) {
         // The whole request is compared, not just the commit: a late answer for
