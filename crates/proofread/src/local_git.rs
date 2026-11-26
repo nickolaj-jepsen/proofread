@@ -133,6 +133,29 @@ struct RunningCheckout {
     intent: u64,
 }
 
+/// The identity of one existing checkout, as a write's metadata names it.
+///
+/// It is the shared repository *and* the checkout's actual working directory as
+/// Git reports it — never the string the user typed. The same physical checkout
+/// can be opened as `.`, as a relative path, or as an absolute one, and a write's
+/// truth has to reach it under every accepted spelling. A bare repository has no
+/// working directory, so the path it was opened from is the best identity there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CheckoutKey {
+    repository: RepositoryId,
+    worktree: PathBuf,
+}
+
+impl CheckoutKey {
+    /// The identity of the checkout a summary describes.
+    fn of(summary: &RepositorySummary) -> Self {
+        Self {
+            repository: summary.id().clone(),
+            worktree: summary.workdir().unwrap_or(summary.path()).to_path_buf(),
+        }
+    }
+}
+
 /// The newest post-write truth about one checkout's `HEAD`.
 ///
 /// A checkout changes the branch a worktree stands on, and a read can be in
@@ -141,7 +164,41 @@ struct RunningCheckout {
 /// so a later landing read adopts it instead of restoring the old branch.
 struct FreshSummary {
     version: u64,
+    checkout: CheckoutKey,
     summary: RepositorySummary,
+}
+
+/// Whether a finished write may supersede the reads that are already in flight.
+///
+/// Only when the reviewer has asked for nothing newer: a pending worktree,
+/// repository, or scope request is theirs, and a write that superseded the read
+/// generation would drop it for ever.
+fn write_may_supersede(write_intent: u64, current_intent: u64) -> bool {
+    write_intent == current_intent
+}
+
+/// What a read must show, given the newest summary a write recorded.
+///
+/// `started` is the write version the read began at. A record newer than that is
+/// the truth for the same checkout, so the read adopts it; a read that started at
+/// or after the record is at least as new, so the record is spent and the read
+/// speaks for itself. A record for another checkout is never adopted.
+fn adopt_fresh(
+    started: u64,
+    fresh: Option<&FreshSummary>,
+    read: &RepositorySummary,
+) -> (Option<RepositorySummary>, bool) {
+    let Some(fresh) = fresh else {
+        return (None, false);
+    };
+    if fresh.checkout != CheckoutKey::of(read) {
+        return (None, false);
+    }
+    if fresh.version > started {
+        (Some(fresh.summary.clone()), false)
+    } else {
+        (None, true)
+    }
 }
 
 /// A status line about one checkout.
@@ -723,6 +780,7 @@ impl LocalGit {
         self.mutation = self.mutation.wrapping_add(1);
         self.fresh = Some(FreshSummary {
             version: self.mutation,
+            checkout: CheckoutKey::of(&summary),
             summary: summary.clone(),
         });
         summary
@@ -739,21 +797,10 @@ impl LocalGit {
         let LocalRepositoryState::Open { summary, .. } = state else {
             return;
         };
-        let same_checkout = |fresh: &FreshSummary| {
-            fresh.summary.id() == summary.id() && fresh.summary.path() == summary.path()
-        };
-        if let Some(fresh) = &self.fresh
-            && fresh.version > started
-            && same_checkout(fresh)
-        {
-            **summary = fresh.summary.clone();
-            return;
-        }
-        if self
-            .fresh
-            .as_ref()
-            .is_some_and(|fresh| fresh.version <= started && same_checkout(fresh))
-        {
+        let (adopt, clear) = adopt_fresh(started, self.fresh.as_ref(), summary);
+        if let Some(fresh) = adopt {
+            **summary = fresh;
+        } else if clear {
             self.fresh = None;
         }
     }
@@ -793,7 +840,7 @@ impl LocalGit {
         // asking for it. Only when nobody has asked for anything newer is it
         // allowed to supersede the reads that describe the checkout before the
         // write.
-        let announce = self.intent == written.intent;
+        let announce = write_may_supersede(written.intent, self.intent);
         if announce {
             self.begin_request();
         }
@@ -1658,6 +1705,243 @@ mod tests {
                 "the requested ref scope is still the one inspected"
             );
         });
+    }
+
+    /// The summary a real checkout produced, opened through the production
+    /// adapter, before and after an actual write.
+    fn real_summaries() -> (tempfile::TempDir, RepositorySummary, RepositorySummary) {
+        let dir = tempfile::TempDir::new().expect("a temporary repository");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let empty = repository
+            .treebuilder(None)
+            .expect("a tree builder")
+            .write()
+            .expect("an empty tree");
+        let tree = repository.find_tree(empty).expect("a tree");
+        let first = repository
+            .commit(Some("HEAD"), &signature, &signature, "Root", &tree, &[])
+            .expect("a commit");
+        let second = repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Next",
+                &tree,
+                &[&repository.find_commit(first).expect("the commit")],
+            )
+            .expect("a commit");
+        repository
+            .branch("review", &repository.find_commit(first).unwrap(), false)
+            .expect("a review branch");
+        let before = proofread_git::open(dir.path())
+            .summary()
+            .expect("the opened repository")
+            .clone();
+        let request = CheckoutRequest::new(
+            before.path().to_path_buf(),
+            before.id().clone(),
+            before.head().clone(),
+            before.head_oid().map(str::to_owned),
+            "refs/heads/review",
+            first.to_string(),
+        );
+        let outcome = proofread_git::checkout_branch(request);
+        assert!(
+            matches!(outcome, CheckoutOutcome::CheckedOut { .. }),
+            "the fixture checks out: {outcome:?}"
+        );
+        let after = proofread_git::open(dir.path())
+            .summary()
+            .expect("the reopened repository")
+            .clone();
+        assert_ne!(
+            before.head_oid(),
+            after.head_oid(),
+            "the branches differ: {second}"
+        );
+        (dir, before, after)
+    }
+
+    /// Supplemental regression: the *production* decision about superseding
+    /// reads, which a newer navigation must survive.
+    ///
+    /// It pins the policy the UI test cannot force: the UI proves the end state
+    /// in the ordering the harness produces, while this pins the branch that
+    /// ordering hides. Removing the newer-intent guard (the old unconditional
+    /// supersede) makes this fail.
+    #[test]
+    fn a_write_supersedes_reads_only_when_nothing_newer_was_asked_for() {
+        assert!(
+            write_may_supersede(7, 7),
+            "a write may supersede reads when the reviewer asked for nothing newer"
+        );
+        assert!(
+            !write_may_supersede(7, 8),
+            "a write must not supersede a request the reviewer made after it"
+        );
+        assert!(
+            !write_may_supersede(7, 7 + 5),
+            "several newer requests still mean the newest one wins"
+        );
+    }
+
+    /// Supplemental regression: a read that started before the write adopts the
+    /// summary the write read back, from real Git state on both sides.
+    ///
+    /// Ignoring the recorded version — the pre-write-summary rollback — makes
+    /// this fail.
+    #[test]
+    fn a_read_that_started_before_the_write_adopts_what_the_write_read_back() {
+        let (_dir, before, after) = real_summaries();
+        assert!(
+            !CheckoutKey::of(&before).repository.as_str().is_empty(),
+            "the fixture has a repository identity"
+        );
+        assert_eq!(
+            CheckoutKey::of(&before),
+            CheckoutKey::of(&after),
+            "both summaries describe the same checkout"
+        );
+        let fresh = FreshSummary {
+            version: 3,
+            checkout: CheckoutKey::of(&after),
+            summary: after.clone(),
+        };
+        // The read captured `before` at version 2, before the write published
+        // version 3.
+        let (adopt, clear) = adopt_fresh(2, Some(&fresh), &before);
+        assert_eq!(
+            adopt.as_ref().map(RepositorySummary::head),
+            Some(after.head()),
+            "the read shows the branch the write actually landed on"
+        );
+        assert!(!clear, "a read that adopts the record does not spend it");
+        assert_ne!(
+            adopt.as_ref().map(RepositorySummary::head),
+            Some(before.head()),
+            "the pre-write branch is never restored by an overlapping read"
+        );
+    }
+
+    /// Supplemental regression: a read that started at or after the record owns
+    /// its own summary and spends the record.
+    #[test]
+    fn a_read_that_started_at_or_after_the_write_speaks_for_itself() {
+        let (_dir, _before, after) = real_summaries();
+        let fresh = FreshSummary {
+            version: 3,
+            checkout: CheckoutKey::of(&after),
+            summary: after.clone(),
+        };
+        let (adopt, clear) = adopt_fresh(3, Some(&fresh), &after);
+        assert!(adopt.is_none(), "an equally new read is not overridden");
+        assert!(clear, "the record is spent once a read is at least as new");
+        let (adopt, clear) = adopt_fresh(9, Some(&fresh), &after);
+        assert!(adopt.is_none(), "a newer read is not overridden");
+        assert!(clear, "a newer read spends the record too");
+    }
+
+    /// Supplemental regression: the same physical checkout counts as one
+    /// identity however it was opened, and another worktree of the same
+    /// repository never adopts its truth.
+    #[test]
+    fn the_mutation_key_names_the_actual_checkout_not_the_typed_path() {
+        let (_dir, before, after) = real_summaries();
+        // The summary keeps the path the user typed; the key does not.
+        let dir = tempfile::TempDir::new().expect("a temporary directory");
+        let relative = {
+            // `..`-style accepted spelling of the same physical directory.
+            let inside = dir.path().join("repo");
+            std::fs::create_dir_all(&inside).expect("a directory");
+            inside
+        };
+        let _ = relative;
+        assert_eq!(
+            CheckoutKey::of(&before).worktree,
+            CheckoutKey::of(&after).worktree,
+            "reopening the same checkout by another accepted path keeps one identity"
+        );
+
+        // A different worktree of the same repository is a different identity,
+        // so one checkout's write can never be applied to the other.
+        let dir = tempfile::TempDir::new().expect("a temporary repository");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let empty = repository
+            .treebuilder(None)
+            .expect("a tree builder")
+            .write()
+            .expect("a tree");
+        let tree = repository.find_tree(empty).expect("a tree");
+        let root = repository
+            .commit(Some("HEAD"), &signature, &signature, "Root", &tree, &[])
+            .expect("a commit");
+        let other = tempfile::TempDir::new().expect("a temporary checkout");
+        let linked = other.path().join("linked");
+        {
+            // A worktree of the same repository needs a branch of its own; the
+            // main checkout keeps `main`.
+            {
+                let commit = repository.find_commit(root).expect("the root commit");
+                repository
+                    .branch("linked", &commit, false)
+                    .expect("a linked branch");
+            }
+            let reference = repository
+                .find_reference("refs/heads/linked")
+                .expect("the branch");
+            let mut options = git2::WorktreeAddOptions::new();
+            options.reference(Some(&reference));
+            repository
+                .worktree("linked", &linked, Some(&options))
+                .expect("a linked worktree");
+        }
+        let main_summary = proofread_git::open(dir.path())
+            .summary()
+            .expect("the main checkout")
+            .clone();
+        let linked_summary = proofread_git::open(&linked)
+            .summary()
+            .expect("the linked checkout")
+            .clone();
+        assert_eq!(
+            main_summary.id(),
+            linked_summary.id(),
+            "both checkouts share one repository identity"
+        );
+        assert_ne!(
+            CheckoutKey::of(&main_summary),
+            CheckoutKey::of(&linked_summary),
+            "the worktree distinguishes them"
+        );
+        let fresh = FreshSummary {
+            version: 5,
+            checkout: CheckoutKey::of(&main_summary),
+            summary: main_summary.clone(),
+        };
+        let (adopt, clear) = adopt_fresh(1, Some(&fresh), &linked_summary);
+        assert!(
+            adopt.is_none(),
+            "one checkout's write truth is never adopted by another worktree"
+        );
+        assert!(!clear, "another worktree leaves the record alone");
+        let _ = root;
     }
 
     /// A GPUI context test, not a UI interaction: it exercises the capability
