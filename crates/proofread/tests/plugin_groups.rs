@@ -15,7 +15,7 @@ use std::{fs, process};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
-use proofread_review::{Comparison, FileId};
+use proofread_review::{Comparison, FileId, GroupId};
 use proofread_sample::SampleReview;
 
 const FIXTURE_ID: &str = "dev.proofread.fixture.grouping";
@@ -108,7 +108,7 @@ const TOPICS: &[Topic] = &[
     Topic {
         id: "layout",
         title: "Workspace layout",
-        keep: |path| path == "crates/proofread/src/view.rs",
+        keep: |path| path == "crates/proofread/src/view.rs" || path == "docs/layout.md",
     },
     Topic {
         id: "documentation",
@@ -122,35 +122,54 @@ const TOPICS: &[Topic] = &[
     },
 ];
 
-/// One expected group and the reference its selection enters at.
+/// One destination the fixture must select for a group.
+struct ExpectedMember {
+    comparison: Comparison,
+    file: FileId,
+}
+
+/// One expected group and the destinations its selection can reach.
 struct ExpectedGroup {
     id: &'static str,
     title: &'static str,
+    /// The destination selecting the group enters at.
     comparison: Comparison,
     file: Option<FileId>,
+    /// Every destination, in the provider's order.
+    members: Vec<ExpectedMember>,
 }
 
-/// Derives the groups the fixture must return for the sample review: each
-/// topic's first comparison that carries a matching file, in review order.
+/// Derives the groups the fixture must return for the sample review: for each
+/// topic, every matching file of every comparison, in review order and in each
+/// comparison's own file order.
 fn expected_groups() -> Vec<ExpectedGroup> {
     let review = sample();
     TOPICS
         .iter()
         .filter_map(|topic| {
-            let (commit, file) = review.commits().iter().find_map(|commit| {
-                let file = commit.comparison().files().iter().find(|file| {
+            let members: Vec<ExpectedMember> = review
+                .commits()
+                .iter()
+                .flat_map(|commit| {
                     commit
                         .comparison()
-                        .file(file.id())
-                        .is_some_and(|file| (topic.keep)(file.path()))
-                })?;
-                Some((commit, file.id().clone()))
-            })?;
+                        .files()
+                        .iter()
+                        .filter(|file| (topic.keep)(file.path()))
+                        .map(|file| ExpectedMember {
+                            comparison: commit.comparison().clone(),
+                            file: file.id().clone(),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let first = members.first()?;
             Some(ExpectedGroup {
                 id: topic.id,
                 title: topic.title,
-                comparison: commit.comparison().clone(),
-                file: Some(file),
+                comparison: first.comparison.clone(),
+                file: Some(first.file.clone()),
+                members,
             })
         })
         .collect()
@@ -925,4 +944,197 @@ fn showing_another_comparison_clears_the_outlines_selection(cx: &mut TestAppCont
         assert_eq!(shown_target(window), target_of(&expected[0].comparison));
     })
     .unwrap();
+}
+
+/// The file indicator the detail shows for one selected file.
+fn file_indicator(comparison: &Comparison, file: &FileId) -> String {
+    let index = comparison
+        .files()
+        .iter()
+        .position(|held| held.id() == file)
+        .expect("the file is part of the comparison");
+    format!("File {} of {}", index + 1, comparison.files().len())
+}
+
+#[gpui_kit::test]
+fn every_selected_comparison_and_file_of_a_group_is_reachable(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new(&["grouping-plugin"]);
+    let (handle, view) = open(cx, &fixtures);
+    let expected = expected_groups();
+    let layout = expected
+        .iter()
+        .find(|group| group.id == "layout")
+        .expect("the fixture contributes the layout group");
+
+    // This group names several comparisons AND several files of one
+    // comparison: the fixture must exercise both, or the destinations below
+    // would be unreachable in production.
+    let comparisons: std::collections::BTreeSet<&str> = layout
+        .members
+        .iter()
+        .map(|member| member.comparison.id().as_str())
+        .collect();
+    assert!(
+        comparisons.len() >= 2,
+        "the group refers to more than one comparison: {comparisons:?}"
+    );
+    let repeated: std::collections::BTreeMap<&str, usize> =
+        layout
+            .members
+            .iter()
+            .fold(Default::default(), |mut counts, member| {
+                *counts.entry(member.comparison.id().as_str()).or_default() += 1;
+                counts
+            });
+    assert!(
+        repeated.values().any(|count| *count >= 2),
+        "one comparison carries more than one file of this group: {repeated:?}"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        render(window, cx);
+        open_sample(window, cx);
+        approve_fixture(window, cx);
+
+        window.click(format!("proofread-group-row/{}", layout.id), cx);
+        render(window, cx);
+
+        // Selecting the group shows its first destination, keeps the group
+        // selected, and names the destination explicitly.
+        let first = &layout.members[0];
+        assert_eq!(shown_target(window), target_of(&first.comparison));
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some(file_indicator(&first.comparison, &first.file).as_str())
+        );
+        assert_eq!(
+            window
+                .find(format!("proofread-group-row/{}", layout.id))
+                .selected(),
+            Some(true)
+        );
+        assert!(window.find("proofread-group-explanation").visible());
+        let strip = window
+            .find("proofread-group-member")
+            .label()
+            .expect("the destination strip names the shown destination")
+            .to_string();
+        assert!(
+            strip.starts_with(&format!("Destination 1 of {}", layout.members.len())),
+            "the strip counts every destination: {strip}"
+        );
+        assert!(
+            strip.contains(first.file.as_str()),
+            "the strip names the shown file: {strip}"
+        );
+        assert_eq!(
+            window.find("proofread-previous-group-member").disabled(),
+            Some(true),
+            "the first destination has no previous step"
+        );
+
+        // Step through every remaining destination in provider order,
+        // verifying the comparison, the selected file, and that the group and
+        // its explanation stay selected while the destination changes.
+        for (index, member) in layout.members.iter().enumerate().skip(1) {
+            window.click("proofread-next-group-member", cx);
+            render(window, cx);
+            assert_eq!(
+                shown_target(window),
+                target_of(&member.comparison),
+                "destination {} names its own comparison",
+                index + 1
+            );
+            assert_eq!(
+                window.find("proofread-file-indicator").label(),
+                Some(file_indicator(&member.comparison, &member.file).as_str()),
+                "destination {} selects its own file",
+                index + 1
+            );
+            assert_eq!(
+                window
+                    .find(format!("proofread-group-row/{}", layout.id))
+                    .selected(),
+                Some(true),
+                "the group stays selected while its destination changes"
+            );
+            assert!(
+                window.find("proofread-group-explanation").visible(),
+                "the explanation stays with the group"
+            );
+            let strip = window
+                .find("proofread-group-member")
+                .label()
+                .expect("the strip follows the destination")
+                .to_string();
+            assert!(
+                strip.starts_with(&format!(
+                    "Destination {} of {}",
+                    index + 1,
+                    layout.members.len()
+                )) && strip.contains(member.file.as_str()),
+                "the strip names destination {}: {strip}",
+                index + 1
+            );
+            assert_eq!(
+                window
+                    .find(format!("proofread-commit-row/{}", member.comparison.id()))
+                    .selected(),
+                Some(true),
+                "the history selection follows destination {}",
+                index + 1
+            );
+        }
+
+        // At the last destination there is no next step, and the keyboard
+        // path moves the destination without leaving the group.
+        assert_eq!(
+            window.find("proofread-next-group-member").disabled(),
+            Some(true),
+            "the last destination has no next step"
+        );
+        let last = layout.members.last().expect("at least one destination");
+        window.press("left", cx);
+        render(window, cx);
+        let previous = &layout.members[layout.members.len() - 2];
+        assert_eq!(shown_target(window), target_of(&previous.comparison));
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some(file_indicator(&previous.comparison, &previous.file).as_str()),
+            "the left key shows the previous destination"
+        );
+        assert_eq!(
+            window
+                .find(format!("proofread-group-row/{}", layout.id))
+                .selected(),
+            Some(true)
+        );
+        window.press("right", cx);
+        render(window, cx);
+        assert_eq!(shown_target(window), target_of(&last.comparison));
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some(file_indicator(&last.comparison, &last.file).as_str()),
+            "the right key shows the next destination"
+        );
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        let state = host.grouping_state();
+        let group = state
+            .groups()
+            .and_then(|groups| groups.group(&GroupId::new("layout")))
+            .expect("the layout group is stored");
+        assert_eq!(group.member_count(), layout.members.len());
+        for (index, expected) in layout.members.iter().enumerate() {
+            let member = group.member(index).expect("every destination has a member");
+            assert_eq!(member.comparison(), expected.comparison.id());
+            assert_eq!(member.original(), expected.comparison.original().id());
+            assert_eq!(member.modified(), expected.comparison.modified().id());
+            assert_eq!(member.file(), Some(&expected.file));
+            assert!(member.resolves_against(&expected.comparison));
+        }
+    });
 }

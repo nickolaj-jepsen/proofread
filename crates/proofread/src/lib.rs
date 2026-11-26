@@ -48,6 +48,10 @@ gpui_kit::actions!(
         SelectFirstGroup,
         /// Move the review outline to the last group and show it.
         SelectLastGroup,
+        /// Show the previous comparison or file the selected group names.
+        ShowPreviousGroupMember,
+        /// Show the next comparison or file the selected group names.
+        ShowNextGroupMember,
     ]
 );
 
@@ -91,10 +95,11 @@ const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";
 
 /// The tallest the review outline grows before its own list scrolls.
 ///
-/// The outline is navigation metadata: four groups with the selected one's
-/// explanation fit, and beyond that its own list scrolls rather than pushing
-/// the commit list out of the history pane.
-pub const GROUPS_MAX_HEIGHT: Rems = rems(12.);
+/// The outline is navigation metadata: its groups, the selected one's
+/// explanation, and the destination strip fit at the minimum window, and beyond
+/// that its own list scrolls rather than pushing the commit list out of the
+/// history pane.
+pub const GROUPS_MAX_HEIGHT: Rems = rems(15.);
 
 /// Resolve [`MIN_WINDOW_SIZE`] against the application's current base font.
 pub fn min_window_size(cx: &App) -> Size<Pixels> {
@@ -130,6 +135,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNextGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("home", SelectFirstGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("end", SelectLastGroup, Some(GROUPS_KEY_CONTEXT)),
+        KeyBinding::new("left", ShowPreviousGroupMember, Some(GROUPS_KEY_CONTEXT)),
+        KeyBinding::new("right", ShowNextGroupMember, Some(GROUPS_KEY_CONTEXT)),
     ]);
 }
 

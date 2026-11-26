@@ -26,20 +26,21 @@ use proofread_extensions::{
     ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
 };
 use proofread_review::{
-    Comparison, ComparisonId, FileId, GroupId, ReviewMetadata, ReviewSet, SourceProvenance,
+    Comparison, ComparisonId, FileId, GroupId, ReviewGroup, ReviewMetadata, ReviewSet,
+    SourceProvenance,
 };
 use proofread_sample::{SampleCommit, SampleReview};
 
 use crate::detail::ReviewDetail;
-use crate::groups::{self, GroupsSpec};
+use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::history;
 use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::{
     APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
     HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, SelectFirstCommit,
     SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit, SelectNextGroup,
-    SelectPreviousCommit, SelectPreviousGroup, ShowNextChange, ShowNextFile, ShowPreviousChange,
-    ShowPreviousFile,
+    SelectPreviousCommit, SelectPreviousGroup, ShowNextChange, ShowNextFile, ShowNextGroupMember,
+    ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
 };
 
 /// The workspace context shown while no review source is open.
@@ -68,6 +69,7 @@ const DETAIL_EMPTY_DESCRIPTION: &str =
 struct ResolvedGroupMember {
     comparison: ComparisonId,
     file: Option<FileId>,
+    label: String,
 }
 
 /// A fingerprint of one review, so the grouping provider is asked again only
@@ -120,6 +122,10 @@ pub struct Proofread {
     groups_focus: FocusHandle,
     /// The review group the user selected, by its stable identity.
     selected_group: Option<GroupId>,
+    /// Which of that group's ordered destinations is shown. Only navigation
+    /// uses this position; the destination itself is always resolved by
+    /// comparison, snapshot, and file identity.
+    group_member: usize,
     /// A group whose reference no longer resolves, with the outcome.
     group_problem: Option<String>,
     /// The review the grouping provider was last asked about, so a host
@@ -179,6 +185,7 @@ impl Proofread {
             _extensions_subscription: subscription,
             groups_focus,
             selected_group: None,
+            group_member: 0,
             group_problem: None,
             observed_groups_for: None,
         }
@@ -296,7 +303,6 @@ impl Proofread {
                 let ready = host.forge_selected().as_deref() == Some(provider.as_str())
                     && host.forge_reviews().is_some();
                 let reviews: Option<ReviewSet> = ready.then(|| host.forge_reviews()).flatten();
-                drop(host);
                 let Some(reviews) = reviews else {
                     self.suspend_groups(cx);
                     return;
@@ -366,44 +372,56 @@ impl Proofread {
         // longer the outline's selection. Group navigation re-establishes its
         // own selection after this call.
         self.selected_group = None;
+        self.group_member = 0;
         self.detail
             .update(cx, |detail, cx| detail.show(&comparison, cx));
         cx.notify();
     }
 
-    /// Resolve one of a group's references against the active source.
+    /// The group the outline currently selects, from the current host state.
+    fn selected_group_view(&self, cx: &App) -> Option<ReviewGroup> {
+        let selected = self.selected_group.as_ref()?;
+        match self.extensions.read(cx).grouping_state() {
+            GroupingState::Ready { groups, .. } => groups.group(selected).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Resolve one of a group's ordered destinations against the active source.
     ///
-    /// The comparison, its snapshot pair, and the selected file are checked
-    /// against the source the workspace is showing, whichever source that is.
-    /// A reference that no longer resolves is refused with a named reason
-    /// instead of being rebound to other content.
+    /// The destination is looked up by its position within this group only
+    /// after its comparison, snapshot pair, and file have been checked against
+    /// the source the workspace is showing. A destination that no longer
+    /// resolves is refused with a named reason instead of being rebound to
+    /// other content.
     fn resolve_group_member(
         &self,
-        group: &proofread_review::ReviewGroup,
+        group: &ReviewGroup,
+        index: usize,
         cx: &App,
     ) -> Result<ResolvedGroupMember, String> {
-        let Some(reference) = group.first_reference() else {
+        let Some(member) = group.member(index) else {
             return Err(format!(
-                "The group “{}” does not refer to any comparison.",
-                group.title()
+                "The group “{}” has no destination {}.",
+                group.title(),
+                index + 1
             ));
         };
-        let comparison_id = reference.comparison().clone();
+        let comparison_id = member.comparison().clone();
         let Some(comparison) = self.comparison_for(&comparison_id, cx) else {
             return Err(format!(
                 "The group “{}” refers to a comparison that is not part of this review.",
                 group.title()
             ));
         };
-        if !reference.matches(&comparison) {
+        if !member.reference().matches(&comparison) {
             return Err(format!(
                 "The group “{}” was organized around different versions of this comparison; \
                  it was not applied.",
                 group.title()
             ));
         }
-        let file = reference.first_file().cloned();
-        if let Some(file) = file.as_ref()
+        if let Some(file) = member.file()
             && comparison.file(file).is_none()
         {
             return Err(format!(
@@ -411,19 +429,67 @@ impl Proofread {
                 group.title()
             ));
         }
+        let label = match member.file() {
+            Some(file) => {
+                let path = comparison
+                    .file(file)
+                    .map_or_else(|| file.as_str().to_owned(), |held| held.path().to_owned());
+                format!("{path} · {}", comparison.modified().label())
+            }
+            None => format!(
+                "{} → {}",
+                comparison.original().label(),
+                comparison.modified().label()
+            ),
+        };
         Ok(ResolvedGroupMember {
             comparison: comparison_id,
-            file,
+            file: member.file().cloned(),
+            label,
         })
     }
 
-    /// Select one review group and show the comparison and file it names.
+    /// Show one of the selected group's destinations, keeping the group.
+    fn show_group_member(
+        &mut self,
+        group: &ReviewGroup,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let resolved = match self.resolve_group_member(group, index, cx) {
+            Ok(resolved) => resolved,
+            Err(problem) => {
+                // A destination that no longer resolves leaves the shown
+                // content and the group's position exactly where they are.
+                self.group_problem = Some(problem);
+                cx.notify();
+                return false;
+            }
+        };
+        self.group_problem = None;
+        self.select_comparison(resolved.comparison, cx);
+        // The group stays selected while its destination changes: the outline
+        // names the meaning being reviewed, and the strip names the exact
+        // comparison and file.
+        self.selected_group = Some(group.id().clone());
+        self.group_member = index;
+        self.groups_focus.focus(window, cx);
+        if let Some(file) = resolved.file {
+            self.detail
+                .update(cx, |detail, cx| detail.select_file(&file, cx));
+        }
+        cx.notify();
+        true
+    }
+
+    /// Select one review group and show the first destination it names.
     ///
-    /// The group's own stable identity is stored for the outline; its reference
-    /// is resolved by comparison, snapshot, and file identity against the
-    /// active source. A reference that no longer resolves leaves the current
-    /// selection untouched and states a recoverable outcome, so a selected
-    /// group can never silently land on other content.
+    /// The group's own stable identity is stored for the outline; every
+    /// destination is resolved by comparison, snapshot, and file identity
+    /// against the active source. A destination that no longer resolves leaves
+    /// the current selection untouched and states a recoverable outcome, so a
+    /// selected group can never silently land on other content.
     fn select_group(&mut self, id: &GroupId, window: &mut Window, cx: &mut Context<Self>) {
         let group = match self.extensions.read(cx).grouping_state() {
             GroupingState::Ready { groups, .. } => groups.group(id).cloned(),
@@ -435,27 +501,51 @@ impl Proofread {
             cx.notify();
             return;
         };
-        let resolved = match self.resolve_group_member(&group, cx) {
-            Ok(resolved) => resolved,
-            Err(problem) => {
-                self.group_problem = Some(problem);
-                cx.notify();
-                return;
-            }
-        };
-        self.group_problem = None;
-        self.select_comparison(resolved.comparison, cx);
-        // Selecting a group is what makes it the outline's selection; showing
-        // another comparison from the history or a key binding clears it,
-        // because the outline must not claim a group the content no longer
-        // matches.
-        self.selected_group = Some(group.id().clone());
-        self.groups_focus.focus(window, cx);
-        if let Some(file) = resolved.file {
-            self.detail
-                .update(cx, |detail, cx| detail.select_file(&file, cx));
+        if group.member_count() == 0 {
+            self.group_problem = Some(format!(
+                "The group “{}” does not refer to any comparison.",
+                group.title()
+            ));
+            cx.notify();
+            return;
         }
-        cx.notify();
+        self.show_group_member(&group, 0, window, cx);
+    }
+
+    /// Move within the selected group's destinations by `delta`, keeping the
+    /// group selected.
+    fn step_group_member(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group) = self.selected_group_view(cx) else {
+            return;
+        };
+        let count = group.member_count();
+        if count == 0 {
+            return;
+        }
+        let target = (self.group_member as isize + delta).clamp(0, count as isize - 1) as usize;
+        if target == self.group_member {
+            return;
+        }
+        self.show_group_member(&group, target, window, cx);
+    }
+
+    /// The destination strip's content for the selected group.
+    fn group_member_spec(&self, cx: &App) -> Option<GroupMemberSpec> {
+        let group = self.selected_group_view(cx)?;
+        let count = group.member_count();
+        if count == 0 {
+            return None;
+        }
+        let position = self.group_member.min(count - 1);
+        let label = self.resolve_group_member(&group, position, cx).map_or_else(
+            |_| "This destination no longer resolves.".to_owned(),
+            |held| held.label,
+        );
+        Some(GroupMemberSpec {
+            position: position + 1,
+            count,
+            label,
+        })
     }
 
     /// Move the outline selection by `delta` groups and show the group.
@@ -803,6 +893,11 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let grouping = self.extensions.read(cx).grouping_state();
+        let member = self.group_member_spec(cx);
+        let step_member = cx
+            .listener(|this, delta: &isize, window, cx| this.step_group_member(*delta, window, cx));
+        let step_member =
+            move |delta: isize, window: &mut Window, cx: &mut App| step_member(&delta, window, cx);
         div()
             .id("proofread-history-body")
             .flex()
@@ -816,9 +911,11 @@ impl Proofread {
                         state: &grouping,
                         selected: self.selected_group.as_ref(),
                         problem: self.group_problem.as_deref(),
+                        member: member.as_ref(),
                         focus: &self.groups_focus,
                     },
                     cx.listener(|this, id: &GroupId, window, cx| this.select_group(id, window, cx)),
+                    step_member,
                     cx,
                 ))
             })
@@ -876,6 +973,14 @@ impl Proofread {
         }))
         .on_action(cx.listener(|this, _: &SelectLastGroup, window, cx| {
             this.select_edge_group(true, window, cx)
+        }))
+        .on_action(
+            cx.listener(|this, _: &ShowPreviousGroupMember, window, cx| {
+                this.step_group_member(-1, window, cx)
+            }),
+        )
+        .on_action(cx.listener(|this, _: &ShowNextGroupMember, window, cx| {
+            this.step_group_member(1, window, cx)
         }))
     }
 

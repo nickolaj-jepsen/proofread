@@ -8,9 +8,13 @@
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    scroll::ScrollableElement as _,
+};
 use gpui_kit::{
     AnyElement, App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
@@ -25,6 +29,24 @@ use crate::{GROUPS_KEY_CONTEXT, GROUPS_MAX_HEIGHT};
 /// A request from a group row to select one group.
 type SelectHandler = Rc<dyn Fn(&GroupId, &mut Window, &mut App)>;
 
+/// A request to move within the selected group's destinations.
+type StepHandler = Rc<dyn Fn(isize, &mut Window, &mut App)>;
+
+/// The selected group's destination strip.
+///
+/// A group may name several comparisons and several files; the strip names the
+/// destination the workspace is showing and lets the user reach every other
+/// one without leaving the group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupMemberSpec {
+    /// One-based position of the shown destination within the group.
+    pub position: usize,
+    /// How many destinations the group names.
+    pub count: usize,
+    /// The shown destination, in domain terms.
+    pub label: String,
+}
+
 /// What the outline shows for one render.
 pub struct GroupsSpec<'a> {
     /// The loaded grouping provider's state for the current review.
@@ -33,6 +55,8 @@ pub struct GroupsSpec<'a> {
     pub selected: Option<&'a GroupId>,
     /// A group whose reference no longer resolves, with the outcome.
     pub problem: Option<&'a str>,
+    /// The selected group's shown destination, when a group is selected.
+    pub member: Option<&'a GroupMemberSpec>,
     /// Keyboard ownership of the outline.
     pub focus: &'a FocusHandle,
 }
@@ -45,10 +69,12 @@ pub struct GroupsSpec<'a> {
 pub fn review_groups(
     spec: GroupsSpec<'_>,
     on_select: impl Fn(&GroupId, &mut Window, &mut App) + 'static,
+    on_step_member: impl Fn(isize, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let on_select: SelectHandler = Rc::new(on_select);
+    let on_step_member: StepHandler = Rc::new(on_step_member);
     let mut band = div()
         .id("proofread-groups")
         .role(Role::Region)
@@ -221,7 +247,7 @@ pub fn review_groups(
                         }),
                 );
             }
-            band.child(
+            let mut band = band.child(
                 div()
                     .id("proofread-groups-list")
                     .role(Role::Group)
@@ -232,11 +258,72 @@ pub fn review_groups(
                     .min_w_0()
                     .max_h(GROUPS_MAX_HEIGHT)
                     .child(div().overflow_y_scrollbar().child(rows)),
-            )
-            .into_any_element()
+            );
+            if let Some(member) = spec.member {
+                let position = format!("Destination {} of {}", member.position, member.count);
+                let accessible = format!("{position}: {}", member.label);
+                let previous = on_step_member.clone();
+                let next = on_step_member.clone();
+                band = band.child(
+                    div()
+                        .id("proofread-group-member")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(accessible)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(member_button(
+                            "proofread-previous-group-member",
+                            IconName::ChevronLeft,
+                            "Previous destination",
+                            member.position > 1,
+                            move |window, cx| previous(-1, window, cx),
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .child(format!("{position} · {}", member.label)),
+                        )
+                        .child(member_button(
+                            "proofread-next-group-member",
+                            IconName::ChevronRight,
+                            "Next destination",
+                            member.position < member.count,
+                            move |window, cx| next(1, window, cx),
+                        )),
+                );
+            }
+            band.into_any_element()
         }
         // A state this build does not know is drawn as its heading alone
         // rather than as another state's content.
         _ => band.into_any_element(),
     }
+}
+
+/// One compact destination step, disabled at the ends of the group.
+fn member_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .icon(Icon::new(icon))
+        .xsmall()
+        .ghost()
+        .tooltip(label)
+        .accessibility_label(label)
+        .disabled(!enabled)
+        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| on_click(window, cx))
 }

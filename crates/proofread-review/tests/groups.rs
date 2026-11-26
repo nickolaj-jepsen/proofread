@@ -159,3 +159,49 @@ fn groups_may_overlap_in_one_comparison_and_refer_to_different_snapshot_pairs() 
     );
     assert!(record_reference.resolves_against(&record));
 }
+
+#[test]
+fn every_selected_comparison_and_file_is_an_ordered_member() {
+    let first = comparison("9b3e0d7", &["src/lib.rs", "src/view.rs", "docs/layout.md"]);
+    let second = comparison("c81f7b2", &["src/view.rs", "docs/layout.md"]);
+    let whole = comparison("e57d10a", &["src/view.rs"]);
+    let group = ReviewGroup::new(
+        GroupId::new("layout"),
+        "Workspace layout",
+        [
+            reference(&first, &["src/view.rs", "docs/layout.md"]),
+            reference(&second, &["src/view.rs"]),
+            // A reference with no file selects the comparison itself, so it is
+            // still one reachable destination.
+            reference(&whole, &[]),
+        ],
+    );
+
+    let members: Vec<_> = group
+        .members()
+        .map(|member| (member.comparison().clone(), member.file().cloned()))
+        .collect();
+    assert_eq!(
+        members,
+        vec![
+            (first.id().clone(), Some(FileId::new("src/view.rs"))),
+            (first.id().clone(), Some(FileId::new("docs/layout.md"))),
+            (second.id().clone(), Some(FileId::new("src/view.rs"))),
+            (whole.id().clone(), None),
+        ],
+        "provider order is preserved across references and their files"
+    );
+    assert_eq!(group.member_count(), 4);
+    assert!(group.member(4).is_none(), "there is no fifth destination");
+
+    let layout_note = group.member(1).expect("the second destination");
+    assert_eq!(layout_note.modified(), first.modified().id());
+    assert!(layout_note.resolves_against(&first));
+    assert!(
+        !layout_note.resolves_against(&second),
+        "a member resolves only against its own snapshot pair"
+    );
+    let comparison_only = group.member(3).expect("the comparison destination");
+    assert_eq!(comparison_only.file(), None);
+    assert!(comparison_only.resolves_against(&whole));
+}

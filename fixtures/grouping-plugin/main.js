@@ -35,8 +35,12 @@ const TOPICS = [
     id: "layout",
     title: "Workspace layout",
     explanation:
-      "The split workspace and the view that renders its panes.",
-    keep: (path) => path === "crates/proofread/src/view.rs",
+      "The split workspace, the view that renders its panes, and the note that\
+      describes the layout.",
+    // Two files of one comparison belong to one group, so the group has more
+    // than one destination inside a single comparison.
+    keep: (path) =>
+      path === "crates/proofread/src/view.rs" || path === "docs/layout.md",
   },
   {
     id: "documentation",

@@ -99,6 +99,11 @@ impl GroupReference {
                 .iter()
                 .all(|file| comparison.file(file).is_some())
     }
+
+    /// How many destinations this reference contributes to its group.
+    pub fn member_count(&self) -> usize {
+        self.files.len().max(1)
+    }
 }
 
 /// One review group: stable identity, title, optional explanation, and its
@@ -163,6 +168,90 @@ impl ReviewGroup {
     /// The reference a selection of this group enters at.
     pub fn first_reference(&self) -> Option<&GroupReference> {
         self.references.first()
+    }
+
+    /// How many destinations this group selects.
+    ///
+    /// Each reference contributes one destination per selected file, in the
+    /// provider's reference order and the provider's file order; a reference
+    /// that selects no file contributes the comparison itself. Selecting the
+    /// group enters at the first of these and can move through all of them, so
+    /// no reference or file the provider named is unreachable.
+    pub fn member_count(&self) -> usize {
+        self.references
+            .iter()
+            .map(GroupReference::member_count)
+            .sum()
+    }
+
+    /// One destination by its position in the group's own order.
+    ///
+    /// The position orders navigation only: a member's identity is still the
+    /// comparison, snapshot pair, and file it names, so reordering or
+    /// re-selecting cannot redirect it.
+    pub fn member(&self, index: usize) -> Option<GroupMember<'_>> {
+        let mut remaining = index;
+        for reference in &self.references {
+            let count = reference.member_count();
+            if remaining < count {
+                return Some(GroupMember {
+                    reference,
+                    file: reference.files.get(remaining),
+                });
+            }
+            remaining -= count;
+        }
+        None
+    }
+
+    /// Every destination of this group, in provider order.
+    pub fn members(&self) -> impl Iterator<Item = GroupMember<'_>> {
+        (0..self.member_count()).filter_map(|index| self.member(index))
+    }
+}
+
+/// One ordered destination of a group: a reference and, when it selects files,
+/// which of them.
+///
+/// The member borrows the group's own reference, so navigating members never
+/// copies or re-resolves a destination against anything but the identities the
+/// provider supplied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupMember<'a> {
+    reference: &'a GroupReference,
+    file: Option<&'a FileId>,
+}
+
+impl<'a> GroupMember<'a> {
+    /// The reference this destination belongs to.
+    pub fn reference(&self) -> &'a GroupReference {
+        self.reference
+    }
+
+    /// The comparison this destination names.
+    pub fn comparison(&self) -> &'a ComparisonId {
+        self.reference.comparison()
+    }
+
+    /// The original snapshot identity the destination was computed against.
+    pub fn original(&self) -> &'a SnapshotId {
+        self.reference.original()
+    }
+
+    /// The modified snapshot identity the destination was computed against.
+    pub fn modified(&self) -> &'a SnapshotId {
+        self.reference.modified()
+    }
+
+    /// The file this destination selects, or `None` for the comparison itself.
+    pub fn file(&self) -> Option<&'a FileId> {
+        self.file
+    }
+
+    /// Whether this destination still names exactly `comparison`.
+    pub fn resolves_against(&self, comparison: &Comparison) -> bool {
+        self.reference.matches(comparison)
+            && self.file.is_none_or(|file| comparison.file(file).is_some())
     }
 }
 
