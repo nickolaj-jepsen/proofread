@@ -261,6 +261,49 @@ impl Content {
     }
 }
 
+/// Facts a source declares about one side of a changed file besides its
+/// content: the source's own identity for that content and the mode it is
+/// stored with.
+///
+/// Both are opaque tokens. The review model never interprets them; a
+/// presentation uses them to describe a change it cannot express as text (a
+/// rename, a mode change, a binary artifact) instead of claiming there is no
+/// change. A source that has no such facts supplies none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SideFacts {
+    identity: Option<Arc<str>>,
+    mode: Option<Arc<str>>,
+}
+
+impl SideFacts {
+    /// Creates a side's facts from what the source can state.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Declares the source's own identity for this side's content.
+    pub fn with_identity(mut self, identity: impl Into<Arc<str>>) -> Self {
+        self.identity = Some(identity.into());
+        self
+    }
+
+    /// Declares the mode this side is stored with.
+    pub fn with_mode(mut self, mode: impl Into<Arc<str>>) -> Self {
+        self.mode = Some(mode.into());
+        self
+    }
+
+    /// The source's identity for this side's content.
+    pub fn identity(&self) -> Option<&str> {
+        self.identity.as_deref()
+    }
+
+    /// The mode this side is stored with.
+    pub fn mode(&self) -> Option<&str> {
+        self.mode.as_deref()
+    }
+}
+
 /// Where one side of a changed file lived and the content it had there.
 ///
 /// The path belongs to the side, so a file that moved can report the path it
@@ -269,6 +312,7 @@ impl Content {
 pub struct FileVersion {
     path: String,
     content: Content,
+    facts: SideFacts,
 }
 
 impl FileVersion {
@@ -277,6 +321,16 @@ impl FileVersion {
         Self {
             path: path.into(),
             content,
+            facts: SideFacts::new(),
+        }
+    }
+
+    /// Creates one side with the facts its source declares about it.
+    pub fn with_facts(path: impl Into<String>, content: Content, facts: SideFacts) -> Self {
+        Self {
+            path: path.into(),
+            content,
+            facts,
         }
     }
 
@@ -288,6 +342,16 @@ impl FileVersion {
     /// The content this side had.
     pub fn content(&self) -> &Content {
         &self.content
+    }
+
+    /// The source's identity for this side's content, when it declared one.
+    pub fn identity(&self) -> Option<&str> {
+        self.facts.identity()
+    }
+
+    /// The mode this side is stored with, when its source declared one.
+    pub fn mode(&self) -> Option<&str> {
+        self.facts.mode()
     }
 }
 
@@ -311,6 +375,11 @@ impl FileSide {
         Self::Present(FileVersion::new(path, content))
     }
 
+    /// A side that exists in its snapshot, with the facts its source declares.
+    pub fn present_with(path: impl Into<String>, content: Content, facts: SideFacts) -> Self {
+        Self::Present(FileVersion::with_facts(path, content, facts))
+    }
+
     /// Whether the file is absent from this snapshot.
     pub fn is_missing(&self) -> bool {
         matches!(self, Self::Missing)
@@ -325,7 +394,8 @@ impl FileSide {
     }
 }
 
-/// How a file changed, derived from its two explicit sides.
+/// How a file changed, derived from its two explicit sides and the facts their
+/// source declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FileStatus {
@@ -333,8 +403,12 @@ pub enum FileStatus {
     Added,
     /// The file exists only in the original snapshot.
     Deleted,
-    /// The file exists in both snapshots.
+    /// The file exists in both snapshots with the same path.
     Modified,
+    /// The file exists in both snapshots under different paths.
+    Renamed,
+    /// The content is the same on both sides; only the declared mode differs.
+    ModeChanged,
 }
 
 /// One changed file of a comparison, identified by a stable [`FileId`].
@@ -379,10 +453,38 @@ impl ChangedFile {
 
     /// How this file changed, derived from its sides.
     pub fn status(&self) -> FileStatus {
-        match (self.original.is_missing(), self.modified.is_missing()) {
-            (true, false) => FileStatus::Added,
-            (false, true) => FileStatus::Deleted,
-            _ => FileStatus::Modified,
+        match (self.original.version(), self.modified.version()) {
+            (None, Some(_)) => FileStatus::Added,
+            (Some(_), None) => FileStatus::Deleted,
+            (Some(original), Some(modified)) => {
+                if original.path() != modified.path() {
+                    FileStatus::Renamed
+                } else if self.content_is_unchanged() {
+                    FileStatus::ModeChanged
+                } else {
+                    FileStatus::Modified
+                }
+            }
+            (None, None) => FileStatus::Modified,
+        }
+    }
+
+    /// Whether both sides hold the same content, as their source declares.
+    ///
+    /// The declared content identity is authoritative when both sides have
+    /// one: two different identities are two different contents, even for
+    /// sides whose bytes the source did not load. Without identities only
+    /// loaded content can be compared, and content that was not loaded is
+    /// never claimed to be unchanged.
+    fn content_is_unchanged(&self) -> bool {
+        let (Some(original), Some(modified)) = (self.original.version(), self.modified.version())
+        else {
+            return false;
+        };
+        match (original.identity(), modified.identity()) {
+            (Some(before), Some(after)) => before == after,
+            (None, None) => original.content() == modified.content(),
+            _ => false,
         }
     }
 
@@ -473,6 +575,93 @@ mod tests {
         assert_eq!(unloaded.media_type(), "application/octet-stream");
         assert_eq!(unloaded.schema(), "git/blob");
         assert_eq!(unloaded.size(), Some(5_242_880));
+    }
+
+    /// One side as a source that declares the file's mode and content
+    /// identity supplies it.
+    fn side(path: &str, content: Content, identity: &str, mode: &str) -> FileSide {
+        FileSide::present_with(
+            path,
+            content,
+            SideFacts::new().with_identity(identity).with_mode(mode),
+        )
+    }
+
+    #[test]
+    fn a_side_carries_the_mode_and_content_identity_its_source_declares() {
+        let side = side("tool.sh", Content::text("#!/bin/sh\n"), "8d0f9a1", "100755");
+        let version = side.version().expect("a present side");
+        assert_eq!(version.mode(), Some("100755"));
+        assert_eq!(version.identity(), Some("8d0f9a1"));
+        assert_eq!(
+            FileSide::present("tool.sh", Content::text("x")),
+            FileSide::present_with("tool.sh", Content::text("x"), SideFacts::default()),
+            "a source that declares no facts still supplies a plain side"
+        );
+    }
+
+    #[test]
+    fn a_file_with_two_paths_is_a_rename_rather_than_an_ordinary_edit() {
+        let file = ChangedFile::new(
+            FileId::new("journal.txt"),
+            side("notes.txt", Content::text("alpha\n"), "blob-one", "100644"),
+            side(
+                "journal.txt",
+                Content::text("alpha\n"),
+                "blob-one",
+                "100644",
+            ),
+        );
+        assert_eq!(file.status(), FileStatus::Renamed);
+        assert_eq!(
+            file.original().version().expect("the parent path").path(),
+            "notes.txt"
+        );
+        assert_eq!(file.path(), "journal.txt");
+    }
+
+    #[test]
+    fn identical_content_with_a_different_mode_is_a_metadata_change() {
+        let file = ChangedFile::new(
+            FileId::new("tool.sh"),
+            side(
+                "tool.sh",
+                Content::text("#!/bin/sh\n"),
+                "blob-one",
+                "100644",
+            ),
+            side(
+                "tool.sh",
+                Content::text("#!/bin/sh\n"),
+                "blob-one",
+                "100755",
+            ),
+        );
+        assert_eq!(file.status(), FileStatus::ModeChanged);
+    }
+
+    #[test]
+    fn a_mode_change_is_not_claimed_when_the_content_identity_differs() {
+        let file = ChangedFile::new(
+            FileId::new("image.bin"),
+            side(
+                "image.bin",
+                Content::unloaded("application/octet-stream", "git/blob", 7),
+                "blob-one",
+                "100644",
+            ),
+            side(
+                "image.bin",
+                Content::unloaded("application/octet-stream", "git/blob", 7),
+                "blob-two",
+                "100755",
+            ),
+        );
+        assert_eq!(
+            file.status(),
+            FileStatus::Modified,
+            "two different blobs are an edit, not a mode-only change"
+        );
     }
 
     #[test]

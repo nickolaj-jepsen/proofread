@@ -36,6 +36,15 @@ impl Fixture {
 
     /// Write `files`, stage everything, and commit on `HEAD`.
     fn commit(&self, message: &str, files: &[(&str, &str)]) -> git2::Oid {
+        let bytes: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(path, content)| (*path, content.as_bytes()))
+            .collect();
+        self.commit_bytes(message, &bytes)
+    }
+
+    /// Write `files` as exact bytes, stage everything, and commit on `HEAD`.
+    fn commit_bytes(&self, message: &str, files: &[(&str, &[u8])]) -> git2::Oid {
         for (path, content) in files {
             let full = self.path().join(path);
             if let Some(parent) = full.parent() {
@@ -165,6 +174,20 @@ impl Fixture {
                 &[&first, &second],
             )
             .expect("a merge commit")
+    }
+
+    /// Delete one file from the working tree before the next commit.
+    fn remove(&self, path: &str) {
+        std::fs::remove_file(self.path().join(path)).expect("delete a fixture file");
+    }
+
+    /// Mark one working file executable, so the next commit records mode 100755.
+    fn make_executable(&self, path: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let permissions = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(self.path().join(path), permissions)
+            .expect("make a fixture file executable");
     }
 
     /// Write one file into the working tree without staging it.
@@ -3117,4 +3140,225 @@ fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
         );
     })
     .expect("the later choice");
+}
+
+/// Open `fixture`, wait for the newest commit's comparison, and leave the
+/// detail on the selected file.
+fn open_and_settle(cx: &mut TestAppContext, fixture: &Fixture, files: usize) -> AnyWindowHandle {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window
+            .find("proofread-file-indicator")
+            .label()
+            .is_some_and(|label| label == format!("File 1 of {files}"))
+    });
+    handle
+}
+
+/// Highlighted once by the frame, so a second render is not needed to observe
+/// the settled comparison.
+fn render_settled(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn an_added_and_a_deleted_file_keep_their_missing_side_explicit(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    fixture.commit("Open the workspace", &[("gone.txt", "removed later\n")]);
+    fixture.remove("gone.txt");
+    fixture.commit("Replace the note", &[("new.txt", "added now\n")]);
+    let handle = open_and_settle(cx, &fixture, 2);
+    render_settled(cx, handle);
+
+    cx.update_window(handle, |_, window, cx| {
+        // The deleted file exists only in the parent: the component paints its
+        // deleted-file marker and the content that side had, and there is no
+        // modified column at all.
+        assert!(
+            visible_label(window, "removed later"),
+            "a deleted file still shows the content its original side had"
+        );
+        assert!(
+            window.try_find(("new", 0usize)).is_none(),
+            "a deleted file has no modified side to present"
+        );
+        assert_eq!(
+            window.find("proofread-change-indicator").label(),
+            Some("Change 1 of 1")
+        );
+
+        window.click("proofread-next-file", cx);
+    })
+    .expect("render the Proofread window");
+    render_settled(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 2 of 2")
+        );
+        assert!(
+            visible_label(window, "added now"),
+            "an added file shows the content its modified side has"
+        );
+        assert!(
+            window.try_find(("old", 0usize)).is_none(),
+            "an added file has no original side to present"
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn a_pure_rename_is_presented_as_a_rename_instead_of_an_empty_change(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    fixture.commit("Open the workspace", &[("notes.txt", "alpha\nbeta\n")]);
+    fixture.remove("notes.txt");
+    fixture.commit("Rename the notes", &[("journal.txt", "alpha\nbeta\n")]);
+    let handle = open_and_settle(cx, &fixture, 1);
+    render_settled(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-change-indicator").label(),
+            Some("Renamed notes.txt → journal.txt · same content on both sides"),
+            "the moved file names both paths and states the content is unchanged"
+        );
+        assert!(
+            window.try_find("proofread-detail-error").is_none(),
+            "the rename patch is a diff the component parses, not a failure"
+        );
+        assert!(
+            window.find("file-header").visible(),
+            "the component draws the renamed file"
+        );
+        assert!(
+            window.try_find("proofread-comparison-empty").is_none(),
+            "a rename is not an empty comparison"
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn a_mode_only_change_states_the_old_and_new_mode(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    fixture.commit("Open the workspace", &[("tool.sh", "#!/bin/sh\necho hi\n")]);
+    fixture.make_executable("tool.sh");
+    fixture.commit("Make the tool executable", &[]);
+    let handle = open_and_settle(cx, &fixture, 1);
+    render_settled(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-change-indicator").label(),
+            Some("mode 100644 → 100755 · same content on both sides"),
+            "both modes are named instead of the file looking unchanged"
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn a_binary_change_is_summarised_with_its_media_instead_of_looking_empty(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    fixture.commit_bytes(
+        "Add the image",
+        &[("image.bin", &[0x89, 0x50, 0x4e, 0x47, 0x00, 0x01])],
+    );
+    fixture.commit_bytes(
+        "Rewrite the image",
+        &[("image.bin", &[0x89, 0x50, 0x4e, 0x47, 0x00, 0x03])],
+    );
+    let handle = open_and_settle(cx, &fixture, 1);
+    render_settled(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        let summary = window
+            .find("proofread-unsupported-artifact/image.bin")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        for expected in [
+            "image.bin",
+            "application/octet-stream",
+            "git/blob",
+            "6 bytes",
+            "does not present this artifact",
+        ] {
+            assert!(
+                summary.contains(expected),
+                "the summary names `{expected}`: {summary}"
+            );
+        }
+        assert!(
+            !summary.contains("content not loaded"),
+            "a small binary is carried as approved bytes, not described as unloaded: {summary}"
+        );
+        assert_eq!(
+            window.find("proofread-change-indicator").label(),
+            Some("Not shown as text")
+        );
+        assert!(
+            window.try_find("proofread-comparison-empty").is_none(),
+            "a binary change is not an empty comparison"
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn a_text_change_is_navigable_and_copyable_through_the_diff_component(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    fixture.commit(
+        "Open the workspace",
+        &[("notes.txt", "alpha\nbeta\ngamma\n")],
+    );
+    fixture.commit("Revise the note", &[("notes.txt", "alpha\nBETA\ngamma\n")]);
+    let handle = open_and_settle(cx, &fixture, 1);
+    render_settled(cx, handle);
+
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 1")
+        );
+        assert_eq!(
+            window.find("proofread-change-indicator").label(),
+            Some("Change 1 of 1")
+        );
+        assert!(
+            visible_label(window, "BETA") && visible_label(window, "beta"),
+            "both sides of the changed line are the repository's real content"
+        );
+
+        // The component's own line selection is the copy route: selecting the
+        // original side and copying yields the original file's text.
+        window.within(("old", 1usize)).click(("line", 1usize), cx);
+    })
+    .expect("select a source line");
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-a", cx);
+        window.press("ctrl-c", cx);
+    })
+    .expect("copy the selected source");
+
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("the copied source text");
+    assert_eq!(
+        copied.trim_end_matches('\n'),
+        "alpha\nbeta\ngamma",
+        "copying the original side yields the file the parent recorded"
+    );
 }

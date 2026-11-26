@@ -418,15 +418,21 @@ impl ReviewDetail {
         let has_previous_change = nav.change > 1 || nav.file > 1;
         let has_next_change = nav.change < nav.change_count || nav.file < nav.file_count;
         let file_label = format!("File {} of {}", nav.file, nav.file_count);
-        let selected_unsupported = self
+        let selected = self
             .shown
             .as_ref()
-            .and_then(|shown| shown.files.get(shown.selected_file))
-            .is_some_and(|file| file.unsupported.is_some());
+            .and_then(|shown| shown.files.get(shown.selected_file));
+        let selected_unsupported = selected.is_some_and(|file| file.unsupported.is_some());
+        // A file can change without a changed text line: a pure rename, a
+        // mode-only change, or a created empty file. The tool states what
+        // changed in one line, and the caption must not claim nothing changed.
+        let summary = selected.and_then(|file| file.summary.clone());
         let change_label = if selected_unsupported {
             "Not shown as text".to_owned()
         } else if nav.change_count == 0 {
-            "No changes".to_owned()
+            summary
+                .clone()
+                .unwrap_or_else(|| "No text changes".to_owned())
         } else {
             format!("Change {} of {}", nav.change, nav.change_count)
         };
@@ -472,6 +478,8 @@ impl ReviewDetail {
                     .role(Role::Status)
                     .test_support()
                     .aria_label(change_label.clone())
+                    .min_w_0()
+                    .truncate()
                     .child(change_label),
             )
             .child(nav_button(

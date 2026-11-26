@@ -29,8 +29,8 @@ pub use artifact::{
     MAX_ARTIFACT_SIDE_BYTES,
 };
 pub use comparison::{
-    ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion, Snapshot,
-    UnloadedContent,
+    ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,
+    SideFacts, Snapshot, UnloadedContent,
 };
 pub use group::{
     GroupMember, GroupReference, REVIEW_GROUP_CONTRACT_VERSION, ReviewGroup, ReviewGroups,

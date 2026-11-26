@@ -50,12 +50,61 @@ fn prepare_file(file: &ChangedFile) -> PreparedFile {
             unsupported_summary(file),
         );
     }
-    let original = side_text(file.original());
-    let modified = side_text(file.modified());
-    let original_path = file.original().version().map(|version| version.path());
-    let modified_path = file.modified().version().map(|version| version.path());
-    let (patch, changes) = unified_patch(original_path, modified_path, original, modified);
-    PreparedFile::new(file.id().clone(), file.path().to_owned(), patch, changes)
+    let (patch, changes) = unified_patch(file);
+    let summary = change_summary(file, &changes);
+    let prepared = PreparedFile::new(file.id().clone(), file.path().to_owned(), patch, changes);
+    match summary {
+        Some(summary) => prepared.with_change_summary(summary),
+        None => prepared,
+    }
+}
+
+/// A one-line statement of a change that has no changed text line.
+///
+/// The patch's headers already say it where the Diff component draws them; this
+/// is the same fact in one sentence, so the workspace can name the change beside
+/// the comparison and nothing has to claim the file is unchanged. `None` means
+/// the changed text lines speak for themselves, or the file is presented some
+/// other way.
+fn change_summary(file: &ChangedFile, changes: &[ChangedLines]) -> Option<String> {
+    if !changes.is_empty() {
+        return None;
+    }
+    let path = file.path();
+    let (original, modified) = (file.original().version(), file.modified().version());
+    match (original, modified) {
+        (None, Some(version)) => {
+            let mode = mode_phrase(version.mode());
+            Some(format!("Added {path} with no text content{mode}"))
+        }
+        (Some(version), None) => {
+            let mode = mode_phrase(version.mode());
+            Some(format!("Deleted {path} with no text content{mode}"))
+        }
+        (Some(original), Some(modified)) => {
+            let mut parts = Vec::new();
+            if original.path() != modified.path() {
+                parts.push(format!("Renamed {} → {}", original.path(), modified.path()));
+            }
+            match (original.mode(), modified.mode()) {
+                (Some(before), Some(after)) if before != after => {
+                    parts.push(format!("mode {before} → {after}"));
+                }
+                _ => {}
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            parts.push("same content on both sides".to_owned());
+            Some(parts.join(" · "))
+        }
+        (None, None) => None,
+    }
+}
+
+/// A mode named after the content, when the source declared one.
+fn mode_phrase(mode: Option<&str>) -> String {
+    mode.map_or_else(String::new, |mode| format!(" (mode {mode})"))
 }
 
 fn side_is_text(side: &FileSide) -> bool {
@@ -113,18 +162,31 @@ fn side_text(side: &FileSide) -> &str {
 
 /// A unified patch for one file, with `/dev/null` for a missing side, and the
 /// changed groups its hunks cover.
-fn unified_patch(
-    original_path: Option<&str>,
-    modified_path: Option<&str>,
-    original: &str,
-    modified: &str,
-) -> (String, Vec<ChangedLines>) {
+///
+/// The patch is ordinary Git form, including the extended headers that describe
+/// a change without a textual hunk: a created or deleted file's mode, a mode
+/// change, and a pure rename with the same content on both sides. The Diff
+/// component already presents those headers accurately, so a file that only
+/// changed its mode or its path does not look unchanged.
+fn unified_patch(file: &ChangedFile) -> (String, Vec<ChangedLines>) {
+    let original_path = file.original().version().map(|version| version.path());
+    let modified_path = file.modified().version().map(|version| version.path());
+    let original = side_text(file.original());
+    let modified = side_text(file.modified());
     let path = modified_path.or(original_path).unwrap_or("");
+    let old_name = original_path.unwrap_or(path);
+    let new_name = modified_path.unwrap_or(path);
     let original_label =
         original_path.map_or_else(|| "/dev/null".to_owned(), |path| format!("a/{path}"));
     let modified_label =
         modified_path.map_or_else(|| "/dev/null".to_owned(), |path| format!("b/{path}"));
-    let mut patch = format!("diff --git a/{path} b/{path}\n");
+    let mut patch = format!("diff --git a/{old_name} b/{new_name}\n");
+    patch.push_str(&metadata_headers(
+        file.original(),
+        file.modified(),
+        original_path,
+        modified_path,
+    ));
     patch.push_str(&format!("--- {original_label}\n+++ {modified_label}\n"));
 
     let original_lines = split_lines(original);
@@ -140,6 +202,55 @@ fn unified_patch(
         changes.push(hunk.changed);
     }
     (patch, changes)
+}
+
+/// The extended headers that describe what changed besides the text.
+///
+/// Each line states a fact the sides' source declared: the mode a file was
+/// created or deleted with, the two modes of a metadata-only change, and — for
+/// a file that moved — both paths and, when the content identity is the same on
+/// both sides, the exact-rename marker Git uses.
+fn metadata_headers(
+    original: &FileSide,
+    modified: &FileSide,
+    original_path: Option<&str>,
+    modified_path: Option<&str>,
+) -> String {
+    let mut headers = String::new();
+    match (original.version(), modified.version()) {
+        (None, Some(version)) => {
+            if let Some(mode) = version.mode() {
+                headers.push_str(&format!("new file mode {mode}\n"));
+            }
+        }
+        (Some(version), None) => {
+            if let Some(mode) = version.mode() {
+                headers.push_str(&format!("deleted file mode {mode}\n"));
+            }
+        }
+        (Some(before), Some(after)) => {
+            if let (Some(old), Some(new)) = (before.mode(), after.mode())
+                && old != new
+            {
+                headers.push_str(&format!("old mode {old}\nnew mode {new}\n"));
+            }
+            let moved =
+                matches!((original_path, modified_path), (Some(old), Some(new)) if old != new);
+            if moved {
+                if matches!(
+                    (before.identity(), after.identity()),
+                    (Some(old), Some(new)) if old == new
+                ) {
+                    headers.push_str("similarity index 100%\n");
+                }
+                if let (Some(old), Some(new)) = (original_path, modified_path) {
+                    headers.push_str(&format!("rename from {old}\nrename to {new}\n"));
+                }
+            }
+        }
+        (None, None) => {}
+    }
+    headers
 }
 
 /// One source line and whether the file terminates it with a newline.
@@ -336,7 +447,9 @@ fn push_line(lines: &mut Vec<String>, sign: char, line: Line<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_review::{ChangedFile, ComparisonId, Content, FileId, Snapshot, SnapshotId};
+    use proofread_review::{
+        ChangedFile, ComparisonId, Content, FileId, SideFacts, Snapshot, SnapshotId,
+    };
 
     /// One comparison whose single file has the given two sides.
     fn comparison(original: Option<&str>, modified: Option<&str>) -> Comparison {
@@ -356,18 +469,114 @@ mod tests {
         )
     }
 
+    /// One side with the facts a Git-like source declares about it.
+    fn facted(path: &str, text: &str, identity: &str, mode: &str) -> FileSide {
+        FileSide::present_with(
+            path,
+            Content::text(text),
+            SideFacts::new().with_identity(identity).with_mode(mode),
+        )
+    }
+
     #[test]
-    fn an_added_file_patches_from_the_empty_baseline() {
-        let prepared = TextComparisonTool.prepare(&comparison(None, Some("alpha\nbeta\n")));
+    fn a_pure_rename_is_presented_as_a_rename_instead_of_an_empty_change() {
+        let comparison = Comparison::new(
+            ComparisonId::new("test/rename"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("journal.txt"),
+                facted("notes.txt", "alpha\nbeta\n", "blob-one", "100644"),
+                facted("journal.txt", "alpha\nbeta\n", "blob-one", "100644"),
+            )],
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
         let file = &prepared.files()[0];
+        assert!(
+            !file.is_unsupported(),
+            "a rename is ordinary text the built-in route presents"
+        );
         assert_eq!(
             file.patch(),
-            "diff --git a/notes.txt b/notes.txt\n--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1,2 @@\n+alpha\n+beta\n"
+            "diff --git a/notes.txt b/journal.txt\nsimilarity index 100%\nrename from notes.txt\nrename to journal.txt\n--- a/notes.txt\n+++ b/journal.txt\n"
+        );
+        assert!(
+            file.changes().is_empty(),
+            "an exact rename has no changed text line"
+        );
+    }
+
+    #[test]
+    fn a_mode_only_change_names_both_modes_instead_of_showing_no_change() {
+        let comparison = Comparison::new(
+            ComparisonId::new("test/mode"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("tool.sh"),
+                facted("tool.sh", "#!/bin/sh\necho hi\n", "blob-one", "100644"),
+                facted("tool.sh", "#!/bin/sh\necho hi\n", "blob-one", "100755"),
+            )],
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
+        let file = &prepared.files()[0];
+        assert!(!file.is_unsupported());
+        assert_eq!(
+            file.patch(),
+            "diff --git a/tool.sh b/tool.sh\nold mode 100644\nnew mode 100755\n\
+             --- a/tool.sh\n+++ b/tool.sh\n"
+        );
+        assert!(file.changes().is_empty());
+    }
+
+    #[test]
+    fn a_rename_that_also_changes_the_text_keeps_its_hunks() {
+        let comparison = Comparison::new(
+            ComparisonId::new("test/rename-edit"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("journal.txt"),
+                facted("notes.txt", "alpha\nbeta\n", "blob-one", "100644"),
+                facted("journal.txt", "alpha\nBETA\n", "blob-two", "100644"),
+            )],
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
+        let file = &prepared.files()[0];
+        let patch = file.patch();
+        assert!(
+            patch.starts_with(
+                "diff --git a/notes.txt b/journal.txt\nrename from notes.txt\nrename to journal.txt\n"
+            ),
+            "a moved file names both paths: {patch}"
+        );
+        assert!(
+            patch.contains("-beta\n+    BETA") || patch.contains("-beta\n+BETA"),
+            "the edited line is still a changed hunk: {patch}"
         );
         assert_eq!(file.changes().len(), 1);
-        assert!(file.changes()[0].original().is_empty());
-        assert_eq!(file.changes()[0].modified().start(), 1);
-        assert_eq!(file.changes()[0].modified().len(), 2);
+    }
+
+    #[test]
+    fn an_added_file_declares_the_mode_it_was_created_with() {
+        let comparison = Comparison::new(
+            ComparisonId::new("test/added-mode"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("run.sh"),
+                FileSide::Missing,
+                facted("run.sh", "#!/bin/sh\n", "blob-one", "100755"),
+            )],
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
+        assert!(
+            prepared.files()[0]
+                .patch()
+                .starts_with("diff --git a/run.sh b/run.sh\nnew file mode 100755\n--- /dev/null\n"),
+            "the created file's mode is stated: {}",
+            prepared.files()[0].patch()
+        );
     }
 
     #[test]
@@ -490,6 +699,62 @@ mod tests {
             !summary.contains("0 bytes"),
             "unreadable content is never described as empty: {summary}"
         );
+    }
+
+    #[test]
+    fn an_added_file_patches_from_the_empty_baseline() {
+        let prepared = TextComparisonTool.prepare(&comparison(None, Some("alpha\nbeta\n")));
+        let file = &prepared.files()[0];
+        assert_eq!(
+            file.patch(),
+            "diff --git a/notes.txt b/notes.txt\n--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1,2 @@\n+alpha\n+beta\n"
+        );
+        assert_eq!(file.changes().len(), 1);
+        assert!(file.changes()[0].original().is_empty());
+        assert_eq!(file.changes()[0].modified().start(), 1);
+        assert_eq!(file.changes()[0].modified().len(), 2);
+    }
+
+    #[test]
+    fn a_rename_without_changed_text_is_summarised_in_one_line() {
+        let comparison = Comparison::new(
+            ComparisonId::new("test/rename-summary"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("journal.txt"),
+                facted("notes.txt", "alpha\n", "blob-one", "100644"),
+                facted("journal.txt", "alpha\n", "blob-one", "100644"),
+            )],
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
+        assert_eq!(
+            prepared.files()[0].change_summary(),
+            Some("Renamed notes.txt → journal.txt · same content on both sides")
+        );
+    }
+
+    #[test]
+    fn a_mode_only_change_is_summarised_with_both_modes() {
+        let comparison = Comparison::new(
+            ComparisonId::new("test/mode-summary"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("tool.sh"),
+                facted("tool.sh", "#!/bin/sh\n", "blob-one", "100644"),
+                facted("tool.sh", "#!/bin/sh\n", "blob-one", "100755"),
+            )],
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
+        assert_eq!(
+            prepared.files()[0].change_summary(),
+            Some("mode 100644 → 100755 · same content on both sides")
+        );
+        // A file with changed text does not need a summary: its hunks speak.
+        let edited =
+            TextComparisonTool.prepare(&self::tests::comparison(Some("old\n"), Some("new\n")));
+        assert_eq!(edited.files()[0].change_summary(), None);
     }
 
     #[test]

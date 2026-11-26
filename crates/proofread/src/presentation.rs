@@ -20,6 +20,8 @@ pub(crate) struct ShownFile {
     pub(crate) path: String,
     pub(crate) changes: Vec<ChangedLines>,
     pub(crate) unsupported: Option<String>,
+    /// What changed, when the change has no changed text line.
+    pub(crate) summary: Option<String>,
 }
 
 /// One file of a comparison the built-in text tool cannot present.
@@ -82,6 +84,7 @@ impl ComparisonPresentation {
                 path: file.path().to_owned(),
                 changes: file.changes().to_vec(),
                 unsupported: file.unsupported_summary().map(str::to_owned),
+                summary: file.change_summary().map(str::to_owned),
             })
             .collect();
         Ok(Self {

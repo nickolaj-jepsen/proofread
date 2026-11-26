@@ -145,10 +145,16 @@ impl ChangedLines {
 
 /// One file's prepared presentation.
 ///
-/// A text file carries a unified diff complete enough to show both sides of
+/// A text file carries a unified patch complete enough to show both sides of
 /// every change, including an added or deleted file. A file this tool cannot
 /// present as text carries an accurate one-line summary instead, so it never
 /// looks unchanged merely because its representation is unsupported.
+///
+/// A change without a changed text line — a pure rename, a mode-only change, a
+/// created empty file — carries a one-line change summary. The patch's own
+/// headers state it where the presentation draws them; the summary exists so
+/// the workspace can name the change near the comparison and to assistive
+/// technology, rather than leaving the file looking untouched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedFile {
     file: FileId,
@@ -156,6 +162,7 @@ pub struct PreparedFile {
     patch: String,
     changes: Vec<ChangedLines>,
     unsupported: Option<String>,
+    change_summary: Option<String>,
 }
 
 impl PreparedFile {
@@ -172,7 +179,15 @@ impl PreparedFile {
             patch: patch.into(),
             changes: changes.into_iter().collect(),
             unsupported: None,
+            change_summary: None,
         }
+    }
+
+    /// Adds the one-line statement of what changed, for a file whose patch
+    /// carries a change without a changed text line.
+    pub fn with_change_summary(mut self, summary: impl Into<String>) -> Self {
+        self.change_summary = Some(summary.into());
+        self
     }
 
     /// Creates a presentation for a file this tool cannot show as text.
@@ -185,6 +200,7 @@ impl PreparedFile {
             patch: String::new(),
             changes: Vec::new(),
             unsupported: Some(summary.into()),
+            change_summary: None,
         }
     }
 
@@ -217,6 +233,11 @@ impl PreparedFile {
     /// presentation.
     pub fn unsupported_summary(&self) -> Option<&str> {
         self.unsupported.as_deref()
+    }
+
+    /// What changed, for a file whose change has no changed text line.
+    pub fn change_summary(&self) -> Option<&str> {
+        self.change_summary.as_deref()
     }
 }
 
