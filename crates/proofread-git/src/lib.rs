@@ -59,8 +59,13 @@
 //! similarity pass only when every candidate side is within
 //! [`MAX_TEXT_SIDE_BYTES`]; otherwise it asks libgit2 for exact object-id
 //! matches only, which compares identifiers before any signature is computed.
-//! A small rename with edits is still recognised; an oversized pair is reported
-//! as an honest delete and add rather than a guessed rename.
+//!
+//! This is a per-commit decision, not a per-file one: one added or deleted side
+//! over the bound (or with a size the object database cannot report) makes the
+//! whole commit exact-only, so a small rename with edits in that same commit is
+//! then reported as a delete plus an add instead of a rename. Object-identical
+//! renames are still recognised at any size, and a look-alike oversized pair is
+//! an honest delete and add rather than a guessed rename.
 //!
 //! # Paths and file identity
 //!
