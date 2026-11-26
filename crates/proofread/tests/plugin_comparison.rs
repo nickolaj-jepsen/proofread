@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
 use tempfile::TempDir;
 
+mod support;
+
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ComparisonToolSelection;
@@ -962,25 +964,23 @@ fn a_local_repository_reports_no_review_to_organize_instead_of_loading(cx: &mut 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
+        // A local repository's history region is the commit graph, which
+        // offers no review outline: nothing claims that groups are being
+        // computed for a source that has no review to organize.
         assert!(
-            window.find("proofread-groups").visible(),
-            "the outline keeps its heading while a provider is loaded"
+            window.try_find("proofread-groups").is_none(),
+            "the outline is not offered for a source with no review to organize"
         );
         assert!(
             window.try_find("proofread-groups-loading").is_none(),
             "no group task exists for a source that has no review to organize"
-        );
-        assert_eq!(
-            window.find("proofread-groups-suspended").label(),
-            Some("No review to organize for this source."),
-            "the outline states the actual situation"
         );
         assert!(
             window
                 .find_all_by_label("No review to organize yet.")
                 .iter()
                 .any(|element| element.visible()),
-            "the plugin region says the same thing"
+            "the plugin's own region states the actual situation"
         );
 
         // The sample source does supply a review, so its groups are computed.
@@ -995,8 +995,12 @@ fn a_local_repository_reports_no_review_to_organize_instead_of_loading(cx: &mut 
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(
+            window.find("proofread-groups").visible(),
+            "a source with a review gets its outline back"
+        );
+        assert!(
             window.try_find("proofread-groups-suspended").is_none(),
-            "the sample's groups replace the suspended state"
+            "the sample's groups replace any suspended state"
         );
         assert!(
             window.try_find("proofread-groups-loading").is_none(),
@@ -1390,11 +1394,11 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8
     }
 }
 
-/// Open `path` through the production repository command and its path dialog.
+/// Open `path` through the production repository command and its picker.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.click("proofread-open-repository", cx);
     window.render_frame(cx);
-    window.click("proofread-repository-path", cx);
+    support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);
     window.click("proofread-repository-open", cx);
 }

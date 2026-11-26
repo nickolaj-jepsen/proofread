@@ -3170,7 +3170,7 @@ fn open_and_settle(cx: &mut TestAppContext, fixture: &Fixture, files: usize) -> 
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window| {
+    settle_until(cx, handle, |window, _| {
         window
             .find("proofread-file-indicator")
             .label()
