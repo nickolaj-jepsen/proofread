@@ -1584,6 +1584,23 @@ fn assert_chrome_fits(window: &gpui_kit::Window, context: &str, inspecting: bool
             window.find("proofread-stop-inspecting").label(),
             Some("Stop inspecting")
         );
+        // The two facts the minimum band must still carry legibly: the actual
+        // branch and a recognisable inspected-ref label (not a clipped glyph).
+        let rem = window.rem_size();
+        let rems = |value: f32| rem * value;
+        assert!(
+            window.find("proofread-repository-head").bounds().size.width >= rems(3.),
+            "{context}: the actual branch keeps a readable lane"
+        );
+        assert!(
+            window
+                .find("proofread-repository-inspected")
+                .bounds()
+                .size
+                .width
+                >= rems(5.),
+            "{context}: the inspected ref keeps a readable lane"
+        );
     } else {
         ids.push("proofread-inspect-ref");
     }

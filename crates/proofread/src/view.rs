@@ -1281,7 +1281,7 @@ impl Proofread {
                     .flex_shrink(3.)
                     // Never squeezed out of the band: long names truncate, the
                     // control keeps a usable width.
-                    .min_w(rems(2.5))
+                    .min_w(rems(2.))
                     .max_w(rems(9.))
                     .label(repository)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1294,7 +1294,7 @@ impl Proofread {
                     .xsmall()
                     .ghost()
                     .flex_shrink(3.)
-                    .min_w(rems(2.5))
+                    .min_w(rems(2.))
                     .max_w(rems(8.))
                     .label(worktree)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1309,7 +1309,9 @@ impl Proofread {
                     .test_support()
                     .aria_label(actual.clone())
                     .flex_shrink(1.)
-                    .min_w(rems(2.5))
+                    // The actual branch is the fact that must stay legible even
+                    // when the inspected ref beside it is long.
+                    .min_w(rems(4.))
                     .max_w(rems(12.))
                     .truncate()
                     .child(actual),
@@ -1323,8 +1325,10 @@ impl Proofread {
                             .role(Role::Status)
                             .test_support()
                             .aria_label(format!("inspecting {name}"))
-                            .flex_shrink(2.)
-                            .min_w(rems(2.5))
+                            .flex_shrink(1.)
+                            // Priority for the fact the reviewer asked for: "insp…"
+                            // alone would not tell inspecting from checked out.
+                            .min_w(rems(6.))
                             .max_w(rems(10.))
                             .truncate()
                             .child(format!("inspecting {name}")),
