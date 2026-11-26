@@ -421,36 +421,22 @@ impl Document {
 /// Opening a repository accepts a path relative to the working directory
 /// (`.`, `../project`), and the summary keeps exactly the text that was typed.
 /// That text would name something else — or nothing — to the next run, so the
-/// state records the checkout it resolved to now. The restart opens that
-/// location and reads the repository there again; nothing about the checkout is
-/// trusted from the record.
+/// state records the same location made absolute.
+///
+/// Only making it absolute is right, and deliberately not "cleaning" it:
+/// `..` is a file-system operation, not text editing. In `root/alias/../project`
+/// where `alias` is a symbolic link, the kernel follows the link and then steps
+/// out of the link's target, which can be a different directory than
+/// `root/project`. Resolving `..` here would rewrite which repository the path
+/// names, so the path is stored — and later opened — exactly as the file system
+/// reads it. `std::path::absolute` makes a relative path absolute against the
+/// working directory without resolving `..` (it drops only `.`), and an
+/// already-absolute path is kept as it was typed.
 fn absolute_checkout(path: PathBuf) -> PathBuf {
-    let absolute = if path.is_absolute() {
-        path
-    } else {
-        match std::path::absolute(&path) {
-            Ok(absolute) => absolute,
-            Err(_) => return path,
-        }
-    };
-    // Resolve `.` and `..` lexically. The working directory this was resolved
-    // against is the kernel's own resolved path, so nothing here needs the file
-    // system, and the file keeps the directory instead of the route to it.
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            component => normalized.push(component.as_os_str()),
-        }
+    if path.is_absolute() {
+        return path;
     }
-    if normalized.as_os_str().is_empty() {
-        PathBuf::from("/")
-    } else {
-        normalized
-    }
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 /// Whether a text field is worth reading at all.
@@ -610,10 +596,15 @@ mod tests {
         );
     }
 
-    /// Supplemental: a typed relative path is remembered as the checkout it
-    /// resolved to, with the working directory's own route stripped.
+    /// Supplemental: a typed path is remembered as an absolute location that
+    /// keeps every `..` the file system reads.
+    ///
+    /// Lexical `..` resolution is not a safe cleanup here: across a symbolic
+    /// link it names a different directory than the one the open resolved to.
+    /// The production scenario in `tests/restore.rs` proves that with two real
+    /// repositories and a real link; this pins the helper's own rule.
     #[test]
-    fn a_relative_checkout_is_remembered_as_the_directory_it_names() {
+    fn a_checkout_is_remembered_absolute_without_rewriting_its_dot_dot() {
         let cwd = std::env::current_dir().expect("a working directory");
         let relative = PathBuf::from("..").join("sibling");
         let saved = SavedWorkspace::new(
@@ -625,21 +616,25 @@ mod tests {
             Some(SavedWorktree::new("/work/project/.git", &relative)),
             None,
         );
-        let expected = cwd
-            .parent()
-            .expect("the working directory's parent")
-            .join("sibling");
+        // Made absolute against the working directory, `..` intact.
+        let expected = cwd.join("..").join("sibling");
         assert_eq!(saved.recents()[0].worktree(), expected);
         assert_eq!(saved.active_worktree(), Some(expected.as_path()));
 
-        // An absolute path is only cleaned, never moved.
+        // An absolute path is kept as it was typed, `..` and all: this is the
+        // path the native open actually used.
         assert_eq!(
-            absolute_checkout(PathBuf::from("/work/a/./b/../project")),
-            PathBuf::from("/work/a/project")
+            absolute_checkout(PathBuf::from("/work/alias/../project")),
+            PathBuf::from("/work/alias/../project")
         );
         assert_eq!(
             absolute_checkout(PathBuf::from("/../project")),
-            PathBuf::from("/project")
+            PathBuf::from("/../project")
+        );
+        // Only the `.` components go, which no file system distinguishes.
+        assert_eq!(
+            absolute_checkout(PathBuf::from("/work/./project")),
+            PathBuf::from("/work/project")
         );
     }
 

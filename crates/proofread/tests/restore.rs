@@ -1392,3 +1392,228 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
         })
         .expect("open the restored recents");
 }
+
+/// Two real repositories where the filesystem's `..` and a lexical one differ.
+///
+/// `root/alias` is a symbolic link to `root/physical/child`, so the path
+/// `root/alias/../project` names `root/physical/project` on a real filesystem —
+/// the link is followed and `..` then steps out of the link's target — while
+/// reading the same text without following links names `root/project`. Both are
+/// real repositories with their own branch and history, so landing on the wrong
+/// one is visible in the commit count, the branch, and the checkout's files.
+struct LinkedProjects {
+    root: TempDir,
+    physical: PathBuf,
+    lexical: PathBuf,
+    input: PathBuf,
+}
+
+impl LinkedProjects {
+    fn new() -> Self {
+        let root = TempDir::new().expect("a temporary root");
+        let physical = root.path().join("physical");
+        std::fs::create_dir_all(physical.join("child")).expect("the link's target");
+        std::os::unix::fs::symlink(physical.join("child"), root.path().join("alias"))
+            .expect("a symbolic link to the physical checkout's sibling");
+        repository_at(
+            &physical.join("project"),
+            "alpha",
+            &[
+                ("Open the physical project", "a-one.txt"),
+                ("Split the physical project", "a-two.txt"),
+                ("Ship the physical project", "a-three.txt"),
+            ],
+        );
+        repository_at(
+            &root.path().join("project"),
+            "beta",
+            &[("Only the lexical project", "b-only.txt")],
+        );
+        Self {
+            physical: physical.join("project"),
+            lexical: root.path().join("project"),
+            input: root.path().join("alias/../project"),
+            root,
+        }
+    }
+
+    /// Both checkouts as they are, for the no-mutation comparison.
+    fn snapshot(&self) -> (CheckoutSnapshot, CheckoutSnapshot) {
+        (
+            CheckoutSnapshot::read(&self.physical),
+            CheckoutSnapshot::read(&self.lexical),
+        )
+    }
+}
+
+/// One repository at an explicit directory and branch, one file per commit.
+fn repository_at(path: &Path, branch: &str, commits: &[(&str, &str)]) -> git2::Repository {
+    std::fs::create_dir_all(path).expect("a repository directory");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head(branch);
+    let repository = git2::Repository::init_opts(path, &options).expect("a new repository");
+    for (message, file) in commits {
+        std::fs::write(path.join(file), format!("{message}\n")).expect("a fixture file");
+        let mut index = repository.index().expect("a fixture index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage fixture files");
+        let tree_id = index.write_tree().expect("a fixture tree");
+        index.write().expect("write the fixture index");
+        let tree = repository.find_tree(tree_id).expect("a tree");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let parent = repository
+            .head()
+            .ok()
+            .and_then(|head| head.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parents,
+            )
+            .expect("a fixture commit");
+    }
+    repository
+}
+
+/// The repository the symlinked path really names, and nothing of the other one.
+fn assert_the_physical_project(window: &mut gpui_kit::Window) {
+    assert_eq!(
+        row_count(window),
+        3,
+        "the physical project's three commits are shown, not the other project's one"
+    );
+    assert_eq!(
+        window.find("proofread-repository-head").label(),
+        Some("branch alpha"),
+        "the checkout that was opened holds branch alpha"
+    );
+}
+
+#[gpui_kit::test]
+fn a_symlinked_dot_dot_path_restores_the_repository_it_actually_opened(cx: &mut TestAppContext) {
+    let projects = LinkedProjects::new();
+    let before = projects.snapshot();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, &projects.input);
+    })
+    .expect("open the repository through the symlinked path");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, _| assert_the_physical_project(window))
+        .expect("render the opened repository");
+    cx.run_until_parked();
+
+    // What is persisted is the location the reviewer opened, which the file
+    // system resolves to the physical checkout. It is not a lexical rewrite of
+    // that text, which would name the other repository.
+    let text = std::fs::read_to_string(root.state_file()).expect("the workspace state was written");
+    assert!(
+        text.contains(&projects.input.to_string_lossy().to_string()),
+        "the opened location is what is stored: {text}"
+    );
+    assert!(
+        !text.contains(&format!("\"worktree\": \"{}\"", projects.lexical.display())),
+        "the lexical reading of that path is not what is stored: {text}"
+    );
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch alpha")
+    });
+    settle_until(&mut restarted, handle, |window| row_count(window) == 3);
+    restarted
+        .update_window(handle, |_, window, cx| {
+            assert_the_physical_project(window);
+            // The restored recent is the checkout that was opened; the
+            // repository the lexical path would have named is not offered.
+            window.click("proofread-crumb-repository", cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(format!("proofread-repository/{}", projects.input.display()))
+                    .is_some(),
+                "the opened checkout is offered for return"
+            );
+            assert!(
+                window
+                    .try_find(format!(
+                        "proofread-repository/{}",
+                        projects.lexical.display()
+                    ))
+                    .is_none(),
+                "the other project is not offered"
+            );
+        })
+        .expect("open the picker after the restart");
+    assert_eq!(
+        projects.snapshot(),
+        before,
+        "neither checkout was moved by opening, restoring, or listing"
+    );
+}
+
+#[gpui_kit::test]
+fn a_relative_dot_dot_path_through_a_symlink_restores_the_opened_repository(
+    cx: &mut TestAppContext,
+) {
+    let projects = LinkedProjects::new();
+    let before = projects.snapshot();
+    let relative = relative_from_cwd(projects.root.path()).join("alias/../project");
+    assert!(
+        !relative.is_absolute(),
+        "the test opens a path relative to its working directory: {relative:?}"
+    );
+
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, &relative);
+    })
+    .expect("open the repository through the relative symlinked path");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, _| assert_the_physical_project(window))
+        .expect("render the opened repository");
+    cx.run_until_parked();
+
+    // The stored location is absolute and keeps the `..` that the file system
+    // reads through the link; only turning it into an absolute path was needed.
+    let text = std::fs::read_to_string(root.state_file()).expect("the workspace state was written");
+    assert!(
+        text.contains("alias/../project"),
+        "the filesystem-significant `..` is kept: {text}"
+    );
+    for line in text.lines().filter(|line| line.contains("\"worktree\"")) {
+        assert!(
+            line.contains(": \"/"),
+            "every recorded checkout is absolute: {line}"
+        );
+    }
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch alpha")
+    });
+    settle_until(&mut restarted, handle, |window| row_count(window) == 3);
+    restarted
+        .update_window(handle, |_, window, _| assert_the_physical_project(window))
+        .expect("render the restarted window");
+    assert_eq!(
+        projects.snapshot(),
+        before,
+        "neither checkout was moved by opening or restoring"
+    );
+}
