@@ -927,6 +927,206 @@ fn a_malformed_contribution_fails_the_load_and_a_fixed_fixture_recovers(cx: &mut
     });
 }
 
+/// A local repository has no review the grouping provider can organize, so the
+/// outline says so instead of claiming that groups are being computed.
+///
+/// The plugin's own region already says "No review to organize yet." here; the
+/// workspace outline must agree with it rather than showing a pending state
+/// that no task will ever resolve. Switching to the sample source — which does
+/// supply a review — still computes groups.
+#[gpui_kit::test]
+fn a_local_repository_reports_no_review_to_organize_instead_of_loading(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let original = prr1(&[("title", "Repository review record"), ("status", "draft")]);
+    let modified = prr1(&[("title", "Repository review record"), ("status", "review")]);
+    let repository = RecordRepository::new(&original, &modified);
+    let (handle, _view) = open(cx, &fixtures);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_repository(window, cx, repository.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label.contains(" → "))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        approve_fixture(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.find("proofread-groups").visible(),
+            "the outline keeps its heading while a provider is loaded"
+        );
+        assert!(
+            window.try_find("proofread-groups-loading").is_none(),
+            "no group task exists for a source that has no review to organize"
+        );
+        assert_eq!(
+            window.find("proofread-groups-suspended").label(),
+            Some("No review to organize for this source."),
+            "the outline states the actual situation"
+        );
+        assert!(
+            window
+                .find_all_by_label("No review to organize yet.")
+                .iter()
+                .any(|element| element.visible()),
+            "the plugin region says the same thing"
+        );
+
+        // The sample source does supply a review, so its groups are computed.
+        window.click("proofread-source-sample", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        !window.find_all_by_role(Role::ListItem).is_empty()
+            && window.try_find("proofread-groups-list").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-groups-suspended").is_none(),
+            "the sample's groups replace the suspended state"
+        );
+        assert!(
+            window.try_find("proofread-groups-loading").is_none(),
+            "the sample's groups are not left pending"
+        );
+        assert!(
+            window.find("proofread-groups-list").visible(),
+            "the provider's groups are presented for the sample review"
+        );
+        assert!(
+            !window.find_all_by_label("Review notes").is_empty(),
+            "a group the provider derived from the sample review is listed"
+        );
+    })
+    .unwrap();
+}
+
+/// A contribution's additional source media types are a bounded allowlist:
+/// more than four, a duplicate, or a non-token value refuses the whole load.
+///
+/// The refusal happens at the real approval/load boundary, not in a helper: no
+/// tool is offered, the built-in route stays usable, the failure is visible and
+/// dismissable, and a corrected fixture loads with exactly the declared source
+/// media — no stale contribution survives a failed load.
+#[gpui_kit::test]
+fn a_refused_source_media_allowlist_leaves_no_tool_and_a_usable_host(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let path = fixtures.entry();
+    let (handle, view) = open(cx, &fixtures);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_sample(window, cx);
+        open_commit(window, cx, RECORD_COMMIT, false);
+    })
+    .unwrap();
+
+    let cases: [(&str, &str); 3] = [
+        (
+            "[OPAQUE_MEDIA, \"application/x-a\", \"application/x-b\", \
+             \"application/x-c\", \"application/x-d\"]",
+            "at most 4",
+        ),
+        ("[OPAQUE_MEDIA, OPAQUE_MEDIA]", "more than once"),
+        ("[\"bad media\"]", "source media type"),
+    ];
+    for (argument, expected) in cases {
+        let source = fs::read_to_string(&path).expect("read the fixture entry");
+        fs::write(&path, source.replace("[OPAQUE_MEDIA]", argument))
+            .expect("rewrite the fixture entry");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("proofread-plugins", cx);
+            window.render_frame(cx);
+            window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(format!("plugin-status-{FIXTURE_ID}")).label(),
+                Some("Couldn't load"),
+                "the refused allowlist fails the load: {argument}"
+            );
+            window.click("plugins-close", cx);
+            window.render_frame(cx);
+            let message = window
+                .find("proofread-plugin-error")
+                .label()
+                .unwrap_or_default()
+                .to_owned();
+            assert!(
+                message.contains(expected),
+                "the refusal names the allowlist problem `{expected}`: {message}"
+            );
+            assert!(
+                window
+                    .try_find(format!("proofread-comparison-tool/{CONTRIBUTION}"))
+                    .is_none(),
+                "a refused load offers no tool"
+            );
+            assert!(
+                window.find("proofread-comparison-tool-text").visible(),
+                "the built-in text route stays usable"
+            );
+            assert!(window.find("proofread-file-indicator").visible());
+        })
+        .unwrap();
+
+        cx.update(|cx| {
+            let host = view.read(cx).extensions().read(cx);
+            assert!(
+                host.loaded().is_none(),
+                "a refused load leaves no loaded plugin behind"
+            );
+            assert!(
+                host.comparison_tools().is_empty(),
+                "a refused load keeps no contribution"
+            );
+            assert_eq!(
+                host.comparison_selection(),
+                ComparisonToolSelection::Text,
+                "a refused load selects nothing on the user's behalf"
+            );
+        });
+
+        // The same window recovers once the fixture declares a valid list.
+        let source = fs::read_to_string(&path).expect("read the fixture entry");
+        fs::write(&path, source.replace(argument, "[OPAQUE_MEDIA]"))
+            .expect("restore the fixture entry");
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-plugin-error-dismiss", cx);
+            window.render_frame(cx);
+            approve_fixture(window, cx);
+            assert!(
+                window
+                    .find(format!("proofread-comparison-tool/{CONTRIBUTION}"))
+                    .visible(),
+                "the corrected fixture loads its tool"
+            );
+            window.click("proofread-plugin-unload", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.update(|cx| {
+            let host = view.read(cx).extensions().read(cx);
+            assert!(
+                host.comparison_tools().is_empty(),
+                "unload leaves nothing of the corrected load behind"
+            );
+        });
+    }
+}
+
 #[gpui_kit::test]
 fn the_tool_routes_stay_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
@@ -1372,9 +1572,22 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
             window.find("proofread-comparison-tool-text").visible(),
             "the built-in text tool remains selected and usable"
         );
+        // The row is addressed by the identity the review model derives from
+        // the repository: the production read, not a re-stated string form.
+        let review = proofread_git::read_commit(repository.path(), &repository.head.to_string())
+            .expect("the commit's review");
+        let record = review
+            .comparison()
+            .files()
+            .iter()
+            .find(|file| file.path() == REPO_RECORD_PATH)
+            .expect("the record is a changed file");
         assert!(
             window
-                .find(format!("proofread-unsupported-artifact/{REPO_RECORD_PATH}"))
+                .find(format!(
+                    "proofread-unsupported-artifact/{}",
+                    record.id().as_str()
+                ))
                 .visible(),
             "the built-in route still names the artifact accurately"
         );
