@@ -202,6 +202,23 @@ impl Fixture {
             .expect("a fixture commit")
     }
 
+    /// Remove one loose object, so a read that needs it fails.
+    ///
+    /// The fixture writes loose objects only, and this is a temporary
+    /// repository: removing one models a local object store that is incomplete,
+    /// which no application read can repair.
+    pub fn remove_loose_object(&self, oid: Oid) {
+        let id = oid.to_string();
+        let path = self
+            .repository
+            .path()
+            .join("objects")
+            .join(&id[..2])
+            .join(&id[2..]);
+        std::fs::remove_file(&path)
+            .unwrap_or_else(|error| panic!("remove the loose object {}: {error}", path.display()));
+    }
+
     /// The commit `HEAD` currently names, or `None` while it is unborn.
     pub fn head_oid(&self) -> Option<Oid> {
         self.repository.head().ok().and_then(|head| head.target())

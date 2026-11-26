@@ -31,7 +31,7 @@ use proofread_extensions::{
     ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
 };
 use proofread_git::{
-    CommitReview, ComparisonBase, ComparisonParent, HeadState, RefKind, RefTip,
+    CommitDescription, ComparisonBase, ComparisonParent, HeadState, RefKind, RefTip,
     commit_comparison_id,
 };
 use proofread_review::{
@@ -227,9 +227,6 @@ pub struct Proofread {
     local: Entity<LocalGit>,
     /// The searchable picker that is open, if one is.
     picker: Option<Picker>,
-    /// The commit the local source has prepared, so its metadata is shown above
-    /// the comparison the detail region displays.
-    local_review: Option<CommitReview>,
     /// The history list's retained scroll position. The virtualized list renders
     /// only the rows in view, so keyboard selection must be able to scroll to a
     /// row that does not exist yet.
@@ -247,6 +244,9 @@ pub struct Proofread {
     pending_ref_tip: Option<RefTip>,
     /// What the history region last refused to do, if it refused anything.
     history_notice: Option<String>,
+    /// The selected commit's own facts, so its band is shown even while its
+    /// comparison is being prepared or after one failed.
+    local_description: Option<CommitDescription>,
     /// What the last comparison attempt for the selected commit produced.
     local_outcome: Option<LocalOutcome>,
     /// The repository identity the workspace last entered, so a late history
@@ -321,11 +321,11 @@ impl Proofread {
             observed_groups_for: None,
             local,
             picker: None,
-            local_review: None,
             history_scroll: VirtualListScrollHandle::new(),
             inspected_ref: None,
             pending_ref_tip: None,
             history_notice: None,
+            local_description: None,
             local_outcome: None,
             observed_repository: None,
             _local_subscription: local_subscription,
@@ -414,7 +414,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         if source != ActiveSource::Local {
-            self.local_review = None;
+            self.local_description = None;
             self.local_outcome = None;
             self.local.update(cx, |local, cx| local.leave(cx));
         }
@@ -522,7 +522,7 @@ impl Proofread {
                 // on screen does not.
                 if self.observed_repository.as_deref() != Some(identity.as_str()) {
                     self.observed_repository = Some(identity);
-                    self.local_review = None;
+                    self.local_description = None;
                     // A replaced repository or checkout has no ref being
                     // inspected; a ref scope keeps its explicit intent.
                     if self.local.read(cx).target().is_none() {
@@ -561,7 +561,7 @@ impl Proofread {
                     base,
                     shown: true,
                 });
-                self.local_review = Some(review);
+                self.local_description = Some(review.description().clone());
                 self.detail.update(cx, |detail, cx| {
                     detail.show_prepared(&shown, *presentation, cx)
                 });
@@ -570,6 +570,7 @@ impl Proofread {
             LocalGitEvent::PreparationFailed {
                 commit,
                 base,
+                description,
                 message,
             } => {
                 if self.active != Some(ActiveSource::Local)
@@ -586,6 +587,9 @@ impl Proofread {
                     base,
                     shown: false,
                 });
+                if let Some(description) = description {
+                    self.local_description = Some(*description);
+                }
                 self.detail
                     .update(cx, |detail, cx| detail.show_problem(message, cx));
                 cx.notify();
@@ -712,7 +716,7 @@ impl Proofread {
             self.selected = Some(id.clone());
             self.selected_group = None;
             self.group_member = 0;
-            self.local_review = None;
+            self.local_description = None;
             self.local_outcome = None;
             self.detail
                 .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
@@ -799,18 +803,19 @@ impl Proofread {
         if self.active != Some(ActiveSource::Local) {
             return;
         }
-        let Some(review) = self.local_review.as_ref() else {
+        let Some(description) = self.local_description.as_ref() else {
             return;
         };
-        let parents = review.parents().to_vec();
-        let baseline = review.baseline().cloned();
+        let parents = description.parents().to_vec();
+        let baseline = self
+            .attempted_baseline()
+            .flatten()
+            .or_else(|| description.first_parent().cloned());
         if parents.len() < 2 {
             return;
         }
-        let unavailable = self.unavailable_parent().cloned();
         let current = self
             .pending_parent(cx)
-            .or(unavailable)
             .or(baseline)
             .and_then(|parent| {
                 parents
@@ -843,23 +848,47 @@ impl Proofread {
         }
     }
 
-    /// The parent whose comparison could not be read, when the last attempt for
-    /// the selected commit failed.
+    /// The parent an attempt's baseline names, in the selected commit's terms.
     ///
-    /// Nothing of that attempt is on screen, so the band names these endpoints
-    /// as unavailable instead of reverting to the comparison it replaced.
-    fn unavailable_parent(&self) -> Option<&ComparisonParent> {
-        let outcome = self.local_outcome.as_ref()?;
-        if outcome.shown || self.selected.as_ref() != Some(&outcome.commit) {
-            return None;
-        }
-        match &outcome.base {
-            ComparisonBase::Parent(parent) => Some(parent),
-            ComparisonBase::FirstParent => None,
+    /// `None` is the empty tree a root commit is compared with.
+    fn resolve_baseline(&self, base: &ComparisonBase) -> Option<ComparisonParent> {
+        match base {
+            ComparisonBase::Parent(parent) => Some(parent.clone()),
+            ComparisonBase::FirstParent => self.local_description.as_ref()?.first_parent().cloned(),
         }
     }
 
-    /// Whether the comparison the detail region holds is exactly this baseline's.
+    /// The baseline the last completed attempt used for the selected commit.
+    fn attempted_baseline(&self) -> Option<Option<ComparisonParent>> {
+        let outcome = self.local_outcome.as_ref()?;
+        if self.selected.as_ref() != Some(&outcome.commit) {
+            return None;
+        }
+        Some(self.resolve_baseline(&outcome.base))
+    }
+
+    /// What the band should say about the selected commit's comparison.
+    fn band_state(&self, cx: &App) -> LocalBandState {
+        if let Some(parent) = self.pending_parent(cx) {
+            return LocalBandState::Preparing(parent);
+        }
+        match (self.attempted_baseline(), self.local_outcome.as_ref()) {
+            (Some(baseline), Some(outcome)) if outcome.shown => LocalBandState::Ready(baseline),
+            (Some(baseline), Some(_)) => LocalBandState::Unavailable(baseline),
+            _ => LocalBandState::Ready(
+                self.local_description
+                    .as_ref()
+                    .and_then(|description| description.first_parent().cloned()),
+            ),
+        }
+    }
+
+    /// Whether the comparison the detail region holds is exactly this parent's.
+    ///
+    /// A commit's own baseline is its first parent, and the adapter canonicalises
+    /// both to one comparison, so choosing the first parent explicitly while the
+    /// commit's own comparison is shown must be the same request: no reload, no
+    /// lost file selection, no discarded plugin work.
     fn is_showing_parent(
         &self,
         commit: &ComparisonId,
@@ -869,10 +898,13 @@ impl Proofread {
         let Some(outcome) = self.local_outcome.as_ref() else {
             return false;
         };
-        outcome.shown
-            && &outcome.commit == commit
-            && outcome.base == ComparisonBase::Parent(parent.clone())
-            && self.detail.read(cx).has_comparison()
+        if !outcome.shown || &outcome.commit != commit || !self.detail.read(cx).has_comparison() {
+            return false;
+        }
+        match &outcome.base {
+            ComparisonBase::Parent(chosen) => chosen.oid() == parent.oid(),
+            ComparisonBase::FirstParent => parent.is_first(),
+        }
     }
 
     /// The group the outline currently selects, from the current host state.
@@ -1344,11 +1376,11 @@ impl Proofread {
         let id = self.selected.as_ref()?;
         match &self.active {
             Some(ActiveSource::Local) => {
-                let review = self
-                    .local_review
+                let description = self
+                    .local_description
                     .as_ref()
-                    .filter(|review| review.commit_comparison() == id)?;
-                Some(SelectedEntry::Local(review.clone()))
+                    .filter(|description| description.commit_comparison() == id)?;
+                Some(SelectedEntry::Local(description.clone()))
             }
             Some(ActiveSource::Sample) => self
                 .sample
@@ -2681,15 +2713,9 @@ impl Proofread {
             SelectedEntry::Forge { review, comparison } => {
                 render_forge_metadata(review, comparison, cx)
             }
-            SelectedEntry::Local(review) => {
-                let state = if let Some(parent) = self.pending_parent(cx) {
-                    LocalBandState::Preparing(parent)
-                } else if let Some(parent) = self.unavailable_parent().cloned() {
-                    LocalBandState::Unavailable(parent)
-                } else {
-                    LocalBandState::Ready
-                };
-                render_commit_metadata(review, &state, cx)
+            SelectedEntry::Local(description) => {
+                let state = self.band_state(cx);
+                render_commit_metadata(description, &state, cx)
             }
         }
     }
@@ -2865,13 +2891,13 @@ impl Render for Proofread {
 
 /// What the commit band says about the selected commit's comparison.
 enum LocalBandState {
-    /// The comparison on screen is the commit's own (its first parent, or the
-    /// empty tree for a root commit).
-    Ready,
+    /// The comparison on screen is this baseline's; `None` is the empty tree a
+    /// root commit is compared with.
+    Ready(Option<ComparisonParent>),
     /// This parent's comparison is being prepared.
     Preparing(ComparisonParent),
-    /// This parent's comparison could not be read; nothing is displayed.
-    Unavailable(ComparisonParent),
+    /// This baseline's comparison could not be read; nothing is displayed.
+    Unavailable(Option<ComparisonParent>),
 }
 
 /// The comparison the detail region is showing, with the metadata its source
@@ -2882,8 +2908,8 @@ enum SelectedEntry {
         review: ReviewMetadata,
         comparison: Comparison,
     },
-    /// One commit of the open local repository, as the adapter read it.
-    Local(CommitReview),
+    /// One commit of the open local repository, as the adapter described it.
+    Local(CommitDescription),
 }
 
 /// A review source's identity and context, above the comparison it supplied.
@@ -3123,25 +3149,28 @@ fn render_empty_body(spec: EmptySpec, body_id: &'static str) -> gpui_kit::AnyEle
 /// prepared, or the one that could not be read, and each choice is the parent's
 /// own identity rather than a position in a list.
 fn render_commit_metadata(
-    review: &CommitReview,
+    description: &CommitDescription,
     state: &LocalBandState,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
-    let metadata = review.metadata();
-    let comparison = review.comparison();
+    let metadata = description.metadata();
     let theme = cx.theme();
     let target = match state {
-        LocalBandState::Ready => format!(
+        LocalBandState::Ready(baseline) => format!(
             "{} → {}",
-            comparison.original().label(),
-            comparison.modified().label()
+            baseline
+                .as_ref()
+                .map_or_else(|| "Empty tree".to_owned(), ComparisonParent::label),
+            metadata.short_id()
         ),
         LocalBandState::Preparing(parent) => {
             format!("{} → {}", parent.label(), metadata.short_id())
         }
-        LocalBandState::Unavailable(parent) => format!(
+        LocalBandState::Unavailable(baseline) => format!(
             "{} → {} · not available",
-            parent.label(),
+            baseline
+                .as_ref()
+                .map_or_else(|| "Empty tree".to_owned(), ComparisonParent::label),
             metadata.short_id()
         ),
     };
@@ -3266,8 +3295,8 @@ fn render_commit_metadata(
             .text_color(theme.muted_foreground)
             .child(target),
     );
-    if review.parents().len() > 1 {
-        band = band.child(render_parent_choices(review, state, cx));
+    if description.parents().len() > 1 {
+        band = band.child(render_parent_choices(description, state, cx));
     }
     band.into_any_element()
 }
@@ -3279,23 +3308,23 @@ fn render_commit_metadata(
 /// choices at all, so no surface presents an enabled control that cannot do
 /// anything.
 fn render_parent_choices(
-    review: &CommitReview,
+    description: &CommitDescription,
     state: &LocalBandState,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
     let theme = cx.theme();
-    let commit = review.commit_comparison().clone();
+    let commit = description.commit_comparison().clone();
     // The choice marked current is the comparison on screen, or the one being
     // prepared while it loads. A failed read leaves no choice current: nothing
     // of it is on screen.
     let current = match state {
-        LocalBandState::Ready => review.baseline(),
+        LocalBandState::Ready(baseline) => baseline.as_ref(),
         LocalBandState::Preparing(parent) => Some(parent),
         LocalBandState::Unavailable(_) => None,
     }
     .map(|parent| parent.oid().to_owned());
     let mut choices = ButtonGroup::new("proofread-parents").compact().outline();
-    for parent in review.parents() {
+    for parent in description.parents() {
         let chosen = current.as_deref() == Some(parent.oid());
         let name = format!(
             "Compare with parent {} of {} · {}",

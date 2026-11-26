@@ -6,7 +6,8 @@
 mod support;
 
 use proofread_git::{
-    ComparisonBase, HeadState, RepositoryOpen, open, read_commit, read_commit_based, read_history,
+    ComparisonBase, ComparisonParent, HeadState, RepositoryOpen, describe_commit, open,
+    read_commit, read_commit_based, read_history,
 };
 use proofread_review::{ComparisonId, Content, FileStatus, SnapshotId};
 use support::{AUTHOR, AUTHORED_AT, Change, Fixture};
@@ -639,6 +640,83 @@ fn a_parent_a_commit_does_not_have_is_refused_rather_than_substituted() {
         root.parents().is_empty(),
         "reading it again still reports no parent"
     );
+}
+
+#[test]
+fn a_commit_is_described_with_its_parents_without_reading_them() {
+    let (fixture, merge) = divergent_merge();
+    let short = |oid: &git2::Oid| oid.to_string()[..7].to_owned();
+    let description =
+        describe_commit(fixture.path(), &merge.merge.to_string()).expect("the merge's description");
+    assert_eq!(
+        description.commit_comparison().as_str(),
+        format!("git/{}", merge.merge)
+    );
+    assert_eq!(description.metadata().subject(), "Merge the side");
+    assert_eq!(
+        description
+            .parents()
+            .iter()
+            .map(|parent| parent.oid().to_owned())
+            .collect::<Vec<_>>(),
+        vec![merge.main_side.to_string(), merge.side_side.to_string()]
+    );
+    assert_eq!(
+        description.first_parent().map(ComparisonParent::short_oid),
+        Some(short(&merge.main_side).as_str())
+    );
+    assert_eq!(
+        description
+            .parent(&merge.side_side.to_string())
+            .map(ComparisonParent::label),
+        Some(format!("{} · second parent", short(&merge.side_side)))
+    );
+
+    // A root commit is described with no parents at all, and a single-parent
+    // commit with exactly the one it has.
+    let root = describe_commit(fixture.path(), &merge.base.to_string()).expect("the root commit");
+    assert!(root.parents().is_empty());
+    assert!(root.first_parent().is_none());
+    let normal =
+        describe_commit(fixture.path(), &merge.main_side.to_string()).expect("the main side");
+    assert_eq!(normal.parents().len(), 1);
+    assert_eq!(
+        normal.first_parent().map(ComparisonParent::oid),
+        Some(merge.base.to_string().as_str())
+    );
+}
+
+#[test]
+fn a_missing_unselected_parent_does_not_block_the_readable_baselines() {
+    let (fixture, merge) = divergent_merge();
+    let short = |oid: &git2::Oid| oid.to_string()[..7].to_owned();
+    // The second parent's commit object is gone; the merge still stores its
+    // identity, so it can still be named and chosen.
+    fixture.remove_loose_object(merge.side_side);
+
+    let first = read_commit(fixture.path(), &merge.merge.to_string())
+        .expect("the first parent is readable");
+    assert_eq!(first.parents().len(), 2, "both parents are still named");
+    assert_eq!(
+        first.comparison().original().label(),
+        format!("{} · first parent", short(&merge.main_side))
+    );
+
+    let refusal = read_commit_based(
+        fixture.path(),
+        &merge.merge.to_string(),
+        &ComparisonBase::Parent(first.parents()[1].clone()),
+    )
+    .expect_err("the chosen parent's objects are gone");
+    assert!(
+        refusal.message().contains(&short(&merge.side_side)),
+        "the refusal names the parent it could not read: {}",
+        refusal.message()
+    );
+
+    let description = describe_commit(fixture.path(), &merge.merge.to_string())
+        .expect("the commit itself is still readable");
+    assert_eq!(description.parents().len(), 2);
 }
 
 fn fixture_signature() -> git2::Signature<'static> {

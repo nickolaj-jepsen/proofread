@@ -47,7 +47,8 @@ mod problem;
 mod time;
 
 pub use commit::{
-    CommitMetadata, CommitReview, ComparisonBase, ComparisonParent, read_commit, read_commit_based,
+    CommitDescription, CommitMetadata, CommitReview, ComparisonBase, ComparisonParent,
+    describe_commit, read_commit, read_commit_based,
 };
 pub use history::{
     CommitRef, HISTORY_PAGE_SIZE, HistoryEntry, HistoryPage, RefKind, RefTip, read_history,

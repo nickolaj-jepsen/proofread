@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use proofread_git::{
-    CommitReview, ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog,
-    RefTip, RepositoryId, RepositoryOpen, RepositorySummary,
+    CommitDescription, CommitReview, ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry,
+    NavigationCatalog, RefTip, RepositoryId, RepositoryOpen, RepositorySummary,
 };
 use proofread_review::{ComparisonId, ComparisonTools};
 
@@ -144,6 +144,10 @@ pub(crate) enum LocalGitEvent {
         commit: ComparisonId,
         /// The baseline that could not be read.
         base: ComparisonBase,
+        /// The commit's own facts, when the commit itself could be read: they
+        /// let the workspace keep naming the commit and offering the parents it
+        /// really has after the chosen baseline failed.
+        description: Option<Box<CommitDescription>>,
         /// Why it could not be prepared.
         message: String,
     },
@@ -852,11 +856,22 @@ impl LocalGit {
         self.commit_task = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_spawn(async move {
-                    let review = proofread_git::read_commit_based(&path, &oid, &base)
-                        .map_err(|problem| problem.message().to_owned())?;
-                    let presentation =
-                        ComparisonPresentation::prepare(review.comparison(), &tools)?;
-                    Ok::<_, String>((review, presentation))
+                    // The commit's own facts are read first: they are what let
+                    // the workspace name the commit and offer its real parents
+                    // even when the chosen baseline cannot be read.
+                    let description = proofread_git::describe_commit(&path, &oid)
+                        .map_err(|problem| (None, problem.message().to_owned()))?;
+                    let review = proofread_git::read_commit_based(&path, &oid, &base).map_err(
+                        |problem| {
+                            (
+                                Some(Box::new(description.clone())),
+                                problem.message().to_owned(),
+                            )
+                        },
+                    )?;
+                    let presentation = ComparisonPresentation::prepare(review.comparison(), &tools)
+                        .map_err(|message| (Some(Box::new(description)), message))?;
+                    Ok::<_, (Option<Box<CommitDescription>>, String)>((review, presentation))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -871,7 +886,10 @@ impl LocalGit {
         &mut self,
         generation: u64,
         requested: PreparingCommit,
-        prepared: Result<(CommitReview, ComparisonPresentation), String>,
+        prepared: Result<
+            (CommitReview, ComparisonPresentation),
+            (Option<Box<CommitDescription>>, String),
+        >,
         cx: &mut Context<Self>,
     ) {
         // The whole request is compared, not just the commit: a late answer for
@@ -890,9 +908,10 @@ impl LocalGit {
                     presentation: Box::new(presentation),
                 });
             }
-            Err(message) => cx.emit(LocalGitEvent::PreparationFailed {
+            Err((description, message)) => cx.emit(LocalGitEvent::PreparationFailed {
                 commit: requested.commit,
                 base: requested.base,
+                description,
                 message,
             }),
         }

@@ -151,25 +151,23 @@ pub enum ComparisonBase {
     Parent(ComparisonParent),
 }
 
-/// One commit's metadata and its explicit original/modified comparison.
+/// One commit's own facts: its metadata and the parents it has.
+///
+/// A commit is described without comparing it with anything, so the workspace
+/// can name the commit and offer the parents it really has even when the chosen
+/// baseline cannot be read. The parents come from the commit's own parent list,
+/// so describing a merge never requires the parent commits' objects.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommitReview {
+pub struct CommitDescription {
     commit: ComparisonId,
     metadata: CommitMetadata,
     parents: Vec<ComparisonParent>,
-    baseline: Option<ComparisonParent>,
-    comparison: Comparison,
 }
 
-impl CommitReview {
+impl CommitDescription {
     /// The commit's metadata and message.
     pub fn metadata(&self) -> &CommitMetadata {
         &self.metadata
-    }
-
-    /// The comparison the commit is reviewed with.
-    pub fn comparison(&self) -> &Comparison {
-        &self.comparison
     }
 
     /// The commit's own comparison identity: this commit against its first
@@ -186,12 +184,78 @@ impl CommitReview {
         &self.parents
     }
 
+    /// The parent a commit starts from: the first one, or `None` for a root
+    /// commit, whose baseline is the empty tree.
+    pub fn first_parent(&self) -> Option<&ComparisonParent> {
+        self.parents.first()
+    }
+
+    /// One of this commit's parents by its own identity.
+    pub fn parent(&self, oid: &str) -> Option<&ComparisonParent> {
+        self.parents.iter().find(|parent| parent.oid() == oid)
+    }
+}
+
+/// One commit's description and its explicit original/modified comparison.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitReview {
+    description: CommitDescription,
+    baseline: Option<ComparisonParent>,
+    comparison: Comparison,
+}
+
+impl CommitReview {
+    /// The commit's metadata and message.
+    pub fn metadata(&self) -> &CommitMetadata {
+        self.description.metadata()
+    }
+
+    /// The comparison the commit is reviewed with.
+    pub fn comparison(&self) -> &Comparison {
+        &self.comparison
+    }
+
+    /// The commit's own facts: metadata and the parents it has.
+    pub fn description(&self) -> &CommitDescription {
+        &self.description
+    }
+
+    /// The commit's own comparison identity.
+    ///
+    /// It is the identity the workspace's history row carries, so it stays the
+    /// same whichever parent the user chose to look through.
+    pub fn commit_comparison(&self) -> &ComparisonId {
+        self.description.commit_comparison()
+    }
+
+    /// Every parent the commit has, in Git's own order.
+    pub fn parents(&self) -> &[ComparisonParent] {
+        self.description.parents()
+    }
+
     /// The parent this review compares against.
     ///
     /// `None` only for a root commit, whose baseline is the empty tree.
     pub fn baseline(&self) -> Option<&ComparisonParent> {
         self.baseline.as_ref()
     }
+}
+
+/// Describe one commit: its metadata and the parents it has, without comparing
+/// it with any of them.
+///
+/// This is what lets a workspace name a commit and offer its real parents when
+/// the selected baseline cannot be read: only the commit itself is read, and
+/// the parent identities come from the commit's own parent list rather than
+/// from loading every parent commit.
+pub fn describe_commit(path: impl AsRef<Path>, oid: &str) -> Result<CommitDescription, Problem> {
+    let repository = open_repository(path.as_ref())?;
+    let oid = git2::Oid::from_str(oid)
+        .map_err(|error| Problem::new(format!("`{oid}` is not a commit id: {error}")))?;
+    let commit = repository
+        .find_commit(oid)
+        .map_err(|error| Problem::new(format!("Commit {oid} could not be read: {error}")))?;
+    Ok(description_of(&commit, oid))
 }
 
 /// Read one commit as a review of its changes.
@@ -225,24 +289,23 @@ pub fn read_commit_based(
     let tree = commit
         .tree()
         .map_err(|error| Problem::new(format!("Commit {oid}'s tree could not be read: {error}")))?;
-    let parents = parents_of(&commit, oid)?;
-    let baseline = choose_baseline(&parents, base, oid)?;
+    let description = description_of(&commit, oid);
+    let baseline = choose_baseline(description.parents(), base, oid)?;
 
     let (baseline_tree, baseline_label) = match &baseline {
         // `None` is libgit2's empty tree. Building the empty tree object would
         // write to the object store, and reviewing must not mutate a repository.
         None => (None, "Empty tree".to_owned()),
         Some(parent) => {
-            let parent_oid = git2::Oid::from_str(parent.oid()).map_err(|error| {
-                Problem::new(format!("`{}` is not a commit id: {error}", parent.oid()))
-            })?;
+            // Only the chosen parent is read. A parent the user did not choose
+            // may be missing from a partial local cache, and that must not stop
+            // any readable baseline from being compared.
             let parent_commit = commit.parent(parent.position() - 1).map_err(|error| {
                 Problem::new(format!(
                     "Commit {oid}'s {} could not be read: {error}",
                     parent.label()
                 ))
             })?;
-            debug_assert_eq!(parent_commit.id(), parent_oid);
             let parent_tree = parent_commit.tree().map_err(|error| {
                 Problem::new(format!(
                     "Commit {oid}'s {} tree could not be read: {error}",
@@ -316,7 +379,42 @@ pub fn read_commit_based(
         files,
     );
 
-    let message = message_text(&commit);
+    Ok(CommitReview {
+        description,
+        baseline,
+        comparison,
+    })
+}
+
+/// One commit's metadata and parents, from the commit object alone.
+fn description_of(commit: &git2::Commit<'_>, oid: git2::Oid) -> CommitDescription {
+    CommitDescription {
+        commit: commit_comparison_id(&oid.to_string()),
+        metadata: metadata_of(commit, oid),
+        parents: parent_descriptions(commit),
+    }
+}
+
+/// Every parent of `commit`, in Git's own order.
+///
+/// The identities come from the commit's parent list, so this reads no parent
+/// commit: a parent that is missing from the object store is still named here,
+/// and only choosing it needs its objects.
+fn parent_descriptions(commit: &git2::Commit<'_>) -> Vec<ComparisonParent> {
+    let count = commit.parent_count();
+    (0..count)
+        .filter_map(|index| {
+            commit
+                .parent_id(index)
+                .ok()
+                .map(|oid| ComparisonParent::new(oid.to_string(), index + 1, count))
+        })
+        .collect()
+}
+
+/// The message and attribution the detail band shows.
+fn metadata_of(commit: &git2::Commit<'_>, oid: git2::Oid) -> CommitMetadata {
+    let message = message_text(commit);
     let (subject, body) = match message.split_once('\n') {
         Some((subject, rest)) => (
             subject.to_owned(),
@@ -335,39 +433,13 @@ pub fn read_commit_based(
         .unwrap_or(subject);
     let author = commit.author();
     let when = author.when();
-    Ok(CommitReview {
-        commit: commit_comparison_id(&oid.to_string()),
-        metadata: CommitMetadata {
-            short_id: short(&oid.to_string()),
-            author: author.name().unwrap_or("unknown author").to_owned(),
-            authored_at: format_timestamp(when.seconds(), when.offset_minutes()),
-            subject: message_subject,
-            body,
-        },
-        parents,
-        baseline,
-        comparison,
-    })
-}
-
-/// Every parent of `commit`, in Git's own order.
-fn parents_of(commit: &git2::Commit<'_>, oid: git2::Oid) -> Result<Vec<ComparisonParent>, Problem> {
-    let count = commit.parent_count();
-    let mut parents = Vec::with_capacity(count);
-    for index in 0..count {
-        let parent = commit.parent(index).map_err(|error| {
-            Problem::new(format!(
-                "Commit {oid}'s parent {} could not be read: {error}",
-                index + 1
-            ))
-        })?;
-        parents.push(ComparisonParent::new(
-            parent.id().to_string(),
-            index + 1,
-            count,
-        ));
+    CommitMetadata {
+        short_id: short(&oid.to_string()),
+        author: author.name().unwrap_or("unknown author").to_owned(),
+        authored_at: format_timestamp(when.seconds(), when.offset_minutes()),
+        subject: message_subject,
+        body,
     }
-    Ok(parents)
 }
 
 /// The parent one review compares against, from the choice the caller named.
