@@ -100,16 +100,30 @@ impl ArtifactContent {
 pub struct UnloadedContent {
     media_type: Arc<str>,
     schema: Arc<str>,
-    size: u64,
+    size: Option<u64>,
 }
 
 impl UnloadedContent {
-    /// Creates a description of content the source has not loaded.
+    /// Creates a description of content the source has not loaded, with the
+    /// size that content really has.
     pub fn new(media_type: impl Into<Arc<str>>, schema: impl Into<Arc<str>>, size: u64) -> Self {
         Self {
             media_type: media_type.into(),
             schema: schema.into(),
-            size,
+            size: Some(size),
+        }
+    }
+
+    /// Creates a description of content whose size the source cannot report.
+    ///
+    /// An object that cannot be read at all is described this way: the side
+    /// exists, but neither its bytes nor its size are known, and saying "0
+    /// bytes" would be a claim the source cannot make.
+    pub fn unknown_size(media_type: impl Into<Arc<str>>, schema: impl Into<Arc<str>>) -> Self {
+        Self {
+            media_type: media_type.into(),
+            schema: schema.into(),
+            size: None,
         }
     }
 
@@ -123,9 +137,8 @@ impl UnloadedContent {
         &self.schema
     }
 
-    /// How many bytes this content has in its source, which the review layer
-    /// did not read.
-    pub fn size(&self) -> u64 {
+    /// How many bytes this content has in its source, when the source can say.
+    pub fn size(&self) -> Option<u64> {
         self.size
     }
 }
@@ -171,13 +184,25 @@ impl Content {
         Self::Artifact(ArtifactContent::new(media_type, schema, bytes))
     }
 
-    /// Describes content the source has not loaded.
+    /// Describes content the source has not loaded, with the size it really
+    /// has.
     pub fn unloaded(
         media_type: impl Into<Arc<str>>,
         schema: impl Into<Arc<str>>,
         size: u64,
     ) -> Self {
         Self::Unloaded(UnloadedContent::new(media_type, schema, size))
+    }
+
+    /// Describes content whose size the source cannot report.
+    ///
+    /// An object nobody could read is described this way: a size is a fact, and
+    /// "0 bytes" would claim the file is empty.
+    pub fn unloaded_unknown_size(
+        media_type: impl Into<Arc<str>>,
+        schema: impl Into<Arc<str>>,
+    ) -> Self {
+        Self::Unloaded(UnloadedContent::unknown_size(media_type, schema))
     }
 
     /// The text content, when this side is text.
@@ -447,6 +472,20 @@ mod tests {
             .expect("the side reports that it was not loaded");
         assert_eq!(unloaded.media_type(), "application/octet-stream");
         assert_eq!(unloaded.schema(), "git/blob");
-        assert_eq!(unloaded.size(), 5_242_880);
+        assert_eq!(unloaded.size(), Some(5_242_880));
+    }
+
+    #[test]
+    fn content_whose_size_is_unknown_does_not_claim_zero_bytes() {
+        let content =
+            Content::unloaded_unknown_size("application/octet-stream", "git/blob/unreadable");
+        let unloaded = content.as_unloaded().expect("still a described side");
+        assert_eq!(unloaded.media_type(), "application/octet-stream");
+        assert_eq!(unloaded.schema(), "git/blob/unreadable");
+        assert_eq!(
+            unloaded.size(),
+            None,
+            "a side nobody could read reports no size rather than 0 bytes"
+        );
     }
 }

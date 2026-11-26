@@ -217,24 +217,50 @@ fn side_path(file: &git2::DiffFile<'_>, fallback: &str) -> String {
 /// One side's approved content: text when it is UTF-8 within the read cap, and
 /// an honest description of the content otherwise.
 ///
+/// The bound is checked against the object header, which is authoritative and
+/// reads no content: a delta's own size can still be zero before its content is
+/// materialized, so trusting it would let a large blob be loaded in full. The
+/// loaded blob's size is checked once more afterwards.
+///
 /// A binary blob, a side over [`MAX_TEXT_SIDE_BYTES`], a submodule pointer, or
 /// an object that cannot be read is never presented as an empty text change.
 fn side_content(repository: &git2::Repository, file: &git2::DiffFile<'_>) -> Content {
-    let size = file.size();
     if matches!(file.mode(), git2::FileMode::Commit) {
-        return Content::unloaded("application/vnd.git.submodule", "git/submodule", size);
+        // A submodule entry is a pointer to a commit in another repository: it
+        // has no blob here and no size this repository can report.
+        return Content::unloaded_unknown_size("application/vnd.git.submodule", "git/submodule");
     }
+    let oid = file.id();
+    let Ok(odb) = repository.odb() else {
+        return unreadable_object();
+    };
+    let Ok((size, _kind)) = odb.read_header(oid) else {
+        return unreadable_object();
+    };
+    let size = size as u64;
     if size > MAX_TEXT_SIDE_BYTES as u64 {
         return Content::unloaded("application/octet-stream", "git/blob", size);
     }
-    let Some(blob) = repository.find_blob(file.id()).ok() else {
-        return Content::unloaded("application/octet-stream", "git/blob", size);
+    let Ok(blob) = repository.find_blob(oid) else {
+        return unreadable_object();
     };
+    let loaded = blob.size() as u64;
+    if loaded > MAX_TEXT_SIDE_BYTES as u64 {
+        return Content::unloaded("application/octet-stream", "git/blob", loaded);
+    }
     if blob.is_binary() {
-        return Content::unloaded("application/octet-stream", "git/blob", blob.size() as u64);
+        return Content::unloaded("application/octet-stream", "git/blob", loaded);
     }
     match std::str::from_utf8(blob.content()) {
         Ok(text) => Content::text(text),
-        Err(_) => Content::unloaded("application/octet-stream", "git/blob", blob.size() as u64),
+        Err(_) => Content::unloaded("application/octet-stream", "git/blob", loaded),
     }
+}
+
+/// A side whose object exists but cannot be read.
+///
+/// No size is claimed: reporting "0 bytes" would describe an empty file, which
+/// is a different fact from an object nobody could read.
+fn unreadable_object() -> Content {
+    Content::unloaded_unknown_size("application/octet-stream", "git/blob/unreadable")
 }

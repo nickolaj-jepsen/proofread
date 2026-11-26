@@ -128,6 +128,28 @@ fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     render(window, cx);
 }
 
+/// Wait, within a bound, for the plugin's computed summary to be drawn.
+///
+/// The plugin computes inside the frame that materializes its surface, under the
+/// runtime's own fixed 2 s budget, so the outcome is a production fact rather
+/// than a test timing. What this helper removes is the assumption that the
+/// result appears within a fixed number of frames: a loaded machine may need
+/// more frames to reach the same outcome, and waiting for the outcome keeps the
+/// assertion about the result the one under test.
+fn wait_for_plugin_summary(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) -> Option<String> {
+    for _ in 0..200 {
+        window.render_frame(cx);
+        if let Some(element) = window.try_find("proofread-plugin-comparison-summary") {
+            return Some(element.label().unwrap_or_default().to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    None
+}
+
 /// Select one sample commit through its production history row.
 fn open_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index: usize) {
     let id = proofread_sample::SampleReview::new().commits()[index]
@@ -445,8 +467,8 @@ fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
 
     cx.update_window(handle, |_, window, cx| {
         select_tool(window, cx);
-        let summary = match window.try_find("proofread-plugin-comparison-summary") {
-            Some(element) => element.label().unwrap_or_default().to_string(),
+        let summary = match wait_for_plugin_summary(window, cx) {
+            Some(summary) => summary,
             None => panic!(
                 "the plugin must compute on the 64 KiB artifact; host says {:?}",
                 view.read(cx).extensions().read(cx).comparison_error()

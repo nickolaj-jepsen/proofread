@@ -249,9 +249,19 @@ impl LocalGit {
     ///
     /// The request carries the current generation; a result for another
     /// repository or an abandoned request is refused when it arrives.
-    pub(crate) fn request_commit(&mut self, comparison: &ComparisonId, cx: &mut Context<Self>) {
+    ///
+    /// Returns why the request could not be started: no repository is open, or
+    /// the comparison is not a commit of the history read so far. The caller
+    /// reports that reason instead of leaving the detail region waiting for a
+    /// result no request will ever produce.
+    pub(crate) fn request_commit(
+        &mut self,
+        comparison: &ComparisonId,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
-            return;
+            self.preparing = None;
+            return Err("No repository is open, so the commit cannot be read.".to_owned());
         };
         let Some(oid) = self
             .history_entries()
@@ -259,7 +269,10 @@ impl LocalGit {
             .find(|entry| &entry.comparison_id() == comparison)
             .map(|entry| entry.oid().to_owned())
         else {
-            return;
+            self.preparing = None;
+            return Err(
+                "That commit is not part of the history read from this repository.".to_owned(),
+            );
         };
         let generation = self.generation;
         let requested = comparison.clone();
@@ -280,6 +293,7 @@ impl LocalGit {
             })
             .ok();
         }));
+        Ok(())
     }
 
     fn finish_commit(
@@ -332,5 +346,34 @@ pub(crate) fn head_label(head: &HeadState) -> String {
         HeadState::Unborn { branch: Some(name) } => format!("unborn {name}"),
         HeadState::Unborn { branch: None } => "unborn".to_owned(),
         _ => "head unknown".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofread_review::ComparisonTools;
+
+    /// A GPUI context test, not a UI interaction: it exercises the capability
+    /// owner's own boundary, which no user surface can reach directly because
+    /// the workspace only asks for commits it just listed.
+    #[gpui_kit::test]
+    fn a_commit_that_cannot_be_requested_says_why_instead_of_waiting(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let local = cx.new(|cx| LocalGit::new(Arc::new(ComparisonTools::new()), cx));
+            let unknown = ComparisonId::new("git/0000000000000000000000000000000000000000");
+            let outcome = local.update(cx, |local, cx| local.request_commit(&unknown, cx));
+            let problem = outcome.expect_err("no repository is open, so nothing can be read");
+            assert!(
+                problem.contains("No repository is open"),
+                "the reason names the missing repository: {problem}"
+            );
+            assert!(
+                matches!(local.read(cx).state(), LocalRepositoryState::Closed),
+                "a request that cannot start leaves no pending state"
+            );
+        });
     }
 }

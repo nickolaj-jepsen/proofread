@@ -56,11 +56,13 @@ use proofread_review::ComparisonId;
 /// large binary file never stalls on its content.
 pub const MAX_TEXT_SIDE_BYTES: usize = 512 * 1024;
 
-/// The stable identity of an opened repository: its Git directory.
+/// The stable identity of an opened repository: the shared Git directory.
 ///
-/// A repository and a worktree are separate concepts: this identity names the
-/// shared history, while [`RepositorySummary::workdir`] names the checkout the
-/// user opened. Two worktrees of one repository therefore report one identity.
+/// A repository and a worktree are separate concepts. This identity is the
+/// repository's common Git directory — the same value from every linked
+/// worktree — so two checkouts of one repository report one repository
+/// identity, while [`RepositorySummary::path`] and
+/// [`RepositorySummary::workdir`] name the checkout that was actually opened.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RepositoryId(String);
 

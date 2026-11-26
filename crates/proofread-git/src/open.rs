@@ -125,16 +125,29 @@ pub fn open(path: impl AsRef<Path>) -> RepositoryOpen {
             problem: problem.message().to_owned(),
         },
         Ok(repository) => {
+            // The shared repository, not the checkout: linked worktrees of one
+            // repository report the common git directory, while `workdir` below
+            // names the checkout each was opened from.
             let id = RepositoryId::new(
                 repository
-                    .path()
+                    .commondir()
                     .canonicalize()
-                    .unwrap_or_else(|_| repository.path().to_path_buf())
+                    .unwrap_or_else(|_| repository.commondir().to_path_buf())
                     .display()
                     .to_string(),
             );
             let workdir = repository.workdir().map(Path::to_path_buf);
-            if repository.is_empty().unwrap_or(false) {
+            let unborn = match repository.is_empty() {
+                Ok(unborn) => unborn,
+                Err(error) => {
+                    // A `HEAD` that cannot be read is not an empty repository.
+                    return RepositoryOpen::Unusable {
+                        path: path.to_path_buf(),
+                        problem: format!("`HEAD` could not be read: {error}"),
+                    };
+                }
+            };
+            if unborn {
                 let head = HeadState::Unborn {
                     branch: unborn_branch(&repository),
                 };

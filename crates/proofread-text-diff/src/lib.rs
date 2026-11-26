@@ -80,12 +80,19 @@ fn describe_side(side: &FileSide) -> String {
     };
     let content = version.content();
     if let Some(unloaded) = content.as_unloaded() {
-        return format!(
-            "{} ({}, {} bytes), content not loaded",
-            unloaded.media_type(),
-            unloaded.schema(),
-            unloaded.size()
-        );
+        return match unloaded.size() {
+            Some(size) => format!(
+                "{} ({}, {} bytes), content not loaded",
+                unloaded.media_type(),
+                unloaded.schema(),
+                size
+            ),
+            None => format!(
+                "{} ({}, size not reported), content not loaded",
+                unloaded.media_type(),
+                unloaded.schema()
+            ),
+        };
     }
     match content.as_artifact() {
         Some(artifact) => format!(
@@ -450,6 +457,39 @@ mod tests {
                 "the summary names `{expected}`: {summary}"
             );
         }
+    }
+
+    #[test]
+    fn a_side_of_unknown_size_is_not_described_as_empty() {
+        let comparison = Comparison::new(
+            ComparisonId::new("test/unknown-size"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("broken.bin"),
+                FileSide::present(
+                    "broken.bin",
+                    Content::unloaded_unknown_size(
+                        "application/octet-stream",
+                        "git/blob/unreadable",
+                    ),
+                ),
+                FileSide::Missing,
+            )],
+        );
+        let prepared = TextComparisonTool.prepare(&comparison);
+        let summary = prepared.files()[0]
+            .unsupported_summary()
+            .expect("a named summary")
+            .to_owned();
+        assert!(
+            summary.contains("size not reported"),
+            "the summary does not invent a size: {summary}"
+        );
+        assert!(
+            !summary.contains("0 bytes"),
+            "unreadable content is never described as empty: {summary}"
+        );
     }
 
     #[test]

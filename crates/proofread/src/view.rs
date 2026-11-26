@@ -601,8 +601,17 @@ impl Proofread {
             self.local_review = None;
             self.detail
                 .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
-            self.local
+            let started = self
+                .local
                 .update(cx, |local, cx| local.request_commit(&id, cx));
+            if let Err(problem) = started {
+                // The detail was just told this comparison is being prepared, so
+                // a request that could not start must be answered here rather
+                // than leaving the region waiting for a result that will never
+                // arrive.
+                self.detail
+                    .update(cx, |detail, cx| detail.show_problem(problem, cx));
+            }
             cx.notify();
             return;
         }

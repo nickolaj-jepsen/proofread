@@ -72,6 +72,56 @@ impl Fixture {
             .expect("a fixture commit")
     }
 
+    /// Write one file into the working tree without staging it.
+    fn write_text(&self, path: &str, content: &str) {
+        let full = self.path().join(path);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).expect("a fixture directory");
+        }
+        std::fs::write(full, content).expect("a fixture file");
+    }
+
+    /// Stage every working file.
+    fn stage_all(&self) {
+        let mut index = self.repository.index().expect("a fixture index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage fixture files");
+    }
+
+    /// Commit what is already staged.
+    fn commit_staged(&self, message: &str) -> git2::Oid {
+        let tree_id = {
+            let mut index = self.repository.index().expect("a fixture index");
+            let tree = index.write_tree().expect("a fixture tree");
+            index.write().expect("write the fixture index");
+            tree
+        };
+        let tree = self.repository.find_tree(tree_id).expect("a tree");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let parent = self
+            .repository
+            .head()
+            .ok()
+            .and_then(|head| head.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        self.repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parents,
+            )
+            .expect("a fixture commit")
+    }
+
     fn head(&self) -> git2::Oid {
         self.repository
             .head()
@@ -618,4 +668,78 @@ fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppC
         );
     })
     .expect("the whole history");
+}
+
+#[gpui_kit::test]
+fn a_corrupt_head_is_reported_and_the_workspace_recovers(cx: &mut TestAppContext) {
+    let (fixture, _commits) = history_fixture();
+    std::fs::write(fixture.repository.path().join("HEAD"), "not a ref\n")
+        .expect("corrupt the fixture HEAD");
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-repository-unusable").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let label = window
+            .find("proofread-repository-unusable")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            label.contains("HEAD"),
+            "an unreadable HEAD is a failure, not an empty history: {label}"
+        );
+        assert_eq!(
+            window.find("proofread-repository-unusable").role(),
+            Some(Role::Alert)
+        );
+        // The rest of the workspace still works.
+        window.click("proofread-open-sample", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-context").label(),
+            Some("Sample review")
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn a_large_file_is_summarised_with_its_real_size_not_shown_as_empty(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    let big = format!("{}\n", "y".repeat(600 * 1024));
+    fixture.write_text("big.txt", &big);
+    fixture.stage_all();
+    fixture.commit_staged("Add a large note");
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-unsupported-artifacts").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let band = window.find("proofread-unsupported-artifacts");
+        assert_eq!(band.role(), Some(Role::Group));
+        let label = band.label().unwrap_or_default().to_owned();
+        assert!(
+            label.contains("Artifacts not shown as text"),
+            "the band names what it is: {label}"
+        );
+        let row = window.find_by_label(&format!(
+            "big.txt · original: absent · modified: application/octet-stream (git/blob, {} bytes), content not loaded — the built-in text comparison does not present this artifact",
+            big.len()
+        ));
+        assert!(row.visible(), "the file is summarised with its real size");
+        assert!(
+            window.try_find("proofread-comparison-empty").is_none(),
+            "a large file is never presented as an empty comparison"
+        );
+    })
+    .expect("render the Proofread window");
 }

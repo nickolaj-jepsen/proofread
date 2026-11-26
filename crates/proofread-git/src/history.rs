@@ -110,11 +110,20 @@ pub fn read_history(
     // never lands inside one commit's own chain out of order.
     walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
         .map_err(|error| Problem::new(format!("The history could not be sorted: {error}")))?;
-    if walk.push_head().is_err() {
-        // An unborn `HEAD` has no commit to walk; the caller reports the empty
-        // repository itself, so an empty page is the honest answer here.
+    // An unborn repository has no commit to walk, so an empty page is the
+    // honest answer. A `HEAD` that exists but cannot be read or resolved is a
+    // failure and is reported as one: "no commits" would hide a broken checkout.
+    let unborn = repository
+        .is_empty()
+        .map_err(|error| Problem::new(format!("`HEAD` could not be read: {error}")))?;
+    if unborn {
         return Ok(HistoryPage::empty());
     }
+    walk.push_head().map_err(|error| {
+        Problem::new(format!(
+            "The commits reachable from `HEAD` could not be read: {error}"
+        ))
+    })?;
 
     let mut entries = Vec::with_capacity(limit);
     let mut passed_cursor = after.is_none();

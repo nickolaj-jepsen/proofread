@@ -273,7 +273,7 @@ fn a_commit_is_compared_with_its_parent_and_presents_every_changed_file() {
             .expect("binary content is described, not loaded");
         assert_eq!(unloaded.media_type(), "application/octet-stream");
         assert_eq!(unloaded.schema(), "git/blob");
-        assert_eq!(unloaded.size(), size);
+        assert_eq!(unloaded.size(), Some(size));
         assert!(
             content.as_text().is_none(),
             "binary bytes are never presented as text"
@@ -445,4 +445,176 @@ fn a_renamed_file_shows_the_path_it_had_on_each_side() {
         file.original().version().unwrap().content(),
         Content::Text(_)
     ));
+}
+
+/// A large text file whose size the delta itself does not report yet.
+///
+/// The review bound is applied to the object header, so a 600 KiB text file is
+/// described with its real size instead of being read into a text side.
+#[test]
+fn a_text_side_over_the_read_cap_is_described_with_its_real_size() {
+    let fixture = Fixture::empty();
+    let big = format!("{}\n", "x".repeat(600 * 1024));
+    assert!(
+        big.len() > proofread_git::MAX_TEXT_SIDE_BYTES,
+        "the fixture is over the bound"
+    );
+    let oid = fixture.commit(
+        "Add a large note",
+        &[Change::Text(
+            "big.txt",
+            Box::leak(big.clone().into_boxed_str()),
+        )],
+    );
+
+    let review = read_commit(fixture.path(), &oid.to_string()).expect("the commit");
+    let file = review
+        .comparison()
+        .files()
+        .iter()
+        .find(|file| file.path() == "big.txt")
+        .expect("the large file is a changed file");
+    let modified = file
+        .modified()
+        .version()
+        .expect("the committed side")
+        .content();
+    let unloaded = modified
+        .as_unloaded()
+        .expect("a side over the bound is described, not loaded");
+    assert_eq!(
+        unloaded.size(),
+        Some(big.len() as u64),
+        "the description reports the object's real size, not the delta's placeholder"
+    );
+    assert_eq!(unloaded.schema(), "git/blob");
+    assert!(
+        modified.as_text().is_none(),
+        "the large side is never materialized as text"
+    );
+}
+
+/// A changed file whose object cannot be read reports no size at all.
+#[test]
+fn a_side_whose_object_cannot_be_read_claims_no_size() {
+    let fixture = Fixture::empty();
+    let root = fixture.commit(
+        "Open the workspace",
+        &[Change::Text("data.txt", "payload\n")],
+    );
+    let second = fixture.commit(
+        "Change the payload",
+        &[Change::Text("data.txt", "changed\n")],
+    );
+    // Remove both blob objects for `data.txt` from the object store, leaving the
+    // commits and trees intact: the file is a real change whose content no
+    // longer exists.
+    let tree = fixture
+        .repository()
+        .find_commit(second)
+        .expect("the commit")
+        .tree()
+        .expect("the tree");
+    for entry in tree.iter() {
+        let path = fixture.repository().find_blob(entry.id()).expect("a blob");
+        let _ = path;
+        let loose = fixture
+            .repository()
+            .path()
+            .join("objects")
+            .join(&entry.id().to_string()[..2])
+            .join(&entry.id().to_string()[2..]);
+        std::fs::remove_file(loose).expect("remove a loose object");
+    }
+    let _ = root;
+
+    let review = read_commit(fixture.path(), &second.to_string()).expect("the commit");
+    let file = &review.comparison().files()[0];
+    let modified = file.modified().version().expect("a present side").content();
+    let unloaded = modified
+        .as_unloaded()
+        .expect("an unreadable side is described, not loaded");
+    assert_eq!(
+        unloaded.schema(),
+        "git/blob/unreadable",
+        "the description says why the content is missing"
+    );
+    assert_eq!(
+        unloaded.size(),
+        None,
+        "an unreadable object must not claim 0 bytes"
+    );
+}
+
+/// A repository whose `HEAD` cannot be read is a failure, not an empty history.
+#[test]
+fn a_corrupt_head_is_reported_instead_of_an_empty_history() {
+    let fixture = linear();
+    std::fs::write(fixture.repository().path().join("HEAD"), "not a ref\n")
+        .expect("corrupt the fixture HEAD");
+
+    match open(fixture.path()) {
+        RepositoryOpen::Unusable { problem, .. } => assert!(
+            problem.contains("HEAD"),
+            "the failure names what could not be read: {problem}"
+        ),
+        other => panic!("a corrupt HEAD is not an empty repository: {other:?}"),
+    }
+    let problem = read_history(fixture.path(), None, 10)
+        .expect_err("a corrupt HEAD cannot produce a page of history");
+    assert!(
+        problem.message().contains("HEAD"),
+        "the read failure names HEAD: {}",
+        problem.message()
+    );
+}
+
+/// Two checkouts of one repository share its identity and keep their own paths.
+#[test]
+fn a_linked_worktree_reports_the_shared_repository_identity() {
+    let fixture = linear();
+    // The linked checkout lives in its own temporary directory: the fixture is
+    // a throwaway repository, and two tests must never share a worktree path.
+    let checkout = tempfile::TempDir::new().expect("a temporary checkout directory");
+    let linked = checkout.path().join("linked");
+    // A linked worktree owns a branch no other checkout has, so the fixture
+    // creates one at the same commit before adding the worktree.
+    let head = fixture
+        .repository()
+        .head()
+        .expect("a head")
+        .peel_to_commit()
+        .expect("a commit");
+    fixture
+        .repository()
+        .branch("linked", &head, false)
+        .expect("a branch for the linked worktree");
+    let mut options = git2::WorktreeAddOptions::new();
+    let reference = fixture
+        .repository()
+        .find_reference("refs/heads/linked")
+        .expect("the linked branch");
+    options.reference(Some(&reference));
+    fixture
+        .repository()
+        .worktree("linked", &linked, Some(&options))
+        .expect("create a linked worktree");
+
+    let main = open(fixture.path());
+    let worktree = open(&linked);
+    let (RepositoryOpen::Ready(main), RepositoryOpen::Ready(worktree)) = (main, worktree) else {
+        panic!("both checkouts open as the same repository");
+    };
+    assert_eq!(
+        main.id(),
+        worktree.id(),
+        "linked worktrees share one repository identity"
+    );
+    assert_eq!(worktree.path(), linked.as_path());
+    assert_eq!(
+        worktree.workdir(),
+        Some(linked.as_path()),
+        "the checkout is named separately from the repository"
+    );
+    assert_ne!(main.path(), worktree.path());
 }
