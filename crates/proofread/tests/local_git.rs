@@ -3441,3 +3441,40 @@ fn a_raw_path_rename_states_both_paths_instead_of_looking_unchanged(cx: &mut Tes
     })
     .expect("render the Proofread window");
 }
+
+/// A file whose name contains a quote is reviewed like any other file.
+///
+/// The patch serialises the display path as a quoted token, so the Diff
+/// component's parser reads it back as the same path instead of failing the
+/// whole comparison on a header that ends with a quote.
+#[gpui_kit::test]
+fn a_file_name_with_a_quote_does_not_break_the_comparison(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    fixture.commit(
+        "Open the workspace",
+        &[("note\"", "before\n"), ("other.txt", "kept\n")],
+    );
+    fixture.commit("Revise the quoted note", &[("note\"", "after\n")]);
+    let handle = open_and_settle(cx, &fixture, 1);
+    render_settled(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-detail-error").is_none(),
+            "the quoted path parses, so no other file is lost either"
+        );
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 1")
+        );
+        assert_eq!(
+            window.find("proofread-change-indicator").label(),
+            Some("Change 1 of 1")
+        );
+        assert!(
+            visible_label(window, "before") && visible_label(window, "after"),
+            "both sides of the really named file are shown"
+        );
+    })
+    .expect("render the Proofread window");
+}
