@@ -111,6 +111,11 @@ impl RefTip {
         &self.oid
     }
 
+    /// The abbreviated commit id, as Git displays it.
+    pub fn short_oid(&self) -> String {
+        self.oid.chars().take(7).collect()
+    }
+
     /// The reference as a [`CommitRef`], for a row that names it.
     pub fn commit_ref(&self) -> CommitRef {
         CommitRef::new(self.name.clone(), self.kind)
@@ -284,12 +289,31 @@ pub fn read_ref_tips(repository: &git2::Repository) -> Result<Vec<RefTip>, Probl
 
 /// Read one page of commits reachable from every available tip, newest first.
 ///
+/// This is [`read_history_at`] with no explicit target: the workspace's default
+/// history. A root commit's parents are not followed, and paging works exactly
+/// as the explicit form does.
+pub fn read_history(
+    path: impl AsRef<Path>,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<HistoryPage, Problem> {
+    read_history_at(path, None, after, limit)
+}
+
+/// Read one page of a history chosen by an explicit target.
+///
+/// `target` is a full ref name (`refs/heads/main`, `refs/remotes/origin/topic`)
+/// or `None` for the workspace's default history. Naming a ref inspects that
+/// ref's own commits — it never checks the ref out, creates a branch, fetches,
+/// or moves `HEAD`; only the walk's starting tip changes.
+///
 /// `after` is the last commit of the previous page: the walk resumes below it,
 /// so paging never repeats or skips a row while the history is unchanged. A
 /// cursor that no longer exists — the history was rewritten — is reported
 /// rather than silently restarting at the first page.
-pub fn read_history(
+pub fn read_history_at(
     path: impl AsRef<Path>,
+    target: Option<&str>,
     after: Option<&str>,
     limit: usize,
 ) -> Result<HistoryPage, Problem> {
@@ -303,41 +327,53 @@ pub fn read_history(
     // never lands inside one commit's own chain out of order.
     walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
         .map_err(|error| Problem::new(format!("The history could not be sorted: {error}")))?;
-    // One walk from every tip the repository already holds. Duplicate targets —
-    // a local branch and its remote-tracking ref at the same commit — are
-    // pushed once; they still appear as two labels on the commit's row below.
-    //
-    // The walk is decided by the tips, not by `HEAD`: a checkout whose `HEAD`
-    // names a branch that does not exist yet (unborn, or orphaned after a
-    // branch was deleted) still has whatever history its other refs reach, and
-    // hiding it would claim the object store is empty. Only a repository with
-    // no tip at all has nothing to read. A `HEAD` that exists but cannot be
-    // read or resolved is still a failure, reported as one by `head_state`.
-    let mut pushed: Vec<git2::Oid> = Vec::new();
-    for tip in &ref_tips {
-        let oid = git2::Oid::from_str(tip.oid())
-            .map_err(|error| Problem::new(format!("{} names no commit: {error}", tip.name())))?;
-        if !pushed.contains(&oid) {
-            pushed.push(oid);
+    match target {
+        // An explicitly inspected ref is a scope of its own: exactly that ref's
+        // commits, never every other tip on disk.
+        Some(name) => {
+            walk.push_ref(name)
+                .map_err(|error| Problem::new(format!("`{name}` could not be read: {error}")))?;
+        }
+        // One walk from every tip the repository already holds. Duplicate
+        // targets — a local branch and its remote-tracking ref at the same
+        // commit — are pushed once; they still appear as two labels on the
+        // commit's row below.
+        //
+        // The walk is decided by the tips, not by `HEAD`: a checkout whose
+        // `HEAD` names a branch that does not exist yet (unborn, or orphaned
+        // after a branch was deleted) still has whatever history its other
+        // refs reach, and hiding it would claim the object store is empty. Only
+        // a repository with no tip at all has nothing to read. A `HEAD` that
+        // exists but cannot be read or resolved is still a failure, reported as
+        // one by `head_state`.
+        None => {
+            let mut pushed: Vec<git2::Oid> = Vec::new();
+            for tip in &ref_tips {
+                let oid = git2::Oid::from_str(tip.oid()).map_err(|error| {
+                    Problem::new(format!("{} names no commit: {error}", tip.name()))
+                })?;
+                if !pushed.contains(&oid) {
+                    pushed.push(oid);
+                }
+            }
+            if pushed.is_empty() {
+                // No reference names a commit: an unborn checkout with nothing
+                // else in it. That is an empty history, not a failure.
+                return Ok(HistoryPage {
+                    entries: Vec::new(),
+                    has_more: false,
+                    ref_tips,
+                });
+            }
+            for oid in &pushed {
+                walk.push(*oid).map_err(|error| {
+                    Problem::new(format!(
+                        "The commits reachable from `HEAD` and the repository's refs could not be read: {error}"
+                    ))
+                })?;
+            }
         }
     }
-    if pushed.is_empty() {
-        // No reference names a commit: an unborn checkout with nothing else in
-        // it. That is an empty history, not a failure.
-        return Ok(HistoryPage {
-            entries: Vec::new(),
-            has_more: false,
-            ref_tips,
-        });
-    }
-    for oid in &pushed {
-        walk.push(*oid).map_err(|error| {
-            Problem::new(format!(
-                "The commits reachable from `HEAD` and the repository's refs could not be read: {error}"
-            ))
-        })?;
-    }
-
     let mut entries = Vec::with_capacity(limit);
     let mut passed_cursor = after.is_none();
     let mut cursor_seen = after.is_none();

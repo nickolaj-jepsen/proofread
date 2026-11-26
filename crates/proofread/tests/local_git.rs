@@ -429,10 +429,10 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
     });
 
     cx.update_window(handle, |_, window, cx| {
-        // The chrome names the repository and says where the data came from;
-        // the checked-out branch is shown as the worktree's fact.
+        // The chrome's breadcrumb names the repository and says where the data
+        // came from; the checked-out branch is shown as the worktree's fact.
         assert_eq!(
-            window.find("proofread-context").label(),
+            window.find("proofread-crumb-repository").label(),
             Some(
                 fixture
                     .path()
@@ -442,10 +442,9 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
                     .as_ref()
             )
         );
-        assert_eq!(
-            window.find("proofread-repository-notice").label(),
-            Some("Local repository")
-        );
+        // The breadcrumb is the provenance and the source title for a local
+        // repository; the notice band is reserved for sample and extension data.
+        assert!(window.try_find("proofread-repository-notice").is_none());
         assert_eq!(
             window.find("proofread-repository-head").label(),
             Some("branch main")

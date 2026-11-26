@@ -15,8 +15,9 @@ use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
+    dialog::Dialog,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
 };
@@ -24,7 +25,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollStrategy,
     Size, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
-    div, prelude::FluentBuilder as _, px, size,
+    div, prelude::FluentBuilder as _, px, rems, size,
 };
 use proofread_extensions::{
     ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
@@ -43,10 +44,10 @@ use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
 use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::tools;
 use crate::{
-    APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
-    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, LoadMoreHistory, OpenRepository,
-    SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit,
-    SelectNextGroup, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
+    APP_NAME, ChooseWorktree, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
+    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory,
+    OpenRepository, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
+    SelectNextCommit, SelectNextGroup, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
     SelectPreviousRefTip, ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange,
     ShowPreviousFile, ShowPreviousGroupMember, WORKSPACE_KEY_CONTEXT,
 };
@@ -66,9 +67,6 @@ const EXTENSION_NOTICE: &str = "Extension data";
 /// The one command that reads a real repository.
 const OPEN_REPOSITORY_ACTION: &str = "Open repository…";
 
-/// The disclosure that separates repository data from sample or plugin data.
-const REPOSITORY_NOTICE: &str = "Local repository";
-
 const HISTORY_PANE_TITLE: &str = "History";
 const HISTORY_EMPTY_TITLE: &str = "No commits yet";
 const HISTORY_EMPTY_DESCRIPTION: &str =
@@ -80,6 +78,72 @@ const DETAIL_EMPTY_DESCRIPTION: &str =
     "Select a commit in History to review its message and changes.";
 
 /// One group destination resolved against the active source.
+/// The searchable navigation pickers the breadcrumb opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerKind {
+    /// Repositories visited in this session, with the open-path field.
+    Repository,
+    /// The existing checkouts of the open repository.
+    Worktree,
+    /// Local branches and locally cached remote-tracking refs.
+    Ref,
+}
+
+impl PickerKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Repository => "Repository",
+            Self::Worktree => "Worktree",
+            Self::Ref => "Inspect ref",
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::Repository => "Search visited repositories, or type a repository path",
+            Self::Worktree => "Search existing worktrees",
+            Self::Ref => "Search local branches and cached remote refs",
+        }
+    }
+}
+
+/// A picker that is open: its kind, its search field, and their subscription.
+struct Picker {
+    kind: PickerKind,
+    input: Entity<InputState>,
+    /// The search text the list is filtered by, lowercased.
+    ///
+    /// It is captured when the field reports a change, so confirming the picker
+    /// does not depend on reading the field again at a later dispatch.
+    filter: String,
+    _subscription: Subscription,
+}
+
+/// One destination a picker offers.
+struct PickerRow {
+    /// A stable identity derived from the destination, never a list position.
+    id: String,
+    /// The row's accessible name, which states the navigation it performs.
+    label: String,
+    /// Whether this destination is the context currently displayed.
+    selected: bool,
+    choice: PickerChoice,
+}
+
+/// What choosing a row does. It navigates; it never checks anything out.
+#[derive(Clone)]
+enum PickerChoice {
+    /// Open this repository (its last active checkout in this session).
+    Repository(std::path::PathBuf),
+    /// Open this existing worktree's review context.
+    Worktree {
+        path: std::path::PathBuf,
+        name: String,
+    },
+    /// Inspect this ref's history; `None` returns to the default history.
+    Ref(Option<proofread_git::RefTip>),
+}
+
 struct ResolvedGroupMember {
     comparison: ComparisonId,
     file: Option<FileId>,
@@ -148,8 +212,8 @@ pub struct Proofread {
     observed_groups_for: Option<String>,
     /// The local-repository capability: what is open and what is being read.
     local: Entity<LocalGit>,
-    /// The path field of the open-repository dialog, while it is open.
-    repository_input: Option<Entity<InputState>>,
+    /// The searchable picker that is open, if one is.
+    picker: Option<Picker>,
     /// The commit the local source has prepared, so its metadata is shown above
     /// the comparison the detail region displays.
     local_review: Option<CommitReview>,
@@ -241,7 +305,7 @@ impl Proofread {
             group_problem: None,
             observed_groups_for: None,
             local,
-            repository_input: None,
+            picker: None,
             local_review: None,
             history_scroll: VirtualListScrollHandle::new(),
             inspected_ref: None,
@@ -363,82 +427,73 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Open the repository dialog with a real path field.
+    /// Open the searchable repository picker.
     ///
     /// The path is entered, not guessed: opening walks no parent directory and
-    /// consults no environment override. Both the dialog's confirm button and
-    /// Enter reach the same command.
+    /// consults no environment override. Repositories visited earlier in this
+    /// session are listed beside the field, so returning to one is a selection
+    /// rather than retyping its path. Both the dialog's confirm button and Enter
+    /// reach the same command.
     fn open_repository_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/repository or worktree"));
-        self.repository_input = Some(input.clone());
-        let this = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
-            let open = {
-                let this = this.clone();
-                let input = input.clone();
-                move |_: &ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
-                    let path = input.read(cx).value().to_string();
-                    window.close_dialog(cx);
-                    this.update(cx, |this, cx| this.open_repository(path, cx));
-                }
-            };
-            dialog
-                .title(OPEN_REPOSITORY_ACTION.trim_end_matches('…'))
-                .child(
-                    div()
-                        .id("proofread-repository-form")
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .p_4()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("Repository or worktree directory"),
-                        )
-                        .child(Input::new(&input).id("proofread-repository-path").w_full()),
-                )
-                .footer(
-                    gpui_kit::base::h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("proofread-repository-cancel")
-                                .small()
-                                .ghost()
-                                .label("Cancel")
-                                .on_click(
-                                    |_: &ClickEvent,
-                                     window: &mut Window,
-                                     cx: &mut gpui_kit::App| {
-                                        window.close_dialog(cx);
-                                    },
-                                ),
-                        )
-                        .child(
-                            Button::new("proofread-repository-open")
-                                .small()
-                                .outline()
-                                .label("Open")
-                                .on_click(open),
-                        ),
-                )
-        });
+        self.open_picker(PickerKind::Repository, window, cx);
     }
 
     /// Hand an entered path to the local-repository capability.
     fn open_repository(&mut self, path: String, cx: &mut Context<Self>) {
-        self.repository_input = None;
         let path = path.trim().to_owned();
         if path.is_empty() {
             return;
         }
+        self.choose_repository(path.into(), cx);
+    }
+
+    /// Replace the workspace's repository context with `path`.
+    fn choose_repository(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.picker = None;
+        self.local.update(cx, |local, cx| local.open(path, cx));
+    }
+
+    /// Inspect a ref's own history, or return to the default history.
+    ///
+    /// The ref is never checked out: only the history being read changes, and a
+    /// request that cannot start is reported where the comparison belongs. The
+    /// chosen ref is also the explicit inspection intent the chrome states, even
+    /// when it names the same commit as the checked-out branch.
+    fn choose_ref(&mut self, tip: Option<proofread_git::RefTip>, cx: &mut Context<Self>) {
+        self.picker = None;
+        self.history_notice = None;
+        self.pending_ref_tip = None;
+        let target = tip.as_ref().map(|tip| tip.name().to_owned());
+        self.inspected_ref = tip;
+        match self
+            .local
+            .update(cx, |local, cx| local.inspect_ref(target, cx))
+        {
+            Ok(()) => {}
+            Err(problem) => {
+                self.inspected_ref = None;
+                self.detail
+                    .update(cx, |detail, cx| detail.show_problem(problem, cx));
+            }
+        }
+    }
+
+    /// Open an existing worktree of the repository already shown.
+    fn choose_worktree(&mut self, path: std::path::PathBuf, name: String, cx: &mut Context<Self>) {
+        self.picker = None;
+        self.inspected_ref = None;
+        self.pending_ref_tip = None;
+        self.history_notice = None;
         self.local
-            .update(cx, |local, cx| local.open(path.into(), cx));
+            .update(cx, |local, cx| local.switch_worktree(path, name, cx));
+    }
+
+    /// Read one ref-tip's first page into the current history scope.
+    ///
+    /// Used when the ref picker chooses a scope; the ordinary tip stepping keeps
+    /// its own pending-reveal path.
+    fn inspect_ref_scope(&mut self, tip: proofread_git::RefTip, cx: &mut Context<Self>) {
+        self.choose_ref(Some(tip), cx);
     }
 
     /// React to the local capability: an opened repository, a page, or a commit.
@@ -446,21 +501,10 @@ impl Proofread {
         match event {
             LocalGitEvent::RepositoryChanged => {
                 self.advance_pending_ref_tip(cx);
-                let identity = {
-                    let local = self.local.read(cx);
-                    match local.state() {
-                        LocalRepositoryState::Closed => None,
-                        LocalRepositoryState::Opening { path } => {
-                            Some(format!("opening:{}", path.display()))
-                        }
-                        LocalRepositoryState::Open { summary, .. } => {
-                            Some(summary.id().to_string())
-                        }
-                        LocalRepositoryState::Failed { path, .. } => {
-                            Some(format!("failed:{}", path.display()))
-                        }
-                    }
-                };
+                // The displayed context is the repository, the checkout, and the
+                // ref scope together: a page for another one of them must not
+                // re-enter or clear the workspace's source.
+                let identity = self.local.read(cx).context_key();
                 let Some(identity) = identity else {
                     return;
                 };
@@ -470,6 +514,11 @@ impl Proofread {
                 if self.observed_repository.as_deref() != Some(identity.as_str()) {
                     self.observed_repository = Some(identity);
                     self.local_review = None;
+                    // A replaced repository or checkout has no ref being
+                    // inspected; a ref scope keeps its explicit intent.
+                    if self.local.read(cx).target().is_none() {
+                        self.inspected_ref = None;
+                    }
                     self.enter_source(ActiveSource::Local, None, cx);
                 }
                 if self.active == Some(ActiveSource::Local)
@@ -619,11 +668,14 @@ impl Proofread {
     /// source supplied the comparison. The detail decides whether the content
     /// it already shows is the same comparison.
     fn select_comparison(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
-        // Choosing a commit is not inspecting a reference: whatever ref was
-        // being inspected no longer describes what is shown, and a reveal that
-        // was queued for it must not override this newer choice when its page
-        // arrives.
-        self.inspected_ref = None;
+        // Choosing a commit in the default history is not inspecting a
+        // reference: whatever ref was being inspected no longer describes what
+        // is shown, and a reveal queued for it must not override this newer
+        // choice. Inside an inspected ref's own scope the explicit intent is
+        // still true, so it survives an ordinary ancestor-commit selection.
+        if self.local.read(cx).target().is_none() {
+            self.inspected_ref = None;
+        }
         self.pending_ref_tip = None;
         self.history_notice = None;
         if self.active == Some(ActiveSource::Local) {
@@ -1002,8 +1054,23 @@ impl Proofread {
         // commit — are one destination when stepping, so a step never lands on
         // the commit it is already on. Their labels stay on the row, and a
         // picker can offer each separate identity later.
+        // Inside an inspected ref's scope only tips that are reachable from it
+        // are offered: stepping must not hunt for a tip whose commit the scoped
+        // walk can never contain, and must not end in a spurious missing-tip
+        // notice for a ref that exists in the repository.
+        let scoped = self.local.read(cx).target().is_some();
+        let loaded: Vec<String> = self
+            .local
+            .read(cx)
+            .history_entries()
+            .iter()
+            .map(|entry| entry.oid().to_owned())
+            .collect();
         let mut tips: Vec<RefTip> = Vec::new();
         for tip in self.local.read(cx).ref_tips() {
+            if scoped && !loaded.iter().any(|oid| oid == tip.oid()) {
+                continue;
+            }
             if !tips.iter().any(|kept| kept.oid() == tip.oid()) {
                 tips.push(tip.clone());
             }
@@ -1044,7 +1111,7 @@ impl Proofread {
             cx.notify();
             return;
         }
-        if self.local.read(cx).has_more() {
+        if self.local.read(cx).has_more() && self.local.read(cx).target().is_none() {
             self.pending_ref_tip = Some(tip);
             self.local.update(cx, |local, cx| local.load_more(cx));
             return;
@@ -1149,6 +1216,474 @@ impl Proofread {
     }
 
     /// The active source's title and provenance, for the chrome.
+    /// The compact repository → worktree → checked-out-branch breadcrumb.
+    ///
+    /// Each segment is a real control, not a label: the repository and worktree
+    /// segments open their searchable pickers, while the third segment states
+    /// the branch actually checked out. A ref being inspected is a separate
+    /// fact beside them, so browsing history is never mistaken for checkout.
+    fn render_local_context(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (repository, worktree, actual, inspected, can_inspect) = {
+            let local = self.local.read(cx);
+            let Some(summary) = local.summary() else {
+                let name = match local.state() {
+                    LocalRepositoryState::Opening { path } => {
+                        format!("Opening {}…", display_name(path))
+                    }
+                    LocalRepositoryState::Failed { path, .. } => display_name(path),
+                    _ => NO_REPOSITORY.to_owned(),
+                };
+                return div()
+                    .id("proofread-context")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(name.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(name)
+                    .into_any_element();
+            };
+            // The repository crumb names the shared repository, so it stays the
+            // same when the active checkout changes; the worktree crumb names
+            // the checkout.
+            let repository = summary.repository_name();
+            // A bare repository has no checkout; the crumb then repeats the
+            // repository name rather than inventing a worktree.
+            let worktree = summary.workdir().map_or_else(
+                || repository.clone(),
+                |directory| {
+                    directory.file_name().map_or_else(
+                        || repository.clone(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )
+                },
+            );
+            // The inspection intent is explicit state, not a guess about the
+            // selected commit. When it names the same commit as the checked-out
+            // branch it is still shown, because the reviewer asked for it.
+            let inspected = self
+                .inspected_ref()
+                .map(proofread_git::RefTip::display)
+                .or_else(|| local.target().map(local_git::ref_display_name));
+            let can_inspect = matches!(local.state(), LocalRepositoryState::Open { .. });
+            (
+                repository,
+                worktree,
+                local_git::head_label(summary.head()),
+                inspected,
+                can_inspect,
+            )
+        };
+        let label = format!("{repository} · {worktree} · {actual}");
+        let mut context = div()
+            .id("proofread-context")
+            .role(Role::Group)
+            .test_support()
+            .aria_label(label)
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(
+                Button::new("proofread-crumb-repository")
+                    .xsmall()
+                    .ghost()
+                    .flex_shrink(3.)
+                    .min_w_0()
+                    .max_w(rems(9.))
+                    .label(repository)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_picker(PickerKind::Repository, window, cx);
+                    })),
+            )
+            .child(div().flex_shrink_0().child("›"))
+            .child(
+                Button::new("proofread-crumb-worktree")
+                    .xsmall()
+                    .ghost()
+                    .flex_shrink(3.)
+                    .min_w_0()
+                    .max_w(rems(8.))
+                    .label(worktree)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_picker(PickerKind::Worktree, window, cx);
+                    })),
+            )
+            .child(div().flex_shrink_0().child("›"))
+            .child(
+                div()
+                    .id("proofread-repository-head")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(actual.clone())
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .max_w(rems(12.))
+                    .truncate()
+                    .child(actual),
+            );
+        match inspected {
+            Some(name) => {
+                context = context
+                    .child(
+                        div()
+                            .id("proofread-repository-inspected")
+                            .role(Role::Status)
+                            .test_support()
+                            .aria_label(format!("inspecting {name}"))
+                            .min_w_0()
+                            .max_w(rems(10.))
+                            .truncate()
+                            .child(format!("inspecting {name}")),
+                    )
+                    .child(
+                        Button::new("proofread-stop-inspecting")
+                            .xsmall()
+                            .ghost()
+                            .label("Stop inspecting")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.choose_ref(None, cx);
+                            })),
+                    );
+            }
+            None if can_inspect => {
+                context = context.child(
+                    Button::new("proofread-inspect-ref")
+                        .xsmall()
+                        .ghost()
+                        .label("Inspect ref…")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_picker(PickerKind::Ref, window, cx);
+                        })),
+                );
+            }
+            None => {}
+        }
+        context.into_any_element()
+    }
+
+    /// Open one searchable navigation picker.
+    ///
+    /// The picker is the production dialog surface: it traps focus while open
+    /// and the window restores the previously focused region on dismissal, so
+    /// Escape returns the keyboard to where it was. Typing narrows the list;
+    /// Enter chooses the first match, and every row is also a clickable button.
+    fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(kind.placeholder()));
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    // The field's own change is the moment its text is settled:
+                    // capture the filter here so the list and the confirm action
+                    // always agree about what is left.
+                    let text = this
+                        .picker
+                        .as_ref()
+                        .map(|picker| picker.input.read(cx).value().to_lowercase())
+                        .unwrap_or_default();
+                    if let Some(picker) = this.picker.as_mut() {
+                        picker.filter = text;
+                    }
+                    cx.notify();
+                }
+                let _ = window;
+            });
+        self.picker = Some(Picker {
+            kind,
+            input: input.clone(),
+            filter: String::new(),
+            _subscription: subscription,
+        });
+        let this = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let view = this.clone();
+            this.update(cx, |this, cx| {
+                this.render_picker_dialog(view, dialog, kind, &mut *cx)
+            })
+        });
+        // Typing must reach the search field without another click.
+        input.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// The destinations one picker currently offers, filtered by its search.
+    fn picker_rows(&self, kind: PickerKind, cx: &App) -> Vec<PickerRow> {
+        let filter = self
+            .picker
+            .as_ref()
+            .map(|picker| picker.filter.clone())
+            .unwrap_or_default();
+        let matches =
+            |haystack: &str| filter.is_empty() || haystack.to_lowercase().contains(filter.as_str());
+        let local = self.local.read(cx);
+        match kind {
+            PickerKind::Repository => local
+                .repositories()
+                .iter()
+                .filter(|entry| {
+                    matches(entry.name()) || matches(entry.path().display().to_string().as_str())
+                })
+                .map(|entry| PickerRow {
+                    id: format!("proofread-repository/{}", entry.path().display()),
+                    label: entry.name().to_owned(),
+                    selected: local
+                        .summary()
+                        .is_some_and(|summary| summary.path() == entry.path()),
+                    choice: PickerChoice::Repository(entry.path().to_path_buf()),
+                })
+                .collect(),
+            PickerKind::Worktree => {
+                let Some(catalog) = local.catalog() else {
+                    return Vec::new();
+                };
+                let current = local.summary().map(|summary| summary.path().to_path_buf());
+                catalog
+                    .worktrees()
+                    .iter()
+                    .filter(|entry| {
+                        matches(entry.name())
+                            || matches(entry.path().display().to_string().as_str())
+                    })
+                    .map(|entry| {
+                        let state = entry
+                            .head()
+                            .map_or_else(|| "unavailable".to_owned(), local_git::head_label);
+                        PickerRow {
+                            id: format!("proofread-worktree/{}", entry.name()),
+                            label: format!("{} · {state}", entry.name()),
+                            selected: current.as_deref() == Some(entry.path()),
+                            choice: PickerChoice::Worktree {
+                                path: entry.path().to_path_buf(),
+                                name: entry.name().to_owned(),
+                            },
+                        }
+                    })
+                    .collect()
+            }
+            PickerKind::Ref => {
+                let Some(catalog) = local.catalog() else {
+                    return Vec::new();
+                };
+                let actual = local.summary().map_or_else(
+                    || "HEAD".to_owned(),
+                    |summary| local_git::head_label(summary.head()),
+                );
+                let mut rows = vec![PickerRow {
+                    id: "proofread-ref-head".to_owned(),
+                    label: format!("Inspect HEAD · {actual}"),
+                    selected: local.target().is_none(),
+                    choice: PickerChoice::Ref(None),
+                }];
+                rows.extend(
+                    catalog
+                        .refs()
+                        .iter()
+                        .filter(|entry| {
+                            matches(entry.name())
+                                || matches(entry.display().as_str())
+                                || matches(entry.short_oid().as_str())
+                        })
+                        .map(|entry| PickerRow {
+                            id: format!("proofread-ref/{}", entry.name()),
+                            label: format!(
+                                "Inspect {} · {}{}",
+                                entry.display(),
+                                entry.short_oid(),
+                                match entry.kind() {
+                                    RefKind::RemoteTracking => " · cached remote ref",
+                                    _ => "",
+                                }
+                            ),
+                            selected: local.target() == Some(entry.name()),
+                            choice: PickerChoice::Ref(Some(entry.clone())),
+                        }),
+                );
+                rows
+            }
+        }
+    }
+
+    /// The first destination the picker offers, for Enter.
+    fn first_picker_choice(&self, cx: &App) -> Option<PickerChoice> {
+        let kind = self.picker.as_ref()?.kind;
+        self.picker_rows(kind, cx)
+            .into_iter()
+            .next()
+            .map(|row| row.choice)
+    }
+
+    /// Apply one chosen destination.
+    fn choose_picker_row(&mut self, choice: PickerChoice, cx: &mut Context<Self>) {
+        match choice {
+            PickerChoice::Repository(path) => self.choose_repository(path, cx),
+            PickerChoice::Worktree { path, name } => self.choose_worktree(path, name, cx),
+            PickerChoice::Ref(tip) => self.choose_ref(tip, cx),
+        }
+    }
+
+    /// Draw the open picker: a search field and one row per destination.
+    fn render_picker_dialog(
+        &self,
+        this: Entity<Proofread>,
+        dialog: Dialog,
+        kind: PickerKind,
+        cx: &mut App,
+    ) -> Dialog {
+        let theme = cx.theme();
+        let rows = self.picker_rows(kind, cx);
+        let mut content = div()
+            .id("proofread-picker")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .min_w_0()
+            .max_h(rems(26.));
+        if let Some(picker) = &self.picker {
+            let input_id = match kind {
+                // The open command's path field keeps its documented identity:
+                // it is the same field, now beside the repositories it filters.
+                PickerKind::Repository => "proofread-repository-path",
+                _ => "proofread-picker-search",
+            };
+            content = content.child(Input::new(&picker.input).id(input_id).w_full());
+        }
+        if rows.is_empty() {
+            let (id, message) = match kind {
+                PickerKind::Repository => (
+                    "proofread-picker-empty-repository",
+                    "No repository visited in this session matches. Type a path and choose Open."
+                        .to_owned(),
+                ),
+                PickerKind::Worktree => (
+                    "proofread-picker-empty-worktree",
+                    self.local.read(cx).catalog_problem().map_or_else(
+                        || "Reading this repository's worktrees…".to_owned(),
+                        |problem| format!("The worktrees could not be read: {problem}"),
+                    ),
+                ),
+                PickerKind::Ref => (
+                    "proofread-picker-empty-ref",
+                    self.local.read(cx).catalog_problem().map_or_else(
+                        || "Reading this repository's refs…".to_owned(),
+                        |problem| format!("The refs could not be read: {problem}"),
+                    ),
+                ),
+            };
+            content = content.child(
+                div()
+                    .id(id)
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(message.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(message),
+            );
+        } else {
+            let mut list = div()
+                .id("proofread-picker-list")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .max_h(rems(20.))
+                .overflow_y_scrollbar();
+            for row in rows {
+                let choice = row.choice.clone();
+                let this = this.clone();
+                list = list.child(
+                    Button::new(row.id.clone())
+                        .w_full()
+                        .justify_start()
+                        .small()
+                        .when(row.selected, |button| button.outline())
+                        // A button reports its pressed/selected state through
+                        // `toggled` (aria-pressed), which is what a screen
+                        // reader hears for the destination currently shown.
+                        .toggled(row.selected)
+                        .label(row.label.clone())
+                        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            window.close_dialog(cx);
+                            let choice = choice.clone();
+                            this.update(cx, |this, cx| this.choose_picker_row(choice, cx));
+                        }),
+                );
+            }
+            content = content.child(list);
+        }
+
+        let close = {
+            let this = this.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                window.close_dialog(cx);
+                this.update(cx, |this, _| this.picker = None);
+            }
+        };
+        // Enter is the dialog's confirm action, so it chooses the first
+        // destination the filter left — the same thing typing and pressing
+        // Enter does when the field itself owns the key.
+        let confirm = {
+            let this = this.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| -> bool {
+                let choice = this.update(cx, |view, cx| view.first_picker_choice(cx));
+                if let Some(choice) = choice {
+                    window.close_dialog(cx);
+                    this.update(cx, |view, cx| view.choose_picker_row(choice, cx));
+                }
+                // The picker closes itself only after a destination was chosen.
+                false
+            }
+        };
+        let mut dialog = dialog.title(kind.title()).child(content).on_ok(confirm);
+        dialog = match kind {
+            PickerKind::Repository => {
+                let open = self.picker.as_ref().map(|picker| {
+                    let input = picker.input.clone();
+                    let this = this.clone();
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let path = input.read(cx).value().trim().to_owned();
+                        if path.is_empty() {
+                            return;
+                        }
+                        window.close_dialog(cx);
+                        this.update(cx, |this, cx| {
+                            this.open_repository(path, cx);
+                        });
+                    }
+                });
+                let mut footer = gpui_kit::base::h_flex().justify_end().gap_2().child(
+                    Button::new("proofread-repository-cancel")
+                        .small()
+                        .ghost()
+                        .label("Cancel")
+                        .on_click(close.clone()),
+                );
+                if let Some(open) = open {
+                    footer = footer.child(
+                        Button::new("proofread-repository-open")
+                            .small()
+                            .outline()
+                            .label("Open")
+                            .on_click(open),
+                    );
+                }
+                dialog.footer(footer)
+            }
+            _ => dialog.footer(
+                gpui_kit::base::h_flex().justify_end().gap_2().child(
+                    Button::new("proofread-picker-cancel")
+                        .small()
+                        .ghost()
+                        .label("Cancel")
+                        .on_click(close),
+                ),
+            ),
+        };
+        dialog
+    }
+
     fn source_identity(&self, cx: &App) -> (String, Option<SourceProvenance>) {
         match &self.active {
             None => (NO_REPOSITORY.to_owned(), None),
@@ -1186,6 +1721,8 @@ impl Proofread {
     }
 
     fn render_chrome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_local = self.active == Some(ActiveSource::Local);
+        let local_context = is_local.then(|| self.render_local_context(cx));
         let theme = cx.theme();
         let (context, provenance) = self.source_identity(cx);
         let notice = match provenance {
@@ -1193,27 +1730,10 @@ impl Proofread {
             Some(SourceProvenance::Extension) => {
                 Some(("proofread-extension-notice", EXTENSION_NOTICE))
             }
-            Some(SourceProvenance::Repository) => {
-                Some(("proofread-repository-notice", REPOSITORY_NOTICE))
-            }
+            // The local breadcrumb itself is the provenance: repeating "Local
+            // repository" beside the repository crumb would only crowd the band.
             _ => None,
         };
-        // The checkout's own state sits beside the repository's identity: which
-        // branch is checked out is a fact about this worktree, not about the
-        // history being reviewed.
-        let head = (self.active == Some(ActiveSource::Local))
-            .then(|| {
-                self.local
-                    .read(cx)
-                    .summary()
-                    .map(|summary| summary.head().clone())
-            })
-            .flatten();
-        // Which ref is being inspected is a different fact from which branch is
-        // checked out, so it is stated beside it rather than instead of it.
-        let inspected = (self.active == Some(ActiveSource::Local))
-            .then(|| self.inspected_ref().cloned())
-            .flatten();
         div()
             .id("proofread-titlebar")
             .test_support()
@@ -1237,16 +1757,19 @@ impl Proofread {
                     .text_color(theme.foreground)
                     .child(APP_NAME),
             )
-            .child(
-                div()
-                    .id("proofread-context")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(context.to_owned())
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(context.to_owned()),
-            )
+            .when_some(local_context, |this, context| this.child(context))
+            .when(!is_local, |this| {
+                this.child(
+                    div()
+                        .id("proofread-context")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(context.to_owned())
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(context.to_owned()),
+                )
+            })
             .when_some(notice, |this, (id, label)| {
                 this.child(
                     div()
@@ -1256,33 +1779,6 @@ impl Proofread {
                         .aria_label(label)
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-            })
-            .when_some(head, |this, head| {
-                let label = local_git::head_label(&head);
-                let _ = matches!(head, HeadState::Unborn { .. });
-                this.child(
-                    div()
-                        .id("proofread-repository-head")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(label.clone())
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-            })
-            .when_some(inspected, |this, tip| {
-                let label = format!("inspecting {}", tip.display());
-                this.child(
-                    div()
-                        .id("proofread-repository-inspected")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(label.clone())
-                        .text_xs()
-                        .text_color(theme.foreground)
                         .child(label),
                 )
             })
@@ -1460,7 +1956,10 @@ impl Proofread {
                             problem: problem
                                 .clone()
                                 .map(|problem| format!("{}: {problem}", summary.display_name())),
-                            notice: self.history_notice.clone(),
+                            notice: self
+                                .history_notice
+                                .clone()
+                                .or_else(|| local.notice().map(str::to_owned)),
                         }
                     }
                 }
@@ -1601,8 +2100,12 @@ impl Proofread {
                 .when_some(notice, |this, notice| {
                     this.child(
                         div()
+                            .id("proofread-navigation-problem")
+                            .role(Role::Alert)
+                            .test_support()
+                            .aria_label(notice.clone())
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(theme.danger)
                             .child(notice),
                     )
                 })
@@ -1918,13 +2421,20 @@ impl Proofread {
             .local
             .read(cx)
             .summary()
-            .map(|summary| summary.display_name());
+            .map(proofread_git::RepositorySummary::repository_name);
         let failed = match self.local.read(cx).state() {
             LocalRepositoryState::Failed { path, .. } => Some(display_name(path)),
             _ => None,
         };
         let repository = repository.or(failed);
         if providers.is_empty() && repository.is_none() {
+            return None;
+        }
+        // While the repository itself is the active source and no extension
+        // offers another one, the breadcrumb is the source indicator and the
+        // sample action stands beside it: a second repository/sample bank would
+        // only repeat them and crowd the band.
+        if providers.is_empty() && self.active == Some(ActiveSource::Local) {
             return None;
         }
         let active_forge = match &self.active {
@@ -2148,6 +2658,12 @@ impl Render for Proofread {
                 if this.active == Some(ActiveSource::Local) {
                     this.local.update(cx, |local, cx| local.load_more(cx));
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ChooseWorktree, window, cx| {
+                this.open_picker(PickerKind::Worktree, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &InspectRef, window, cx| {
+                this.open_picker(PickerKind::Ref, window, cx);
             }))
             .flex()
             .flex_col()

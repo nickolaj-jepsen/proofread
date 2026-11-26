@@ -2,6 +2,10 @@
 //!
 //! Every fixture is a fresh repository under a unique temporary directory: the
 //! adapter's tests never read or write a developer's own repositories.
+//!
+//! Each integration test is its own crate, so a test that arranges a fixture
+//! with only some of these helpers must not be reported as dead code.
+#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 

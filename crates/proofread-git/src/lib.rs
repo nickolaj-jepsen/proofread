@@ -10,12 +10,13 @@
 //! # Reads, never writes
 //!
 //! Every operation here is a read of the object store: opening a repository,
-//! listing the commits reachable from `HEAD`, the repository's local branches
-//! and its locally cached remote-tracking refs, and comparing two trees. The adapter
-//! never touches the index, the working files, refs, or `HEAD`; it does not
-//! stage, commit, check out, stash, branch, fetch, or push, and the crate is
-//! built without network features. A root commit is compared against libgit2's
-//! null tree, so reviewing it does not create the empty-tree object either.
+//! listing the commits reachable from `HEAD` and every local or locally cached
+//! remote-tracking ref, enumerating its existing worktrees, and comparing two
+//! trees. The adapter never touches the index, the working files, refs, or
+//! `HEAD`; it does not stage, commit, check out, stash, branch, fetch, or push,
+//! and the crate is built without network features. A root commit is compared
+//! against libgit2's null tree, so reviewing it does not create the empty-tree
+//! object either.
 //!
 //! Attribute lookup during diffing may read `.gitattributes` from the working
 //! tree and the user's Git configuration; that is still a read, and it keeps
@@ -40,6 +41,7 @@
 
 mod commit;
 mod history;
+mod navigation;
 mod open;
 mod problem;
 mod time;
@@ -47,8 +49,9 @@ mod time;
 pub use commit::{CommitMetadata, CommitReview, read_commit};
 pub use history::{
     CommitRef, HISTORY_PAGE_SIZE, HistoryEntry, HistoryPage, RefKind, RefTip, read_history,
-    read_ref_tips,
+    read_history_at, read_ref_tips,
 };
+pub use navigation::{NavigationCatalog, WorktreeEntry, read_navigation};
 pub use open::{HeadState, RepositoryOpen, RepositorySummary, open};
 pub use problem::Problem;
 

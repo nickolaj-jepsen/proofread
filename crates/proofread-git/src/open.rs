@@ -65,7 +65,27 @@ impl RepositorySummary {
         &self.path
     }
 
-    /// The name the workspace shows for this repository: its directory name.
+    /// The name of the repository itself, shared by every checkout.
+    ///
+    /// It is the directory holding the shared Git directory (`project` for
+    /// `project/.git`), which every linked worktree reports identically. This is
+    /// deliberately different from [`Self::display_name`], which names the
+    /// checkout that was opened.
+    pub fn repository_name(&self) -> String {
+        let common = Path::new(self.id.as_str());
+        let owner = if common.file_name().is_some_and(|name| name == ".git") {
+            common.parent().unwrap_or(common)
+        } else {
+            common
+        };
+        owner.file_name().map_or_else(
+            || owner.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
+
+    /// The name the workspace shows for the checkout that was opened: its
+    /// directory name.
     pub fn display_name(&self) -> String {
         self.path.file_name().map_or_else(
             || self.path.display().to_string(),

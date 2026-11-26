@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use proofread_git::{
-    CommitReview, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, RefTip, RepositoryOpen,
-    RepositorySummary,
+    CommitReview, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog, RefTip,
+    RepositoryOpen, RepositorySummary,
 };
 use proofread_review::{ComparisonId, ComparisonTools};
 
@@ -27,6 +27,7 @@ use crate::graph::{GraphLanes, GraphRow};
 use crate::presentation::ComparisonPresentation;
 
 /// What the workspace knows about the repository it is showing.
+#[derive(Clone)]
 pub(crate) enum LocalRepositoryState {
     /// No repository has been opened in this session.
     Closed,
@@ -62,6 +63,42 @@ pub(crate) enum LocalRepositoryState {
     },
 }
 
+/// A repository visited in this session, so the picker can return to it.
+///
+/// This is transient session state: nothing is written to disk, and a restart
+/// begins with only the repository the user opens again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct KnownRepository {
+    path: PathBuf,
+    name: String,
+}
+
+impl KnownRepository {
+    /// The checkout directory to open to return to this repository.
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// The name the picker shows for it: the shared repository's name.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// The context one navigation request was started from, kept so a failed
+/// switch restores everything the workspace was showing instead of destroying a
+/// usable context.
+#[derive(Clone)]
+struct PreviousContext {
+    state: LocalRepositoryState,
+    target: Option<String>,
+    catalog: Option<NavigationCatalog>,
+    catalog_problem: Option<String>,
+}
+
+/// How many visited repositories the in-memory picker keeps.
+const MAX_KNOWN_REPOSITORIES: usize = 8;
+
 /// What changed in the local-repository capability.
 #[derive(Clone)]
 pub(crate) enum LocalGitEvent {
@@ -93,6 +130,18 @@ pub(crate) struct LocalGit {
     generation: u64,
     /// The comparison currently being prepared, if any.
     preparing: Option<ComparisonId>,
+    /// The full name of the ref whose history is being inspected, or `None` for
+    /// the workspace's default history (every available tip).
+    target: Option<String>,
+    /// The open repository's existing worktrees and refs, when read.
+    catalog: Option<NavigationCatalog>,
+    /// Why the catalog could not be read, when it could not.
+    catalog_problem: Option<String>,
+    /// Why the last navigation attempt failed, while the previous context stays
+    /// usable. Cleared by the next successful navigation.
+    notice: Option<String>,
+    /// Repositories visited in this session, most recent first.
+    repositories: Vec<KnownRepository>,
     /// The tools every comparison is prepared through, shared with the
     /// background executor.
     tools: Arc<ComparisonTools>,
@@ -105,6 +154,7 @@ pub(crate) struct LocalGit {
     page_in_flight: bool,
     history_task: Option<Task<()>>,
     commit_task: Option<Task<()>>,
+    catalog_task: Option<Task<()>>,
 }
 
 impl LocalGit {
@@ -114,11 +164,17 @@ impl LocalGit {
             state: LocalRepositoryState::Closed,
             generation: 0,
             preparing: None,
+            target: None,
+            catalog: None,
+            catalog_problem: None,
+            notice: None,
+            repositories: Vec::new(),
             tools,
             open_task: None,
             page_in_flight: false,
             history_task: None,
             commit_task: None,
+            catalog_task: None,
         }
     }
 
@@ -153,22 +209,204 @@ impl LocalGit {
     /// Any previous repository, its history, and its prepared comparison are
     /// replaced: an answer about another repository may not stay live.
     pub(crate) fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.generation = self.generation.wrapping_add(1);
+        self.begin_request();
         let generation = self.generation;
         self.state = LocalRepositoryState::Opening { path: path.clone() };
-        self.preparing = None;
-        self.commit_task = None;
-        self.history_task = None;
-        self.page_in_flight = false;
+        self.target = None;
+        self.catalog = None;
+        self.catalog_problem = None;
+        self.notice = None;
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
         self.open_task = Some(cx.spawn(async move |this, cx| {
             let opened = cx
                 .background_spawn(async move { proofread_git::open(&path) })
                 .await;
-            this.update(cx, |this, cx| this.finish_open(generation, opened, cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                this.finish_open(generation, opened, None, cx)
+            })
+            .ok();
         }));
+    }
+
+    /// Open an existing worktree of the repository already shown.
+    ///
+    /// The current checkout's history stays visible until the selected one is
+    /// read. A checkout that cannot be opened is reported in the affected
+    /// region and the previous context — history, graph, lanes, ref tips, ref
+    /// scope, and cursor state — is restored: navigating must not cost the user
+    /// the review they already had.
+    pub(crate) fn switch_worktree(
+        &mut self,
+        path: PathBuf,
+        summary_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(summary) = self.summary().cloned() else {
+            self.notice =
+                Some("Open a repository before choosing one of its worktrees.".to_owned());
+            cx.notify();
+            return;
+        };
+        if summary.path() == path {
+            return;
+        }
+        let previous = self.previous_context();
+        self.begin_request();
+        let generation = self.generation;
+        self.notice = None;
+        cx.notify();
+        self.open_task = Some(cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_spawn(async move { proofread_git::open(&path) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.finish_open(generation, opened, Some((summary_name, previous)), cx)
+            })
+            .ok();
+        }));
+    }
+
+    /// Inspect one ref's own history, or return to the default history.
+    ///
+    /// This is exploration, not checkout: the branch actually checked out keeps
+    /// being reported separately, and only the walk's target changes. The
+    /// previous history is restored with a notice if the ref cannot be read.
+    pub(crate) fn inspect_ref(
+        &mut self,
+        target: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let LocalRepositoryState::Open { summary, .. } = &self.state else {
+            return Err("No commits are available to inspect a ref in.".to_owned());
+        };
+        let path = summary.path().to_path_buf();
+        let previous = self.previous_context();
+        self.begin_request();
+        let generation = self.generation;
+        self.target = target.clone();
+        self.notice = None;
+        // The displayed history belonged to the previous target. Clearing it
+        // before the new one is read makes the workspace show its own loading
+        // state instead of the abandoned scope's commits.
+        if let LocalRepositoryState::Open {
+            history,
+            graph,
+            lanes,
+            ref_tips,
+            has_more,
+            problem,
+            ..
+        } = &mut self.state
+        {
+            history.clear();
+            graph.clear();
+            *lanes = crate::graph::GraphLanes::new();
+            ref_tips.clear();
+            *has_more = true;
+            *problem = None;
+        }
+        cx.emit(LocalGitEvent::RepositoryChanged);
+        cx.notify();
+        let requested = target.clone();
+        let finished = requested.clone();
+        self.page_in_flight = true;
+        self.history_task = Some(cx.spawn(async move |this, cx| {
+            let page = cx
+                .background_spawn(async move {
+                    proofread_git::read_history_at(
+                        &path,
+                        requested.as_deref(),
+                        None,
+                        HISTORY_PAGE_SIZE,
+                    )
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.finish_inspect(generation, finished, previous, page, cx)
+            })
+            .ok();
+        }));
+        Ok(())
+    }
+
+    /// Cancel every in-flight request and start a new generation.
+    ///
+    /// A cancelled page task will never report, so the page guard is cleared
+    /// here: leaving it set would refuse the next page for ever.
+    fn begin_request(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.preparing = None;
+        self.commit_task = None;
+        self.history_task = None;
+        self.catalog_task = None;
+        self.page_in_flight = false;
+    }
+
+    /// The context a navigation request may restore if it fails.
+    fn previous_context(&self) -> PreviousContext {
+        PreviousContext {
+            state: self.state.clone(),
+            target: self.target.clone(),
+            catalog: self.catalog.clone(),
+            catalog_problem: self.catalog_problem.clone(),
+        }
+    }
+
+    /// Restore a context whose replacement failed, in full.
+    fn restore(&mut self, previous: PreviousContext) {
+        self.state = previous.state;
+        self.target = previous.target;
+        self.catalog = previous.catalog;
+        self.catalog_problem = previous.catalog_problem;
+        // The previous context's page, if any, was cancelled with the request
+        // that was abandoned; nothing is in flight for it any more.
+        self.page_in_flight = false;
+        self.history_task = None;
+    }
+
+    /// The identity of the context the workspace should display.
+    ///
+    /// It combines the shared repository, the active checkout, and the ref scope
+    /// being inspected: a history page arriving for another one of these must
+    /// not re-enter or clear the workspace's source.
+    pub(crate) fn context_key(&self) -> Option<String> {
+        match &self.state {
+            LocalRepositoryState::Closed => None,
+            LocalRepositoryState::Opening { path } => Some(format!("opening:{}", path.display())),
+            LocalRepositoryState::Open { summary, .. } => Some(format!(
+                "{}|{}|{}",
+                summary.id(),
+                summary.path().display(),
+                self.target.as_deref().unwrap_or("HEAD")
+            )),
+            LocalRepositoryState::Failed { path, .. } => Some(format!("failed:{}", path.display())),
+        }
+    }
+
+    /// The full name of the ref whose history is being inspected, if any.
+    pub(crate) fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    /// The open repository's existing worktrees and refs, when read.
+    pub(crate) fn catalog(&self) -> Option<&NavigationCatalog> {
+        self.catalog.as_ref()
+    }
+
+    /// Why the worktree/ref catalog could not be read, when it could not.
+    pub(crate) fn catalog_problem(&self) -> Option<&str> {
+        self.catalog_problem.as_deref()
+    }
+
+    /// Why the last navigation attempt failed, while the context stays usable.
+    pub(crate) fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Repositories visited in this session, most recent first.
+    pub(crate) fn repositories(&self) -> &[KnownRepository] {
+        &self.repositories
     }
 
     /// Retain the opened repository state while another source is shown.
@@ -181,8 +419,38 @@ impl LocalGit {
         cx.notify();
     }
 
-    fn finish_open(&mut self, generation: u64, opened: RepositoryOpen, cx: &mut Context<Self>) {
+    fn finish_open(
+        &mut self,
+        generation: u64,
+        opened: RepositoryOpen,
+        switching: Option<(String, PreviousContext)>,
+        cx: &mut Context<Self>,
+    ) {
         if generation != self.generation {
+            return;
+        }
+        if let RepositoryOpen::Unusable { path, problem } = opened {
+            match switching {
+                Some((name, previous)) => {
+                    self.restore(previous);
+                    self.notice = Some(format!(
+                        "{name} could not be opened as a worktree: {problem}"
+                    ));
+                    self.page_in_flight = false;
+                    self.history_task = None;
+                    cx.emit(LocalGitEvent::RepositoryChanged);
+                    cx.notify();
+                }
+                None => {
+                    self.state = LocalRepositoryState::Failed { path, problem };
+                    self.target = None;
+                    self.catalog = None;
+                    self.catalog_problem = None;
+                    self.notice = None;
+                    cx.emit(LocalGitEvent::RepositoryChanged);
+                    cx.notify();
+                }
+            }
             return;
         }
         self.state = match opened {
@@ -211,11 +479,67 @@ impl LocalGit {
             }
             _ => return,
         };
+        self.target = None;
+        self.catalog = None;
+        self.catalog_problem = None;
+        self.notice = None;
+        self.remember_repository();
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
         if matches!(self.state, LocalRepositoryState::Open { .. }) {
             self.load_more(cx);
         }
+        self.load_catalog(cx);
+    }
+
+    /// Record the repository a user can return to in this session.
+    fn remember_repository(&mut self) {
+        let Some(summary) = self.summary() else {
+            return;
+        };
+        let path = summary.path().to_path_buf();
+        let name = summary.repository_name();
+        self.repositories.retain(|entry| entry.path != path);
+        self.repositories.insert(0, KnownRepository { path, name });
+        self.repositories.truncate(MAX_KNOWN_REPOSITORIES);
+    }
+
+    /// Read the open repository's existing worktrees and refs.
+    fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
+            return;
+        };
+        let generation = self.generation;
+        self.catalog_task = Some(cx.spawn(async move |this, cx| {
+            let catalog = cx
+                .background_spawn(async move { proofread_git::read_navigation(&path) })
+                .await;
+            this.update(cx, |this, cx| this.finish_catalog(generation, catalog, cx))
+                .ok();
+        }));
+    }
+
+    fn finish_catalog(
+        &mut self,
+        generation: u64,
+        catalog: Result<NavigationCatalog, proofread_git::Problem>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        match catalog {
+            Ok(catalog) => {
+                self.catalog_problem = catalog.problem().map(str::to_owned);
+                self.catalog = Some(catalog);
+            }
+            Err(problem) => {
+                self.catalog = None;
+                self.catalog_problem = Some(problem.message().to_owned());
+            }
+        }
+        cx.emit(LocalGitEvent::RepositoryChanged);
+        cx.notify();
     }
 
     /// Read the next bounded page of history.
@@ -223,7 +547,7 @@ impl LocalGit {
         if self.page_in_flight {
             return;
         }
-        let (path, after) = match &self.state {
+        let (path, after, target) = match &self.state {
             LocalRepositoryState::Open {
                 summary,
                 history,
@@ -236,6 +560,7 @@ impl LocalGit {
                 (
                     summary.path().to_path_buf(),
                     history.last().map(|entry| entry.oid().to_owned()),
+                    self.target.clone(),
                 )
             }
             _ => return,
@@ -245,7 +570,12 @@ impl LocalGit {
         self.history_task = Some(cx.spawn(async move |this, cx| {
             let page = cx
                 .background_spawn(async move {
-                    proofread_git::read_history(&path, after.as_deref(), HISTORY_PAGE_SIZE)
+                    proofread_git::read_history_at(
+                        &path,
+                        target.as_deref(),
+                        after.as_deref(),
+                        HISTORY_PAGE_SIZE,
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| this.finish_history(generation, page, cx))
@@ -259,12 +589,12 @@ impl LocalGit {
         page: Result<proofread_git::HistoryPage, proofread_git::Problem>,
         cx: &mut Context<Self>,
     ) {
-        // Whatever the outcome, no page is in flight any more: a later request
-        // may read the next one.
-        self.page_in_flight = false;
+        // A stale answer must not release the guard of the page that replaced
+        // it; only the request that is still current may do that.
         if generation != self.generation {
             return;
         }
+        self.page_in_flight = false;
         let LocalRepositoryState::Open {
             history,
             graph,
@@ -293,6 +623,62 @@ impl LocalGit {
             Err(failure) => {
                 *has_more = false;
                 *problem = Some(failure.message().to_owned());
+            }
+        }
+        cx.emit(LocalGitEvent::RepositoryChanged);
+        cx.notify();
+    }
+
+    /// Apply the first page of an inspected ref scope, or restore the prior
+    /// context in full.
+    fn finish_inspect(
+        &mut self,
+        generation: u64,
+        requested: Option<String>,
+        previous: PreviousContext,
+        page: Result<proofread_git::HistoryPage, proofread_git::Problem>,
+        cx: &mut Context<Self>,
+    ) {
+        // A stale answer belongs to a cancelled request; it must not release
+        // the guard held by the request that replaced it.
+        if generation != self.generation || self.target != requested {
+            return;
+        }
+        self.page_in_flight = false;
+        match page {
+            Ok(page) => {
+                let LocalRepositoryState::Open {
+                    history,
+                    graph,
+                    lanes,
+                    ref_tips,
+                    has_more,
+                    problem,
+                    ..
+                } = &mut self.state
+                else {
+                    return;
+                };
+                history.clear();
+                graph.clear();
+                *lanes = crate::graph::GraphLanes::new();
+                ref_tips.clear();
+                for entry in page.entries() {
+                    graph.push(lanes.push(entry.oid(), entry.parents()));
+                    history.push(entry.clone());
+                }
+                *ref_tips = page.ref_tips().to_vec();
+                *has_more = page.has_more();
+                *problem = None;
+                self.notice = None;
+            }
+            Err(failure) => {
+                let shown = requested.as_deref().unwrap_or("HEAD");
+                self.restore(previous);
+                self.notice = Some(format!(
+                    "`{shown}` could not be inspected: {}. The previous history is still shown.",
+                    failure.message()
+                ));
             }
         }
         cx.emit(LocalGitEvent::RepositoryChanged);
@@ -414,6 +800,18 @@ impl LocalGit {
 }
 
 impl EventEmitter<LocalGitEvent> for LocalGit {}
+
+/// The short human form of a full ref name.
+///
+/// The full name stays the identity; this is only what the chrome shows for a
+/// ref whose catalog entry is not loaded (yet).
+pub(crate) fn ref_display_name(full_name: &str) -> String {
+    full_name
+        .strip_prefix("refs/heads/")
+        .or_else(|| full_name.strip_prefix("refs/remotes/"))
+        .unwrap_or(full_name)
+        .to_owned()
+}
 
 /// A short statement of what `HEAD` names, for the chrome band.
 ///
