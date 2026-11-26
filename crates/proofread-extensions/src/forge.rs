@@ -626,8 +626,7 @@ fn translate_side(
     let encoding = as_string(field(fields, "encoding", at)?, &format!("{at} encoding"))?;
     if encoding != crate::wire::CONTENT_ENCODING_BASE64 {
         return Err(format!(
-            "{at} declares content encoding {encoding:?}; this contract carries 
-             `{}`",
+            "{at} declares content encoding {encoding:?}; this contract carries `{}`",
             crate::wire::CONTENT_ENCODING_BASE64
         ));
     }

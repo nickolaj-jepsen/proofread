@@ -128,8 +128,8 @@ pub(crate) fn decode(value: &str, at: &str, budget: &mut usize) -> Result<Vec<u8
             // A canonical encoding leaves the unused trailing bits of the final
             // quantum zero; a value that does not is a second spelling of the
             // same bytes and is refused rather than accepted in two forms. One
-            // padding character carries two used sextets, two padding characters
-            // carry one.
+            // padding character carries three used sextets (two whole bytes), two
+            // padding characters carry two (one whole byte).
             let spare = match pad {
                 2 => sextets[1] & 0b1111,
                 _ => sextets[2] & 0b11,
