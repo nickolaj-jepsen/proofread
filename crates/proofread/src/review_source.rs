@@ -95,6 +95,10 @@ pub(crate) fn forge_sections(reviews: &ReviewSet) -> Vec<ReviewSection> {
 /// The row's identity is derived from the commit's object id, so paging,
 /// reordering, and re-rendering all keep the persistent selection on the same
 /// commit.
+///
+/// The formatted labels are rebuilt from the loaded page on each frame. That is
+/// bounded work at a page of [`proofread_git::HISTORY_PAGE_SIZE`] rows; a larger
+/// history needs a virtualized list that formats only the visible rows.
 pub(crate) fn local_sections(entries: &[HistoryEntry]) -> Vec<ReviewSection> {
     let rows = entries
         .iter()

@@ -525,6 +525,54 @@ fn a_text_side_over_the_read_cap_is_described_with_its_real_size() {
     );
 }
 
+/// A *modified* large text file is bounded too.
+///
+/// A delta for a modified file reports no size at all in a tree-to-tree diff
+/// (sizes are only resolved for added, deleted, or similarity-matched entries),
+/// so a guard that trusted the delta would load the whole blob. Both sides here
+/// are over the cap and both must be described with their own real size.
+#[test]
+fn a_modified_side_over_the_read_cap_is_described_with_its_real_size() {
+    let fixture = Fixture::empty();
+    let first = format!("{}\n", "a".repeat(600 * 1024));
+    let second = format!("{}\n", "b".repeat(700 * 1024));
+    fixture.commit(
+        "Add a large note",
+        &[Change::OwnedText("big.txt", first.clone())],
+    );
+    let modified = fixture.commit(
+        "Rewrite the large note",
+        &[Change::OwnedText("big.txt", second.clone())],
+    );
+
+    let review = read_commit(fixture.path(), &modified.to_string()).expect("the commit");
+    let file = review
+        .comparison()
+        .files()
+        .iter()
+        .find(|file| file.path() == "big.txt")
+        .expect("the large file is a modified file");
+    assert_eq!(file.status(), FileStatus::Modified);
+    for (side, expected) in [
+        (file.original(), first.len()),
+        (file.modified(), second.len()),
+    ] {
+        let content = side.version().expect("a present side").content();
+        let unloaded = content
+            .as_unloaded()
+            .expect("a side over the cap is described, not loaded");
+        assert_eq!(
+            unloaded.size(),
+            Some(expected as u64),
+            "the description reports the object's real size on the modified path"
+        );
+        assert!(
+            content.as_text().is_none(),
+            "a side over the cap is never materialized as text"
+        );
+    }
+}
+
 /// A changed file whose object cannot be read reports no size at all.
 #[test]
 fn a_side_whose_object_cannot_be_read_claims_no_size() {

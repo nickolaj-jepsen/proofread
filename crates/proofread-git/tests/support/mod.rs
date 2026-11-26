@@ -25,6 +25,8 @@ pub enum Change {
     Text(&'static str, &'static str),
     /// Write a file with these bytes.
     Bytes(&'static str, &'static [u8]),
+    /// Write a text file whose content is built by the test.
+    OwnedText(&'static str, String),
     /// Delete a file.
     Delete(&'static str),
 }
@@ -64,6 +66,9 @@ impl Fixture {
                 }
                 Change::Bytes(path, bytes) => {
                     self.write(path, bytes);
+                }
+                Change::OwnedText(path, content) => {
+                    self.write(path, content.as_bytes());
                 }
                 Change::Delete(path) => {
                     std::fs::remove_file(self.path().join(path)).expect("delete a fixture file");

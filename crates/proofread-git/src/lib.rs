@@ -58,10 +58,11 @@ pub const MAX_TEXT_SIDE_BYTES: usize = 512 * 1024;
 
 /// The stable identity of an opened repository: the shared Git directory.
 ///
-/// A repository and a worktree are separate concepts. This identity is the
-/// repository's common Git directory — the same value from every linked
-/// worktree — so two checkouts of one repository report one repository
-/// identity, while [`RepositorySummary::path`] and
+/// A repository and a worktree are separate concepts. This identity is
+/// `Repository::commondir()` — the same value from every linked worktree, whose
+/// own `.git` is a per-worktree administrative directory under
+/// `commondir/worktrees/` — so two checkouts of one repository report one
+/// repository identity, while [`RepositorySummary::path`] and
 /// [`RepositorySummary::workdir`] name the checkout that was actually opened.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RepositoryId(String);

@@ -116,7 +116,10 @@ impl RepositoryOpen {
 /// Discovery does not walk up from the path: the user names the directory to
 /// open, and a directory that is not a repository is refused with a reason
 /// rather than replaced by an enclosing repository. Environment overrides such
-/// as `GIT_DIR` are not consulted.
+/// as `GIT_DIR` are not consulted either: libgit2 reads them only when
+/// `GIT_REPOSITORY_OPEN_FROM_ENV` is passed (`repository.c`: `use_env = !!(flags &
+/// GIT_REPOSITORY_OPEN_FROM_ENV)`), and this adapter opens with `NO_SEARCH`
+/// only.
 pub fn open(path: impl AsRef<Path>) -> RepositoryOpen {
     let path = path.as_ref();
     match open_repository(path) {
