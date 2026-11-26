@@ -1,0 +1,621 @@
+//! UI integration tests: open a real repository and review a commit.
+//!
+//! Every test drives the production Proofread window: the chrome's open
+//! command and its path dialog, the history rows, the detail region, and the
+//! same keyboard bindings a user has. The repositories are temporary ones
+//! created for each test with libgit2, never a developer's own repository, and
+//! their durable state is compared before and after the workflow.
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext};
+use tempfile::TempDir;
+
+/// A temporary real repository, created with libgit2.
+struct Fixture {
+    dir: TempDir,
+    repository: git2::Repository,
+}
+
+impl Fixture {
+    fn empty() -> Self {
+        let dir = TempDir::new().expect("a temporary directory");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository =
+            git2::Repository::init_opts(dir.path(), &options).expect("a new repository");
+        Self { dir, repository }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Write `files`, stage everything, and commit on `HEAD`.
+    fn commit(&self, message: &str, files: &[(&str, &str)]) -> git2::Oid {
+        for (path, content) in files {
+            let full = self.path().join(path);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).expect("a fixture directory");
+            }
+            std::fs::write(full, content).expect("a fixture file");
+        }
+        let mut index = self.repository.index().expect("a fixture index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage fixture files");
+        let tree_id = index.write_tree().expect("a fixture tree");
+        index.write().expect("write the fixture index");
+        let tree = self.repository.find_tree(tree_id).expect("a tree");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let parent = self
+            .repository
+            .head()
+            .ok()
+            .and_then(|head| head.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        self.repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &parents,
+            )
+            .expect("a fixture commit")
+    }
+
+    fn head(&self) -> git2::Oid {
+        self.repository
+            .head()
+            .expect("a head")
+            .target()
+            .expect("a head target")
+    }
+
+    fn refs(&self) -> Vec<(String, git2::Oid)> {
+        let mut refs: Vec<(String, git2::Oid)> = self
+            .repository
+            .references()
+            .expect("refs")
+            .map(|reference| {
+                let reference = reference.expect("a reference");
+                (
+                    reference.name().unwrap_or("").to_owned(),
+                    reference.target().unwrap_or(git2::Oid::ZERO_SHA1),
+                )
+            })
+            .collect();
+        refs.sort();
+        refs
+    }
+
+    fn index_bytes(&self) -> Vec<u8> {
+        std::fs::read(self.repository.path().join("index")).expect("the index")
+    }
+
+    fn worktree_bytes(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        collect(self.path(), self.path(), &mut files);
+        files.sort();
+        files
+    }
+
+    fn has_empty_tree_object(&self) -> bool {
+        self.repository.odb().expect("an object database").exists(
+            git2::Oid::from_str("4b825dc642cb6eb9a060e54bf8d69288fbee4904").expect("a tree"),
+        )
+    }
+}
+
+fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries {
+        let entry = entry.expect("an entry");
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".git") {
+            continue;
+        }
+        if path.is_dir() {
+            collect(root, &path, files);
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            files.push((
+                path.strip_prefix(root)
+                    .expect("a relative path")
+                    .to_path_buf(),
+                bytes,
+            ));
+        }
+    }
+}
+
+/// The commits of [`history_fixture`], in history order.
+struct Commits {
+    root: git2::Oid,
+    second: git2::Oid,
+    head: git2::Oid,
+}
+
+/// A repository with a root commit, a normal commit and one more normal commit.
+fn history_fixture() -> (Fixture, Commits) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit(
+        "Open the workspace\n\nAdd the manifest and the first window.",
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/proofread\"]\n",
+            ),
+            ("notes.txt", "alpha\nbeta\n"),
+        ],
+    );
+    let second = fixture.commit(
+        "Split the workspace",
+        &[
+            (
+                "src/view.rs",
+                "//! The production view.\npub const HISTORY_MIN_WIDTH: f32 = 15.0;\n",
+            ),
+            ("notes.txt", "alpha\nBETA\n"),
+        ],
+    );
+    let head = fixture.commit(
+        "Add the diff region",
+        &[(
+            "src/detail.rs",
+            "pub fn render() -> &'static str {\n    \"diff\"\n}\n",
+        )],
+    );
+    (fixture, Commits { root, second, head })
+}
+
+fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
+    cx.update(proofread::init);
+    let (handle, _view) = cx
+        .update(proofread::open)
+        .expect("open the production Proofread window");
+    handle
+}
+
+/// Open `path` through the production dialog: the chrome command, the path
+/// field, and the dialog's own confirm button.
+fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
+    window.render_frame(cx);
+    window.click("proofread-open-repository", cx);
+    window.render_frame(cx);
+    window.click("proofread-repository-path", cx);
+    window.input(path.to_string_lossy().as_ref(), cx);
+    window.click("proofread-repository-open", cx);
+}
+
+/// Run queued foreground work until `done` observes the expected state.
+///
+/// The repository read and the comparison preparation happen on the background
+/// executor, so the test waits for them instead of assuming a frame is enough.
+fn settle_until(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    mut done: impl FnMut(&mut gpui_kit::Window) -> bool,
+) {
+    for _ in 0..400 {
+        cx.run_until_parked();
+        let reached = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window)
+            })
+            .expect("render the Proofread window");
+        if reached {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the workspace did not reach the expected state");
+}
+
+fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
+    window
+        .find_all_by_label(label)
+        .iter()
+        .any(|element| element.visible())
+}
+
+#[gpui_kit::test]
+fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut TestAppContext) {
+    let (fixture, commits) = history_fixture();
+    let Commits { second, head, .. } = commits;
+    let handle = open_proofread(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 3
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        // The chrome names the repository and says where the data came from;
+        // the checked-out branch is shown as the worktree's fact.
+        assert_eq!(
+            window.find("proofread-context").label(),
+            Some(
+                fixture
+                    .path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+        assert_eq!(
+            window.find("proofread-repository-notice").label(),
+            Some("Local repository")
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("branch main")
+        );
+
+        // Both commits are listed newest first, from their own metadata.
+        assert_eq!(
+            window
+                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                    &head
+                )))
+                .label(),
+            Some(format!("{} · Add the diff region", &head.to_string()[..7]).as_str())
+        );
+        assert_eq!(
+            window
+                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                    &second
+                )))
+                .label(),
+            Some(format!("{} · Split the workspace", &second.to_string()[..7]).as_str())
+        );
+
+        // Opening selects the newest commit and shows its real content.
+        assert_eq!(
+            window
+                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                    &head
+                )))
+                .selected(),
+            Some(true)
+        );
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some("Add the diff region")
+        );
+        assert_eq!(
+            window.find("proofread-commit-attribution").label(),
+            Some("Ada Lovelace · 2024-03-04 10:12")
+        );
+        assert_eq!(
+            window.find("proofread-comparison-target").label(),
+            Some(format!("{} → {}", &second.to_string()[..7], &head.to_string()[..7]).as_str())
+        );
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 1")
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            visible_label(window, "pub fn render() -> &'static str {"),
+            "the commit's added source is the reviewable content"
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+/// The comparison identity the history row uses for a commit.
+fn proofread_git_comparison(oid: &git2::Oid) -> proofread_review::ComparisonId {
+    proofread_review::ComparisonId::new(format!("git/{oid}"))
+}
+
+#[gpui_kit::test]
+fn the_root_commit_is_reviewed_against_the_empty_tree(cx: &mut TestAppContext) {
+    let (fixture, _commits) = history_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 3
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        // The oldest commit is the root: End moves to it, and it compares
+        // against an explicit empty tree rather than showing no changes.
+        window.click("proofread-history-pane", cx);
+        window.press("end", cx);
+    })
+    .expect("select the root commit");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label.starts_with("Empty tree → "))
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some("Open the workspace")
+        );
+        assert!(
+            window
+                .find("proofread-comparison-target")
+                .label()
+                .is_some_and(|label| label.starts_with("Empty tree → ")),
+            "a root commit's baseline is named"
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            visible_label(window, "members = [\"crates/proofread\"]"),
+            "the root commit's whole content is the reviewable source"
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn a_path_that_is_not_a_repository_is_reported_and_the_workspace_still_works(
+    cx: &mut TestAppContext,
+) {
+    let directory = TempDir::new().expect("a temporary directory");
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, directory.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-repository-unusable").is_some()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        let problem = window.find("proofread-repository-unusable");
+        assert_eq!(problem.role(), Some(Role::Alert));
+        let label = problem.label().unwrap_or_default().to_owned();
+        assert!(
+            label.contains("could not be opened as a Git repository"),
+            "the history region says what failed: {label}"
+        );
+        assert!(
+            label.contains(&directory.path().display().to_string()),
+            "the failure names the path the user chose: {label}"
+        );
+
+        // The rest of the workspace is unaffected: the built-in review still
+        // opens and shows sample data.
+        window.click("proofread-open-sample", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-context").label(),
+            Some("Sample review")
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn an_unborn_repository_says_it_has_no_commits_yet(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // The command is reachable from the keyboard wherever focus sits in the
+        // window, and it opens the same path dialog the pointer reaches.
+        window.press("ctrl-o", cx);
+        window.render_frame(cx);
+        assert!(
+            window.find("proofread-repository-path").visible(),
+            "the open command's path field is shown"
+        );
+        window.click("proofread-repository-path", cx);
+        window.input(fixture.path().to_string_lossy().as_ref(), cx);
+        window.click("proofread-repository-open", cx);
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-repository-unborn").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let message = window.find("proofread-repository-unborn");
+        let label = message.label().unwrap_or_default().to_owned();
+        assert!(
+            label.contains("has no commits yet"),
+            "an empty repository is an answer, not a failure: {label}"
+        );
+        assert_eq!(
+            window.find("proofread-repository-head").label(),
+            Some("unborn main")
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn rapid_selection_shows_only_the_current_commit(cx: &mut TestAppContext) {
+    let (fixture, commits) = history_fixture();
+    let Commits { root, .. } = commits;
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 3
+    });
+
+    // Ask for the root commit, then immediately for another one, before either
+    // preparation can be applied.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            proofread::identity::commit_row(&proofread_git_comparison(&root)),
+            cx,
+        );
+        window.click(
+            proofread::identity::commit_row(&proofread_git_comparison(&commits.second)),
+            cx,
+        );
+    })
+    .expect("rapid selection");
+
+    settle_until(cx, handle, |window| {
+        window.find("proofread-file-indicator").label().is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // The second commit is the current selection, and its content is what is
+        // shown: the abandoned root selection never becomes the displayed
+        // review.
+        assert_eq!(
+            window
+                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                    &commits.second
+                )))
+                .selected(),
+            Some(true)
+        );
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some("Split the workspace")
+        );
+        assert!(
+            visible_label(window, "pub const HISTORY_MIN_WIDTH: f32 = 15.0;"),
+            "the current commit's content is shown"
+        );
+        assert!(
+            !visible_label(window, "members = [\"crates/proofread\"]"),
+            "the abandoned selection's content is not shown"
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn reviewing_a_repository_changes_no_ref_head_index_or_working_file(cx: &mut TestAppContext) {
+    let (fixture, _commits) = history_fixture();
+    let refs_before = fixture.refs();
+    let index_before = fixture.index_bytes();
+    let worktree_before = fixture.worktree_bytes();
+    let empty_tree_before = fixture.has_empty_tree_object();
+    let head_before = fixture.head();
+    let handle = open_proofread(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 3
+    });
+    // Visit both commits, including the root commit whose baseline is the empty
+    // tree, and let both comparisons be prepared.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-history-pane", cx);
+        window.press("end", cx);
+    })
+    .expect("select the root commit");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-file-indicator").label().is_some()
+    });
+
+    assert_eq!(fixture.head(), head_before, "HEAD is unchanged");
+    assert_eq!(fixture.refs(), refs_before, "no ref was created or moved");
+    assert_eq!(
+        fixture.index_bytes(),
+        index_before,
+        "the index is unchanged"
+    );
+    assert_eq!(
+        fixture.worktree_bytes(),
+        worktree_before,
+        "no working file was touched"
+    );
+    assert_eq!(
+        fixture.has_empty_tree_object(),
+        empty_tree_before,
+        "reviewing a root commit wrote no object"
+    );
+}
+
+#[gpui_kit::test]
+fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    for index in 0..55 {
+        fixture.commit(
+            &format!("Commit {index}"),
+            &[("log.txt", &format!("{index}\n"))],
+        );
+    }
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-history-more").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find_all_by_role(Role::ListItem).len(),
+            proofread_git::HISTORY_PAGE_SIZE,
+            "the first page is bounded"
+        );
+        assert_eq!(
+            window.find("proofread-history-more").label(),
+            Some("Load more commits")
+        );
+    })
+    .expect("the bounded first page");
+
+    cx.update_window(handle, |_, window, cx| {
+        // The control sits below the first page, so the keyboard command that
+        // reads the next page is the path that works from anywhere.
+        window.press("ctrl-l", cx);
+    })
+    .expect("load the next page");
+    settle_until(cx, handle, |window| {
+        window.find_all_by_role(Role::ListItem).len() == 55
+    });
+    cx.update_window(handle, |_, window, _| {
+        // The oldest commit of all is now listed, and no further page remains.
+        assert!(
+            window.try_find("proofread-history-more").is_none(),
+            "the whole history has been read"
+        );
+        // The oldest commit of all is now listed; it sits below the viewport,
+        // so its presence is asserted by identity rather than by visibility.
+        let root = fixture
+            .repository
+            .revparse_single("HEAD~54")
+            .expect("the root commit")
+            .id();
+        assert_eq!(
+            window
+                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                    &root
+                )))
+                .label(),
+            Some(format!("{} · Commit 0", &root.to_string()[..7]).as_str())
+        );
+    })
+    .expect("the whole history");
+}

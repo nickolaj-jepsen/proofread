@@ -26,9 +26,14 @@ pub trait ComparisonTool {
 ///
 /// Built-in tools are registered here exactly like optional ones; the
 /// workspace has no per-tool branch.
+///
+/// A tool must be `Send + Sync` because the set may be shared with the
+/// background executor: preparing a real repository comparison is expensive,
+/// so the workspace selects and runs the tool off the UI thread and applies the
+/// resulting presentation only if its request is still current.
 #[derive(Default)]
 pub struct ComparisonTools {
-    tools: Vec<Box<dyn ComparisonTool>>,
+    tools: Vec<Box<dyn ComparisonTool + Send + Sync>>,
 }
 
 impl ComparisonTools {
@@ -38,13 +43,13 @@ impl ComparisonTools {
     }
 
     /// Registers a tool after the tools already present.
-    pub fn with(mut self, tool: impl ComparisonTool + 'static) -> Self {
+    pub fn with(mut self, tool: impl ComparisonTool + Send + Sync + 'static) -> Self {
         self.tools.push(Box::new(tool));
         self
     }
 
     /// The highest-priority tool that supports `comparison`.
-    pub fn select(&self, comparison: &Comparison) -> Option<&dyn ComparisonTool> {
+    pub fn select(&self, comparison: &Comparison) -> Option<&(dyn ComparisonTool + Send + Sync)> {
         self.tools
             .iter()
             .map(Box::as_ref)

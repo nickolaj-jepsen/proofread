@@ -5,6 +5,7 @@
 //! short human labels; the elements, identities, and selection are the
 //! workspace's own, so an extension cannot replace the review UI hierarchy.
 
+use proofread_git::HistoryEntry;
 use proofread_review::{Comparison, ComparisonId, ReviewMetadata, ReviewSet};
 use proofread_sample::SampleReview;
 
@@ -15,6 +16,8 @@ pub(crate) enum ActiveSource {
     Sample,
     /// A forge provider a loaded extension contributed.
     Forge { provider: String },
+    /// The local repository the user opened.
+    Local,
 }
 
 /// One review's identity and context, as its header states them.
@@ -85,6 +88,33 @@ pub(crate) fn forge_sections(reviews: &ReviewSet) -> Vec<ReviewSection> {
             }
         })
         .collect()
+}
+
+/// An opened repository's commits, one row each, as the history read them.
+///
+/// The row's identity is derived from the commit's object id, so paging,
+/// reordering, and re-rendering all keep the persistent selection on the same
+/// commit.
+pub(crate) fn local_sections(entries: &[HistoryEntry]) -> Vec<ReviewSection> {
+    let rows = entries
+        .iter()
+        .map(|entry| ComparisonRow {
+            id: entry.comparison_id(),
+            label: format!("{} · {}", entry.short_oid(), entry.subject()),
+            title: entry.subject().to_owned(),
+            secondary: format!(
+                "{} · {} · {}",
+                entry.short_oid(),
+                entry.author(),
+                entry.authored_at()
+            ),
+        })
+        .collect();
+    vec![ReviewSection {
+        key: "local".to_owned(),
+        header: None,
+        rows,
+    }]
 }
 
 fn comparison_row(comparison: &Comparison) -> ComparisonRow {

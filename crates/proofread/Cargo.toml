@@ -10,12 +10,15 @@ license.workspace = true
 [dependencies]
 gpui-kit.workspace = true
 proofread-extensions = { path = "../proofread-extensions" }
+proofread-git = { path = "../proofread-git" }
 proofread-review = { path = "../proofread-review" }
 proofread-sample = { path = "../proofread-sample" }
 proofread-text-diff = { path = "../proofread-text-diff" }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+git2 = { workspace = true }
+tempfile = "3.27"
 
 [lints]
 workspace = true

@@ -8,6 +8,8 @@ mod detail;
 mod groups;
 mod history;
 pub mod identity;
+mod local_git;
+mod presentation;
 mod review_source;
 mod tools;
 mod view;
@@ -52,6 +54,10 @@ gpui_kit::actions!(
         ShowPreviousGroupMember,
         /// Show the next comparison or file the selected group names.
         ShowNextGroupMember,
+        /// Ask for a local repository path and open it.
+        OpenRepository,
+        /// Read the next page of the open repository's history.
+        LoadMoreHistory,
     ]
 );
 
@@ -92,6 +98,13 @@ const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
 
 /// The key context in which review-outline navigation is bound.
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";
+
+/// The key context the whole workspace dispatches in.
+///
+/// Commands that are not owned by one pane — opening a repository, extending
+/// the history — are bound here, so they work from wherever focus sits inside
+/// the window.
+const WORKSPACE_KEY_CONTEXT: &str = "ProofreadWorkspace";
 
 /// The tallest the review outline grows before its own list scrolls.
 ///
@@ -137,6 +150,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("end", SelectLastGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("left", ShowPreviousGroupMember, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("right", ShowNextGroupMember, Some(GROUPS_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-o", OpenRepository, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
     ]);
 }
 

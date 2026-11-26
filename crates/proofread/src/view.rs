@@ -10,9 +10,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
+    input::{Input, InputState},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
 };
@@ -25,6 +26,7 @@ use gpui_kit::{
 use proofread_extensions::{
     ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
 };
+use proofread_git::{CommitReview, HeadState};
 use proofread_review::{
     Comparison, ComparisonId, FileId, GroupId, ReviewGroup, ReviewMetadata, ReviewSet,
     SourceProvenance,
@@ -34,13 +36,16 @@ use proofread_sample::{SampleCommit, SampleReview};
 use crate::detail::ReviewDetail;
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::history;
+use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
 use crate::review_source::{self, ActiveSource, ReviewSection};
+use crate::tools;
 use crate::{
     APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
-    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, SelectFirstCommit,
-    SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit, SelectNextGroup,
-    SelectPreviousCommit, SelectPreviousGroup, ShowNextChange, ShowNextFile, ShowNextGroupMember,
-    ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
+    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, LoadMoreHistory, OpenRepository,
+    SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit,
+    SelectNextGroup, SelectPreviousCommit, SelectPreviousGroup, ShowNextChange, ShowNextFile,
+    ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
+    WORKSPACE_KEY_CONTEXT,
 };
 
 /// The workspace context shown while no review source is open.
@@ -54,6 +59,12 @@ const SAMPLE_NOTICE: &str = "Sample data";
 
 /// The disclosure that separates extension-supplied data from a repository.
 const EXTENSION_NOTICE: &str = "Extension data";
+
+/// The one command that reads a real repository.
+const OPEN_REPOSITORY_ACTION: &str = "Open repository…";
+
+/// The disclosure that separates repository data from sample or plugin data.
+const REPOSITORY_NOTICE: &str = "Local repository";
 
 const HISTORY_PANE_TITLE: &str = "History";
 const HISTORY_EMPTY_TITLE: &str = "No commits yet";
@@ -132,6 +143,18 @@ pub struct Proofread {
     /// notification that changed nothing about the review does not re-request
     /// groups.
     observed_groups_for: Option<String>,
+    /// The local-repository capability: what is open and what is being read.
+    local: Entity<LocalGit>,
+    /// The path field of the open-repository dialog, while it is open.
+    repository_input: Option<Entity<InputState>>,
+    /// The commit the local source has prepared, so its metadata is shown above
+    /// the comparison the detail region displays.
+    local_review: Option<CommitReview>,
+    /// The repository identity the workspace last entered, so a late history
+    /// page for an already-shown repository does not re-enter its source.
+    observed_repository: Option<String>,
+    /// The local capability's changes: an open, a page, or a prepared commit.
+    _local_subscription: Subscription,
 }
 
 impl Proofread {
@@ -157,10 +180,16 @@ impl Proofread {
         history_focus.focus(window, cx);
         let extensions = cx.new(|cx| ExtensionHost::new(sources, cx));
         let plugin_slot = cx.new(|cx| PluginSlot::new(extensions.clone(), cx));
+        // One tool set is shared with the background executor: the local
+        // repository prepares its comparisons there through the same contract
+        // the sample review uses on the UI thread.
+        let tools = std::sync::Arc::new(tools::comparison_tools());
         let detail = {
             let extensions = extensions.clone();
-            cx.new(|cx| ReviewDetail::new(extensions, cx))
+            let tools = std::sync::Arc::clone(&tools);
+            cx.new(|cx| ReviewDetail::new(extensions, tools, cx))
         };
+        let local = cx.new(|cx| LocalGit::new(tools, cx));
         // The chrome's source selector and the history list both read the
         // host, so the root observes it: a declared provider, an arriving
         // review set, and an unload are all visible without another event.
@@ -171,6 +200,9 @@ impl Proofread {
             this.group_problem = None;
             this.sync_review_groups(cx);
             cx.notify();
+        });
+        let local_subscription = cx.subscribe(&local, |this, _, event, cx| {
+            this.on_local_event(event.clone(), cx);
         });
         Self {
             split: cx.new(|_| ResizableState::default()),
@@ -188,6 +220,11 @@ impl Proofread {
             group_member: 0,
             group_problem: None,
             observed_groups_for: None,
+            local,
+            repository_input: None,
+            local_review: None,
+            observed_repository: None,
+            _local_subscription: local_subscription,
         }
     }
 
@@ -209,7 +246,7 @@ impl Proofread {
                 .first()
                 .map(|commit| commit.comparison().id().clone())
         };
-        self.enter_source(ActiveSource::Sample, window, cx);
+        self.enter_source(ActiveSource::Sample, Some(window), cx);
         match first {
             Some(id) => self.select_comparison(id, cx),
             None => cx.notify(),
@@ -222,6 +259,19 @@ impl Proofread {
             return;
         }
         self.open_sample(window, cx);
+    }
+
+    /// Switch the workspace back to the repository it has open.
+    fn select_repository_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active == Some(ActiveSource::Local) {
+            return;
+        }
+        self.enter_source(ActiveSource::Local, Some(window), cx);
+        if self.selected.is_none()
+            && let Some(first) = self.comparison_order(cx).into_iter().next()
+        {
+            self.select_comparison(first, cx);
+        }
     }
 
     /// Switch the workspace to a forge provider the loaded plugin declared.
@@ -244,7 +294,7 @@ impl Proofread {
             ActiveSource::Forge {
                 provider: provider.to_owned(),
             },
-            window,
+            Some(window),
             cx,
         );
         self.extensions
@@ -253,7 +303,16 @@ impl Proofread {
     }
 
     /// Display `source`, clearing the comparison the previous one showed.
-    fn enter_source(&mut self, source: ActiveSource, window: &mut Window, cx: &mut Context<Self>) {
+    fn enter_source(
+        &mut self,
+        source: ActiveSource,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if source != ActiveSource::Local {
+            self.local_review = None;
+            self.local.update(cx, |local, cx| local.leave(cx));
+        }
         self.active = Some(source);
         self.selected = None;
         self.selected_group = None;
@@ -265,10 +324,169 @@ impl Proofread {
         self.suspend_groups(cx);
         self.detail.update(cx, |detail, cx| detail.clear(cx));
         // The command may have been activated from the keyboard: move the
-        // keyboard owner into the review, at the comparison list.
-        self.history_focus.focus(window, cx);
+        // keyboard owner into the review, at the comparison list. A background
+        // result has no window to focus through; the next pointer or Tab lands
+        // there, and the selection itself is already made.
+        if let Some(window) = window {
+            self.history_focus.focus(window, cx);
+        }
         self.sync_review_groups(cx);
         cx.notify();
+    }
+
+    /// Open the repository dialog with a real path field.
+    ///
+    /// The path is entered, not guessed: opening walks no parent directory and
+    /// consults no environment override. Both the dialog's confirm button and
+    /// Enter reach the same command.
+    fn open_repository_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/repository or worktree"));
+        self.repository_input = Some(input.clone());
+        let this = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = cx.theme();
+            let open = {
+                let this = this.clone();
+                let input = input.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut gpui_kit::App| {
+                    let path = input.read(cx).value().to_string();
+                    window.close_dialog(cx);
+                    this.update(cx, |this, cx| this.open_repository(path, cx));
+                }
+            };
+            dialog
+                .title(OPEN_REPOSITORY_ACTION.trim_end_matches('…'))
+                .child(
+                    div()
+                        .id("proofread-repository-form")
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_4()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("Repository or worktree directory"),
+                        )
+                        .child(Input::new(&input).id("proofread-repository-path").w_full()),
+                )
+                .footer(
+                    gpui_kit::base::h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("proofread-repository-cancel")
+                                .small()
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(
+                                    |_: &ClickEvent,
+                                     window: &mut Window,
+                                     cx: &mut gpui_kit::App| {
+                                        window.close_dialog(cx);
+                                    },
+                                ),
+                        )
+                        .child(
+                            Button::new("proofread-repository-open")
+                                .small()
+                                .outline()
+                                .label("Open")
+                                .on_click(open),
+                        ),
+                )
+        });
+    }
+
+    /// Hand an entered path to the local-repository capability.
+    fn open_repository(&mut self, path: String, cx: &mut Context<Self>) {
+        self.repository_input = None;
+        let path = path.trim().to_owned();
+        if path.is_empty() {
+            return;
+        }
+        self.local
+            .update(cx, |local, cx| local.open(path.into(), cx));
+    }
+
+    /// React to the local capability: an opened repository, a page, or a commit.
+    fn on_local_event(&mut self, event: LocalGitEvent, cx: &mut Context<Self>) {
+        match event {
+            LocalGitEvent::RepositoryChanged => {
+                let identity = {
+                    let local = self.local.read(cx);
+                    match local.state() {
+                        LocalRepositoryState::Closed => None,
+                        LocalRepositoryState::Opening { path } => {
+                            Some(format!("opening:{}", path.display()))
+                        }
+                        LocalRepositoryState::Open { summary, .. }
+                        | LocalRepositoryState::Unborn { summary } => {
+                            Some(summary.id().to_string())
+                        }
+                        LocalRepositoryState::Failed { path, .. } => {
+                            Some(format!("failed:{}", path.display()))
+                        }
+                    }
+                };
+                let Some(identity) = identity else {
+                    return;
+                };
+                // A new repository, or the same one reopened, replaces the
+                // workspace's source; a page arriving for the repository already
+                // on screen does not.
+                if self.observed_repository.as_deref() != Some(identity.as_str()) {
+                    self.observed_repository = Some(identity);
+                    self.local_review = None;
+                    self.enter_source(ActiveSource::Local, None, cx);
+                }
+                if self.active == Some(ActiveSource::Local)
+                    && self.selected.is_none()
+                    && let Some(first) = self.comparison_order(cx).into_iter().next()
+                {
+                    self.select_comparison(first, cx);
+                }
+                cx.notify();
+            }
+            LocalGitEvent::Prepared {
+                comparison,
+                review,
+                presentation,
+            } => {
+                // Only the commit the workspace still selects may replace what
+                // the detail shows: a late answer for an abandoned selection is
+                // dropped, not displayed.
+                if self.active != Some(ActiveSource::Local)
+                    || self.selected.as_ref() != Some(&comparison)
+                {
+                    return;
+                }
+                let review = *review;
+                let shown = review.comparison().clone();
+                self.local_review = Some(review);
+                self.detail.update(cx, |detail, cx| {
+                    detail.show_prepared(&shown, *presentation, cx)
+                });
+                cx.notify();
+            }
+            LocalGitEvent::PreparationFailed {
+                comparison,
+                message,
+            } => {
+                if self.active != Some(ActiveSource::Local)
+                    || self.selected.as_ref() != Some(&comparison)
+                {
+                    return;
+                }
+                self.local_review = None;
+                self.detail
+                    .update(cx, |detail, cx| detail.show_problem(message, cx));
+                cx.notify();
+            }
+        }
     }
 
     /// The active source's review, as the grouping provider needs it.
@@ -293,6 +511,7 @@ impl Proofread {
                 let fingerprint = groups_fingerprint(&source, &comparisons);
                 Some((source, comparisons, fingerprint))
             }
+            Some(ActiveSource::Local) => None,
             Some(ActiveSource::Forge { provider }) => {
                 let host = self.extensions.read(cx);
                 let ready = host.forge_selected().as_deref() == Some(provider.as_str());
@@ -353,6 +572,7 @@ impl Proofread {
                 .as_ref()?
                 .commit(id)
                 .map(|commit| commit.comparison().clone()),
+            Some(ActiveSource::Local) => None,
             Some(ActiveSource::Forge { provider }) => {
                 let host = self.extensions.read(cx);
                 if host.forge_selected().as_deref() != Some(provider.as_str()) {
@@ -370,6 +590,22 @@ impl Proofread {
     /// source supplied the comparison. The detail decides whether the content
     /// it already shows is the same comparison.
     fn select_comparison(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
+        if self.active == Some(ActiveSource::Local) {
+            // A repository comparison is read and diffed on the background
+            // executor. The detail states that it is loading and invalidates
+            // the previous comparison's plugin work before the fallible read
+            // starts; the prepared result arrives through the local capability.
+            self.selected = Some(id.clone());
+            self.selected_group = None;
+            self.group_member = 0;
+            self.local_review = None;
+            self.detail
+                .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
+            self.local
+                .update(cx, |local, cx| local.request_commit(&id, cx));
+            cx.notify();
+            return;
+        }
         let Some(comparison) = self.comparison_for(&id, cx) else {
             return;
         };
@@ -618,6 +854,10 @@ impl Proofread {
                     .map(|reviews| review_source::forge_sections(&reviews))
                     .unwrap_or_default()
             }
+            Some(ActiveSource::Local) => {
+                let local = self.local.read(cx);
+                review_source::local_sections(local.history_entries())
+            }
         }
     }
 
@@ -674,6 +914,13 @@ impl Proofread {
     fn selected_entry(&self, cx: &App) -> Option<SelectedEntry> {
         let id = self.selected.as_ref()?;
         match &self.active {
+            Some(ActiveSource::Local) => {
+                let review = self
+                    .local_review
+                    .as_ref()
+                    .filter(|review| review.comparison().id() == id)?;
+                Some(SelectedEntry::Local(review.clone()))
+            }
             Some(ActiveSource::Sample) => self
                 .sample
                 .as_ref()?
@@ -705,6 +952,17 @@ impl Proofread {
                 proofread_sample::SAMPLE_SOURCE_TITLE.to_owned(),
                 Some(SourceProvenance::Sample),
             ),
+            Some(ActiveSource::Local) => {
+                let local = self.local.read(cx);
+                let title = match local.state() {
+                    LocalRepositoryState::Closed => NO_REPOSITORY.to_owned(),
+                    LocalRepositoryState::Opening { path } => display_name(path),
+                    LocalRepositoryState::Open { summary, .. }
+                    | LocalRepositoryState::Unborn { summary } => summary.display_name(),
+                    LocalRepositoryState::Failed { path, .. } => display_name(path),
+                };
+                (title, Some(SourceProvenance::Repository))
+            }
             Some(ActiveSource::Forge { provider }) => {
                 let title = self
                     .extensions
@@ -732,8 +990,22 @@ impl Proofread {
             Some(SourceProvenance::Extension) => {
                 Some(("proofread-extension-notice", EXTENSION_NOTICE))
             }
+            Some(SourceProvenance::Repository) => {
+                Some(("proofread-repository-notice", REPOSITORY_NOTICE))
+            }
             _ => None,
         };
+        // The checkout's own state sits beside the repository's identity: which
+        // branch is checked out is a fact about this worktree, not about the
+        // history being reviewed.
+        let head = (self.active == Some(ActiveSource::Local))
+            .then(|| {
+                self.local
+                    .read(cx)
+                    .summary()
+                    .map(|summary| summary.head().clone())
+            })
+            .flatten();
         div()
             .id("proofread-titlebar")
             .test_support()
@@ -774,6 +1046,20 @@ impl Proofread {
                         .role(Role::Label)
                         .test_support()
                         .aria_label(label)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                )
+            })
+            .when_some(head, |this, head| {
+                let label = local_git::head_label(&head);
+                let _ = matches!(head, HeadState::Unborn { .. });
+                this.child(
+                    div()
+                        .id("proofread-repository-head")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(label.clone())
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(label),
@@ -831,6 +1117,7 @@ impl Proofread {
                     "proofread-history-body",
                 ),
             },
+            Some(ActiveSource::Local) => self.local_history_body(cx),
             Some(ActiveSource::Forge { provider }) => {
                 let provider = provider.clone();
                 let (declared, title, error, selected, reviews) = {
@@ -892,10 +1179,144 @@ impl Proofread {
         }
     }
 
+    /// The history region for the local repository.
+    ///
+    /// Every outcome lives in this region: opening, an empty or unborn
+    /// repository, a path that is not a repository, a page that could not be
+    /// read, and the commits themselves. Each says what happened and what the
+    /// user can do next, and none of them replaces the rest of the window.
+    fn local_history_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        enum LocalView {
+            Opening(String),
+            Failed {
+                path: String,
+                problem: String,
+            },
+            Unborn {
+                name: String,
+                head: String,
+            },
+            Ready {
+                sections: Vec<ReviewSection>,
+                has_more: bool,
+                problem: Option<String>,
+            },
+            Closed,
+        }
+        let view = {
+            let local = self.local.read(cx);
+            match local.state() {
+                LocalRepositoryState::Closed => LocalView::Closed,
+                LocalRepositoryState::Opening { path } => {
+                    LocalView::Opening(path.display().to_string())
+                }
+                LocalRepositoryState::Failed { path, problem } => LocalView::Failed {
+                    path: path.display().to_string(),
+                    problem: problem.clone(),
+                },
+                LocalRepositoryState::Unborn { summary } => LocalView::Unborn {
+                    name: summary.display_name(),
+                    head: local_git::head_label(summary.head()),
+                },
+                LocalRepositoryState::Open {
+                    history,
+                    has_more,
+                    problem,
+                    summary,
+                } => LocalView::Ready {
+                    sections: review_source::local_sections(history),
+                    has_more: *has_more,
+                    problem: problem
+                        .clone()
+                        .map(|problem| format!("{}: {problem}", summary.display_name())),
+                },
+            }
+        };
+        match view {
+            LocalView::Closed => render_empty_body(
+                EmptySpec {
+                    id: "proofread-history-empty",
+                    icon: IconName::FolderOpen,
+                    title: HISTORY_EMPTY_TITLE,
+                    description: HISTORY_EMPTY_DESCRIPTION,
+                },
+                "proofread-history-body",
+            ),
+            LocalView::Opening(path) => history_message(
+                "proofread-repository-opening",
+                &format!("Opening {path}…"),
+                false,
+                false,
+                cx,
+            ),
+            LocalView::Failed { path, problem } => history_message(
+                "proofread-repository-unusable",
+                &format!("{path} could not be opened as a Git repository: {problem}"),
+                true,
+                true,
+                cx,
+            ),
+            LocalView::Unborn { name, head } => history_message(
+                "proofread-repository-unborn",
+                &format!(
+                    "{name} has no commits yet ({head}). Commit something in Git, or open another repository."
+                ),
+                false,
+                true,
+                cx,
+            ),
+            LocalView::Ready {
+                sections,
+                has_more,
+                problem,
+            } => {
+                if let Some(problem) = problem {
+                    return history_message(
+                        "proofread-history-problem",
+                        &format!("The next page of history could not be read. {problem}"),
+                        true,
+                        true,
+                        cx,
+                    );
+                }
+                if sections.iter().all(|section| section.rows.is_empty()) {
+                    return history_message(
+                        "proofread-repository-loading",
+                        "Reading this repository's history…",
+                        false,
+                        false,
+                        cx,
+                    );
+                }
+                let trailing = has_more.then(|| {
+                    Button::new("proofread-history-more")
+                        .small()
+                        .outline()
+                        .label("Load more commits")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.local.update(cx, |local, cx| local.load_more(cx));
+                        }))
+                        .into_any_element()
+                });
+                self.comparison_list_body_with(sections, trailing, cx)
+            }
+        }
+    }
+
     /// The scrolling comparison list of one source.
     fn comparison_list_body(
         &self,
         sections: Vec<ReviewSection>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.comparison_list_body_with(sections, None, cx)
+    }
+
+    /// The comparison list, with an optional region-owned control after it.
+    fn comparison_list_body_with(
+        &self,
+        sections: Vec<ReviewSection>,
+        trailing: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let grouping = self.extensions.read(cx).grouping_state();
@@ -941,7 +1362,8 @@ impl Proofread {
                             this.select_comparison(id.clone(), cx)
                         }),
                         cx,
-                    )),
+                    ))
+                    .children(trailing),
             )
             .into_any_element()
     }
@@ -955,7 +1377,23 @@ impl Proofread {
                 title: HISTORY_PANE_TITLE,
                 focus: &self.history_focus,
                 key_context: HISTORY_KEY_CONTEXT,
-                trailing: None,
+                trailing: Some(
+                    // The command belongs to the region it changes, so it sits
+                    // in this pane's heading. It is deliberately not another
+                    // tab stop: the pane's Tab order stays "history, then
+                    // detail", and the command's keyboard path is the
+                    // workspace-wide `OpenRepository` action (Ctrl-O), which the
+                    // window binds and handles.
+                    Button::new("proofread-open-repository")
+                        .xsmall()
+                        .ghost()
+                        .tab_stop(false)
+                        .label(OPEN_REPOSITORY_ACTION)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_repository_dialog(window, cx);
+                        }))
+                        .into_any_element(),
+                ),
             },
             body,
             cx,
@@ -1144,7 +1582,17 @@ impl Proofread {
     /// source, so the workspace without a plugin looks exactly as before.
     fn render_sources(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let providers = self.extensions.read(cx).forge_providers();
-        if providers.is_empty() {
+        let repository = self
+            .local
+            .read(cx)
+            .summary()
+            .map(|summary| summary.display_name());
+        let failed = match self.local.read(cx).state() {
+            LocalRepositoryState::Failed { path, .. } => Some(display_name(path)),
+            _ => None,
+        };
+        let repository = repository.or(failed);
+        if providers.is_empty() && repository.is_none() {
             return None;
         }
         let active_forge = match &self.active {
@@ -1152,18 +1600,28 @@ impl Proofread {
             _ => None,
         };
         let active_sample = self.active == Some(ActiveSource::Sample);
-        let mut group = ButtonGroup::new("proofread-sources")
-            .compact()
-            .outline()
-            .child(
-                Button::new("proofread-source-sample")
+        let active_local = self.active == Some(ActiveSource::Local);
+        let mut group = ButtonGroup::new("proofread-sources").compact().outline();
+        if let Some(name) = repository {
+            group = group.child(
+                Button::new("proofread-source-repository")
                     .xsmall()
-                    .label("Sample review")
-                    .selected(active_sample)
+                    .label(name)
+                    .selected(active_local)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.select_sample_source(window, cx);
+                        this.select_repository_source(window, cx);
                     })),
             );
+        }
+        group = group.child(
+            Button::new("proofread-source-sample")
+                .xsmall()
+                .label("Sample review")
+                .selected(active_sample)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.select_sample_source(window, cx);
+                })),
+        );
         for provider in providers {
             let id = provider.id().to_owned();
             let selected = active_forge.as_deref() == Some(id.as_str());
@@ -1204,6 +1662,9 @@ impl Proofread {
             SelectedEntry::Sample(commit) => self.render_sample_metadata(commit, cx),
             SelectedEntry::Forge { review, comparison } => {
                 render_forge_metadata(review, comparison, cx)
+            }
+            SelectedEntry::Local(review) => {
+                render_commit_metadata(review.metadata(), review.comparison(), cx)
             }
         }
     }
@@ -1345,6 +1806,17 @@ impl Render for Proofread {
 
         let theme = cx.theme();
         div()
+            .id("proofread-window")
+            .test_support()
+            .key_context(WORKSPACE_KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &OpenRepository, window, cx| {
+                this.open_repository_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LoadMoreHistory, _, cx| {
+                if this.active == Some(ActiveSource::Local) {
+                    this.local.update(cx, |local, cx| local.load_more(cx));
+                }
+            }))
             .flex()
             .flex_col()
             .size_full()
@@ -1364,6 +1836,8 @@ enum SelectedEntry {
         review: ReviewMetadata,
         comparison: Comparison,
     },
+    /// One commit of the open local repository, as the adapter read it.
+    Local(CommitReview),
 }
 
 /// A review source's identity and context, above the comparison it supplied.
@@ -1589,4 +2063,117 @@ fn render_empty_body(spec: EmptySpec, body_id: &'static str) -> gpui_kit::AnyEle
                 ),
         )
         .into_any_element()
+}
+
+/// The metadata band for a commit read from a repository.
+///
+/// It is the same band the sample review uses — identity, attribution, subject,
+/// full message, and the explicit comparison target — so both sources read
+/// alike. A long message scrolls inside the band rather than clipping the
+/// comparison below it.
+fn render_commit_metadata(
+    metadata: &proofread_git::CommitMetadata,
+    comparison: &Comparison,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let target = format!(
+        "{} → {}",
+        comparison.original().label(),
+        comparison.modified().label()
+    );
+    div()
+        .id("proofread-commit-metadata")
+        .role(Role::Group)
+        .test_support()
+        .aria_label(metadata.subject().to_owned())
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(
+                    div()
+                        .id("proofread-commit-id")
+                        .test_support()
+                        .aria_label(metadata.short_id().to_owned())
+                        .child(metadata.short_id().to_owned()),
+                )
+                .child(
+                    div()
+                        .id("proofread-commit-attribution")
+                        .test_support()
+                        .aria_label(format!(
+                            "{} · {}",
+                            metadata.author(),
+                            metadata.authored_at()
+                        ))
+                        .child(format!(
+                            "{} · {}",
+                            metadata.author(),
+                            metadata.authored_at()
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .id("proofread-commit-subject")
+                .role(Role::Heading)
+                .test_support()
+                .aria_label(metadata.subject().to_owned())
+                .text_sm()
+                .font_medium()
+                .text_color(theme.foreground)
+                .child(metadata.subject().to_owned()),
+        )
+        .child(
+            // A long commit message has its own bounded scroll region, so the
+            // comparison keeps the surplus height instead of being pushed out.
+            div()
+                .id("proofread-commit-message-scroll")
+                .max_h_16()
+                .overflow_y_scrollbar()
+                .child(
+                    div()
+                        .id("proofread-commit-message")
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(metadata.body().to_owned())
+                        .whitespace_normal()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(metadata.body().to_owned()),
+                ),
+        )
+        .child(
+            div()
+                .id("proofread-comparison-target")
+                .role(Role::Label)
+                .test_support()
+                .aria_label(target.clone())
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(target),
+        )
+        .into_any_element()
+}
+
+/// The last component of a path, for naming a directory the user chose.
+fn display_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }

@@ -1,0 +1,336 @@
+//! The local-repository capability: what is open, what its history is, and the
+//! one commit comparison being prepared for it.
+//!
+//! This owner is deliberately narrow. It holds the repository the user opened,
+//! the bounded history pages read so far, and at most one in-flight commit
+//! preparation with the generation it belongs to. The window composes this
+//! entity; it does not keep repository state itself, and no Git handle or
+//! libgit2 type is stored here — every read opens and drops its own repository
+//! on the background executor and returns owned review data.
+//!
+//! Results are applied only when the request that produced them is still
+//! current: opening another repository increments the generation and cancels the
+//! previous open, history, and commit work, so a late answer for a repository or
+//! commit the workspace no longer shows is dropped instead of displayed.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
+use proofread_git::{
+    CommitReview, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, RepositoryOpen, RepositorySummary,
+};
+use proofread_review::{ComparisonId, ComparisonTools};
+
+use crate::presentation::ComparisonPresentation;
+
+/// What the workspace knows about the repository it is showing.
+pub(crate) enum LocalRepositoryState {
+    /// No repository has been opened in this session.
+    Closed,
+    /// A path is being opened on the background executor.
+    Opening {
+        /// The path the user asked to open.
+        path: PathBuf,
+    },
+    /// A repository with commits is open, with the pages read so far.
+    Open {
+        /// The opened repository and the checkout it came from.
+        summary: RepositorySummary,
+        /// The bounded history read so far, newest first.
+        history: Vec<HistoryEntry>,
+        /// Whether more commits remain on disk.
+        has_more: bool,
+        /// Why the next page could not be read, when it could not.
+        problem: Option<String>,
+    },
+    /// A readable repository whose `HEAD` has no commit yet.
+    Unborn {
+        /// The opened repository and the checkout it came from.
+        summary: RepositorySummary,
+    },
+    /// The chosen path is not a repository Proofread can read.
+    Failed {
+        /// The path the user asked to open.
+        path: PathBuf,
+        /// Why it could not be opened.
+        problem: String,
+    },
+}
+
+/// What changed in the local-repository capability.
+#[derive(Clone)]
+pub(crate) enum LocalGitEvent {
+    /// The repository, its history, or its loading state changed.
+    RepositoryChanged,
+    /// A commit's comparison is prepared and ready to display.
+    Prepared {
+        /// The comparison this result belongs to.
+        comparison: ComparisonId,
+        /// The commit's metadata and explicit comparison.
+        review: Box<CommitReview>,
+        /// The presentation computed off the UI thread.
+        presentation: Box<ComparisonPresentation>,
+    },
+    /// A commit's comparison could not be prepared.
+    PreparationFailed {
+        /// The comparison this failure belongs to.
+        comparison: ComparisonId,
+        /// Why it could not be prepared.
+        message: String,
+    },
+}
+
+/// The local-repository capability owner.
+pub(crate) struct LocalGit {
+    state: LocalRepositoryState,
+    /// Incremented whenever the repository context is replaced; results from an
+    /// older generation are dropped.
+    generation: u64,
+    /// The comparison currently being prepared, if any.
+    preparing: Option<ComparisonId>,
+    /// The tools every comparison is prepared through, shared with the
+    /// background executor.
+    tools: Arc<ComparisonTools>,
+    open_task: Option<Task<()>>,
+    history_task: Option<Task<()>>,
+    commit_task: Option<Task<()>>,
+}
+
+impl LocalGit {
+    /// Create the capability in its closed state.
+    pub(crate) fn new(tools: Arc<ComparisonTools>, _cx: &mut Context<Self>) -> Self {
+        Self {
+            state: LocalRepositoryState::Closed,
+            generation: 0,
+            preparing: None,
+            tools,
+            open_task: None,
+            history_task: None,
+            commit_task: None,
+        }
+    }
+
+    /// The current state.
+    pub(crate) fn state(&self) -> &LocalRepositoryState {
+        &self.state
+    }
+
+    /// The opened repository, when one is open either way.
+    pub(crate) fn summary(&self) -> Option<&RepositorySummary> {
+        match &self.state {
+            LocalRepositoryState::Open { summary, .. }
+            | LocalRepositoryState::Unborn { summary } => Some(summary),
+            _ => None,
+        }
+    }
+
+    /// Open `path` as a local repository on the background executor.
+    ///
+    /// Any previous repository, its history, and its prepared comparison are
+    /// replaced: an answer about another repository may not stay live.
+    pub(crate) fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.state = LocalRepositoryState::Opening { path: path.clone() };
+        self.preparing = None;
+        self.commit_task = None;
+        self.history_task = None;
+        cx.emit(LocalGitEvent::RepositoryChanged);
+        cx.notify();
+        self.open_task = Some(cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_spawn(async move { proofread_git::open(&path) })
+                .await;
+            this.update(cx, |this, cx| this.finish_open(generation, opened, cx))
+                .ok();
+        }));
+    }
+
+    /// Retain the opened repository state while another source is shown.
+    ///
+    /// Closing the workspace's view of a repository cancels its preparation, so
+    /// no comparison may arrive after the workspace stopped showing it.
+    pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.preparing = None;
+        self.commit_task = None;
+        cx.notify();
+    }
+
+    fn finish_open(&mut self, generation: u64, opened: RepositoryOpen, cx: &mut Context<Self>) {
+        if generation != self.generation {
+            return;
+        }
+        self.state = match opened {
+            RepositoryOpen::Ready(summary) => LocalRepositoryState::Open {
+                summary,
+                history: Vec::new(),
+                has_more: true,
+                problem: None,
+            },
+            RepositoryOpen::Unborn(summary) => LocalRepositoryState::Unborn { summary },
+            RepositoryOpen::Unusable { path, problem } => {
+                LocalRepositoryState::Failed { path, problem }
+            }
+            _ => return,
+        };
+        cx.emit(LocalGitEvent::RepositoryChanged);
+        cx.notify();
+        if matches!(self.state, LocalRepositoryState::Open { .. }) {
+            self.load_more(cx);
+        }
+    }
+
+    /// Read the next bounded page of history.
+    pub(crate) fn load_more(&mut self, cx: &mut Context<Self>) {
+        let (path, after) = match &self.state {
+            LocalRepositoryState::Open {
+                summary,
+                history,
+                has_more,
+                ..
+            } => {
+                if !*has_more {
+                    return;
+                }
+                (
+                    summary.path().to_path_buf(),
+                    history.last().map(|entry| entry.oid().to_owned()),
+                )
+            }
+            _ => return,
+        };
+        let generation = self.generation;
+        self.history_task = Some(cx.spawn(async move |this, cx| {
+            let page = cx
+                .background_spawn(async move {
+                    proofread_git::read_history(&path, after.as_deref(), HISTORY_PAGE_SIZE)
+                })
+                .await;
+            this.update(cx, |this, cx| this.finish_history(generation, page, cx))
+                .ok();
+        }));
+    }
+
+    fn finish_history(
+        &mut self,
+        generation: u64,
+        page: Result<proofread_git::HistoryPage, proofread_git::Problem>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.generation {
+            return;
+        }
+        let LocalRepositoryState::Open {
+            history,
+            has_more,
+            problem,
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        match page {
+            Ok(page) => {
+                history.extend(page.entries().iter().cloned());
+                *has_more = page.has_more();
+                *problem = None;
+            }
+            Err(failure) => {
+                *has_more = false;
+                *problem = Some(failure.message().to_owned());
+            }
+        }
+        cx.emit(LocalGitEvent::RepositoryChanged);
+        cx.notify();
+    }
+
+    /// Prepare one commit's comparison if it is part of the read history.
+    ///
+    /// The request carries the current generation; a result for another
+    /// repository or an abandoned request is refused when it arrives.
+    pub(crate) fn request_commit(&mut self, comparison: &ComparisonId, cx: &mut Context<Self>) {
+        let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
+            return;
+        };
+        let Some(oid) = self
+            .history_entries()
+            .iter()
+            .find(|entry| &entry.comparison_id() == comparison)
+            .map(|entry| entry.oid().to_owned())
+        else {
+            return;
+        };
+        let generation = self.generation;
+        let requested = comparison.clone();
+        let tools = Arc::clone(&self.tools);
+        self.preparing = Some(requested.clone());
+        self.commit_task = Some(cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_spawn(async move {
+                    let review = proofread_git::read_commit(&path, &oid)
+                        .map_err(|problem| problem.message().to_owned())?;
+                    let presentation =
+                        ComparisonPresentation::prepare(review.comparison(), &tools)?;
+                    Ok::<_, String>((review, presentation))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.finish_commit(generation, requested, prepared, cx)
+            })
+            .ok();
+        }));
+    }
+
+    fn finish_commit(
+        &mut self,
+        generation: u64,
+        comparison: ComparisonId,
+        prepared: Result<(CommitReview, ComparisonPresentation), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.generation || self.preparing.as_ref() != Some(&comparison) {
+            return;
+        }
+        self.preparing = None;
+        match prepared {
+            Ok((review, presentation)) => {
+                cx.emit(LocalGitEvent::Prepared {
+                    comparison,
+                    review: Box::new(review),
+                    presentation: Box::new(presentation),
+                });
+            }
+            Err(message) => cx.emit(LocalGitEvent::PreparationFailed {
+                comparison,
+                message,
+            }),
+        }
+        cx.notify();
+    }
+
+    /// The history rows read so far, newest first.
+    pub(crate) fn history_entries(&self) -> &[HistoryEntry] {
+        match &self.state {
+            LocalRepositoryState::Open { history, .. } => history,
+            _ => &[],
+        }
+    }
+}
+
+impl EventEmitter<LocalGitEvent> for LocalGit {}
+
+/// A short statement of what `HEAD` names, for the chrome band.
+///
+/// The checkout's branch is shown beside — never instead of — the repository's
+/// own identity: inspecting a repository is not the same question as which
+/// branch is checked out. Worktree and ref pickers arrive with ticket 11.
+pub(crate) fn head_label(head: &HeadState) -> String {
+    match head {
+        HeadState::Branch { name } => format!("branch {name}"),
+        HeadState::Detached { short_oid } => format!("detached at {short_oid}"),
+        HeadState::Unborn { branch: Some(name) } => format!("unborn {name}"),
+        HeadState::Unborn { branch: None } => "unborn".to_owned(),
+        _ => "head unknown".to_owned(),
+    }
+}

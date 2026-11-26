@@ -7,6 +7,8 @@
 //! owns the viewport and its scrolling; this region asks it to reveal a file
 //! header or a changed source line.
 
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
@@ -19,25 +21,9 @@ use gpui_kit::{
     TestSupportExt as _, Window, div,
 };
 use proofread_extensions::ExtensionHost;
-use proofread_review::{ChangedLines, Comparison, ComparisonTools, FileId, PreparedComparison};
+use proofread_review::{Comparison, ComparisonId, ComparisonTools, FileId};
 
-use crate::tools;
-
-/// One file of the displayed comparison, as navigation sees it.
-#[derive(Clone, Debug)]
-struct ShownFile {
-    file: FileId,
-    path: String,
-    changes: Vec<ChangedLines>,
-    unsupported: Option<String>,
-}
-
-/// One file of the displayed comparison the built-in text tool cannot show.
-#[derive(Clone, Debug)]
-struct UnsupportedFile {
-    file: FileId,
-    summary: String,
-}
+use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 
 /// The comparison currently displayed, with its selected file and change.
 #[derive(Clone, Debug)]
@@ -61,7 +47,9 @@ pub struct ReviewDetail {
     /// The retained Diff component state; one state shows every file of the
     /// current comparison and owns its scrolling.
     diff: Entity<DiffState>,
-    tools: ComparisonTools,
+    /// The tools a comparison is presented through, shared with the background
+    /// executor so a repository comparison is never prepared on the UI thread.
+    tools: Arc<ComparisonTools>,
     /// The plugin lifecycle and comparison bridge. The detail owns which
     /// presentation is selected; the host owns the contribution inventory,
     /// the request, and the result.
@@ -75,6 +63,8 @@ pub struct ReviewDetail {
     observed_file: Option<FileId>,
     unsupported: Vec<UnsupportedFile>,
     shown: Option<ShownComparison>,
+    /// The comparison whose presentation is being prepared off the UI thread.
+    pending: Option<ComparisonId>,
     error: Option<String>,
 }
 
@@ -84,7 +74,11 @@ impl ReviewDetail {
     /// The extension host is composed in rather than owned: this region asks
     /// it which plugin tools exist and records the user's selection, while the
     /// host keeps the plugin lifecycle and the comparison request.
-    pub fn new(extensions: Entity<ExtensionHost>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        extensions: Entity<ExtensionHost>,
+        tools: Arc<ComparisonTools>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let diff = cx.new(|cx| {
             DiffState::new(Vec::<DiffFile>::new(), cx)
                 .with_mode(gpui_kit::component::diff::DiffMode::Split)
@@ -92,13 +86,14 @@ impl ReviewDetail {
         let subscription = cx.observe(&extensions, |_, _, cx| cx.notify());
         Self {
             diff,
-            tools: tools::comparison_tools(),
+            tools,
             extensions,
             _extensions_subscription: subscription,
             comparison: None,
             observed_file: None,
             unsupported: Vec::new(),
             shown: None,
+            pending: None,
             error: None,
         }
     }
@@ -124,11 +119,8 @@ impl ReviewDetail {
         if self.comparison.as_ref() == Some(comparison) {
             return;
         }
-        self.shown = None;
-        self.error = None;
-        self.comparison = None;
-        self.observed_file = None;
-        self.unsupported.clear();
+        self.pending = None;
+        self.reset(cx);
         // Ownership starts at the comparison boundary: any request or result
         // that belonged to the replaced comparison is invalidated before the
         // fallible presentation work below, so a failure or an empty
@@ -136,33 +128,77 @@ impl ReviewDetail {
         self.extensions
             .update(cx, |host, cx| host.observe_comparison(comparison, None, cx));
 
-        let Some(tool) = self.tools.select(comparison) else {
-            self.fail("No comparison tool can present these changes.", cx);
-            return;
-        };
-        let prepared = tool.prepare(comparison);
-        let (files, unsupported) = match diff_files(&prepared) {
-            Ok(files) => files,
-            Err(error) => {
-                self.fail(error, cx);
-                return;
-            }
-        };
-        let shown_files = prepared
-            .files()
-            .iter()
-            .map(|file| ShownFile {
-                file: file.file().clone(),
-                path: file.path().to_owned(),
-                changes: file.changes().to_vec(),
-                unsupported: file.unsupported_summary().map(str::to_owned),
-            })
-            .collect();
-        self.diff.update(cx, |state, cx| state.set_files(files, cx));
+        match ComparisonPresentation::prepare(comparison, &self.tools) {
+            Ok(presentation) => self.present(comparison, presentation, cx),
+            Err(error) => self.fail(error, cx),
+        }
+    }
+
+    /// Show that a comparison is being prepared, and invalidate what came before.
+    ///
+    /// A repository comparison is read and diffed on the background executor.
+    /// The previous comparison, its navigation, and the plugin work that
+    /// belonged to it are discarded *before* that fallible work starts, so a
+    /// late failure or an empty result cannot leave an older presentation live.
+    pub(crate) fn begin_comparison(&mut self, comparison: &ComparisonId, cx: &mut Context<Self>) {
+        self.reset(cx);
+        self.pending = Some(comparison.clone());
+        self.extensions
+            .update(cx, |host, cx| host.clear_comparison(cx));
+        cx.notify();
+    }
+
+    /// Show a comparison already prepared off the UI thread.
+    ///
+    /// The caller has already checked that this result belongs to the
+    /// comparison the workspace currently shows; the detail still takes
+    /// ownership of the comparison from the boundary inwards.
+    pub(crate) fn show_prepared(
+        &mut self,
+        comparison: &Comparison,
+        presentation: ComparisonPresentation,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending = None;
+        self.reset(cx);
+        self.extensions
+            .update(cx, |host, cx| host.observe_comparison(comparison, None, cx));
+        self.present(comparison, presentation, cx);
+    }
+
+    /// Report that the selected comparison could not be prepared.
+    pub(crate) fn show_problem(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.reset(cx);
+        self.extensions
+            .update(cx, |host, cx| host.clear_comparison(cx));
+        self.fail(message, cx);
+    }
+
+    /// Drop the displayed comparison while keeping the plugin boundary honest.
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        self.shown = None;
+        self.comparison = None;
+        self.observed_file = None;
+        self.unsupported.clear();
+        self.error = None;
+        self.diff
+            .update(cx, |state, cx| state.set_files(Vec::new(), cx));
+    }
+
+    /// Apply a prepared presentation to the detail region.
+    fn present(
+        &mut self,
+        comparison: &Comparison,
+        presentation: ComparisonPresentation,
+        cx: &mut Context<Self>,
+    ) {
+        self.unsupported = presentation.unsupported().to_vec();
+        self.diff
+            .update(cx, |state, cx| state.set_files(presentation.files(), cx));
         self.comparison = Some(comparison.clone());
-        self.unsupported = unsupported;
         self.shown = Some(ShownComparison {
-            files: shown_files,
+            files: presentation.shown(),
             selected_file: 0,
             selected_change: 0,
         });
@@ -178,13 +214,8 @@ impl ReviewDetail {
     /// the plugin work that belonged to it: an answer for a comparison the
     /// workspace no longer displays may not stay live.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.shown = None;
-        self.comparison = None;
-        self.observed_file = None;
-        self.unsupported.clear();
-        self.error = None;
-        self.diff
-            .update(cx, |state, cx| state.set_files(Vec::new(), cx));
+        self.pending = None;
+        self.reset(cx);
         self.extensions
             .update(cx, |host, cx| host.clear_comparison(cx));
         cx.notify();
@@ -213,13 +244,8 @@ impl ReviewDetail {
     }
 
     fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        self.shown = None;
-        self.comparison = None;
-        self.observed_file = None;
-        self.unsupported.clear();
+        self.reset(cx);
         self.error = Some(message.into());
-        self.diff
-            .update(cx, |state, cx| state.set_files(Vec::new(), cx));
         cx.notify();
     }
 
@@ -474,36 +500,6 @@ fn nav_button(
         .on_click(on_click)
 }
 
-/// Parse each text presentation and collect the ones another tool must show.
-fn diff_files(
-    prepared: &PreparedComparison,
-) -> Result<(Vec<DiffFile>, Vec<UnsupportedFile>), String> {
-    let mut files = Vec::with_capacity(prepared.files().len());
-    let mut unsupported = Vec::new();
-    for file in prepared.files() {
-        if let Some(summary) = file.unsupported_summary() {
-            unsupported.push(UnsupportedFile {
-                file: file.file().clone(),
-                summary: summary.to_owned(),
-            });
-            continue;
-        }
-        let mut parsed = DiffFile::parse(file.patch())
-            .map_err(|error| format!("Couldn't prepare {}: {error}", file.path()))?;
-        match parsed.len() {
-            1 => files.push(parsed.remove(0)),
-            _ => {
-                return Err(format!(
-                    "Couldn't prepare {}: the tool produced {} files",
-                    file.path(),
-                    parsed.len()
-                ));
-            }
-        }
-    }
-    Ok((files, unsupported))
-}
-
 impl Render for ReviewDetail {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -515,6 +511,20 @@ impl Render for ReviewDetail {
             .min_w_0()
             .min_h_0()
             .text_color(theme.foreground);
+        if let Some(pending) = &self.pending {
+            let _ = pending;
+            return root.child(
+                div()
+                    .id("proofread-comparison-loading")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label("Preparing this commit's changes…")
+                    .p_4()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Preparing this commit's changes…"),
+            );
+        }
         if let Some(error) = &self.error {
             return root.child(
                 div()

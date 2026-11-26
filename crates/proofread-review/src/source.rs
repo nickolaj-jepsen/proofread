@@ -17,6 +17,8 @@ pub enum SourceProvenance {
     Sample,
     /// Data supplied by a locally loaded extension, not read from a repository.
     Extension,
+    /// Data read from an open local Git repository.
+    Repository,
 }
 
 /// An open review source: a stable identity, a title, and its provenance.

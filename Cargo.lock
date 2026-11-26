@@ -6551,11 +6551,14 @@ dependencies = [
 name = "proofread"
 version = "0.1.0"
 dependencies = [
+ "git2",
  "gpui-kit",
  "proofread-extensions",
+ "proofread-git",
  "proofread-review",
  "proofread-sample",
  "proofread-text-diff",
+ "tempfile",
 ]
 
 [[package]]
