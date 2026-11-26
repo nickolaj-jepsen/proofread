@@ -250,13 +250,17 @@ fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: 
 /// Run queued foreground work until `done` observes the expected state.
 ///
 /// The repository read and the comparison preparation happen on the background
-/// executor, so the test waits for them instead of assuming a frame is enough.
+/// executor, so the test waits for that outcome instead of assuming a frame is
+/// enough. The bound is wall-clock, not a frame count: a loaded machine (or a
+/// sandbox running this binary's tests on two cores) reaches the same outcome
+/// more slowly, and the assertion under test is the outcome, not the speed.
 fn settle_until(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
     mut done: impl FnMut(&mut gpui_kit::Window) -> bool,
 ) {
-    for _ in 0..400 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         cx.run_until_parked();
         let reached = cx
             .update_window(handle, |_, window, cx| {
@@ -267,9 +271,9 @@ fn settle_until(
         if reached {
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("the workspace did not reach the expected state");
+    panic!("the workspace did not reach the expected state within 30 s");
 }
 
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {

@@ -140,7 +140,11 @@ fn wait_for_plugin_summary(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
 ) -> Option<String> {
-    for _ in 0..200 {
+    // A wall-clock bound, so a sandbox running this binary's tests on two cores
+    // reaches the same outcome; the runtime's 2 s budget remains the fact under
+    // test, and a computation it stopped still ends without a summary.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         window.render_frame(cx);
         if let Some(element) = window.try_find("proofread-plugin-comparison-summary") {
             return Some(element.label().unwrap_or_default().to_string());
