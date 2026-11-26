@@ -137,57 +137,20 @@ pub fn open(path: impl AsRef<Path>) -> RepositoryOpen {
                     .to_string(),
             );
             let workdir = repository.workdir().map(Path::to_path_buf);
-            let unborn = match repository.is_empty() {
-                Ok(unborn) => unborn,
-                Err(error) => {
-                    // A `HEAD` that cannot be read is not an empty repository.
+            let head = match head_state(&repository) {
+                Ok(head) => head,
+                Err(problem) => {
                     return RepositoryOpen::Unusable {
                         path: path.to_path_buf(),
-                        problem: format!("`HEAD` could not be read: {error}"),
+                        problem: problem.message().to_owned(),
                     };
                 }
             };
-            if unborn {
-                let head = HeadState::Unborn {
-                    branch: unborn_branch(&repository),
-                };
-                return RepositoryOpen::Unborn(RepositorySummary::new(
-                    id,
-                    path.to_path_buf(),
-                    workdir,
-                    head,
-                ));
+            let summary = RepositorySummary::new(id, path.to_path_buf(), workdir, head.clone());
+            match head {
+                HeadState::Unborn { .. } => RepositoryOpen::Unborn(summary),
+                _ => RepositoryOpen::Ready(summary),
             }
-            let head = match repository.head() {
-                Ok(head) => {
-                    if repository.head_detached().unwrap_or(false) {
-                        HeadState::Detached {
-                            short_oid: head.target().map_or_else(
-                                || "unknown".to_owned(),
-                                |oid| short(oid.to_string().as_str()),
-                            ),
-                        }
-                    } else {
-                        HeadState::Branch {
-                            name: head
-                                .shorthand()
-                                .map_or_else(|_| "unknown".to_owned(), str::to_owned),
-                        }
-                    }
-                }
-                Err(error) => {
-                    return RepositoryOpen::Unusable {
-                        path: path.to_path_buf(),
-                        problem: format!("`HEAD` could not be read: {error}"),
-                    };
-                }
-            };
-            RepositoryOpen::Ready(RepositorySummary::new(
-                id,
-                path.to_path_buf(),
-                workdir,
-                head,
-            ))
         }
     }
 }
@@ -221,10 +184,48 @@ fn problem_for(path: &Path, error: git2::Error) -> String {
     }
 }
 
-fn unborn_branch(repository: &git2::Repository) -> Option<String> {
-    let head = repository.find_reference("HEAD").ok()?;
-    let target = head.symbolic_target().ok()??;
-    Some(target.trim_start_matches("refs/heads/").to_owned())
+/// What `HEAD` names, decided from refs alone.
+///
+/// `git_repository_is_empty` compares `HEAD` with the *configured* initial
+/// branch and requires that no other reference exists, so its answer depends on
+/// Git configuration and therefore on the user's environment. `HEAD` itself is
+/// the fact: a symbolic `HEAD` whose target does not exist is unborn, whatever
+/// `init.defaultBranch` says and whatever other refs the repository has. A
+/// `HEAD` that cannot be read at all is an error, never an empty history.
+pub(crate) fn head_state(repository: &git2::Repository) -> Result<HeadState, crate::Problem> {
+    let head = repository
+        .find_reference("HEAD")
+        .map_err(|error| crate::Problem::new(format!("`HEAD` could not be read: {error}")))?;
+    let target = head
+        .symbolic_target()
+        .map_err(|error| crate::Problem::new(format!("`HEAD` could not be read: {error}")))?;
+    let Some(target) = target else {
+        return match head.target() {
+            Some(oid) => Ok(HeadState::Detached {
+                short_oid: short(&oid.to_string()),
+            }),
+            None => Err(crate::Problem::new(
+                "`HEAD` names neither a branch nor a commit.".to_owned(),
+            )),
+        };
+    };
+    let branch = target.strip_prefix("refs/heads/").map(str::to_owned);
+    match repository.find_reference(target) {
+        Ok(_) => Ok(HeadState::Branch {
+            name: branch.unwrap_or_else(|| target.to_owned()),
+        }),
+        Err(error)
+            if matches!(
+                error.code(),
+                git2::ErrorCode::NotFound | git2::ErrorCode::UnbornBranch
+            ) =>
+        {
+            Ok(HeadState::Unborn { branch })
+        }
+        Err(error) => Err(crate::Problem::new(format!(
+            "`{target}` could not be read: {error}"
+        ))),
+    }
 }
 
 /// The abbreviated form of a commit id, as Git displays it.

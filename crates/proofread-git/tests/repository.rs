@@ -82,6 +82,37 @@ fn an_unborn_repository_opens_and_says_it_has_no_commits_yet() {
     }
 }
 
+/// An unborn `HEAD` is a fact about `HEAD`, not about configuration.
+///
+/// The repository here has commits on another branch, so Git's own
+/// "empty repository" answer is false; `HEAD` still points at a branch that does
+/// not exist, which is exactly an unborn checkout.
+#[test]
+fn an_unborn_head_is_unborn_even_when_the_repository_holds_other_refs() {
+    let fixture = linear();
+    std::fs::write(
+        fixture.repository().path().join("HEAD"),
+        "ref: refs/heads/never-created\n",
+    )
+    .expect("point the fixture HEAD at a branch that does not exist");
+
+    match open(fixture.path()) {
+        RepositoryOpen::Unborn(summary) => assert_eq!(
+            summary.head(),
+            &HeadState::Unborn {
+                branch: Some("never-created".to_owned())
+            }
+        ),
+        other => panic!("an unborn HEAD is reported as unborn: {other:?}"),
+    }
+    assert!(
+        read_history(fixture.path(), None, 10)
+            .expect("an unborn HEAD has no history")
+            .entries()
+            .is_empty()
+    );
+}
+
 #[test]
 fn a_directory_that_is_not_a_repository_is_refused_with_a_reason() {
     let directory = tempfile::TempDir::new().expect("a temporary directory");

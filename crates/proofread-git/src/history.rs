@@ -113,10 +113,10 @@ pub fn read_history(
     // An unborn repository has no commit to walk, so an empty page is the
     // honest answer. A `HEAD` that exists but cannot be read or resolved is a
     // failure and is reported as one: "no commits" would hide a broken checkout.
-    let unborn = repository
-        .is_empty()
-        .map_err(|error| Problem::new(format!("`HEAD` could not be read: {error}")))?;
-    if unborn {
+    if matches!(
+        crate::open::head_state(&repository)?,
+        crate::HeadState::Unborn { .. }
+    ) {
         return Ok(HistoryPage::empty());
     }
     walk.push_head().map_err(|error| {

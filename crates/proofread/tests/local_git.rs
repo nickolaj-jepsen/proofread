@@ -273,7 +273,38 @@ fn settle_until(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("the workspace did not reach the expected state within 30 s");
+    let diagnostics = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let context = window
+                .find("proofread-context")
+                .label()
+                .unwrap_or("")
+                .to_owned();
+            let markers = [
+                "proofread-repository-opening",
+                "proofread-repository-unborn",
+                "proofread-repository-unusable",
+                "proofread-repository-loading",
+                "proofread-history-empty",
+                "proofread-comparison-loading",
+                "proofread-detail-error",
+            ]
+            .iter()
+            .map(|id| {
+                window.try_find(*id).map_or_else(
+                    || format!("{id}(absent)"),
+                    |element| format!("{id}({:?})", element.label().unwrap_or_default()),
+                )
+            })
+            .collect::<Vec<_>>();
+            format!(
+                "context={context:?} markers={markers:?} rows={}",
+                window.find_all_by_role(Role::ListItem).len()
+            )
+        })
+        .unwrap_or_else(|error| format!("window gone: {error}"));
+    panic!("the workspace did not reach the expected state within 30 s: {diagnostics}");
 }
 
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
@@ -482,6 +513,11 @@ fn an_unborn_repository_says_it_has_no_commits_yet(cx: &mut TestAppContext) {
         );
         window.click("proofread-repository-path", cx);
         window.input(fixture.path().to_string_lossy().as_ref(), cx);
+        assert_eq!(
+            window.find("proofread-repository-path").value(),
+            Some(fixture.path().to_string_lossy().as_ref()),
+            "the path field holds the repository path that was typed"
+        );
         window.click("proofread-repository-open", cx);
     })
     .expect("open the repository dialog");
