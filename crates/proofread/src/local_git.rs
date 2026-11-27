@@ -28,11 +28,11 @@ use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use proofread_git::{
-    CheckoutOutcome, CheckoutRequest, CommitDescription, CommitReview, ComparisonBase,
-    HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog, RefKind, RefTip, RepositoryId,
-    RepositoryOpen, RepositorySummary,
+    BranchRequest, CheckoutOutcome, CheckoutRequest, CommitDescription, CommitReview,
+    ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog, RefKind, RefTip,
+    RepositoryId, RepositoryOpen, RepositorySummary,
 };
-use proofread_review::{ComparisonId, ComparisonTools};
+use proofread_review::{BranchComparison, ComparisonId, ComparisonTools};
 
 use crate::graph::{GraphLanes, GraphRow};
 use crate::presentation::ComparisonPresentation;
@@ -326,6 +326,22 @@ pub(crate) enum LocalGitEvent {
         /// Why it could not be prepared.
         message: String,
     },
+    /// A branch comparison is prepared and ready to display.
+    BranchPrepared {
+        /// The request this result answers, pinned revisions and mode included.
+        request: BranchRequest,
+        /// The resolved revisions and the comparison they produced.
+        review: Box<BranchComparison>,
+        /// The presentation computed off the UI thread.
+        presentation: Box<ComparisonPresentation>,
+    },
+    /// A branch comparison could not be prepared.
+    BranchPreparationFailed {
+        /// The request that failed.
+        request: BranchRequest,
+        /// Why it could not be prepared.
+        message: String,
+    },
     /// A checkout was requested, finished, or gained a status line.
     ///
     /// The workspace redraws; nothing it displays is re-read on this event, so
@@ -435,6 +451,13 @@ pub(crate) struct LocalGit {
     page_in_flight: bool,
     history_task: Option<Task<()>>,
     commit_task: Option<Task<()>>,
+    /// The branch comparison being prepared, if any.
+    ///
+    /// It is a separate request from `preparing`: a branch comparison is not a
+    /// commit of the history, so it neither needs the history read nor shares a
+    /// slot with the commit the reviewer last selected.
+    preparing_branch: Option<BranchRequest>,
+    branch_task: Option<Task<()>>,
     catalog_task: Option<Task<()>>,
 }
 
@@ -465,6 +488,8 @@ impl LocalGit {
             page_in_flight: false,
             history_task: None,
             commit_task: None,
+            preparing_branch: None,
+            branch_task: None,
             catalog_task: None,
         }
     }
@@ -1282,6 +1307,8 @@ impl LocalGit {
         self.generation = self.generation.wrapping_add(1);
         self.preparing = None;
         self.commit_task = None;
+        self.preparing_branch = None;
+        self.branch_task = None;
         self.history_task = None;
         // Catalog reads are owned by the repository/checkout, not by a ref
         // scope, so they survive a scope change (see `catalog_context`).
@@ -1383,6 +1410,88 @@ impl LocalGit {
     pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
         self.preparing = None;
         self.commit_task = None;
+        self.preparing_branch = None;
+        self.branch_task = None;
+        cx.notify();
+    }
+
+    /// Abandon the commit comparison being prepared, if one is.
+    ///
+    /// A reviewer who moves to a branch comparison no longer wants the commit
+    /// they left; its late answer would be dropped by the workspace anyway, and
+    /// this stops the work instead of finishing it for nobody.
+    pub(crate) fn cancel_commit(&mut self) {
+        self.preparing = None;
+        self.commit_task = None;
+    }
+
+    /// Abandon the branch comparison being prepared, if one is.
+    pub(crate) fn cancel_branch(&mut self) {
+        self.preparing_branch = None;
+        self.branch_task = None;
+    }
+
+    /// Prepare one branch comparison of the open repository.
+    ///
+    /// Both sides of `request` are already pinned, so the read needs nothing
+    /// from the history pages and a branch that moves meanwhile cannot change
+    /// the answer. Like a commit comparison, a result for an abandoned request
+    /// or an older repository context is dropped when it arrives.
+    ///
+    /// Returns why the request could not be started.
+    pub(crate) fn request_branch(
+        &mut self,
+        request: BranchRequest,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
+            self.cancel_branch();
+            return Err("No repository is open, so the branches cannot be compared.".to_owned());
+        };
+        let generation = self.generation;
+        let tools = Arc::clone(&self.tools);
+        let requested = request.clone();
+        self.preparing_branch = Some(request.clone());
+        self.branch_task = Some(cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_spawn(async move {
+                    let review = proofread_git::read_branch_comparison(&path, &request)
+                        .map_err(|problem| problem.message().to_owned())?;
+                    let presentation =
+                        ComparisonPresentation::prepare(review.comparison(), &tools)?;
+                    Ok::<_, String>((review, presentation))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.finish_branch(generation, requested, prepared, cx)
+            })
+            .ok();
+        }));
+        Ok(())
+    }
+
+    fn finish_branch(
+        &mut self,
+        generation: u64,
+        requested: BranchRequest,
+        prepared: Result<(BranchComparison, ComparisonPresentation), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.generation || self.preparing_branch.as_ref() != Some(&requested) {
+            return;
+        }
+        self.preparing_branch = None;
+        match prepared {
+            Ok((review, presentation)) => cx.emit(LocalGitEvent::BranchPrepared {
+                request: requested,
+                review: Box::new(review),
+                presentation: Box::new(presentation),
+            }),
+            Err(message) => cx.emit(LocalGitEvent::BranchPreparationFailed {
+                request: requested,
+                message,
+            }),
+        }
         cx.notify();
     }
 

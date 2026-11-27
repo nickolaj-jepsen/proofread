@@ -4,6 +4,7 @@
 //! desktop binary. Tests and future hosts compose the same window through
 //! [`init`] and [`open`], so the exercised view is the one Proofread ships.
 
+mod branch;
 mod close_guard;
 mod detail;
 mod follow;
@@ -75,6 +76,10 @@ gpui_kit::actions!(
         InspectRef,
         /// Check out an existing local branch in the active checkout.
         CheckoutBranch,
+        /// Choose a target and a feature branch and review their aggregate change.
+        CompareBranches,
+        /// Switch a branch review between the merge base and tip to tip.
+        ToggleBranchMode,
         /// Read the next page of the open repository's history.
         LoadMoreHistory,
         /// Follow the displayed file across the repository's commits.
@@ -181,6 +186,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-w", ChooseWorktree, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", InspectRef, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-c", CheckoutBranch, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-d", CompareBranches, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            "ctrl-shift-t",
+            ToggleBranchMode,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
         KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
         // Following a file is a workspace command because the file it acts on is
         // the one the detail pane shows, whichever pane owns focus.

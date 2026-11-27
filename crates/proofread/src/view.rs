@@ -31,16 +31,17 @@ use proofread_extensions::{
     ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
 };
 use proofread_git::{
-    CommitDescription, ComparisonBase, ComparisonParent, HeadState, RefKind, RefTip,
+    BranchRequest, CommitDescription, ComparisonBase, ComparisonParent, HeadState, RefKind, RefTip,
     commit_comparison_id,
 };
 use proofread_git::{FILE_HISTORY_LIMIT, FileHistoryEntry, FileHistoryPage, FileHistoryPath};
 use proofread_review::{
-    Comparison, ComparisonId, FileId, GroupId, ReviewGroup, ReviewMetadata, ReviewSet,
-    SourceProvenance,
+    BranchComparisonMode, Comparison, ComparisonId, FileId, GroupId, PinnedRevision, ReviewGroup,
+    ReviewMetadata, ReviewSet, SourceProvenance,
 };
 use proofread_sample::{SampleCommit, SampleReview};
 
+use crate::branch::{self, BranchReview};
 use crate::close_guard::CloseGuard;
 use crate::detail::{DetailPosition, ReviewDetail};
 use crate::follow::{self, FollowOrigin, FollowScope};
@@ -52,13 +53,14 @@ use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
 use crate::{
-    APP_NAME, CheckoutBranch, ChooseWorktree, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT,
-    DETAIL_MIN_WIDTH, FollowFile, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH,
-    InspectRef, LoadMoreHistory, OpenRepository, ReturnToReview, SelectFirstCommit,
-    SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit, SelectNextGroup,
-    SelectNextParent, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
+    APP_NAME, CheckoutBranch, ChooseWorktree, CompareBranches, DETAIL_COMPARISON_MIN_HEIGHT,
+    DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FollowFile, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
+    HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory, OpenRepository, ReturnToReview,
+    SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit,
+    SelectNextGroup, SelectNextParent, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
     SelectPreviousParent, SelectPreviousRefTip, ShowNextChange, ShowNextFile, ShowNextGroupMember,
-    ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember, WORKSPACE_KEY_CONTEXT,
+    ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember, ToggleBranchMode,
+    WORKSPACE_KEY_CONTEXT,
 };
 
 /// The workspace context shown while no review source is open.
@@ -121,6 +123,10 @@ enum PickerKind {
     Ref,
     /// The local branches this checkout can switch to.
     Checkout,
+    /// The branch a review compares against: what the feature would merge into.
+    BranchTarget,
+    /// The branch a review is about: what is proposed.
+    BranchFeature,
 }
 
 impl PickerKind {
@@ -130,6 +136,8 @@ impl PickerKind {
             Self::Worktree => "Worktree",
             Self::Ref => "Inspect ref",
             Self::Checkout => "Check out branch",
+            Self::BranchTarget => "Compare branches: choose the target",
+            Self::BranchFeature => "Compare branches: choose the feature",
         }
     }
 
@@ -139,6 +147,8 @@ impl PickerKind {
             Self::Worktree => "Search existing worktrees",
             Self::Ref => "Search local branches and cached remote refs",
             Self::Checkout => "Search the local branches of this checkout",
+            Self::BranchTarget => "Search branches for the target the feature merges into",
+            Self::BranchFeature => "Search branches for the feature to review",
         }
     }
 }
@@ -175,6 +185,11 @@ enum PickerChoice {
     Ref(Option<proofread_git::RefTip>),
     /// Check this existing local branch out in the active checkout.
     Checkout(proofread_git::RefTip),
+    /// Use this ref as the target of a branch comparison, then ask for the
+    /// feature. It reads; it never checks anything out.
+    BranchTarget(proofread_git::RefTip),
+    /// Use this ref as the feature of a branch comparison and show it.
+    BranchFeature(proofread_git::RefTip),
 }
 
 struct ResolvedGroupMember {
@@ -296,6 +311,15 @@ pub struct Proofread {
     follow_landing: Option<FollowTarget>,
     /// What the last comparison attempt for the selected commit produced.
     local_outcome: Option<LocalOutcome>,
+    /// The branch comparison on screen, when the reviewer is reading a branch
+    /// rather than a commit. Its pinned revisions, not any branch name, say
+    /// what is shown.
+    branch: Option<BranchReview>,
+    /// The target the reviewer chose while the feature is still to be chosen.
+    branch_target: Option<RefTip>,
+    /// The commit that was selected when the branch review began, so closing
+    /// the review returns to it.
+    before_branch: Option<ComparisonId>,
     /// The repository identity the workspace last entered, so a late history
     /// page for an already-shown repository does not re-enter its source.
     observed_repository: Option<String>,
@@ -444,6 +468,9 @@ impl Proofread {
             sample: None,
             active: None,
             selected: None,
+            branch: None,
+            branch_target: None,
+            before_branch: None,
             extensions,
             plugin_slot,
             _extensions_subscription: subscription,
@@ -772,6 +799,9 @@ impl Proofread {
         }
         self.active = Some(source);
         self.selected = None;
+        self.branch = None;
+        self.branch_target = None;
+        self.before_branch = None;
         self.selected_group = None;
         self.group_problem = None;
         // A ref tip belongs to the repository that was showing; another source
@@ -833,6 +863,7 @@ impl Proofread {
     /// when it names the same commit as the checked-out branch.
     fn choose_ref(&mut self, tip: Option<proofread_git::RefTip>, cx: &mut Context<Self>) {
         self.picker = None;
+        self.drop_branch_review(cx);
         self.history_notice = None;
         self.pending_ref_tip = None;
         // A ref scope narrows the commits the workspace holds, so a file scope
@@ -857,6 +888,7 @@ impl Proofread {
     /// Open an existing worktree of the repository already shown.
     fn choose_worktree(&mut self, path: std::path::PathBuf, name: String, cx: &mut Context<Self>) {
         self.picker = None;
+        self.drop_branch_review(cx);
         self.inspected_ref = None;
         self.pending_ref_tip = None;
         self.history_notice = None;
@@ -938,6 +970,40 @@ impl Proofread {
                 self.verify_follow_landing(cx);
                 cx.notify();
             }
+            LocalGitEvent::BranchPrepared {
+                request,
+                review,
+                presentation,
+            } => {
+                // Only the branch comparison the workspace still shows may
+                // replace what the detail holds: an answer for another pair of
+                // revisions, or another mode, is dropped.
+                let Some(branch) = self.branch.as_mut() else {
+                    return;
+                };
+                if branch.request() != &request {
+                    return;
+                }
+                let review = *review;
+                let shown = review.comparison().clone();
+                branch.ready(review);
+                self.detail.update(cx, |detail, cx| {
+                    detail.show_prepared(&shown, *presentation, cx)
+                });
+                cx.notify();
+            }
+            LocalGitEvent::BranchPreparationFailed { request, message } => {
+                let Some(branch) = self.branch.as_mut() else {
+                    return;
+                };
+                if branch.request() != &request {
+                    return;
+                }
+                branch.failed();
+                self.detail
+                    .update(cx, |detail, cx| detail.show_problem(message, cx));
+                cx.notify();
+            }
             LocalGitEvent::CheckoutStatusChanged => {
                 // The status line and the running command changed; what the
                 // workspace displays is untouched until the checkout reports.
@@ -980,7 +1046,12 @@ impl Proofread {
                 // re-enter the source (and drop the reviewer's own scope).
                 self.observed_repository = identity;
                 self.pending_ref_tip = None;
-                if let Some(selected) = self.selected.clone() {
+                if let Some(request) = self.branch.as_ref().map(|branch| branch.request().clone()) {
+                    // A branch comparison is pinned to commits, so a checkout
+                    // cannot change what it shows; its read was dropped with the
+                    // old context and is simply asked for again.
+                    self.start_branch(request, cx);
+                } else if let Some(selected) = self.selected.clone() {
                     if still_listed {
                         // The selection is still a commit of the rows shown. The
                         // owner dropped the prepared comparison with the old
@@ -1181,6 +1252,9 @@ impl Proofread {
         self.pending_ref_tip = None;
         self.history_notice = None;
         if self.active == Some(ActiveSource::Local) {
+            // A commit chosen in the history is a different subject from a
+            // branch comparison: the branch review is left, not stacked.
+            self.drop_branch_review(cx);
             // Choosing the comparison already on screen is not a navigation
             // step: it must not restart the read, drop the reviewer's file and
             // change, or discard plugin work that still describes what is
@@ -1210,6 +1284,143 @@ impl Proofread {
         self.detail
             .update(cx, |detail, cx| detail.show(&comparison, cx));
         cx.notify();
+    }
+
+    /// Begin choosing a branch comparison: the target first, then the feature.
+    ///
+    /// Both choices are reads. Nothing is checked out, so the reviewer's
+    /// checkout, refs, index, and working files stay exactly as they were.
+    fn begin_branch_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active != Some(ActiveSource::Local) || self.local.read(cx).summary().is_none() {
+            return;
+        }
+        self.branch_target = None;
+        self.open_picker(PickerKind::BranchTarget, window, cx);
+    }
+
+    /// Remember the target and ask for the feature.
+    fn choose_branch_target(&mut self, tip: RefTip, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_target = Some(tip);
+        self.open_picker(PickerKind::BranchFeature, window, cx);
+    }
+
+    /// Pin both chosen refs and show what the feature proposes since the merge
+    /// base, which is where every branch review starts.
+    fn choose_branch_feature(&mut self, feature: RefTip, cx: &mut Context<Self>) {
+        self.picker = None;
+        let Some(target) = self.branch_target.take() else {
+            return;
+        };
+        let pin = |tip: &RefTip| PinnedRevision::new(tip.display(), tip.oid());
+        let request =
+            BranchRequest::new(pin(&target), pin(&feature), BranchComparisonMode::MergeBase);
+        self.show_branch(request, cx);
+    }
+
+    /// Show one branch comparison.
+    ///
+    /// The request is already pinned, so it is the whole identity of what is
+    /// shown: asking again for the comparison on screen, or on its way, changes
+    /// nothing, and a failed one is read again.
+    fn show_branch(&mut self, request: BranchRequest, cx: &mut Context<Self>) {
+        if self.active != Some(ActiveSource::Local) {
+            return;
+        }
+        if self
+            .branch
+            .as_ref()
+            .is_some_and(|branch| branch.request() == &request && branch.is_current())
+        {
+            return;
+        }
+        if self.branch.is_none() {
+            self.before_branch = self.selected.clone();
+        }
+        self.leave_follow_scope();
+        self.pending_ref_tip = None;
+        self.history_notice = None;
+        self.local_description = None;
+        self.local_outcome = None;
+        self.local.update(cx, |local, _| local.cancel_commit());
+        self.start_branch(request, cx);
+    }
+
+    /// Read the branch comparison again, whatever was on screen.
+    fn start_branch(&mut self, request: BranchRequest, cx: &mut Context<Self>) {
+        let id = request.comparison_id();
+        self.selected = Some(id.clone());
+        self.selected_group = None;
+        self.group_member = 0;
+        self.branch = Some(BranchReview::preparing(request.clone()));
+        self.detail
+            .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
+        let started = self
+            .local
+            .update(cx, |local, cx| local.request_branch(request, cx));
+        if let Err(problem) = started {
+            // The detail was just told this comparison is being prepared, so a
+            // request that could not start is answered here.
+            if let Some(branch) = self.branch.as_mut() {
+                branch.failed();
+            }
+            self.detail
+                .update(cx, |detail, cx| detail.show_problem(problem, cx));
+        }
+        cx.notify();
+    }
+
+    /// Compare the same two pinned revisions in another mode.
+    pub(crate) fn set_branch_mode(&mut self, mode: BranchComparisonMode, cx: &mut Context<Self>) {
+        let Some(branch) = self.branch.as_ref() else {
+            return;
+        };
+        let request = branch.request().in_mode(mode);
+        self.show_branch(request, cx);
+    }
+
+    /// Switch between the merge-base and the tip-to-tip comparison.
+    fn toggle_branch_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(branch) = self.branch.as_ref() else {
+            return;
+        };
+        let mode = match branch.request().mode() {
+            BranchComparisonMode::MergeBase => BranchComparisonMode::TipToTip,
+            BranchComparisonMode::TipToTip => BranchComparisonMode::MergeBase,
+        };
+        self.set_branch_mode(mode, cx);
+    }
+
+    /// Leave the branch review for the commit the reviewer came from.
+    pub(crate) fn close_branch_review(&mut self, cx: &mut Context<Self>) {
+        if !self.drop_branch_review(cx) {
+            return;
+        }
+        let order = self.comparison_order(cx);
+        let target = self
+            .before_branch
+            .take()
+            .filter(|id| order.contains(id))
+            .or_else(|| order.into_iter().next());
+        if let Some(id) = target {
+            self.select_comparison(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Stop showing a branch review and clear what it put on screen.
+    ///
+    /// Returns whether there was one. The caller decides what is shown next:
+    /// the history navigations that call this select a comparison of their own.
+    fn drop_branch_review(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.branch.take().is_none() {
+            return false;
+        }
+        self.local.update(cx, |local, _| local.cancel_branch());
+        self.selected = None;
+        self.selected_group = None;
+        self.group_member = 0;
+        self.detail.update(cx, |detail, cx| detail.clear(cx));
+        true
     }
 
     /// Show one commit of the open repository at an explicit baseline.
@@ -1263,7 +1474,10 @@ impl Proofread {
         // A scope that is already open is left by its own command, not replaced:
         // re-following from inside the scope would move the review position the
         // return is for, which is the one thing the scope promises not to lose.
-        if self.active != Some(ActiveSource::Local) || self.follow.is_some() {
+        if self.active != Some(ActiveSource::Local)
+            || self.follow.is_some()
+            || self.branch.is_some()
+        {
             return;
         }
         let Some(repository) = self
@@ -1593,7 +1807,7 @@ impl Proofread {
     /// the fallible read starts, and the local capability drops a late answer
     /// for a parent the user has already replaced.
     fn select_parent(&mut self, parent: &ComparisonParent, cx: &mut Context<Self>) {
-        if self.active != Some(ActiveSource::Local) {
+        if self.active != Some(ActiveSource::Local) || self.branch.is_some() {
             return;
         }
         let Some(commit) = self.selected.clone() else {
@@ -1637,7 +1851,7 @@ impl Proofread {
     /// baseline: the command does nothing instead of presenting a choice that
     /// does not exist.
     fn step_parent(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.active != Some(ActiveSource::Local) {
+        if self.active != Some(ActiveSource::Local) || self.branch.is_some() {
             return;
         }
         let Some(description) = self.local_description.as_ref() else {
@@ -2226,6 +2440,7 @@ impl Proofread {
     fn selected_entry(&self, cx: &App) -> Option<SelectedEntry> {
         let id = self.selected.as_ref()?;
         match &self.active {
+            Some(ActiveSource::Local) if self.branch.is_some() => Some(SelectedEntry::Branch),
             Some(ActiveSource::Local) => {
                 let description = self
                     .local_description
@@ -2414,6 +2629,19 @@ impl Proofread {
             None => {}
         }
         if can_inspect {
+            // Reviewing a branch is a read like inspecting a ref: it compares
+            // two pinned revisions and leaves the checkout alone.
+            context = context.child(
+                Button::new("proofread-compare-branches")
+                    .xsmall()
+                    .ghost()
+                    .flex_shrink_0()
+                    .label("Compare…")
+                    .accessibility_label("Compare branches")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.begin_branch_choice(window, cx);
+                    })),
+            );
             // The one command that may change the repository is named for what
             // it does and is separate from inspecting a ref: Enter in the ref
             // picker keeps inspecting, and this one switches branches.
@@ -2463,6 +2691,7 @@ impl Proofread {
         let local = self.local.read(cx);
         match kind {
             PickerKind::Checkout => self.checkout_rows(cx),
+            PickerKind::BranchTarget | PickerKind::BranchFeature => self.branch_rows(kind, cx),
             PickerKind::Repository => local
                 .repositories()
                 .iter()
@@ -2539,6 +2768,55 @@ impl Proofread {
         }
     }
 
+    /// Every branch a comparison can take as its target or its feature.
+    ///
+    /// Local branches and locally cached remote-tracking refs are both
+    /// offered: a review is a read, so nothing here needs a branch to be
+    /// checked out, owned by a worktree, or even a local branch at all. The
+    /// feature picker leaves out the target already chosen, because comparing a
+    /// branch with itself has nothing to show.
+    fn branch_rows(&self, kind: PickerKind, cx: &App) -> Vec<PickerRow> {
+        let local = self.local.read(cx);
+        let Some(catalog) = local.catalog() else {
+            return Vec::new();
+        };
+        let feature = kind == PickerKind::BranchFeature;
+        let excluded = self
+            .branch_target
+            .as_ref()
+            .filter(|_| feature)
+            .map(RefTip::name);
+        catalog
+            .refs()
+            .iter()
+            .filter(|tip| Some(tip.name()) != excluded)
+            .map(|tip| PickerRow {
+                id: format!(
+                    "proofread-branch-{}/{}",
+                    if feature { "feature" } else { "target" },
+                    tip.name()
+                ),
+                label: format!(
+                    "{} {} · {}{}",
+                    if feature { "Feature" } else { "Target" },
+                    tip.display(),
+                    tip.short_oid(),
+                    match tip.kind() {
+                        RefKind::RemoteTracking => " · cached remote ref",
+                        _ => "",
+                    }
+                ),
+                selected: false,
+                hint: None,
+                choice: if feature {
+                    PickerChoice::BranchFeature(tip.clone())
+                } else {
+                    PickerChoice::BranchTarget(tip.clone())
+                },
+            })
+            .collect()
+    }
+
     /// The local branches this checkout can switch to.
     ///
     /// Cached remote-tracking refs are deliberately absent: they stay
@@ -2596,8 +2874,15 @@ impl Proofread {
     }
 
     /// Apply one chosen destination.
-    fn choose_picker_row(&mut self, choice: PickerChoice, cx: &mut Context<Self>) {
+    fn choose_picker_row(
+        &mut self,
+        choice: PickerChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match choice {
+            PickerChoice::BranchTarget(tip) => self.choose_branch_target(tip, window, cx),
+            PickerChoice::BranchFeature(tip) => self.choose_branch_feature(tip, cx),
             PickerChoice::Repository(path) => self.choose_repository(path, cx),
             PickerChoice::Worktree { path, name } => self.choose_worktree(path, name, cx),
             PickerChoice::Ref(tip) => self.choose_ref(tip, cx),
@@ -2650,7 +2935,11 @@ impl Proofread {
                     }
                     PickerChoice::Ref(Some(tip)) => format!("{} {}", tip.name(), tip.short_oid()),
                     PickerChoice::Ref(None) => "HEAD".to_owned(),
-                    PickerChoice::Checkout(tip) => format!("{} {}", tip.name(), tip.short_oid()),
+                    PickerChoice::Checkout(tip)
+                    | PickerChoice::BranchTarget(tip)
+                    | PickerChoice::BranchFeature(tip) => {
+                        format!("{} {}", tip.name(), tip.short_oid())
+                    }
                 };
                 CommandItem::new()
                     .label(label.clone())
@@ -2745,7 +3034,7 @@ impl Proofread {
                                 return;
                             }
                             window.close_dialog(cx);
-                            view.choose_picker_row(choice, cx);
+                            view.choose_picker_row(choice, window, cx);
                         });
                     }),
             );
@@ -3557,6 +3846,7 @@ impl Proofread {
         let following = self.follow.is_some();
         let showing = self.detail.read(cx).has_comparison();
         let can_follow = !following
+            && self.branch.is_none()
             && self.active == Some(ActiveSource::Local)
             && showing
             && self.detail.read(cx).selected_file_path().is_some();
@@ -3779,6 +4069,10 @@ impl Proofread {
                 let state = self.band_state(cx);
                 render_commit_metadata(description, &state, cx)
             }
+            SelectedEntry::Branch => match &self.branch {
+                Some(branch) => branch::render_branch_band(branch, cx),
+                None => div().into_any_element(),
+            },
         }
     }
 
@@ -3957,6 +4251,12 @@ impl Render for Proofread {
             .on_action(cx.listener(|this, _: &InspectRef, window, cx| {
                 this.open_picker(PickerKind::Ref, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &CompareBranches, window, cx| {
+                this.begin_branch_choice(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBranchMode, _, cx| {
+                this.toggle_branch_mode(cx);
+            }))
             .on_action(cx.listener(|this, _: &CheckoutBranch, window, cx| {
                 if this.local.read(cx).summary().is_some() {
                     this.open_picker(PickerKind::Checkout, window, cx);
@@ -3998,6 +4298,8 @@ enum SelectedEntry {
     },
     /// One commit of the open local repository, as the adapter described it.
     Local(CommitDescription),
+    /// The branch comparison the workspace is reading instead of a commit.
+    Branch,
 }
 
 /// A review source's identity and context, above the comparison it supplied.
