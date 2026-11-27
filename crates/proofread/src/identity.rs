@@ -64,6 +64,22 @@ pub fn ref_chip(id: &ComparisonId, ref_name: &str) -> ElementId {
     ElementId::Name(format!("proofread-ref-label/{}/{}", id.as_str(), ref_name).into())
 }
 
+/// The identity of one row of the followed file's history.
+///
+/// The commit names the row, so re-reading the scope, reordering it, or
+/// re-rendering it keeps the row attached to the commit it describes.
+pub fn follow_row(oid: &str) -> ElementId {
+    ElementId::Name(format!("proofread-follow-row/{oid}").into())
+}
+
+/// The identity of the subject line inside one followed-file row.
+///
+/// It exists for the same reason the history row's subject does: the line is
+/// measured on its own, and it must be measured for the commit it describes.
+pub fn follow_subject(oid: &str) -> ElementId {
+    ElementId::Name(format!("proofread-follow-subject/{oid}").into())
+}
+
 /// The identity of the commit subject line inside one history row.
 ///
 /// It exists so the shared subject spine can be measured: every row's subject

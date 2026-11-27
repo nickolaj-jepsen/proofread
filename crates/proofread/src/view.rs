@@ -34,6 +34,7 @@ use proofread_git::{
     CommitDescription, ComparisonBase, ComparisonParent, HeadState, RefKind, RefTip,
     commit_comparison_id,
 };
+use proofread_git::{FILE_HISTORY_LIMIT, FileHistoryEntry, FileHistoryPage, FileHistoryPath};
 use proofread_review::{
     Comparison, ComparisonId, FileId, GroupId, ReviewGroup, ReviewMetadata, ReviewSet,
     SourceProvenance,
@@ -41,7 +42,8 @@ use proofread_review::{
 use proofread_sample::{SampleCommit, SampleReview};
 
 use crate::close_guard::CloseGuard;
-use crate::detail::ReviewDetail;
+use crate::detail::{DetailPosition, ReviewDetail};
+use crate::follow::{self, FollowOrigin, FollowScope};
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::history;
 use crate::identity;
@@ -51,12 +53,12 @@ use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT,
-    DETAIL_MIN_WIDTH, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, InspectRef,
-    LoadMoreHistory, OpenRepository, SelectFirstCommit, SelectFirstGroup, SelectLastCommit,
-    SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip,
-    SelectPreviousCommit, SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip,
-    ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile,
-    ShowPreviousGroupMember, WORKSPACE_KEY_CONTEXT,
+    DETAIL_MIN_WIDTH, FollowFile, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH,
+    InspectRef, LoadMoreHistory, OpenRepository, ReturnToReview, SelectFirstCommit,
+    SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit, SelectNextGroup,
+    SelectNextParent, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
+    SelectPreviousParent, SelectPreviousRefTip, ShowNextChange, ShowNextFile, ShowNextGroupMember,
+    ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember, WORKSPACE_KEY_CONTEXT,
 };
 
 /// The workspace context shown while no review source is open.
@@ -95,6 +97,17 @@ struct LocalOutcome {
     base: ComparisonBase,
     /// Whether the comparison on screen is this attempt's.
     shown: bool,
+}
+
+/// One commit picked in the follow scope, and the file to land on there.
+///
+/// The path is the name the followed file had at that commit, which is what the
+/// commit's own comparison presents — the same file under the name it had then,
+/// after an earlier rename.
+#[derive(Clone)]
+struct FollowTarget {
+    commit: ComparisonId,
+    path: String,
 }
 
 /// One group destination resolved against the active source.
@@ -256,6 +269,31 @@ pub struct Proofread {
     /// The selected commit's own facts, so its band is shown even while its
     /// comparison is being prepared or after one failed.
     local_description: Option<CommitDescription>,
+    /// The file whose history is in scope, with the answer read so far.
+    ///
+    /// `None` is the ordinary history: the repository's own commits. `Some`
+    /// narrows the history pane to the commits that touched one file and
+    /// remembers where the reviewer left the review, so leaving the scope is a
+    /// return to that position rather than a fresh selection.
+    follow: Option<FollowScope>,
+    /// The read the scope is waiting for. Every request gets a new value, so an
+    /// answer that arrives after the reviewer left the scope, opened another
+    /// file, or opened another repository is dropped instead of displayed.
+    follow_request: u64,
+    follow_task: Option<Task<()>>,
+    /// The scope's retained scroll position, so keyboard selection can reveal a
+    /// row the virtualized list has not built yet.
+    follow_scroll: VirtualListScrollHandle,
+    /// A commit the reviewer picked in the scope whose comparison is not part of
+    /// the history read yet. Pages are read on until it arrives, so a followed
+    /// row never selects a different commit than the one it names.
+    pending_follow: Option<FollowTarget>,
+    /// The picked row whose comparison is being read right now.
+    ///
+    /// It is the one presentation the scope asked to land on a named file, so
+    /// the scope checks exactly that answer instead of every comparison that
+    /// happens to arrive while it is open.
+    follow_landing: Option<FollowTarget>,
     /// What the last comparison attempt for the selected commit produced.
     local_outcome: Option<LocalOutcome>,
     /// The repository identity the workspace last entered, so a late history
@@ -423,6 +461,12 @@ impl Proofread {
             local_description: None,
             local_outcome: None,
             observed_repository: None,
+            follow: None,
+            follow_request: 0,
+            follow_task: None,
+            follow_scroll: VirtualListScrollHandle::new(),
+            pending_follow: None,
+            follow_landing: None,
             _local_subscription: local_subscription,
             state_store: None,
             saved_history_width_rem: None,
@@ -735,6 +779,9 @@ impl Proofread {
         self.inspected_ref = None;
         self.pending_ref_tip = None;
         self.history_notice = None;
+        // The followed file's history described the source being left, so its
+        // rows are no longer destinations in this workspace.
+        self.leave_follow_scope();
         // The outline described the previous source. It is suspended until the
         // new source has data, so an old group can never navigate content the
         // workspace no longer shows.
@@ -788,6 +835,10 @@ impl Proofread {
         self.picker = None;
         self.history_notice = None;
         self.pending_ref_tip = None;
+        // A ref scope narrows the commits the workspace holds, so a file scope
+        // whose rows may lie outside it is left: the reviewer is returning to
+        // the review they were reading, not losing it.
+        self.leave_follow_scope();
         let target = tip.as_ref().map(|tip| tip.name().to_owned());
         self.inspected_ref = tip;
         match self
@@ -818,6 +869,7 @@ impl Proofread {
         match event {
             LocalGitEvent::RepositoryChanged => {
                 self.advance_pending_ref_tip(cx);
+                self.advance_pending_follow(cx);
                 // The displayed context is the repository, the checkout, and the
                 // ref scope together: a page for another one of them must not
                 // re-enter or clear the workspace's source.
@@ -830,6 +882,9 @@ impl Proofread {
                 // on screen does not.
                 if self.observed_repository.as_deref() != Some(identity.as_str()) {
                     self.observed_repository = Some(identity);
+                    // A followed file belongs to the repository that answered
+                    // about it; another repository's history is not its history.
+                    self.leave_follow_scope();
                     self.local_description = None;
                     // A replaced repository or checkout has no ref being
                     // inspected; a ref scope keeps its explicit intent.
@@ -880,6 +935,7 @@ impl Proofread {
                 self.detail.update(cx, |detail, cx| {
                     detail.show_prepared(&shown, *presentation, cx)
                 });
+                self.verify_follow_landing(cx);
                 cx.notify();
             }
             LocalGitEvent::CheckoutStatusChanged => {
@@ -993,6 +1049,7 @@ impl Proofread {
                 {
                     return;
                 }
+                self.follow_landing = None;
                 // The attempt failed: no comparison is displayed, so the band
                 // says which endpoints could not be read and marks no parent as
                 // current. The commit's own metadata and parents stay, so the
@@ -1124,29 +1181,21 @@ impl Proofread {
         self.pending_ref_tip = None;
         self.history_notice = None;
         if self.active == Some(ActiveSource::Local) {
+            // Choosing the comparison already on screen is not a navigation
+            // step: it must not restart the read, drop the reviewer's file and
+            // change, or discard plugin work that still describes what is
+            // shown. A different baseline of the same commit is a different
+            // comparison with its own identity, so only the exact comparison is
+            // short-circuited — and a pending or failed preparation is never
+            // "showing", so its explicit retry still runs.
+            if self.selected.as_ref() == Some(&id) && self.detail.read(cx).shows_comparison(&id) {
+                return;
+            }
             // A repository comparison is read and diffed on the background
             // executor. The detail states that it is loading and invalidates
             // the previous comparison's plugin work before the fallible read
             // starts; the prepared result arrives through the local capability.
-            self.selected = Some(id.clone());
-            self.selected_group = None;
-            self.group_member = 0;
-            self.local_description = None;
-            self.local_outcome = None;
-            self.detail
-                .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
-            let started = self.local.update(cx, |local, cx| {
-                local.request_commit(&id, ComparisonBase::FirstParent, cx)
-            });
-            if let Err(problem) = started {
-                // The detail was just told this comparison is being prepared, so
-                // a request that could not start must be answered here rather
-                // than leaving the region waiting for a result that will never
-                // arrive.
-                self.detail
-                    .update(cx, |detail, cx| detail.show_problem(problem, cx));
-            }
-            cx.notify();
+            self.show_local_at(id, ComparisonBase::FirstParent, cx);
             return;
         }
         let Some(comparison) = self.comparison_for(&id, cx) else {
@@ -1161,6 +1210,379 @@ impl Proofread {
         self.detail
             .update(cx, |detail, cx| detail.show(&comparison, cx));
         cx.notify();
+    }
+
+    /// Show one commit of the open repository at an explicit baseline.
+    ///
+    /// This is the one place a local comparison read is started: an ordinary
+    /// commit selection, a followed row, and the return to a review all arrive
+    /// here with the baseline they mean, so the selection, the band, and the
+    /// detail region describe the same request. The detail region owns where
+    /// inside the comparison the reviewer lands; a caller that named a
+    /// destination has already given it that intent.
+    fn show_local_at(
+        &mut self,
+        commit: ComparisonId,
+        base: ComparisonBase,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some(commit.clone());
+        self.selected_group = None;
+        self.group_member = 0;
+        self.local_description = None;
+        self.local_outcome = None;
+        self.detail
+            .update(cx, |detail, cx| detail.begin_comparison(&commit, cx));
+        let started = self.local.update(cx, |local, cx| {
+            local.request_commit(&commit, base.clone(), cx)
+        });
+        if let Err(problem) = started {
+            // The detail was just told this comparison is being prepared, so a
+            // request that could not start must be answered here rather than
+            // leaving the region waiting for a result that will never arrive.
+            self.local_outcome = Some(LocalOutcome {
+                commit,
+                base,
+                shown: false,
+            });
+            self.detail
+                .update(cx, |detail, cx| detail.show_problem(problem, cx));
+        }
+        cx.notify();
+    }
+
+    /// Put the file the detail region is showing in scope: its history across
+    /// the repository's commits.
+    ///
+    /// The command acts on a file that exists on screen, so the file is taken
+    /// from the region rather than inferred from the comparison. The comparison
+    /// being left — its commit, its baseline, and the file and change the
+    /// reviewer is reading — is captured first: returning must restore all
+    /// three, not just reopen the commit.
+    fn follow_selected_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A scope that is already open is left by its own command, not replaced:
+        // re-following from inside the scope would move the review position the
+        // return is for, which is the one thing the scope promises not to lose.
+        if self.active != Some(ActiveSource::Local) || self.follow.is_some() {
+            return;
+        }
+        let Some(repository) = self
+            .local
+            .read(cx)
+            .summary()
+            .map(|summary| summary.path().to_path_buf())
+        else {
+            return;
+        };
+        let Some(commit) = self.selected.clone() else {
+            return;
+        };
+        let (Some(path), Some(position)) = (
+            self.detail.read(cx).selected_file_path(),
+            self.detail.read(cx).position(),
+        ) else {
+            return;
+        };
+        // The path is what the comparison printed, and it is also this
+        // repository's own name for the file: a path the adapter did not
+        // produce is refused instead of being followed as some other file.
+        let Some(file) = FileHistoryPath::from_display(&path) else {
+            self.history_notice = Some(format!(
+                "`{path}` cannot be followed: it is not a path this repository reported."
+            ));
+            cx.notify();
+            return;
+        };
+        let base = self
+            .local_outcome
+            .as_ref()
+            .filter(|outcome| outcome.commit == commit && outcome.shown)
+            .map(|outcome| outcome.base.clone())
+            .unwrap_or(ComparisonBase::FirstParent);
+        let origin = FollowOrigin {
+            commit,
+            base,
+            position,
+        };
+        self.history_notice = None;
+        self.follow = Some(FollowScope::reading(file.clone(), origin));
+        self.follow_scroll = VirtualListScrollHandle::new();
+        self.pending_follow = None;
+        self.spawn_follow_read(file, repository, cx);
+        // The scope is a list in the history pane, so that is where the next
+        // choice is made: the keyboard owner moves there, exactly as it does
+        // when a source is opened.
+        self.history_focus.focus(window, cx);
+    }
+
+    /// Read the followed file's history again, keeping the scope and its origin.
+    ///
+    /// A read that failed is the one state the reviewer can act on without
+    /// leaving the scope, so the retry is a control in the scope itself rather
+    /// than a second key to remember.
+    pub(crate) fn retry_follow(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.follow.as_ref().map(|scope| scope.path().clone()) else {
+            return;
+        };
+        let Some(repository) = self
+            .local
+            .read(cx)
+            .summary()
+            .map(|summary| summary.path().to_path_buf())
+        else {
+            return;
+        };
+        if let Some(scope) = self.follow.as_mut() {
+            scope.restart();
+        }
+        self.spawn_follow_read(file, repository, cx);
+    }
+
+    /// Ask the adapter for one file's history, off the UI thread.
+    ///
+    /// The answer belongs to the request that asked for it: every request takes
+    /// a new generation, and an answer is only applied while that generation is
+    /// current and the same repository is still open. Leaving the scope, opening
+    /// another file, or opening another repository therefore drops a late
+    /// answer instead of showing a scope nobody asked for.
+    fn spawn_follow_read(
+        &mut self,
+        file: FileHistoryPath,
+        repository: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.follow_request = self.follow_request.wrapping_add(1);
+        let request = self.follow_request;
+        let requested = repository.clone();
+        self.follow_task = Some(cx.spawn(async move |this, cx| {
+            let page = cx
+                .background_spawn(async move {
+                    proofread_git::read_file_history(&repository, &file, FILE_HISTORY_LIMIT)
+                        .map_err(|problem| problem.message().to_owned())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.finish_follow(request, &requested, page, cx)
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Apply the answer to the scope that asked for it, or drop it.
+    fn finish_follow(
+        &mut self,
+        request: u64,
+        repository: &std::path::Path,
+        page: Result<FileHistoryPage, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if request != self.follow_request {
+            return;
+        }
+        // The answer describes the object store of one repository; a scope still
+        // on screen belongs to it only while it is the open one.
+        let open = self
+            .local
+            .read(cx)
+            .summary()
+            .map(|summary| summary.path().to_path_buf());
+        if open.as_deref() != Some(repository) {
+            return;
+        }
+        let Some(scope) = self.follow.as_mut() else {
+            return;
+        };
+        match page {
+            Ok(page) => scope.finish(page),
+            Err(problem) => scope.fail(problem),
+        }
+        cx.notify();
+    }
+
+    /// Show one commit of the followed file's history.
+    ///
+    /// The row is a destination, not a filter: the commit's own comparison is
+    /// selected and the followed file is where the reviewer lands inside it, so
+    /// reading this file's change at that commit never means finding the file
+    /// again. A row whose commit is not part of the read history yet is read on
+    /// until it is, so the row never selects a different commit than it names.
+    pub(crate) fn select_follow_row(&mut self, commit: ComparisonId, cx: &mut Context<Self>) {
+        let Some(scope) = self.follow.as_ref() else {
+            return;
+        };
+        let Some(entry) = scope.entry(&commit) else {
+            return;
+        };
+        self.pending_follow = Some(FollowTarget {
+            commit,
+            path: entry.path().display().to_owned(),
+        });
+        self.advance_pending_follow(cx);
+    }
+
+    /// Show the commit picked in the scope, reading pages until it is held.
+    ///
+    /// A followed row can name a commit older than the pages read so far. The
+    /// selection is held back until the commit exists in the history, so the row
+    /// never selects a different commit than the one it names.
+    fn advance_pending_follow(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.pending_follow.clone() else {
+            return;
+        };
+        let loaded = self
+            .local
+            .read(cx)
+            .history_entries()
+            .iter()
+            .any(|entry| entry.comparison_id() == target.commit);
+        if loaded {
+            self.pending_follow = None;
+            self.history_notice = None;
+            self.follow_landing = Some(target.clone());
+            // The landing is claimed before the comparison starts: the detail
+            // gives an unclaimed intent to the next comparison that starts, so
+            // this row's file is where that read lands, and an intent whose
+            // selection was replaced is discarded instead of following the
+            // newer comparison. A followed row is a commit of this repository,
+            // and its history row reviews it against its own baseline.
+            self.detail.update(cx, |detail, _| {
+                detail.land_next_on(DetailPosition::at_path(target.path))
+            });
+            self.show_local_at(target.commit, ComparisonBase::FirstParent, cx);
+            self.reveal_selected_row(cx);
+            return;
+        }
+        if self.local.read(cx).has_more() && self.local.read(cx).target().is_none() {
+            self.local.update(cx, |local, cx| local.load_more(cx));
+            return;
+        }
+        self.pending_follow = None;
+        self.follow_landing = None;
+        if let Some(scope) = self.follow.as_mut() {
+            let commit = target.commit.as_str().to_owned();
+            scope.note(Some(format!(
+                "{commit} is not part of the history read from this repository, so its comparison cannot be shown."
+            )));
+        }
+        cx.notify();
+    }
+
+    /// Leave the file's history and restore the review the reviewer left.
+    ///
+    /// The comparison, its baseline, and the file and change that was being read
+    /// all return: coming back to the original review position is what makes the
+    /// scope a detour rather than a replacement. The captured position is handed
+    /// to the detail as the one-shot landing for the comparison it re-reads,
+    /// because the remembered position for that comparison may have been updated
+    /// while the reviewer was inside the scope.
+    pub(crate) fn return_to_review(&mut self, cx: &mut Context<Self>) {
+        let Some(scope) = self.follow.take() else {
+            return;
+        };
+        // A read still running belongs to the scope that was left.
+        self.follow_request = self.follow_request.wrapping_add(1);
+        self.pending_follow = None;
+        self.follow_landing = None;
+        let origin = scope.origin();
+        let commit = origin.commit.clone();
+        let base = origin.base.clone();
+        let landing = origin.position.clone();
+        // The captured position is the landing this return is for: it is claimed
+        // by the comparison started below, so the reviewer comes back to the
+        // very file and change they left rather than to the comparison's first
+        // one or to a remembered position that moved while the scope was open.
+        self.detail
+            .update(cx, |detail, _| detail.land_next_on(landing));
+        self.show_local_at(commit, base, cx);
+        self.reveal_selected_row(cx);
+    }
+
+    /// Drop the file scope because the repository it described is gone.
+    ///
+    /// A scope names one repository's objects; entering another repository,
+    /// checkout, or review makes every row of it a claim about something the
+    /// workspace no longer shows.
+    fn leave_follow_scope(&mut self) {
+        if self.follow.take().is_some() {
+            self.follow_request = self.follow_request.wrapping_add(1);
+            self.pending_follow = None;
+            self.follow_landing = None;
+        }
+    }
+
+    /// The file scope the history pane is showing, if one is open.
+    pub(crate) fn followed(&self) -> Option<&FollowScope> {
+        self.follow.as_ref()
+    }
+
+    /// The comparison the workspace has selected, by its stable identity.
+    pub(crate) fn selection(&self) -> Option<&ComparisonId> {
+        self.selected.as_ref()
+    }
+
+    /// The scope's own order, when the history pane shows a file's history.
+    fn follow_order(&self) -> Option<Vec<ComparisonId>> {
+        let scope = self.follow.as_ref()?;
+        Some(
+            scope
+                .entries()
+                .iter()
+                .map(FileHistoryEntry::comparison_id)
+                .collect(),
+        )
+    }
+
+    /// The comparisons the history pane's keyboard navigation steps through.
+    ///
+    /// It is the list the pane currently shows: the followed file's commits
+    /// while a scope is open, the repository's own commits otherwise.
+    fn navigation_order(&self, cx: &App) -> Vec<ComparisonId> {
+        self.follow_order()
+            .unwrap_or_else(|| self.comparison_order(cx))
+    }
+
+    /// Select one row of the list the history pane is showing.
+    fn select_listed(&mut self, id: ComparisonId, cx: &mut Context<Self>) {
+        if self
+            .follow
+            .as_ref()
+            .is_some_and(|scope| scope.entry(&id).is_some())
+        {
+            self.select_follow_row(id, cx);
+            return;
+        }
+        self.select_comparison(id, cx);
+    }
+
+    /// Say so when the row the scope asked for did not land on its file.
+    ///
+    /// The detail refuses to land on a file a comparison does not have, rather
+    /// than selecting a same-numbered different one, so the scope states the
+    /// mismatch instead of leaving the reviewer reading another file. Only the
+    /// presentation the scope itself asked for is checked: moving files inside
+    /// a comparison, or an answer arriving for something else, is not a landing.
+    fn verify_follow_landing(&mut self, cx: &App) {
+        let Some(commit) = self.selected.clone() else {
+            return;
+        };
+        let Some(target) = self
+            .follow_landing
+            .as_ref()
+            .filter(|target| target.commit == commit)
+            .cloned()
+        else {
+            return;
+        };
+        self.follow_landing = None;
+        let arrived =
+            self.detail.read(cx).selected_file_path().as_deref() == Some(target.path.as_str());
+        if let Some(scope) = self.follow.as_mut() {
+            scope
+                .note((!arrived).then(|| {
+                    format!("This commit's comparison does not contain {}.", target.path)
+                }));
+        }
     }
 
     /// Compare the selected commit with one of the parents it really has.
@@ -1573,7 +1995,7 @@ impl Proofread {
     }
 
     fn select_previous_commit(&mut self, cx: &mut Context<Self>) {
-        let order = self.comparison_order(cx);
+        let order = self.navigation_order(cx);
         let target = match self
             .selected
             .as_ref()
@@ -1583,13 +2005,13 @@ impl Proofread {
             None => order.first().cloned(),
         };
         if let Some(id) = target {
-            self.select_comparison(id, cx);
+            self.select_listed(id, cx);
             self.reveal_selected_row(cx);
         }
     }
 
     fn select_next_commit(&mut self, cx: &mut Context<Self>) {
-        let order = self.comparison_order(cx);
+        let order = self.navigation_order(cx);
         let target = match self
             .selected
             .as_ref()
@@ -1599,23 +2021,23 @@ impl Proofread {
             None => order.first().cloned(),
         };
         if let Some(id) = target {
-            self.select_comparison(id, cx);
+            self.select_listed(id, cx);
             self.reveal_selected_row(cx);
         }
     }
 
     fn select_first_commit(&mut self, cx: &mut Context<Self>) {
-        let first = self.comparison_order(cx).into_iter().next();
+        let first = self.navigation_order(cx).into_iter().next();
         if let Some(id) = first {
-            self.select_comparison(id, cx);
+            self.select_listed(id, cx);
             self.reveal_selected_row(cx);
         }
     }
 
     fn select_last_commit(&mut self, cx: &mut Context<Self>) {
-        let last = self.comparison_order(cx).pop();
+        let last = self.navigation_order(cx).pop();
         if let Some(id) = last {
-            self.select_comparison(id, cx);
+            self.select_listed(id, cx);
             self.reveal_selected_row(cx);
         }
     }
@@ -1632,6 +2054,20 @@ impl Proofread {
         let Some(selected) = self.selected.as_ref() else {
             return;
         };
+        // The pane shows one list at a time, and the selected row is revealed in
+        // that one: the followed file's commits while a scope is open, the
+        // repository's commits otherwise.
+        if let Some(scope) = self.follow.as_ref() {
+            let index = scope
+                .entries()
+                .iter()
+                .position(|entry| &entry.comparison_id() == selected);
+            if let Some(index) = index {
+                self.follow_scroll
+                    .scroll_to_item(index, ScrollStrategy::Center);
+            }
+            return;
+        }
         let index = self
             .local
             .read(cx)
@@ -2554,7 +2990,13 @@ impl Proofread {
                     "proofread-history-body",
                 ),
             },
-            Some(ActiveSource::Local) => self.local_history_body(window, cx),
+            Some(ActiveSource::Local) => match self.follow.as_ref() {
+                Some(scope) => {
+                    let entity = cx.entity();
+                    follow::body(scope, &self.follow_scroll, entity, window, cx)
+                }
+                None => self.local_history_body(window, cx),
+            },
             Some(ActiveSource::Forge { provider }) => {
                 let provider = provider.clone();
                 let (declared, title, error, selected, reviews) = {
@@ -2957,11 +3399,19 @@ impl Proofread {
 
     fn render_history_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.history_body(window, cx);
+        // The pane keeps its job — choose the commit to read next — and names the
+        // scope it is choosing from, so a narrowed list is never mistaken for the
+        // whole repository.
+        let title = if self.follow.is_some() {
+            follow::PANE_TITLE
+        } else {
+            HISTORY_PANE_TITLE
+        };
         render_pane(
             PaneSpec {
                 pane_id: "proofread-history-pane",
                 header_id: "proofread-history-header",
-                title: HISTORY_PANE_TITLE,
+                title,
                 focus: &self.history_focus,
                 key_context: HISTORY_KEY_CONTEXT,
                 trailing: Some(
@@ -3072,11 +3522,8 @@ impl Proofread {
                 title: DETAIL_PANE_TITLE,
                 focus: &self.detail_focus,
                 key_context: DETAIL_KEY_CONTEXT,
-                trailing: self
-                    .detail
-                    .read(cx)
-                    .has_comparison()
-                    .then(|| self.render_comparison_tools(cx)),
+                trailing: (self.follow.is_some() || self.detail.read(cx).has_comparison())
+                    .then(|| self.render_detail_commands(cx)),
             },
             body,
             cx,
@@ -3097,6 +3544,60 @@ impl Proofread {
             this.detail
                 .update(cx, |detail, cx| detail.show_next_change(cx))
         }))
+    }
+
+    /// The detail pane's commands: the file scope and the comparison tool.
+    ///
+    /// Both act on what this pane shows, so both sit in its heading. The file
+    /// scope's control names the act it performs, and its state is visible: it
+    /// is offered only when the pane really is showing a file of a local
+    /// repository, and while the scope is open the same place offers the way
+    /// back instead.
+    fn render_detail_commands(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let following = self.follow.is_some();
+        let showing = self.detail.read(cx).has_comparison();
+        let can_follow = !following
+            && self.active == Some(ActiveSource::Local)
+            && showing
+            && self.detail.read(cx).selected_file_path().is_some();
+        // One control, two states: the scope is open or it is not, and the same
+        // place says which. It is an icon button because the heading band also
+        // carries the comparison tool choice and must keep it usable at the
+        // minimum window; its tooltip and accessible name state the command in
+        // words, and the fuller "Return to review" control is in the scope's own
+        // band. A selected state, not colour alone, marks the open scope.
+        let scope = Button::new("proofread-follow-file")
+            .icon(gpui_kit::component::Icon::new(IconName::ListTree))
+            .xsmall()
+            .ghost()
+            .flex_shrink_0()
+            .selected(following)
+            .accessibility_label(if following {
+                "Return to review"
+            } else {
+                "Follow this file"
+            })
+            .tooltip(if following {
+                "Return to the comparison and position you left"
+            } else {
+                "Show this file's history across commits"
+            })
+            .disabled(!following && !can_follow)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if this.follow.is_some() {
+                    this.return_to_review(cx);
+                } else {
+                    this.follow_selected_file(window, cx);
+                }
+            }));
+        div()
+            .id("proofread-detail-commands")
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(scope)
+            .when(showing, |this| this.child(self.render_comparison_tools(cx)))
+            .into_any_element()
     }
 
     /// The comparison-tool selection surface in the detail header.
@@ -3438,6 +3939,12 @@ impl Render for Proofread {
             .key_context(WORKSPACE_KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &OpenRepository, window, cx| {
                 this.open_repository_dialog(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FollowFile, window, cx| {
+                this.follow_selected_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReturnToReview, _, cx| {
+                this.return_to_review(cx);
             }))
             .on_action(cx.listener(|this, _: &LoadMoreHistory, _, cx| {
                 if this.active == Some(ActiveSource::Local) {

@@ -6,6 +6,7 @@
 
 mod close_guard;
 mod detail;
+mod follow;
 mod graph;
 mod groups;
 mod history;
@@ -76,6 +77,10 @@ gpui_kit::actions!(
         CheckoutBranch,
         /// Read the next page of the open repository's history.
         LoadMoreHistory,
+        /// Follow the displayed file across the repository's commits.
+        FollowFile,
+        /// Leave a followed file's history and restore the review position.
+        ReturnToReview,
     ]
 );
 
@@ -177,6 +182,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-b", InspectRef, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-c", CheckoutBranch, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
+        // Following a file is a workspace command because the file it acts on is
+        // the one the detail pane shows, whichever pane owns focus.
+        KeyBinding::new("ctrl-shift-f", FollowFile, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-r", ReturnToReview, Some(WORKSPACE_KEY_CONTEXT)),
     ]);
 }
 
