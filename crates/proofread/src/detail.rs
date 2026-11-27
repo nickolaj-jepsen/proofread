@@ -25,12 +25,108 @@ use proofread_review::{Comparison, ComparisonId, ComparisonTools, FileId};
 
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 
+/// How many comparisons' navigation positions are remembered at once.
+///
+/// The memory is bounded because one repository can be browsed for thousands
+/// of commits: past this many, the least recently left comparison is forgotten
+/// and falls back to its first file and change.
+const REMEMBERED_COMPARISONS: usize = 64;
+
 /// The comparison currently displayed, with its selected file and change.
 #[derive(Clone, Debug)]
 struct ShownComparison {
     files: Vec<ShownFile>,
     selected_file: usize,
     selected_change: usize,
+}
+
+/// One comparison's navigated position: which file, and which change in it.
+///
+/// The file is kept both by its stable identity and by the path the
+/// presentation displays, because the two answer different questions. Within
+/// one comparison the identity is exact; across comparisons — the comparison
+/// of the same commit against another parent, or the same file in another
+/// commit — a rename changes the identity by definition, and the path is what
+/// still names the file the reviewer was reading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetailPosition {
+    file: Option<FileId>,
+    path: Option<String>,
+    change: usize,
+}
+
+impl DetailPosition {
+    /// The position of one comparison's first change of the file at `path`.
+    pub fn at_path(path: impl Into<String>) -> Self {
+        Self {
+            file: None,
+            path: Some(path.into()),
+            change: 0,
+        }
+    }
+
+    /// The file this position names, when it names one by identity.
+    pub fn file(&self) -> Option<&FileId> {
+        self.file.as_ref()
+    }
+
+    /// The display path this position names, when it names one.
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    /// The change within the file, as a zero-based index.
+    pub fn change(&self) -> usize {
+        self.change
+    }
+}
+
+/// A destination chosen for one selection, before its comparison is presented.
+///
+/// It is a one-shot intent: the presentation consumes it, and a comparison
+/// started after one already claimed it discards it. Without that claim, an
+/// intent chosen for a selection the reviewer abandoned (another commit was
+/// chosen while the followed read was still running) would hijack the next
+/// presentation.
+#[derive(Clone, Debug)]
+struct Landing {
+    position: DetailPosition,
+    /// Whether a comparison start has already claimed this intent.
+    claimed: bool,
+}
+
+/// The bounded, recency-ordered memory of where each comparison was left.
+///
+/// Keyed by the comparison's own stable identity, so a commit compared against
+/// each of its parents is several entries: those are several comparisons, and
+/// each remembers the file and change the reviewer was reading in it.
+#[derive(Default)]
+struct PositionMemory {
+    /// Least recently left first; the last entry is the most recent.
+    entries: Vec<(ComparisonId, DetailPosition)>,
+}
+
+impl PositionMemory {
+    fn remember(&mut self, comparison: &ComparisonId, position: DetailPosition) {
+        if let Some(index) = self.entries.iter().position(|(held, _)| held == comparison) {
+            self.entries.remove(index);
+        }
+        self.entries.push((comparison.clone(), position));
+        let excess = self.entries.len().saturating_sub(REMEMBERED_COMPARISONS);
+        self.entries.drain(..excess);
+    }
+
+    fn recall(&self, comparison: &ComparisonId) -> Option<&DetailPosition> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(held, _)| held == comparison)
+            .map(|(_, position)| position)
+    }
+
+    fn forget_all(&mut self) {
+        self.entries.clear();
+    }
 }
 
 /// The compact navigation state rendered in the detail's caption band.
@@ -63,6 +159,17 @@ pub struct ReviewDetail {
     observed_file: Option<FileId>,
     unsupported: Vec<UnsupportedFile>,
     shown: Option<ShownComparison>,
+    /// Where each comparison was last left, most recently left last, bounded.
+    positions: PositionMemory,
+    /// Where the next presented comparison must land, instead of the position
+    /// remembered for it.
+    ///
+    /// It is a one-shot intent for a caller that selects a comparison for a
+    /// specific destination (following one file to another commit); the
+    /// presentation consumes it, while starting another comparison, a failed
+    /// preparation, and leaving the review discard it, so it can never redirect
+    /// an unrelated comparison.
+    landing: Option<Landing>,
     /// The comparison whose presentation is being prepared off the UI thread.
     pending: Option<ComparisonId>,
     error: Option<String>,
@@ -93,6 +200,8 @@ impl ReviewDetail {
             observed_file: None,
             unsupported: Vec::new(),
             shown: None,
+            positions: PositionMemory::default(),
+            landing: None,
             pending: None,
             error: None,
         }
@@ -149,7 +258,12 @@ impl ReviewDetail {
     /// The previous comparison, its navigation, and the plugin work that
     /// belonged to it are discarded *before* that fallible work starts, so a
     /// late failure or an empty result cannot leave an older presentation live.
+    ///
+    /// A landing intent belongs to one selection. The first comparison started
+    /// after the intent claims it; a second start finds it already claimed and
+    /// discards it, because it was chosen for the selection that was abandoned.
     pub(crate) fn begin_comparison(&mut self, comparison: &ComparisonId, cx: &mut Context<Self>) {
+        claim_landing(&mut self.landing);
         self.reset(cx);
         self.pending = Some(comparison.clone());
         self.extensions
@@ -168,7 +282,17 @@ impl ReviewDetail {
         presentation: ComparisonPresentation,
         cx: &mut Context<Self>,
     ) {
-        self.pending = None;
+        let was_pending = self.pending.take().is_some();
+        // The same comparison with the same content is already on screen. A
+        // repeated answer for it — a read that found nothing new, or a caller
+        // that asked again — must not reset the reviewer's file and change, and
+        // must not invalidate plugin work that still describes what is shown.
+        if self.landing.is_none() && self.comparison.as_ref() == Some(comparison) {
+            if was_pending {
+                cx.notify();
+            }
+            return;
+        }
         self.reset(cx);
         self.extensions
             .update(cx, |host, cx| host.observe_comparison(comparison, None, cx));
@@ -185,7 +309,12 @@ impl ReviewDetail {
     }
 
     /// Drop the displayed comparison while keeping the plugin boundary honest.
+    ///
+    /// The position the comparison was left on is remembered before it is
+    /// cleared: navigating away and back must return the reviewer to the same
+    /// file and change, not to the comparison's first one.
     fn reset(&mut self, cx: &mut Context<Self>) {
+        self.remember_shown();
         self.shown = None;
         self.comparison = None;
         self.observed_file = None;
@@ -195,7 +324,20 @@ impl ReviewDetail {
             .update(cx, |state, cx| state.set_files(Vec::new(), cx));
     }
 
+    /// Remember where the comparison on screen was left, if one is.
+    fn remember_shown(&mut self) {
+        let (Some(comparison), Some(position)) = (self.comparison.as_ref(), self.position()) else {
+            return;
+        };
+        self.positions.remember(comparison.id(), position);
+    }
+
     /// Apply a prepared presentation to the detail region.
+    ///
+    /// The comparison lands where the caller asked it to land, else where it
+    /// was last left, else on its first file and change. A remembered file that
+    /// no longer exists — and a remembered change beyond the file's current
+    /// changes — falls back instead of pointing at whatever now sits there.
     fn present(
         &mut self,
         comparison: &Comparison,
@@ -211,20 +353,72 @@ impl ReviewDetail {
             selected_file: 0,
             selected_change: 0,
         });
+        // The one-shot landing intent belongs to this presentation and is
+        // consumed by it, whether or not it names a file this comparison has.
+        let landing = self
+            .landing
+            .take()
+            .map(|landing| landing.position)
+            .or_else(|| self.positions.recall(comparison.id()).cloned());
+        if let Some(position) = landing {
+            self.apply_position(&position);
+            self.reveal_selected(cx);
+        }
         // The host receives the comparison and the explicitly selected file:
         // it never chooses a different file on its own.
         self.observe_current_file(cx);
         cx.notify();
     }
 
+    /// Select the file and change a position names, clamped to what exists.
+    ///
+    /// The file is resolved by identity first and by display path second: an
+    /// identity that no longer exists is not clamped to the same list position,
+    /// because that would silently land on a different file. Returns whether
+    /// the position's own file (by identity or path) was found; when it was
+    /// not, the comparison's first file is selected instead.
+    fn apply_position(&mut self, position: &DetailPosition) -> bool {
+        let Some(shown) = self.shown.as_ref() else {
+            return false;
+        };
+        let Some((index, change, found)) = resolve_position(&shown.files, position) else {
+            return false;
+        };
+        if let Some(shown) = self.shown.as_mut() {
+            shown.selected_file = index;
+            shown.selected_change = change;
+        }
+        found
+    }
+
+    /// Reveal the selected file, at its selected change when it has one.
+    fn reveal_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_ref() else {
+            return;
+        };
+        let Some(file) = shown.files.get(shown.selected_file) else {
+            return;
+        };
+        if file.changes.get(shown.selected_change).is_some() {
+            self.reveal_change(cx);
+        } else {
+            self.reveal_file(cx);
+        }
+    }
+
     /// Leave the current comparison without a replacement.
     ///
     /// Switching review sources discards the comparison they were showing, and
     /// the plugin work that belonged to it: an answer for a comparison the
-    /// workspace no longer displays may not stay live.
+    /// workspace no longer displays may not stay live. The remembered positions
+    /// go with it: they describe comparisons of the review being left, and the
+    /// next review may name the same commit (a second clone of one repository,
+    /// for instance) without being the same review.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
+        self.landing = None;
         self.reset(cx);
+        self.positions.forget_all();
         self.extensions
             .update(cx, |host, cx| host.clear_comparison(cx));
         cx.notify();
@@ -253,6 +447,9 @@ impl ReviewDetail {
     }
 
     fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        // A landing intent that guided the failed comparison must not redirect
+        // a later, unrelated one.
+        self.landing = None;
         self.reset(cx);
         self.error = Some(message.into());
         cx.notify();
@@ -299,6 +496,109 @@ impl ReviewDetail {
         shown.selected_change = 0;
         self.reveal_file(cx);
         true
+    }
+
+    /// Reveal one changed file selected by the path the presentation displays.
+    ///
+    /// The path is what survives a comparison boundary: following a file to
+    /// another commit or another parent names the file it is now, while the
+    /// identity it had in the comparison being left may no longer exist (a
+    /// rename changes it by definition). The match is the presentation's own
+    /// display path, compared exactly, and a path this comparison does not
+    /// contain is refused without moving the current selection. Returns whether
+    /// the file is part of the displayed comparison.
+    pub fn select_file_path(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.files.iter().position(|held| held.path == path))
+        else {
+            return false;
+        };
+        if let Some(shown) = self.shown.as_mut() {
+            shown.selected_file = index;
+            shown.selected_change = 0;
+        }
+        self.reveal_file(cx);
+        true
+    }
+
+    /// The file the region currently selects, by identity.
+    pub(crate) fn selected_file(&self) -> Option<FileId> {
+        let shown = self.shown.as_ref()?;
+        shown
+            .files
+            .get(shown.selected_file)
+            .map(|file| file.file.clone())
+    }
+
+    /// The display path of the file the region currently selects.
+    pub fn selected_file_path(&self) -> Option<String> {
+        let shown = self.shown.as_ref()?;
+        shown
+            .files
+            .get(shown.selected_file)
+            .map(|file| file.path.clone())
+    }
+
+    /// Where the region currently is, or `None` when no comparison is shown.
+    pub fn position(&self) -> Option<DetailPosition> {
+        let shown = self.shown.as_ref()?;
+        let file = shown.files.get(shown.selected_file);
+        Some(DetailPosition {
+            file: file.map(|held| held.file.clone()),
+            path: file.map(|held| held.path.clone()),
+            change: shown.selected_change,
+        })
+    }
+
+    /// Return to a captured position: its file by identity, else by path, and
+    /// its change clamped to what that file now has.
+    ///
+    /// Returning to the original review must be exact for the file and its
+    /// change, not merely for the file. Returns whether the position's file was
+    /// found; a file this comparison no longer contains falls back to the first
+    /// file rather than to a same-numbered different one.
+    pub fn restore_position(&mut self, position: &DetailPosition, cx: &mut Context<Self>) -> bool {
+        if self.shown.is_none() {
+            return false;
+        }
+        let found = self.apply_position(position);
+        self.reveal_selected(cx);
+        cx.notify();
+        found
+    }
+
+    /// Land the next presented comparison on `position`, instead of the
+    /// position remembered for that comparison.
+    ///
+    /// This is a one-shot intent for a selection made for a specific
+    /// destination — following one file to another commit, or returning to a
+    /// captured review position across an off-thread read. It belongs to the
+    /// selection it precedes: the next comparison started claims it, the
+    /// presentation consumes it, and a comparison started after that claim
+    /// discards it. A failed preparation and leaving the review discard it too,
+    /// so a destination chosen for an abandoned selection can never redirect an
+    /// unrelated one.
+    pub fn land_next_on(&mut self, position: DetailPosition) {
+        self.landing = Some(Landing {
+            position,
+            claimed: false,
+        });
+    }
+
+    /// Whether the region is displaying this exact comparison.
+    ///
+    /// Selecting the comparison already on screen is not a navigation step: a
+    /// caller uses this to answer the same selection without starting another
+    /// read, which would reset nothing only if the position were remembered —
+    /// better not to leave the comparison at all.
+    pub fn shows_comparison(&self, comparison: &ComparisonId) -> bool {
+        self.shown.is_some()
+            && self
+                .comparison
+                .as_ref()
+                .is_some_and(|held| held.id() == comparison)
     }
 
     /// Reveal the previous file's first change.
@@ -499,6 +799,53 @@ impl ReviewDetail {
     }
 }
 
+/// Claim a landing intent for the comparison that is starting.
+///
+/// The first start after the intent takes it; a later start finds it claimed
+/// and discards it, because it was chosen for a selection the reviewer left. A
+/// start with no intent is not an error: most selections have no destination.
+fn claim_landing(landing: &mut Option<Landing>) {
+    match landing.as_mut() {
+        Some(intent) if !intent.claimed => intent.claimed = true,
+        Some(_) => *landing = None,
+        None => {}
+    }
+}
+
+/// Resolve a position against the files a comparison shows.
+///
+/// Returns the file index, the change index clamped to that file's changes, and
+/// whether the position's own file was found. An identity that is gone is
+/// matched by display path next — a rename keeps the path the reviewer was
+/// reading — and only then falls back to the first file. A comparison with no
+/// file has nothing to select.
+fn resolve_position(
+    files: &[ShownFile],
+    position: &DetailPosition,
+) -> Option<(usize, usize, bool)> {
+    let by_identity = position
+        .file
+        .as_ref()
+        .and_then(|file| files.iter().position(|held| &held.file == file));
+    let by_path = if by_identity.is_some() {
+        None
+    } else {
+        position
+            .path
+            .as_deref()
+            .and_then(|path| files.iter().position(|held| held.path == path))
+    };
+    let found = by_identity.or(by_path);
+    let index = found.or_else(|| (!files.is_empty()).then_some(0))?;
+    let changes = files[index].changes.len();
+    let change = if changes == 0 {
+        0
+    } else {
+        position.change.min(changes - 1)
+    };
+    Some((index, change, found.is_some()))
+}
+
 /// One compact icon button with an accessible name and tooltip.
 fn nav_button(
     id: &'static str,
@@ -633,5 +980,182 @@ impl ReviewDetail {
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofread_review::{ChangedLines, LineSpan};
+
+    /// One comparison identity that is ordered by its index.
+    fn comparison(index: usize) -> ComparisonId {
+        ComparisonId::new(format!("git/{index:040}"))
+    }
+
+    /// A position naming one file by identity and path, at `change`.
+    fn position(change: usize) -> DetailPosition {
+        DetailPosition {
+            file: Some(FileId::new(format!("git/file/{change}"))),
+            path: Some(format!("src/{change}.rs")),
+            change,
+        }
+    }
+
+    /// One file of a comparison, with `changes` changed groups.
+    fn file(path: &str, changes: usize) -> ShownFile {
+        ShownFile {
+            file: FileId::new(format!("git/file/{path}")),
+            path: path.to_owned(),
+            changes: (0..changes)
+                .map(|index| {
+                    ChangedLines::new(LineSpan::new(index + 1, 1), LineSpan::new(index + 1, 1))
+                })
+                .collect(),
+            unsupported: None,
+            summary: None,
+        }
+    }
+
+    #[test]
+    fn a_position_is_remembered_and_recalled_by_its_comparison() {
+        let mut memory = PositionMemory::default();
+        memory.remember(&comparison(1), position(2));
+        assert_eq!(memory.recall(&comparison(1)), Some(&position(2)));
+        assert_eq!(memory.recall(&comparison(2)), None);
+    }
+
+    #[test]
+    fn the_least_recently_left_comparison_is_forgotten_past_the_bound() {
+        let mut memory = PositionMemory::default();
+        for index in 0..REMEMBERED_COMPARISONS {
+            memory.remember(&comparison(index), position(index));
+        }
+        assert_eq!(memory.entries.len(), REMEMBERED_COMPARISONS);
+        assert!(memory.recall(&comparison(0)).is_some());
+
+        // One more comparison leaves the oldest one behind and nothing else.
+        memory.remember(&comparison(REMEMBERED_COMPARISONS), position(1));
+        assert_eq!(memory.entries.len(), REMEMBERED_COMPARISONS);
+        assert_eq!(memory.recall(&comparison(0)), None);
+        assert!(memory.recall(&comparison(1)).is_some());
+        assert!(memory.recall(&comparison(REMEMBERED_COMPARISONS)).is_some());
+    }
+
+    #[test]
+    fn leaving_a_comparison_again_makes_its_position_the_most_recent() {
+        let mut memory = PositionMemory::default();
+        for index in 0..REMEMBERED_COMPARISONS {
+            memory.remember(&comparison(index), position(index));
+        }
+        // The oldest comparison is left again at a new position: it becomes the
+        // newest entry, so the comparison that was second oldest is evicted.
+        memory.remember(&comparison(0), position(9));
+        memory.remember(&comparison(REMEMBERED_COMPARISONS), position(1));
+        assert_eq!(memory.recall(&comparison(0)), Some(&position(9)));
+        assert_eq!(memory.recall(&comparison(1)), None);
+    }
+
+    #[test]
+    fn forgetting_clears_every_remembered_position() {
+        let mut memory = PositionMemory::default();
+        memory.remember(&comparison(1), position(1));
+        memory.remember(&comparison(2), position(2));
+        memory.forget_all();
+        assert_eq!(memory.recall(&comparison(1)), None);
+        assert_eq!(memory.recall(&comparison(2)), None);
+    }
+
+    #[test]
+    fn a_position_resolves_its_file_by_identity_before_path() {
+        let files = vec![file("a.rs", 1), file("b.rs", 3)];
+        // The identity names the second file; a path that names the first does
+        // not override it.
+        let named = DetailPosition {
+            file: Some(files[1].file.clone()),
+            path: Some("a.rs".to_owned()),
+            change: 1,
+        };
+        assert_eq!(resolve_position(&files, &named), Some((1, 1, true)));
+    }
+
+    #[test]
+    fn a_position_whose_identity_is_gone_falls_back_to_its_path() {
+        // A rename changes the file identity; the display path still names the
+        // file the reviewer was reading.
+        let files = vec![file("a.rs", 1), file("renamed.rs", 2)];
+        let renamed = DetailPosition {
+            file: Some(FileId::new("git/file/old-a.rs")),
+            path: Some("renamed.rs".to_owned()),
+            change: 2,
+        };
+        assert_eq!(resolve_position(&files, &renamed), Some((1, 1, true)));
+    }
+
+    #[test]
+    fn a_position_that_names_nothing_there_falls_back_to_the_first_file() {
+        let files = vec![file("a.rs", 1), file("b.rs", 1)];
+        let missing = DetailPosition {
+            file: Some(FileId::new("git/file/gone.rs")),
+            path: Some("gone.rs".to_owned()),
+            change: 4,
+        };
+        assert_eq!(resolve_position(&files, &missing), Some((0, 0, false)));
+    }
+
+    #[test]
+    fn a_change_beyond_the_file_falls_back_to_its_last_change() {
+        let files = vec![file("a.rs", 2), file("b.rs", 4)];
+        let beyond = DetailPosition {
+            file: Some(files[1].file.clone()),
+            path: None,
+            change: 9,
+        };
+        assert_eq!(resolve_position(&files, &beyond), Some((1, 3, true)));
+        // A file with no changed group has no change to land on.
+        let empty = vec![file("a.rs", 0)];
+        let named = DetailPosition {
+            file: Some(empty[0].file.clone()),
+            path: None,
+            change: 3,
+        };
+        assert_eq!(resolve_position(&empty, &named), Some((0, 0, true)));
+    }
+
+    #[test]
+    fn a_comparison_with_no_file_has_no_position_to_resolve() {
+        assert_eq!(resolve_position(&[], &position(0)), None);
+    }
+
+    #[test]
+    fn a_landing_intent_belongs_to_the_one_selection_it_precedes() {
+        let mut landing = Some(Landing {
+            position: position(1),
+            claimed: false,
+        });
+        // The selection it precedes claims it, and the presentation consumes it.
+        claim_landing(&mut landing);
+        assert_eq!(
+            landing.as_ref().map(|intent| intent.position.clone()),
+            Some(position(1))
+        );
+        assert!(landing.as_ref().is_some_and(|intent| intent.claimed));
+
+        // A second comparison started before that presentation discards it: the
+        // destination was chosen for a selection the reviewer abandoned.
+        claim_landing(&mut landing);
+        assert!(landing.is_none());
+
+        // A selection with no destination is ordinary.
+        claim_landing(&mut landing);
+        assert!(landing.is_none());
+    }
+
+    #[test]
+    fn a_position_at_a_path_names_no_file_identity_and_no_change() {
+        let position = DetailPosition::at_path("src/lib.rs");
+        assert_eq!(position.file(), None);
+        assert_eq!(position.path(), Some("src/lib.rs"));
+        assert_eq!(position.change(), 0);
     }
 }

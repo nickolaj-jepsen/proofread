@@ -3478,3 +3478,345 @@ fn a_file_name_with_a_quote_does_not_break_the_comparison(cx: &mut TestAppContex
     })
     .expect("render the Proofread window");
 }
+
+// ---------------------------------------------------------------------------
+// Navigation position remembered per comparison
+// ---------------------------------------------------------------------------
+
+/// The commits of [`positioned_fixture`].
+struct Positioned {
+    root: git2::Oid,
+    head: git2::Oid,
+}
+
+/// A repository whose newest commit changes three files, one of them in two
+/// separate places.
+///
+/// File AND change navigation both have somewhere to go — with one file and one
+/// change, a restored position would be indistinguishable from a fresh one —
+/// and the older commit's comparison has its own, different file list.
+fn positioned_fixture() -> (Fixture, Positioned) {
+    let fixture = Fixture::empty();
+    let mut lines = String::new();
+    for line in 1..=40 {
+        lines.push_str(&format!("line {line}\n"));
+    }
+    let root = fixture.commit(
+        "Open the workspace",
+        &[
+            ("notes.txt", "alpha\nbeta\n"),
+            ("src/lib.rs", lines.as_str()),
+        ],
+    );
+    // Two changes far apart, so the diff carries two separate changed groups.
+    let mut revised = String::new();
+    for line in 1..=40 {
+        match line {
+            2 => revised.push_str("line two, revised\n"),
+            30 => revised.push_str("line thirty, revised\n"),
+            _ => revised.push_str(&format!("line {line}\n")),
+        }
+    }
+    let head = fixture.commit(
+        "Revise the note and the library",
+        &[
+            ("notes.txt", "alpha\nBETA\n"),
+            ("src/lib.rs", revised.as_str()),
+            ("src/new.rs", "pub fn added() {}\n"),
+        ],
+    );
+    (fixture, Positioned { root, head })
+}
+
+/// The visible file and change the detail region reports.
+fn file_and_change(window: &gpui_kit::Window) -> (Option<String>, Option<String>) {
+    let label = |id: &'static str| {
+        window
+            .try_find(id)
+            .and_then(|element| element.label().map(str::to_owned))
+    };
+    (
+        label("proofread-file-indicator"),
+        label("proofread-change-indicator"),
+    )
+}
+
+#[gpui_kit::test]
+fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut TestAppContext) {
+    let (fixture, positioned) = positioned_fixture();
+    let handle = open_and_settle(cx, &fixture, 3);
+    render_settled(cx, handle);
+    let head = proofread_git_comparison(&positioned.head);
+    let root = proofread_git_comparison(&positioned.root);
+
+    // Leave the newest commit on its second file, second change.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-detail-pane", cx);
+        window.press("]", cx);
+        assert_eq!(
+            file_and_change(window),
+            (
+                Some("File 2 of 3".to_owned()),
+                Some("Change 1 of 2".to_owned())
+            ),
+            "the second file of the newest commit has two changed groups"
+        );
+        window.press("n", cx);
+    })
+    .expect("navigate within the newest commit");
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            file_and_change(window),
+            (
+                Some("File 2 of 3".to_owned()),
+                Some("Change 2 of 2".to_owned())
+            )
+        );
+    })
+    .expect("the newest commit's position");
+
+    // The older commit has a comparison of its own; it starts at its own first
+    // file instead of inheriting the newest commit's second file.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(proofread::identity::commit_row(&root), cx);
+    })
+    .expect("select the older commit");
+    settle_until(cx, handle, |window, _| {
+        file_and_change(window).0.as_deref() == Some("File 1 of 2")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-detail-pane", cx);
+        window.press("]", cx);
+    })
+    .expect("navigate within the older commit");
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(file_and_change(window).0.as_deref(), Some("File 2 of 2"));
+    })
+    .expect("the older commit's position");
+
+    // Coming back restores the file AND the change: a position is not merely
+    // "the second file", which a changed comparison could name differently.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(proofread::identity::commit_row(&head), cx);
+    })
+    .expect("return to the newest commit");
+    settle_until(cx, handle, |window, _| {
+        file_and_change(window).0.as_deref() == Some("File 2 of 3")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            file_and_change(window),
+            (
+                Some("File 2 of 3".to_owned()),
+                Some("Change 2 of 2".to_owned())
+            ),
+            "the file and the change the reviewer left are both restored"
+        );
+        assert!(
+            window.try_find("proofread-detail-error").is_none(),
+            "a remembered position is navigation, not a failure"
+        );
+
+        // Choosing the commit already on screen is a selection of what is
+        // already shown.
+        window.click(proofread::identity::commit_row(&head), cx);
+    })
+    .expect("start the same commit again");
+    // Choosing the commit already on screen is not a navigation step: whenever
+    // the region has answered (with the caller's short circuit it never leaves
+    // the comparison at all), the reviewer's file and change are still there.
+    settle_until(cx, handle, |window, _| {
+        file_and_change(window).0.as_deref() == Some("File 2 of 3")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            file_and_change(window),
+            (
+                Some("File 2 of 3".to_owned()),
+                Some("Change 2 of 2".to_owned())
+            ),
+            "the same commit again keeps the reviewer's place"
+        );
+        assert!(
+            window.try_find("proofread-detail-error").is_none(),
+            "the same commit again shows nothing else"
+        );
+    })
+    .expect("the same commit again");
+
+    // And its own remembered position still survives the repetition.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(proofread::identity::commit_row(&root), cx);
+    })
+    .expect("back to the older commit");
+    settle_until(cx, handle, |window, _| {
+        file_and_change(window).0.as_deref() == Some("File 2 of 2")
+    });
+}
+
+#[gpui_kit::test]
+fn each_parent_comparison_of_one_commit_keeps_its_own_place(cx: &mut TestAppContext) {
+    let (fixture, merged) = merge_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() == 5
+    });
+    let row = proofread_git_comparison(&merged.merge);
+    let parents = merged.parents();
+    let choice = |parent: &git2::Oid| proofread::identity::parent_choice(&row, &parent.to_string());
+    let target = |parent: &git2::Oid| {
+        format!(
+            "{} · first parent → {}",
+            short(parent),
+            short(&merged.merge)
+        )
+    };
+    let second_target = format!(
+        "{} · second parent → {}",
+        short(&parents[1]),
+        short(&merged.merge)
+    );
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == target(&parents[0]))
+    });
+
+    // The commit's own comparison is left on file 2.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-detail-pane", cx);
+        window.press("]", cx);
+        assert_eq!(file_and_change(window).0.as_deref(), Some("File 2 of 3"));
+    })
+    .expect("navigate within the commit's own comparison");
+    render_settled(cx, handle);
+
+    // The second parent is a different comparison: it starts at its own first
+    // file rather than inheriting the other baseline's second one.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(choice(&parents[1]), cx);
+    })
+    .expect("choose the second parent");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == second_target)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            file_and_change(window).0.as_deref(),
+            Some("File 1 of 3"),
+            "another baseline is another comparison, so nothing is inherited"
+        );
+        window.click("proofread-detail-pane", cx);
+        window.press("]", cx);
+        window.press("]", cx);
+    })
+    .expect("navigate within the second parent's comparison");
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(file_and_change(window).0.as_deref(), Some("File 3 of 3"));
+    })
+    .expect("the second parent's position");
+
+    // Each baseline returns to its own file: the parent that was left on file
+    // 2 lands on file 2, the one left on file 3 lands on file 3.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(choice(&parents[0]), cx);
+    })
+    .expect("choose the first parent again");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == target(&parents[0]))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            file_and_change(window).0.as_deref(),
+            Some("File 2 of 3"),
+            "the commit's own comparison keeps its own place"
+        );
+        window.click(choice(&parents[1]), cx);
+    })
+    .expect("back to the second parent");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-comparison-target")
+            .and_then(|element| element.label().map(str::to_owned))
+            .is_some_and(|label| label == second_target)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            file_and_change(window).0.as_deref(),
+            Some("File 3 of 3"),
+            "the other baseline keeps its own place too"
+        );
+    })
+    .expect("the second parent's restored position");
+}
+
+#[gpui_kit::test]
+fn leaving_the_review_forgets_the_places_it_remembered(cx: &mut TestAppContext) {
+    let (fixture, positioned) = positioned_fixture();
+    let handle = open_and_settle(cx, &fixture, 3);
+    render_settled(cx, handle);
+    let head = proofread_git_comparison(&positioned.head);
+
+    // Leave the newest commit on its second file.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-detail-pane", cx);
+        window.press("]", cx);
+    })
+    .expect("navigate within the newest commit");
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(file_and_change(window).0.as_deref(), Some("File 2 of 3"));
+    })
+    .expect("the newest commit's position");
+
+    // Another review source, then back: the repository opens as it always does,
+    // at its first commit's first file. A remembered place belongs to the review
+    // it was read in — the same commit identity in another review (a second
+    // clone of one repository, for instance) is not the same review.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-open-sample", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-context").label(),
+            Some("Sample review")
+        );
+        window.click("proofread-source-repository", cx);
+    })
+    .expect("leave for the sample and return to the repository");
+    settle_until(cx, handle, |window, _| {
+        file_and_change(window).0.as_deref() == Some("File 1 of 3")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window
+                .find(proofread::identity::commit_row(&head))
+                .selected(),
+            Some(true),
+            "the repository reopens at the commit its history starts from"
+        );
+        assert_eq!(
+            file_and_change(window).0.as_deref(),
+            Some("File 1 of 3"),
+            "the place read in the review that was left is not applied here"
+        );
+    })
+    .expect("the repository's fresh review");
+}
