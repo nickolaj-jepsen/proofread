@@ -23,9 +23,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollStrategy,
-    Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
-    Window, div, prelude::FluentBuilder as _, px, rems, size,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render, Role,
+    ScrollStrategy, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems, size,
 };
 use proofread_extensions::{
     ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
@@ -98,7 +98,6 @@ struct LocalOutcome {
 }
 
 /// One group destination resolved against the active source.
-/// The searchable navigation pickers the breadcrumb opens.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PickerKind {
     /// Repositories visited in this session, with the open-path field.
@@ -277,8 +276,6 @@ pub struct Proofread {
     saved_history_width_rem: Option<f32>,
     /// The width the history pane starts from in this window, in rems.
     history_width_rem: f32,
-    /// Whether a restored width still has to be fitted to this window.
-    width_fit_pending: bool,
     /// The repository + checkout identity last written to the store, so a page
     /// of history arriving for the same context is not a new visit.
     committed_context: Option<String>,
@@ -356,7 +353,7 @@ impl Proofread {
             vec![
                 Box::new(move |cx: &mut App| {
                     closing_local
-                        .update(cx, |local, cx| local.close_blocked_by_checkout(cx))
+                        .update(cx, |local, cx| local.close_blocked_by_owned_operation(cx))
                         .unwrap_or(false)
                 }),
                 Box::new(move |cx: &mut App| {
@@ -410,7 +407,6 @@ impl Proofread {
             state_store: None,
             saved_history_width_rem: None,
             history_width_rem: HISTORY_INITIAL_WIDTH.0,
-            width_fit_pending: false,
             committed_context: None,
             pending_state: None,
             state_write: None,
@@ -451,7 +447,6 @@ impl Proofread {
         if let Some(width) = saved.history_width_rem() {
             self.saved_history_width_rem = Some(width);
             self.history_width_rem = width;
-            self.width_fit_pending = true;
         }
         if let Some(worktree) = saved.active_worktree().map(std::path::Path::to_path_buf) {
             // Reopening the context the file already records is not a new
@@ -469,22 +464,20 @@ impl Proofread {
     /// same saved width means the same proportion at any zoom, while a window
     /// too narrow for it gives the detail pane its own minimum instead of
     /// restoring a layout whose panes cannot both be reached.
-    fn fit_restored_width(&mut self, window: &Window) {
-        if !self.width_fit_pending {
-            return;
-        }
+    // The restored width is not fitted by mutating state during a draw. The
+    // effective width is derived from what this frame's window allows and used
+    // only as the panel's starting basis; the reviewer's own choice in rems stays
+    // untouched, so a clamped window cannot overwrite it.
+    fn effective_history_width(&self, window: &Window) -> Rems {
         let rem = window.rem_size().as_f32();
         let available = window.viewport_size().width.as_f32();
-        // The window is laid out after the first pass; until it has a width
-        // there is nothing to fit the restored width against.
         if rem <= 0. || available <= 0. {
-            return;
+            return rems(self.history_width_rem);
         }
         let min = HISTORY_MIN_WIDTH.0 * rem;
         let max = (available - DETAIL_MIN_WIDTH.0 * rem).max(min);
         let wanted = self.history_width_rem * rem;
-        self.history_width_rem = wanted.clamp(min, max) / rem;
-        self.width_fit_pending = false;
+        rems(wanted.clamp(min, max) / rem)
     }
 
     /// Record a divider position the reviewer chose with the pointer.
@@ -834,13 +827,11 @@ impl Proofread {
                 }
                 // Only a context the workspace actually shows is remembered: a
                 // refused path or a rejected worktree never reaches the store.
-                // A checkout's own read-back arrives here too, so the context it
-                // committed is queued *before* any deferred close is considered;
-                // the save it starts then keeps that close waiting until on disk.
+                // A checkout's own read-back lands here too, so the context it
+                // committed is queued *before* the settlement is declared and the
+                // close re-asked; the save it starts then keeps that close
+                // waiting until it is on disk.
                 self.note_committed_context(cx);
-                if !self.local.read(cx).checkout_in_flight() {
-                    self.complete_deferred_close(cx);
-                }
                 cx.notify();
             }
             LocalGitEvent::Prepared {
@@ -874,14 +865,25 @@ impl Proofread {
             LocalGitEvent::CheckoutStatusChanged => {
                 // The status line and the running command changed; what the
                 // workspace displays is untouched until the checkout reports.
-                // A write that ended — succeeded, was refused, or could not read
-                // its checkout back — may be the last participant a deferred
-                // close was waiting for. A write that is *still* running is not
-                // asked again here: its own participant just said so, and
-                // re-asking while it runs would only repeat that answer.
-                if !self.local.read(cx).checkout_in_flight() {
-                    self.complete_deferred_close(cx);
-                }
+                // The command is terminal here only when the write is gone *and*
+                // its outcome is already stated (a refusal or a failure). A write
+                // that simply finished is still settling: its read-back, or the
+                // occupied branch's worktree open, comes later and is what makes
+                // the actual context known — so the window keeps waiting for it.
+                // A status line is not a terminal state: the command may still be
+                // reading its actual state back. The re-ask happens on the owned
+                // terminal event below, never here, so a pending participant
+                // cannot make the handler loop on its own status event.
+                cx.notify();
+            }
+            LocalGitEvent::CheckoutSettled => {
+                // The command's actual state is recorded and, when it belongs to
+                // this workspace, shown. The committed context is queued before
+                // the close is asked again, so a deferred close cannot complete
+                // between a checkout settling and its context reaching the file;
+                // the save it starts then keeps that close waiting until on disk.
+                self.note_committed_context(cx);
+                self.complete_deferred_close(cx);
                 cx.notify();
             }
             LocalGitEvent::CheckoutFinished => {
@@ -958,7 +960,6 @@ impl Proofread {
                 // context being saved. The save that this queues keeps the close
                 // waiting until it has drained.
                 self.note_committed_context(cx);
-                self.complete_deferred_close(cx);
                 cx.notify();
             }
             LocalGitEvent::PreparationFailed {
@@ -3377,7 +3378,7 @@ impl Proofread {
                     )
                     .child(
                         resizable_panel()
-                            .size(rems(self.history_width_rem).to_pixels(rem))
+                            .size(self.effective_history_width(window).to_pixels(rem))
                             .size_range(HISTORY_MIN_WIDTH.to_pixels(rem)..Pixels::MAX)
                             .child(self.render_history_pane(window, cx)),
                     )
@@ -3392,13 +3393,13 @@ impl Proofread {
 
 impl Render for Proofread {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A restored layout is fitted to the window it actually opened in, not
-        // to the one it was saved in.
-        self.fit_restored_width(window);
         // A plugin answer replaces the review on screen during a draw and asks
         // for a repaint; the outline it feeds is host state, so the review the
         // workspace now shows is offered to the grouping provider here. The
         // fingerprint guard makes this a no-op once the provider has the review.
+        // (Standards A is not completed: moving this to a completion event needs
+        // an event that also covers the group path, which the deferred owner
+        // notify alone did not — `plugin_families` kept its groups pending.)
         let desired = self
             .active_review_for_groups(cx)
             .map(|(_, _, fingerprint)| fingerprint)
