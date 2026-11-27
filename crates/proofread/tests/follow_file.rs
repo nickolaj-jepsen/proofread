@@ -52,6 +52,38 @@ impl Fixture {
         self.dir.path()
     }
 
+    /// Point `main` at a new root commit that never had the fixture's files.
+    ///
+    /// The commits a rendered comparison described are then reachable from no
+    /// tip: reading the file's history again asks today's refs, not the ones the
+    /// comparison was read under.
+    fn branch_to_unrelated_root(&self) -> git2::Oid {
+        let mut builder = self.repository.treebuilder(None).expect("a tree builder");
+        let blob = self
+            .repository
+            .blob(b"unrelated\n")
+            .expect("an unrelated blob");
+        builder
+            .insert("unrelated.txt", blob, 0o100_644)
+            .expect("an unrelated entry");
+        let tree_id = builder.write().expect("an unrelated tree");
+        let tree = self.repository.find_tree(tree_id).expect("a tree");
+        let signature = git2::Signature::new(
+            "Mallory",
+            "mallory@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        let root = self
+            .repository
+            .commit(None, &signature, &signature, "Start over", &tree, &[])
+            .expect("an unrelated root commit");
+        self.repository
+            .reference("refs/heads/main", root, true, "move the branch")
+            .expect("the branch moves");
+        root
+    }
+
     /// Commit the working directory as it stands now.
     ///
     /// Files removed from the directory are removed from the index too, so a
@@ -730,6 +762,77 @@ fn the_scope_stays_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext
         );
     })
     .expect("the minimum review window");
+}
+
+#[gpui_kit::test]
+fn a_file_whose_commits_left_the_reachable_history_states_no_matches(cx: &mut TestAppContext) {
+    let (fixture, _history) = history_fixture();
+    let handle = opened_at(cx, &fixture, 4);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-detail-pane", cx);
+        window.press("]", cx);
+        window.press("]", cx);
+        window.press("ctrl-shift-f", cx);
+    })
+    .expect("follow the displayed file");
+    settle_until(cx, handle, |window| {
+        band(window).summary.as_deref() == Some("3 commits changed this file · newest first")
+    });
+
+    // The branch moves to an unrelated root: the commits this comparison was
+    // read under are reachable from no tip any more.
+    fixture.branch_to_unrelated_root();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-return-to-review", cx);
+    })
+    .expect("return to the review");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-follow-band").is_none()
+    });
+
+    // Following the same file asks today's refs. The answer is empty, and the
+    // scope says exactly that: no matches, no error, and no look-alike row.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-f", cx);
+    })
+    .expect("follow the same file again");
+    settle_until(cx, handle, |window| {
+        band(window)
+            .summary
+            .as_deref()
+            .is_some_and(|summary| summary.starts_with("No commit in this history touched"))
+    });
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            band(window).path.as_deref(),
+            Some("src/view.rs"),
+            "the scope still names the file the review is showing"
+        );
+        assert_eq!(
+            row_count(window),
+            0,
+            "no commit of the file is reachable, so no row claims one"
+        );
+        assert_eq!(
+            window.find("proofread-follow-empty").label(),
+            Some(
+                "No reachable commit changed src/view.rs. The file may be new to this \
+                 history, or an earlier name of it was not detected as a rename."
+            ),
+            "the empty answer is explained, not left as a blank list"
+        );
+        assert!(
+            window.try_find("proofread-follow-problem").is_none(),
+            "an empty history is an answer, not a failure"
+        );
+        assert_eq!(
+            window.find("proofread-follow-file").label(),
+            Some("Return to review"),
+            "the scope is open and can be left"
+        );
+    })
+    .expect("the empty answer");
 }
 
 /// A path no reachable commit ever touched.
