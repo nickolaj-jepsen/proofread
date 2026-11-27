@@ -782,15 +782,21 @@ fn register_contribution(
     Ok(HostValue::from(session))
 }
 
-/// An optional trailing argument that must be an array of strings.
+/// An optional trailing argument that must be an array of strings, or null.
 ///
 /// A plugin that omits it declares no additional source media, which is what
-/// every tool that only compares its own format wants; a plugin that passes
-/// something other than an array is refused rather than silently ignored.
+/// every tool that only compares its own format wants. The script runtime
+/// marshals a missing argument and JavaScript `undefined`/`null` alike as the
+/// host's null value, so all three mean "no additional source media": the
+/// signature is optional and the ABI cannot tell them apart. A real value of
+/// any other shape is refused rather than silently ignored.
 fn optional_strings(arguments: &HostArguments, index: usize) -> Result<Vec<String>, HostError> {
     let Some(value) = arguments.get(index) else {
         return Ok(Vec::new());
     };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
     let Some(values) = value.as_array() else {
         return Err(HostError::new(format!(
             "argument {} must be an array of strings",

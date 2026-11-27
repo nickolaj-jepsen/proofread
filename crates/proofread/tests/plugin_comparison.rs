@@ -1025,6 +1025,101 @@ fn a_local_repository_reports_no_review_to_organize_instead_of_loading(cx: &mut 
 /// tool is offered, the built-in route stays usable, the failure is visible and
 /// dismissable, and a corrected fixture loads with exactly the declared source
 /// media — no stale contribution survives a failed load.
+/// `sourceMediaTypes?` is optional, and JavaScript `undefined`/`null` arrive as
+/// the host's null value. All three mean "no additional source media"; only a
+/// real, wrong value is refused.
+#[gpui_kit::test]
+fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
+    cx: &mut TestAppContext,
+) {
+    let fixtures = Fixtures::new(&["comparison-plugin"]);
+    let path = fixtures.entry();
+    let (handle, view) = open(cx, &fixtures);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_sample(window, cx);
+        open_commit(window, cx, RECORD_COMMIT, false);
+    })
+    .expect("open the sample record comparison");
+
+    for argument in ["undefined", "null"] {
+        let source = fs::read_to_string(&path).expect("read the fixture entry");
+        fs::write(&path, source.replace("[OPAQUE_MEDIA]", argument))
+            .expect("rewrite the fixture entry");
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-plugins", cx);
+            window.render_frame(cx);
+            window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(format!("plugin-status-{FIXTURE_ID}")).label(),
+                Some("Loaded"),
+                "an omitted/undefined/null optional argument is not a refusal: {argument}"
+            );
+            window.click("plugins-close", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let host = view.read(cx).extensions().read(cx);
+            assert_eq!(host.loaded().map(|(id, _)| id), Some(FIXTURE_ID));
+            let tools = host.comparison_tools();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(
+                tools[0].media_type(),
+                RECORD_MEDIA,
+                "the tool keeps its own declared media"
+            );
+            assert!(
+                tools[0].source_media_types().is_empty(),
+                "no additional source media is granted: {argument}"
+            );
+        });
+
+        // The comparison still works: its own artifact media is enough.
+        cx.update_window(handle, |_, window, cx| {
+            window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.find("proofread-plugin-comparison").visible());
+            assert!(
+                window
+                    .try_find("proofread-plugin-comparison-error")
+                    .is_none(),
+                "the plugin's own media needs no allowlist entry"
+            );
+            window.click("proofread-plugin-unload", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+
+        // Restoring the array form still declares the accepted source media.
+        let source = fs::read_to_string(&path).expect("read the fixture entry");
+        fs::write(&path, source.replace(argument, "[OPAQUE_MEDIA]"))
+            .expect("restore the fixture entry");
+        cx.update_window(handle, |_, window, cx| {
+            approve_fixture(window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let host = view.read(cx).extensions().read(cx);
+            assert_eq!(
+                host.comparison_tools()[0].source_media_types(),
+                ["application/octet-stream".to_owned()],
+                "the explicit allowlist is unchanged for a real array"
+            );
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-plugin-unload", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    }
+}
+
 #[gpui_kit::test]
 fn a_refused_source_media_allowlist_leaves_no_tool_and_a_usable_host(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new(&["comparison-plugin"]);
