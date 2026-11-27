@@ -545,6 +545,47 @@ fn a_restart_restores_the_history_width_the_reviewer_dragged(cx: &mut TestAppCon
     });
 }
 
+/// A tiling compositor may configure a larger window after the application's
+/// requested-size first frame. Exercise the same public resize lifecycle on
+/// each launch, rather than assuming the requested size is the final viewport.
+#[gpui_kit::test]
+fn a_tiling_configure_does_not_rescale_the_restored_user_width(cx: &mut TestAppContext) {
+    fn tile(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("the requested-size first frame");
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1400.), px(1000.)));
+        for _ in 0..2 {
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("the compositor's configured frame");
+        }
+    }
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    tile(cx, handle);
+    let dragged = cx
+        .update_window(handle, |_, window, cx| {
+            let divider = window.find(("resizable-handle", 0_usize));
+            let start = divider.bounds().center();
+            window.drag(start, point(start.x + px(120.), start.y), cx);
+            window.render_frame(cx);
+            pane_width(window, "proofread-history-pane")
+        })
+        .expect("choose a pane width in the tiled window");
+    cx.run_until_parked();
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    tile(&mut restarted, handle);
+    let restored = restarted
+        .update_window(handle, |_, window, _| {
+            pane_width(window, "proofread-history-pane")
+        })
+        .expect("measure the restored tiled window");
+    assert!(
+        (restored.as_f32() - dragged.as_f32()).abs() <= 1.,
+        "the same final viewport must restore the user's width, not scale its first-frame basis: dragged={dragged:?}, restored={restored:?}"
+    );
+}
+
 #[gpui_kit::test]
 fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppContext) {
     let (fixture, [_, second, _]) = history_fixture();

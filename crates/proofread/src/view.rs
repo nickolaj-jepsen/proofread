@@ -3356,6 +3356,11 @@ impl Proofread {
         // Pane geometry is expressed in rems so it follows the application's
         // base font; the split itself owns clamping and distribution.
         let rem = window.rem_size();
+        // A fixed sidebar keeps its chosen width across compositor resizes,
+        // but must still leave the detail pane reachable in a smaller window.
+        // This is a live layout bound, never a new persisted preference.
+        let history_max = (window.viewport_size().width - DETAIL_MIN_WIDTH.to_pixels(rem))
+            .max(HISTORY_MIN_WIDTH.to_pixels(rem));
         div()
             .id("proofread-workspace")
             .test_support()
@@ -3379,7 +3384,11 @@ impl Proofread {
                     .child(
                         resizable_panel()
                             .size(self.effective_history_width(window).to_pixels(rem))
-                            .size_range(HISTORY_MIN_WIDTH.to_pixels(rem)..Pixels::MAX)
+                            // Keep the reviewer's width when the compositor
+                            // configures the window after its first frame. Kit
+                            // still allows dragging this fixed panel's handle.
+                            .fixed()
+                            .size_range(HISTORY_MIN_WIDTH.to_pixels(rem)..history_max)
                             .child(self.render_history_pane(window, cx)),
                     )
                     .child(
