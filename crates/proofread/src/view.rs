@@ -52,16 +52,19 @@ use crate::local_git::{self, KnownRepository, LocalGit, LocalGitEvent, LocalRepo
 use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
+
+mod pull_request;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, CompareBranches, DETAIL_COMPARISON_MIN_HEIGHT,
     DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FollowFile, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
-    HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory, OpenRepository, ReturnToReview,
-    SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit,
-    SelectNextGroup, SelectNextParent, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
-    SelectPreviousParent, SelectPreviousRefTip, ShowNextChange, ShowNextFile, ShowNextGroupMember,
-    ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember, ToggleBranchMode,
-    WORKSPACE_KEY_CONTEXT,
+    HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory, OpenPullRequest, OpenRepository,
+    ReturnToReview, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
+    SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip, SelectPreviousCommit,
+    SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip, ShowNextChange, ShowNextFile,
+    ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
+    ToggleBranchMode, WORKSPACE_KEY_CONTEXT,
 };
+use pull_request::{AccountDialog, PullRequestDialog};
 
 /// The workspace context shown while no review source is open.
 const NO_REPOSITORY: &str = "No repository";
@@ -77,6 +80,9 @@ const EXTENSION_NOTICE: &str = "Extension data";
 
 /// The one command that reads a real repository.
 const OPEN_REPOSITORY_ACTION: &str = "Open repository…";
+
+/// The task name of the pull-request entry point.
+const OPEN_PULL_REQUEST_ACTION: &str = "Open pull request";
 
 const HISTORY_PANE_TITLE: &str = "History";
 const HISTORY_EMPTY_TITLE: &str = "No commits yet";
@@ -264,6 +270,10 @@ pub struct Proofread {
     local: Entity<LocalGit>,
     /// The searchable picker that is open, if one is.
     picker: Option<Picker>,
+    /// The "Open pull request" dialog, while it is open.
+    pull_request: Option<PullRequestDialog>,
+    /// The "Connect account" dialog, while it is open.
+    account: Option<AccountDialog>,
     /// The history list's retained scroll position. The virtualized list renders
     /// only the rows in view, so keyboard selection must be able to scroll to a
     /// row that does not exist yet.
@@ -439,6 +449,7 @@ impl Proofread {
         // holds and the active review's groups are re-offered if it changed.
         let subscription = cx.observe(&extensions, |this, _, cx| {
             this.group_problem = None;
+            this.show_opened_review(cx);
             this.sync_review_groups(cx);
             cx.notify();
         });
@@ -484,6 +495,8 @@ impl Proofread {
             observed_groups_for: None,
             local,
             picker: None,
+            pull_request: None,
+            account: None,
             history_scroll: VirtualListScrollHandle::new(),
             inspected_ref: None,
             pending_ref_tip: None,
@@ -756,6 +769,24 @@ impl Proofread {
         if self.selected.is_none()
             && let Some(first) = self.comparison_order(cx).into_iter().next()
         {
+            self.select_comparison(first, cx);
+        }
+    }
+
+    /// Show the review a reviewer asked to open as soon as it arrives.
+    ///
+    /// Opening an address names exactly one review, so its comparison is the
+    /// thing to read: nothing is left to pick. A source the reviewer browses
+    /// keeps its list until they choose.
+    fn show_opened_review(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.active, Some(ActiveSource::Forge { .. })) || self.selected.is_some() {
+            return;
+        }
+        let opened = {
+            let host = self.extensions.read(cx);
+            host.forge_is_opening() && host.forge_reviews().is_some()
+        };
+        if opened && let Some(first) = self.comparison_order(cx).into_iter().next() {
             self.select_comparison(first, cx);
         }
     }
@@ -3232,6 +3263,14 @@ impl Proofread {
             })
             .when_some(self.render_sources(cx), |this, sources| this.child(sources))
             .child(div().flex_1())
+            .child(
+                Button::new("proofread-open-pull-request")
+                    .label(OPEN_PULL_REQUEST_ACTION)
+                    .small()
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_pull_request_dialog(window, cx);
+                    })),
+            )
             .when(self.active != Some(ActiveSource::Sample), |this| {
                 this.child(
                     Button::new("proofread-open-sample")
@@ -3291,7 +3330,7 @@ impl Proofread {
             },
             Some(ActiveSource::Forge { provider }) => {
                 let provider = provider.clone();
-                let (declared, title, error, selected, reviews) = {
+                let (declared, title, failure, selected, reviews, opening) = {
                     let host = self.extensions.read(cx);
                     let providers = host.forge_providers();
                     let declared = providers.iter().find(|entry| entry.id() == provider);
@@ -3300,9 +3339,10 @@ impl Proofread {
                         declared
                             .map(|entry| entry.title().to_owned())
                             .unwrap_or_else(|| provider.clone()),
-                        host.forge_error(),
+                        host.forge_failure(),
                         host.forge_selected(),
                         host.forge_reviews(),
+                        host.forge_is_opening(),
                     )
                 };
                 if !declared {
@@ -3317,23 +3357,11 @@ impl Proofread {
                         cx,
                     );
                 }
-                if let Some(error) = error {
-                    return history_message(
-                        "proofread-forge-error",
-                        &format!("{title} could not supply reviews: {error}"),
-                        true,
-                        false,
-                        cx,
-                    );
-                }
-                if selected.as_deref() != Some(provider.as_str()) || reviews.is_none() {
-                    return history_message(
-                        "proofread-forge-loading",
-                        &format!("Requesting reviews from {title}…"),
-                        false,
-                        false,
-                        cx,
-                    );
+                if failure.is_some()
+                    || selected.as_deref() != Some(provider.as_str())
+                    || reviews.is_none()
+                {
+                    return self.forge_request_notice(&provider, &title, failure, opening, cx);
                 }
                 let reviews = reviews.expect("checked above");
                 if reviews.is_empty() {
@@ -3979,7 +4007,23 @@ impl Proofread {
     /// The selector exists only when an extension contributes an alternative
     /// source, so the workspace without a plugin looks exactly as before.
     fn render_sources(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let providers = self.extensions.read(cx).forge_providers();
+        let active_provider = match &self.active {
+            Some(ActiveSource::Forge { provider }) => Some(provider.clone()),
+            _ => None,
+        };
+        // A provider is a source the reviewer can browse only when it lists
+        // reviews; one that only opens an address is shown while it is the
+        // source on screen, so the selector still says where the review is from.
+        let providers: Vec<_> = self
+            .extensions
+            .read(cx)
+            .forge_providers()
+            .into_iter()
+            .filter(|provider| {
+                provider.supports(proofread_extensions::ForgeCapability::List)
+                    || active_provider.as_deref() == Some(provider.id())
+            })
+            .collect();
         let repository = self
             .local
             .read(cx)
@@ -4237,6 +4281,9 @@ impl Render for Proofread {
             .on_action(cx.listener(|this, _: &OpenRepository, window, cx| {
                 this.open_repository_dialog(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenPullRequest, window, cx| {
+                this.open_pull_request_dialog(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &FollowFile, window, cx| {
                 this.follow_selected_file(window, cx);
             }))
@@ -4366,6 +4413,61 @@ fn render_forge_metadata(review: &ReviewMetadata, comparison: &Comparison, cx: &
                 .text_color(theme.muted_foreground)
                 .child(review.context().to_owned()),
         )
+        .when(!review.description().is_empty(), |this| {
+            // The author's own words, kept whole and readable: long text
+            // scrolls inside its own bounded area instead of pushing the
+            // files out of view.
+            this.child(
+                div()
+                    .id("proofread-review-description")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(review.description().to_owned())
+                    .min_h_0()
+                    .child(
+                        div()
+                            .max_h(rems(7.))
+                            .overflow_y_scrollbar()
+                            .whitespace_normal()
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(review.description().to_owned()),
+                    ),
+            )
+        })
+        .when(!review.revisions().is_empty(), |this| {
+            this.child(
+                div()
+                    .id("proofread-review-revisions")
+                    .role(Role::Group)
+                    .test_support()
+                    .aria_label("Revisions")
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .children(review.revisions().iter().map(|revision| {
+                        let slug = revision.role().to_ascii_lowercase().replace(' ', "-");
+                        // The full identity is shown, never an abbreviation:
+                        // what is read is exactly what this names.
+                        let text = format!(
+                            "{} {} · {}",
+                            revision.role(),
+                            revision.revision().name(),
+                            revision.revision().id()
+                        );
+                        div()
+                            .id(format!("proofread-review-revision/{slug}"))
+                            .role(Role::Label)
+                            .test_support()
+                            .aria_label(text.clone())
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(text)
+                    })),
+            )
+        })
         .child(
             div()
                 .id("proofread-comparison-target")

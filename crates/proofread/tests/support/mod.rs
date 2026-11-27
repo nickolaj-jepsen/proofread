@@ -1,4 +1,6 @@
 //! Native observations and physical input helpers shared by navigation tests.
+pub mod github;
+
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{App, MouseButton, Role, Window};
 
@@ -17,6 +19,7 @@ pub fn assert_highlighted(window: &Window, destination: &str) {
     );
 }
 
+#[allow(dead_code)]
 pub fn picker_input(window: &mut Window) -> Option<ElementSnapshot> {
     window.try_find("proofread-picker")?;
     let mut inputs = window
@@ -26,6 +29,7 @@ pub fn picker_input(window: &mut Window) -> Option<ElementSnapshot> {
     inputs.pop()
 }
 
+#[allow(dead_code)]
 pub fn click_picker_input(window: &mut Window, cx: &mut App) {
     let center = picker_input(window)
         .expect("the picker query input")

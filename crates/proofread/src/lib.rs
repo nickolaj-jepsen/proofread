@@ -70,6 +70,8 @@ gpui_kit::actions!(
         SelectNextRefTip,
         /// Ask for a local repository path and open it.
         OpenRepository,
+        /// Ask for a pull request address and open it without a local clone.
+        OpenPullRequest,
         /// Choose one of the repository's existing worktrees.
         ChooseWorktree,
         /// Inspect a local branch or cached remote-tracking ref.
@@ -183,6 +185,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-p", SelectPreviousParent, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-n", SelectNextParent, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-o", OpenRepository, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-p", OpenPullRequest, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-w", ChooseWorktree, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", InspectRef, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-c", CheckoutBranch, Some(WORKSPACE_KEY_CONTEXT)),
