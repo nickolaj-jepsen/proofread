@@ -321,6 +321,40 @@ pub fn read_commit_based(
     let diff = diff_against(&repository, baseline_tree.as_ref(), &tree)
         .map_err(|error| Problem::new(format!("Commit {oid} could not be compared: {error}")))?;
 
+    let files = changed_files(&repository, &diff)?;
+
+    let comparison = Comparison::new(
+        comparison_id(&oid.to_string(), &baseline),
+        Snapshot::new(
+            SnapshotId::new(match &baseline_tree {
+                Some(tree) => format!("git/tree/{}", tree.id()),
+                None => "git/empty-tree".to_owned(),
+            }),
+            baseline_label,
+        ),
+        Snapshot::new(
+            SnapshotId::new(format!("git/tree/{}", tree.id())),
+            short(&oid.to_string()),
+        ),
+        files,
+    );
+
+    Ok(CommitReview {
+        description,
+        baseline,
+        comparison,
+    })
+}
+
+/// Every changed file of one diff, with both sides read.
+///
+/// This is the adapter's only diff-to-files policy, shared by the commit
+/// review and the branch comparison so both describe a change — an added,
+/// deleted, renamed, or mode-only file — with the same sides and identities.
+pub(crate) fn changed_files(
+    repository: &git2::Repository,
+    diff: &git2::Diff<'_>,
+) -> Result<Vec<ChangedFile>, Problem> {
     let mut files = Vec::new();
     for index in 0..diff.deltas().len() {
         let delta = diff
@@ -345,7 +379,7 @@ pub fn read_commit_based(
         } else {
             FileSide::present_with(
                 side_path(&old, &path),
-                side_content(&repository, &old),
+                side_content(repository, &old),
                 side_facts(&old),
             )
         };
@@ -354,7 +388,7 @@ pub fn read_commit_based(
         } else {
             FileSide::present_with(
                 side_path(&new, &path),
-                side_content(&repository, &new),
+                side_content(repository, &new),
                 side_facts(&new),
             )
         };
@@ -364,28 +398,7 @@ pub fn read_commit_based(
         );
         files.push(ChangedFile::new(id, original, modified));
     }
-
-    let comparison = Comparison::new(
-        comparison_id(&oid.to_string(), &baseline),
-        Snapshot::new(
-            SnapshotId::new(match &baseline_tree {
-                Some(tree) => format!("git/tree/{}", tree.id()),
-                None => "git/empty-tree".to_owned(),
-            }),
-            baseline_label,
-        ),
-        Snapshot::new(
-            SnapshotId::new(format!("git/tree/{}", tree.id())),
-            short(&oid.to_string()),
-        ),
-        files,
-    );
-
-    Ok(CommitReview {
-        description,
-        baseline,
-        comparison,
-    })
+    Ok(files)
 }
 
 /// One commit's metadata and parents, from the commit object alone.

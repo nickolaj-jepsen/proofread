@@ -1,0 +1,160 @@
+//! An aggregate branch comparison: a target and a feature revision, pinned.
+//!
+//! Reviewing a branch means reading what it proposes as one change, not a
+//! series of commits. This module is the source-neutral model of that: which
+//! two revisions were chosen, which mode turned them into a baseline, and the
+//! [`Comparison`] that results. It names no repository, so a local Git read, a
+//! forge's pull request, or a plugin can supply the same shape and the
+//! workspace presents it through the same reader.
+
+use crate::comparison::Comparison;
+
+/// How a target and a feature revision become one original/modified pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BranchComparisonMode {
+    /// The feature tip against the point where it left the target.
+    ///
+    /// This is the default: work that landed on the target after the feature
+    /// began is not presented as something the feature proposes.
+    MergeBase,
+    /// The feature tip against the target tip, as the two trees stand.
+    ///
+    /// Anything the target gained since the feature left it appears as a
+    /// reversal, which is exactly what makes this mode honest about divergence.
+    TipToTip,
+}
+
+impl BranchComparisonMode {
+    /// The mode's name for a reader.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MergeBase => "Merge base",
+            Self::TipToTip => "Tip to tip",
+        }
+    }
+
+    /// A stable token naming the mode inside identities.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::MergeBase => "merge-base",
+            Self::TipToTip => "tip-to-tip",
+        }
+    }
+}
+
+/// One side of a branch comparison, pinned to the revision it named when it
+/// was chosen.
+///
+/// The name is the label a reader recognises (`main`, `origin/topic`); the id
+/// is what the side means. Later reads use the id, so a branch that moves
+/// while a reviewer is reading does not move the text in front of them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PinnedRevision {
+    name: String,
+    id: String,
+}
+
+impl PinnedRevision {
+    /// Pins `name` to the full revision `id` it resolved to.
+    pub fn new(name: impl Into<String>, id: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            id: id.into(),
+        }
+    }
+
+    /// The label the reviewer chose the revision by.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The full revision identity this side is pinned to.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The abbreviated identity, as a reader recognises a revision.
+    pub fn short_id(&self) -> String {
+        self.id.chars().take(7).collect()
+    }
+}
+
+/// A target and a feature revision with the comparison they produce.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchComparison {
+    base: PinnedRevision,
+    head: PinnedRevision,
+    merge_base: Option<String>,
+    mode: BranchComparisonMode,
+    comparison: Comparison,
+}
+
+impl BranchComparison {
+    /// Creates a branch comparison from its two pinned sides, the merge base
+    /// the source resolved, the mode, and the comparison that mode produced.
+    ///
+    /// Returns `None` for [`BranchComparisonMode::MergeBase`] without a merge
+    /// base: that mode has no baseline to name, and a comparison claiming one
+    /// would misstate what the reviewer is reading.
+    pub fn new(
+        base: PinnedRevision,
+        head: PinnedRevision,
+        merge_base: Option<String>,
+        mode: BranchComparisonMode,
+        comparison: Comparison,
+    ) -> Option<Self> {
+        if mode == BranchComparisonMode::MergeBase && merge_base.is_none() {
+            return None;
+        }
+        Some(Self {
+            base,
+            head,
+            merge_base,
+            mode,
+            comparison,
+        })
+    }
+
+    /// The target revision.
+    pub fn base(&self) -> &PinnedRevision {
+        &self.base
+    }
+
+    /// The feature revision.
+    pub fn head(&self) -> &PinnedRevision {
+        &self.head
+    }
+
+    /// The common ancestor of both sides, when they share one.
+    ///
+    /// It is reported in either mode: tip-to-tip does not start there, but it
+    /// is the context that explains how far the sides have diverged.
+    pub fn merge_base(&self) -> Option<&str> {
+        self.merge_base.as_deref()
+    }
+
+    /// Which mode produced the comparison.
+    pub fn mode(&self) -> BranchComparisonMode {
+        self.mode
+    }
+
+    /// The revision the comparison's original side represents.
+    pub fn effective_base(&self) -> &str {
+        match self.mode {
+            BranchComparisonMode::MergeBase => {
+                self.merge_base.as_deref().unwrap_or_else(|| self.base.id())
+            }
+            BranchComparisonMode::TipToTip => self.base.id(),
+        }
+    }
+
+    /// The abbreviated form of [`Self::effective_base`].
+    pub fn effective_base_short(&self) -> String {
+        self.effective_base().chars().take(7).collect()
+    }
+
+    /// The comparison the reviewer reads.
+    pub fn comparison(&self) -> &Comparison {
+        &self.comparison
+    }
+}

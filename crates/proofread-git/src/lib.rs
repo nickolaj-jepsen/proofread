@@ -91,6 +91,7 @@
 //! deleted path is not a file renamed onto it, so display text cannot be the
 //! identity.
 
+mod branch;
 mod checkout;
 mod commit;
 mod file_history;
@@ -100,6 +101,7 @@ mod open;
 mod problem;
 mod time;
 
+pub use branch::{BranchRequest, pin_revision, read_branch_comparison};
 pub use checkout::{CheckoutOutcome, CheckoutRequest, checkout_branch};
 pub use commit::{
     CommitDescription, CommitMetadata, CommitReview, ComparisonBase, ComparisonParent,
