@@ -3,16 +3,17 @@
 //! This crate is the only place that talks to Git. It reads a real repository
 //! through [git2] (Rust bindings to libgit2, never the Git command line) and
 //! returns owned, plain review data: a repository summary, bounded history
-//! pages, and one commit's metadata with its common-model [`Comparison`]. No
-//! Git handle, tree, diff, or libgit2 type leaves this crate, so the review
-//! contracts and the application never depend on Git.
+//! pages, one commit's metadata with its common-model [`Comparison`], and the
+//! bounded history of one file across those commits. No Git handle, tree, diff,
+//! or libgit2 type leaves this crate, so the review contracts and the
+//! application never depend on Git.
 //!
 //! # One write, everything else a read
 //!
 //! Every operation here but one is a read of the object store: opening a
 //! repository, listing the commits reachable from `HEAD` and every local or
-//! locally cached remote-tracking ref, enumerating its existing worktrees, and
-//! comparing two trees. Reads never touch the index, the working files, refs,
+//! locally cached remote-tracking ref, enumerating its existing worktrees,
+//! comparing two trees, and following one file's history through them. Reads never touch the index, the working files, refs,
 //! or `HEAD`; the adapter does not stage, commit, stash, branch, fetch, or push,
 //! and the crate is built without network features. A root commit is compared
 //! against libgit2's null tree, so reviewing it does not create the empty-tree
@@ -92,6 +93,7 @@
 
 mod checkout;
 mod commit;
+mod file_history;
 mod history;
 mod navigation;
 mod open;
@@ -102,6 +104,11 @@ pub use checkout::{CheckoutOutcome, CheckoutRequest, checkout_branch};
 pub use commit::{
     CommitDescription, CommitMetadata, CommitReview, ComparisonBase, ComparisonParent,
     describe_commit, read_commit, read_commit_based,
+};
+pub use file_history::{
+    FILE_HISTORY_LIMIT, FileHistoryChange, FileHistoryChangeKind, FileHistoryEntry,
+    FileHistoryPage, FileHistoryPath, MAX_FILE_HISTORY_LIMIT, read_file_history,
+    read_file_history_after,
 };
 pub use history::{
     CommitRef, HISTORY_PAGE_SIZE, HistoryEntry, HistoryPage, RefKind, RefTip, read_history,

@@ -432,7 +432,7 @@ pub fn read_history_at(
 }
 
 /// A commit's first message line, which is what a history row shows.
-fn subject_of(commit: &git2::Commit<'_>) -> String {
+pub(crate) fn subject_of(commit: &git2::Commit<'_>) -> String {
     match commit.summary() {
         Ok(Some(summary)) => summary.to_owned(),
         _ => message_text(commit).lines().next().unwrap_or("").to_owned(),

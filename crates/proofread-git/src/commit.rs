@@ -318,32 +318,8 @@ pub fn read_commit_based(
         }
     };
 
-    let mut options = git2::DiffOptions::new();
-    // Bounded: a side over the read cap is reported as content the adapter did
-    // not load, and libgit2 generates no patch content for it.
-    options.max_size(MAX_TEXT_SIDE_BYTES as i64);
-    options.context_lines(3);
-    options.include_typechange(true);
-    let mut diff = repository
-        .diff_tree_to_tree(baseline_tree.as_ref(), Some(&tree), Some(&mut options))
+    let diff = diff_against(&repository, baseline_tree.as_ref(), &tree)
         .map_err(|error| Problem::new(format!("Commit {oid} could not be compared: {error}")))?;
-    // Rename detection is the one place libgit2 reads blobs the diff's read cap
-    // does not bound: it loads every added and deleted candidate whose sizes
-    // are within a factor of eight (libgit2 1.9.7 `diff_tform.c`,
-    // `similarity_sig`/`similarity_measure`), ignoring `max_size` and the
-    // binary flag. Only a similarity pass whose candidates are all within the
-    // bound this adapter reads anyway may load them; otherwise ask libgit2 for
-    // exact object-id matches, which it answers before computing a signature.
-    let mut find = git2::DiffFindOptions::new();
-    find.renames(true);
-    if !similarity_candidates_are_bounded(&repository, &diff) {
-        find.exact_match_only(true);
-    }
-    diff.find_similar(Some(&mut find)).map_err(|error| {
-        Problem::new(format!(
-            "Commit {oid}'s renames could not be found: {error}"
-        ))
-    })?;
 
     let mut files = Vec::new();
     for index in 0..diff.deltas().len() {
@@ -515,6 +491,43 @@ fn comparison_id(oid: &str, baseline: &Option<ComparisonParent>) -> ComparisonId
     }
 }
 
+/// One bounded, rename-aware diff between an optional baseline tree and a
+/// commit's tree.
+///
+/// This is the adapter's only tree-diff policy, shared by the commit review
+/// and the file-history query so both report the same paths, rename pairs, and
+/// therefore the same [`FileId`].
+///
+/// - `max_size` bounds the patch content libgit2 generates.
+/// - `include_typechange` keeps a file replaced by a symlink (or the reverse)
+///   as one change rather than an unrelated delete and add.
+///
+/// Rename detection is the one place libgit2 reads blobs the diff's read cap
+/// does not bound: it loads every added and deleted candidate whose sizes are
+/// within a factor of eight (libgit2 1.9.7 `diff_tform.c`,
+/// `similarity_sig`/`similarity_measure`), ignoring `max_size` and the binary
+/// flag. Only a similarity pass whose candidates are all within the bound this
+/// adapter reads anyway may load them; otherwise libgit2 is asked for exact
+/// object-id matches, which it answers before computing a signature.
+pub(crate) fn diff_against<'repo>(
+    repository: &'repo git2::Repository,
+    baseline: Option<&git2::Tree<'_>>,
+    tree: &git2::Tree<'_>,
+) -> Result<git2::Diff<'repo>, git2::Error> {
+    let mut options = git2::DiffOptions::new();
+    options.max_size(MAX_TEXT_SIDE_BYTES as i64);
+    options.context_lines(3);
+    options.include_typechange(true);
+    let mut diff = repository.diff_tree_to_tree(baseline, Some(tree), Some(&mut options))?;
+    let mut find = git2::DiffFindOptions::new();
+    find.renames(true);
+    if !similarity_candidates_are_bounded(repository, &diff) {
+        find.exact_match_only(true);
+    }
+    diff.find_similar(Some(&mut find))?;
+    Ok(diff)
+}
+
 /// The largest added or deleted side whose content libgit2 may read while
 /// looking for renames.
 ///
@@ -561,7 +574,7 @@ fn similarity_candidates_are_bounded(repository: &git2::Repository, diff: &git2:
 /// text cannot be the identity. The framed bytes are hashed with Git's own
 /// object hashing, which is in memory and writes no object: the identity is
 /// compact, stable across reordering, and collision-resistant.
-fn file_id(original: Option<&Path>, modified: Option<&Path>) -> FileId {
+pub(crate) fn file_id(original: Option<&Path>, modified: Option<&Path>) -> FileId {
     let mut framed = Vec::with_capacity(64);
     for side in [original, modified] {
         match side {
@@ -604,7 +617,7 @@ fn side_path(file: &git2::DiffFile<'_>, fallback: &str) -> String {
 /// conversion injective: distinct byte paths always produce distinct display
 /// paths. The identity of a file is still derived from the raw bytes, not from
 /// this string.
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     let bytes = path.as_os_str().as_bytes();
     let mut display = String::with_capacity(bytes.len());
     let mut rest = bytes;
