@@ -77,15 +77,16 @@ fn opens_with_empty_history_and_detail_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn offers_two_real_commands_and_hides_the_sample_action_once_opened(cx: &mut TestAppContext) {
+fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
         // Every command in the empty workspace can do its work: opening a real
-        // local repository, opening the bundled sample review, and the plugin
-        // sheet. There is no placeholder command.
+        // local repository, opening a pull request by its address, opening the
+        // bundled sample review, and the plugin sheet. There is no placeholder
+        // command.
         let buttons = window.find_all_by_role(Role::Button);
         let mut labels: Vec<String> = buttons
             .iter()
@@ -96,11 +97,12 @@ fn offers_two_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Tes
         assert_eq!(
             labels,
             vec![
+                "Open pull request".to_owned(),
                 "Open repository…".to_owned(),
                 "Open sample review".to_owned(),
                 "Plugins…".to_owned()
             ],
-            "the empty workspace offers a real repository command, the sample review, and the plugin sheet"
+            "the empty workspace offers real repository and pull request commands, the sample review, and the plugin sheet"
         );
 
         for role in [

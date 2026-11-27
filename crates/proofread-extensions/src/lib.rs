@@ -47,8 +47,19 @@
 //! validates and translates the supplied reviews into the review model's
 //! common identities and comparisons, and the application displays them with
 //! the history and detail regions it already owns — there is no
-//! forge-specific view hierarchy. No network, credential, or Git access is
-//! involved.
+//! forge-specific view hierarchy.
+//!
+//! A provider declares which operations it supports (`list` a source's reviews,
+//! `open` one review from an address), the web hosts it opens links from, and
+//! the API address its requests go to. It never reaches the network and never
+//! holds a credential. To get data it answers with a *fetch*: read-only
+//! requests by path, which the host resolves against the API address, performs
+//! with the connected account's token attached, and answers by calling the
+//! provider again with the responses (see the `exchange` and `accounts`
+//! modules). File content is referred to by response id and read by the host, so
+//! it never crosses the script runtime. A provider's answer is reviews, such a
+//! fetch, or a typed failure (account required or rejected, not found,
+//! unavailable) that the workspace states to the reviewer in its own words.
 //!
 //! # The grouping bridge
 //!

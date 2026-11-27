@@ -9,5 +9,6 @@ Use the pinned development shell. [README.md](README.md) is the source for setup
 | Local repository reads or history (`proofread-git`) | `proofread-git` tests, then `proofread` target `local_git` for UI integration. |
 | Review contracts, sample data, or text diffs | Test the owning crate (`proofread-review`, `proofread-sample`, or `proofread-text-diff`) and `proofread` target `sample_review`. |
 | Extension hosting or plugin fixtures | `proofread-extensions` tests and the relevant `plugin_*` integration target in `crates/proofread/tests/`. |
+| Bundled plugins (`plugins/`) or forge providers, accounts and host-made requests | `proofread-extensions` tests, then `proofread` target `github_pull_request`. |
 
 For GPUI work, follow the [coding guide](.agents/skills/gpui-kit/SKILL.md) and, for interface changes, the [design guide](.agents/skills/gpui-kit-design-guides/SKILL.md). Reuse the physical-input helpers in `crates/proofread/tests/support/` for interaction tests. Keep shared instructions in version control; a fresh checkout should not need private agent notes.

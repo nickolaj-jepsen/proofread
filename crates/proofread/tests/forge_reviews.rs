@@ -486,10 +486,17 @@ fn the_forge_source_and_its_comparisons_are_reachable_from_the_keyboard(cx: &mut
         open_sample(window, cx);
         approve_fixture(window, cx);
 
-        // The source selector is in the chrome before the sample action and the
+        // The source selector is in the chrome before the commands and the
         // plugin sheet, so Shift-Tab from the review reaches it.
         window.press("shift-tab", cx);
         assert_eq!(window.find("proofread-plugins").focused(), Some(true));
+        // The "Open pull request" command sits between the source selector and
+        // the plugin sheet.
+        window.press("shift-tab", cx);
+        assert_eq!(
+            window.find("proofread-open-pull-request").focused(),
+            Some(true)
+        );
         window.press("shift-tab", cx);
         assert_eq!(
             window.find(PROVIDER_SOURCE).focused(),

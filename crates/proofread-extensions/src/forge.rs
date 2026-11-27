@@ -377,6 +377,7 @@ pub(crate) struct FetchJob {
 }
 
 /// What a provider's answer means.
+#[derive(Debug)]
 pub(crate) enum Answer {
     Reviews(ReviewSet),
     Fetch(Vec<ProviderRequest>),
@@ -1648,7 +1649,7 @@ mod tests {
         let mut state = ForgeState::default();
         state.begin_load("dev.proofread.fixture.comparison");
         state
-            .register_provider("fixture-forge", "Fixture forge")
+            .register_provider("fixture-forge", "Fixture forge", ProviderOptions::default())
             .expect("a bounded provider is declared");
         state.finish_load("dev.proofread.fixture.comparison");
         assert!(state.request_reviews("fixture-forge"));
@@ -1677,24 +1678,28 @@ mod tests {
         let mut state = ForgeState::default();
         assert!(
             state
-                .register_provider("fixture-forge", "Fixture forge")
+                .register_provider("fixture-forge", "Fixture forge", ProviderOptions::default())
                 .is_err(),
             "no load is in progress"
         );
         state.begin_load("dev.proofread.fixture.comparison");
         let token = state
-            .register_provider("fixture-forge", "Fixture forge")
+            .register_provider("fixture-forge", "Fixture forge", ProviderOptions::default())
             .expect("declared during the load");
         assert!(token >= 1);
         assert!(
-            state.register_provider("fixture-forge", "Again").is_err(),
+            state
+                .register_provider("fixture-forge", "Again", ProviderOptions::default())
+                .is_err(),
             "one provider id is declared once"
         );
         state.finish_load("dev.proofread.fixture.comparison");
         assert_eq!(state.providers().len(), 1);
         assert_eq!(state.providers()[0].title(), "Fixture forge");
         assert!(
-            state.register_provider("late", "Late").is_err(),
+            state
+                .register_provider("late", "Late", ProviderOptions::default())
+                .is_err(),
             "the load token is bound to the load that issued it"
         );
     }
@@ -1703,14 +1708,16 @@ mod tests {
     fn providers_of_several_plugins_coexist_and_unload_one_plugin_at_a_time() {
         let mut state = ForgeState::default();
         state.begin_load("first");
-        let first = state.register_provider("alpha", "Alpha").expect("declared");
+        let first = state
+            .register_provider("alpha", "Alpha", ProviderOptions::default())
+            .expect("declared");
         state.finish_load("first");
         state.begin_load("second");
         let second = state
-            .register_provider("beta", "Beta")
+            .register_provider("beta", "Beta", ProviderOptions::default())
             .expect("a second plugin may declare its own provider");
         let clash = state
-            .register_provider("alpha", "Alpha again")
+            .register_provider("alpha", "Alpha again", ProviderOptions::default())
             .expect_err("a provider id belongs to one plugin");
         assert!(clash.contains("`first`"), "the owner is named: {clash}");
         state.finish_load("second");
@@ -1993,5 +2000,354 @@ mod tests {
             "the older generation's result does not answer the current request"
         );
         assert!(state.reviews().is_none());
+    }
+
+    fn opening_state() -> (ForgeState, ForgeRequest, u64) {
+        let mut state = ForgeState::default();
+        let directory = std::env::temp_dir().join(format!(
+            "proofread-forge-state-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        state.configure(AccountStore::at(&directory), BTreeMap::new());
+        state.begin_load("dev.proofread.github");
+        let token = state
+            .register_provider(
+                "github",
+                "GitHub",
+                ProviderOptions {
+                    operations: Some(vec![ForgeCapability::Open]),
+                    hosts: vec!["github.com".to_owned()],
+                    api_base: Some("https://api.github.com".to_owned()),
+                },
+            )
+            .expect("declared");
+        state.finish_load("dev.proofread.github");
+        state
+            .request_open("https://github.com/octo/proofread/pull/12")
+            .expect("a provider opens github.com links");
+        let request = state.request_for("github").cloned().unwrap();
+        (state, request, token)
+    }
+
+    #[test]
+    fn an_address_goes_to_the_provider_that_opens_links_from_its_host() {
+        let (mut state, request, _) = opening_state();
+        assert_eq!(
+            request.operation,
+            ForgeOperation::Open {
+                url: "https://github.com/octo/proofread/pull/12".to_owned()
+            }
+        );
+        assert!(
+            !state.request_reviews("github"),
+            "a provider that did not declare listing is never asked to list"
+        );
+        assert_eq!(
+            state.request_open("https://example.com/a/b/pull/1"),
+            Err("No installed provider opens links from example.com.".to_owned())
+        );
+        for bad in ["not a url", "ftp://github.com/a", "github.com/octo"] {
+            assert!(
+                state.request_open(bad).is_err(),
+                "{bad} is not a web address"
+            );
+        }
+        assert!(
+            state
+                .request_open("HTTPS://GitHub.com/octo/proofread/pull/1")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_fetch_carries_the_credential_only_on_the_host_side() {
+        let (mut state, request, token) = opening_state();
+        let (operation, responses) = state.request_payload(&request);
+        assert_eq!(
+            operation,
+            r#"{"kind":"open","url":"https://github.com/octo/proofread/pull/12"}"#
+        );
+        assert_eq!(responses, "[]");
+
+        state.connect_account("github", "ghp_hostsecret").unwrap();
+        let job = state
+            .begin_fetch(
+                token,
+                request.generation(),
+                "github",
+                vec![ProviderRequest {
+                    id: "pull".to_owned(),
+                    path: "/repos/octo/proofread/pulls/12".to_owned(),
+                    accept: None,
+                    body: BodyUse::Text,
+                }],
+            )
+            .expect("the current request may fetch");
+        assert_eq!(job.base, "https://api.github.com");
+        assert_eq!(
+            job.token.as_ref().map(Secret::expose),
+            Some("ghp_hostsecret")
+        );
+        assert!(
+            state
+                .begin_fetch(token, request.generation(), "github", vec![])
+                .is_none(),
+            "one fetch is in flight at a time"
+        );
+
+        let answered = state.finish_fetch(
+            request.generation(),
+            Ok(vec![ProviderResponse {
+                id: "pull".to_owned(),
+                status: 200,
+                authenticated: true,
+                body_use: BodyUse::Text,
+                body: Some(br#"{"title":"T"}"#.to_vec()),
+            }]),
+        );
+        assert!(answered);
+        let (_, responses) = state.request_payload(&request);
+        assert!(
+            !responses.contains("hostsecret"),
+            "nothing the plugin receives contains the token: {responses}"
+        );
+        assert!(responses.contains(r#""authenticated":true"#));
+        assert!(responses.contains(r#""text":"{\"title\":\"T\"}""#));
+    }
+
+    #[test]
+    fn a_late_fetch_and_a_runaway_provider_are_refused() {
+        let (mut state, request, token) = opening_state();
+        let fetch = |id: &str| ProviderRequest {
+            id: id.to_owned(),
+            path: "/x".to_owned(),
+            accept: None,
+            body: BodyUse::Text,
+        };
+        state
+            .begin_fetch(token, request.generation(), "github", vec![fetch("a")])
+            .unwrap();
+        assert!(
+            !state.finish_fetch(request.generation() + 1, Ok(vec![])),
+            "a result for another generation is dropped"
+        );
+        assert!(
+            state
+                .begin_fetch(token + 1, request.generation(), "github", vec![fetch("b")])
+                .is_none(),
+            "another load's token is refused"
+        );
+        for round in 0..exchange::MAX_ROUNDS {
+            if round > 0 {
+                state
+                    .begin_fetch(
+                        token,
+                        request.generation(),
+                        "github",
+                        vec![fetch(&format!("r{round}"))],
+                    )
+                    .unwrap();
+            }
+            assert!(state.finish_fetch(request.generation(), Ok(vec![])));
+        }
+        assert!(
+            state
+                .begin_fetch(token, request.generation(), "github", vec![fetch("last")])
+                .is_none()
+        );
+        assert!(
+            state.error().unwrap_or_default().contains("did not finish"),
+            "{:?}",
+            state.error()
+        );
+    }
+
+    #[test]
+    fn an_unreachable_service_is_a_connection_failure_naming_the_provider() {
+        let (mut state, request, token) = opening_state();
+        state
+            .begin_fetch(
+                token,
+                request.generation(),
+                "github",
+                vec![ProviderRequest {
+                    id: "a".to_owned(),
+                    path: "/x".to_owned(),
+                    accept: None,
+                    body: BodyUse::Text,
+                }],
+            )
+            .unwrap();
+        state.finish_fetch(
+            request.generation(),
+            Err(exchange::Unreachable(
+                "the connection was refused".to_owned(),
+            )),
+        );
+        let failure = state.failure().unwrap();
+        assert_eq!(failure.kind(), ForgeFailureKind::Unreachable);
+        assert_eq!(
+            failure.message(),
+            "Couldn't reach GitHub: the connection was refused."
+        );
+    }
+
+    #[test]
+    fn answers_are_reviews_a_fetch_or_a_typed_failure_for_the_current_request() {
+        let (_state, request, _) = opening_state();
+        let fetch = object(vec![
+            ("schema", string(FETCH_SCHEMA)),
+            ("request", number(request.generation() as f64)),
+            ("provider", string("github")),
+            (
+                "requests",
+                array(vec![object(vec![
+                    ("id", string("pull")),
+                    ("path", string("/repos/octo/proofread/pulls/12")),
+                ])]),
+            ),
+        ]);
+        assert!(matches!(
+            translate_answer(&fetch, &request, &[]),
+            Ok(Answer::Fetch(requests)) if requests.len() == 1
+        ));
+
+        let failure = |kind: &str, generation: f64| {
+            object(vec![
+                ("schema", string(FAILURE_SCHEMA)),
+                ("request", number(generation)),
+                ("provider", string("github")),
+                ("kind", string(kind)),
+                ("message", string("GitHub needs an account.")),
+            ])
+        };
+        let current = request.generation() as f64;
+        for (kind, expected) in [
+            ("account-required", ForgeFailureKind::AccountRequired),
+            ("account-rejected", ForgeFailureKind::AccountRejected),
+            ("not-found", ForgeFailureKind::NotFound),
+            ("unavailable", ForgeFailureKind::Unreachable),
+            ("failed", ForgeFailureKind::Other),
+        ] {
+            match translate_answer(&failure(kind, current), &request, &[]) {
+                Ok(Answer::Failure(failure)) => assert_eq!(failure.kind(), expected),
+                _ => panic!("{kind} is a failure kind"),
+            }
+        }
+        assert!(translate_answer(&failure("bogus", current), &request, &[]).is_err());
+        assert!(
+            translate_answer(&failure("not-found", current + 1.), &request, &[])
+                .unwrap_err()
+                .contains("generation"),
+            "an answer for another generation is refused"
+        );
+    }
+
+    fn content_response(id: &str, status: u16, body: Option<Vec<u8>>) -> ProviderResponse {
+        ProviderResponse {
+            id: id.to_owned(),
+            status,
+            authenticated: false,
+            body_use: BodyUse::Content,
+            body,
+        }
+    }
+
+    #[test]
+    fn a_file_side_may_refer_to_a_response_the_host_fetched() {
+        let (_state, request, _) = opening_state();
+        let by_ref = |id: &str| object(vec![("response", string(id))]);
+        let review = |original: ComponentDataValue, modified: ComponentDataValue| {
+            result(
+                &request,
+                vec![review(
+                    "octo/proofread#12",
+                    vec![comparison(
+                        "pull",
+                        vec![file("src/lib.rs", original, modified)],
+                    )],
+                )],
+            )
+        };
+        let responses = vec![
+            content_response("o0", 200, Some(b"fn old() {}\n".to_vec())),
+            content_response("m0", 200, Some(vec![0xff, 0xfe, 0x00])),
+            content_response("big", 200, Some(vec![b'a'; MAX_SIDE_BYTES + 1])),
+            content_response("gone", 404, Some(b"{}".to_vec())),
+            content_response("huge", 200, None),
+        ];
+        let set = translate_reviews(&review(by_ref("o0"), by_ref("m0")), &request, &responses)
+            .expect("both sides resolve");
+        let file = &set.reviews()[0].comparisons()[0].files()[0];
+        let original = file.original().version().expect("original").content();
+        assert_eq!(original.as_text(), Some("fn old() {}\n"));
+        let modified = file.modified().version().expect("modified").content();
+        assert_eq!(modified.media_type(), "application/octet-stream");
+
+        let set = translate_reviews(
+            &review(ComponentDataValue::Null, by_ref("big")),
+            &request,
+            &responses,
+        )
+        .expect("an oversized side is described, not refused");
+        let file = &set.reviews()[0].comparisons()[0].files()[0];
+        let unloaded = file.modified().version().expect("modified").content();
+        assert!(
+            unloaded.as_unloaded().is_some(),
+            "a side over the limit is described as not loaded"
+        );
+
+        for (value, expected) in [
+            (by_ref("nope"), "never made"),
+            (by_ref("gone"), "status 404"),
+        ] {
+            let error = translate_reviews(
+                &review(ComponentDataValue::Null, value),
+                &request,
+                &responses,
+            )
+            .unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+        let text_request = vec![ProviderResponse {
+            body_use: BodyUse::Text,
+            ..content_response("t", 200, Some(b"x".to_vec()))
+        }];
+        assert!(
+            translate_reviews(
+                &review(ComponentDataValue::Null, by_ref("t")),
+                &request,
+                &text_request
+            )
+            .unwrap_err()
+            .contains("requested as text")
+        );
+    }
+
+    #[test]
+    fn a_review_carries_its_description_and_named_revisions() {
+        let (_state, request, _) = opening_state();
+        let mut review = review("octo/proofread#12", vec![]);
+        let ComponentDataValue::Object(fields) = &mut review else {
+            unreachable!()
+        };
+        fields.push(("description".to_owned(), string("Why.\r\n\r\nMore.")));
+        fields.push((
+            "revisions".to_owned(),
+            array(vec![object(vec![
+                ("role", string("Head")),
+                ("name", string("topic")),
+                ("id", string("9f8e7d6c5b4a39281706f5e4d3c2b1a099887766")),
+            ])]),
+        ));
+        let set = translate_result(&result(&request, vec![review]), &request).unwrap();
+        let metadata = set.reviews()[0].metadata();
+        assert_eq!(metadata.description(), "Why.\n\nMore.");
+        assert_eq!(metadata.revisions()[0].role(), "Head");
+        assert_eq!(
+            metadata.revisions()[0].revision().id(),
+            "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766"
+        );
     }
 }
