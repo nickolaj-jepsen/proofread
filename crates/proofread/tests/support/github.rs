@@ -77,6 +77,11 @@ pub struct GitHub {
 
 impl GitHub {
     pub fn serving(pulls: impl IntoIterator<Item = PullRequest>) -> Self {
+        Self::serving_at("127.0.0.1:0", pulls)
+    }
+
+    /// Serve on a specific address, such as one a test saw refuse connections.
+    pub fn serving_at(address: &str, pulls: impl IntoIterator<Item = PullRequest>) -> Self {
         let pulls = pulls
             .into_iter()
             .map(|pr| ((pr.owner.to_owned(), pr.repo.to_owned(), pr.number), pr))
@@ -87,7 +92,7 @@ impl GitHub {
             hidden: Hidden::AsNotFound,
             received: Vec::new(),
         }));
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the local endpoint");
+        let listener = TcpListener::bind(address).expect("bind the local endpoint");
         let address = listener.local_addr().expect("endpoint address");
         listener
             .set_nonblocking(true)
@@ -156,11 +161,11 @@ impl Drop for GitHub {
 }
 
 /// A local address nothing listens on, for connection-failure tests.
-pub fn refused_url() -> String {
+pub fn refused_address() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a throwaway port");
     let address = listener.local_addr().expect("throwaway address");
     drop(listener);
-    format!("http://{address}")
+    address
 }
 
 fn serve(mut stream: TcpStream, inner: &Mutex<Inner>) {

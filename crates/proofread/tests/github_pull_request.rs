@@ -15,7 +15,7 @@ use proofread_extensions::ExtensionSources;
 
 mod support;
 
-use support::github::{GitHub, PrFile, PullRequest};
+use support::github::{GitHub, Hidden, PrFile, PullRequest};
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
 
@@ -198,5 +198,299 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
             .iter()
             .all(|request| request.authorization.is_none()),
         "no account is connected, so no credential is sent: {received:?}"
+    );
+}
+
+const TOKEN: &str = "ghp_exampleAccessToken0123456789";
+
+/// The label of an alert that is on screen, or fail the test with what is.
+fn alert(window: &gpui_kit::Window, id: &str) -> String {
+    let element = window.find(id.to_owned());
+    assert_eq!(element.role(), Some(Role::Alert), "{id} is an alert");
+    assert!(element.visible(), "{id} is visible");
+    element.label().unwrap_or_default().to_string()
+}
+
+#[gpui_kit::test]
+fn a_private_pull_request_asks_for_an_account_and_opens_once_one_is_connected(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]).require_token(TOKEN, Hidden::AsNotFound);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+
+    cx.update_window(handle, |_, window, cx| open_pull_request(window, cx, PR_URL))
+        .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-forge-account-required").is_some()
+    });
+
+    cx.update_window(handle, |_, window, _| {
+        let message = alert(window, "proofread-forge-account-required");
+        assert!(
+            message.contains("without an account") && message.contains("Connect an account"),
+            "the state says an account is needed: {message}"
+        );
+        assert!(
+            window.try_find("proofread-review-title").is_none(),
+            "nothing of the private pull request is shown"
+        );
+        assert!(window.find("proofread-forge-connect").visible());
+    })
+    .unwrap();
+    assert_eq!(
+        github.authorizations(),
+        vec![None],
+        "the anonymous attempt carried no credential"
+    );
+
+    github.clear_received();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-forge-connect", cx);
+        window.render_frame(cx);
+        let explanation = window
+            .find("proofread-account-explanation")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            explanation.contains("never receives it") && explanation.contains("127.0.0.1"),
+            "the dialog says who keeps the token and where it goes: {explanation}"
+        );
+        window.input(TOKEN, cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-review-title").label(),
+            Some("Add the pull request reader")
+        );
+        assert!(visible_label(window, "fn two_reader() {}"));
+        assert!(
+            window.find_all_by_label(TOKEN).is_empty(),
+            "the token is not shown anywhere"
+        );
+    })
+    .unwrap();
+    let received = github.received();
+    assert!(!received.is_empty());
+    let expected = Some(format!("Bearer {TOKEN}"));
+    assert!(
+        received
+            .iter()
+            .all(|request| request.authorization == expected),
+        "after connecting, the host attaches the credential to every request: {received:?}"
+    );
+}
+
+/// Keep `token` as the GitHub account directly through the host.
+fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>, token: &str) {
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().clone();
+        host.update(cx, |host, _| host.connect_forge_account("github", token))
+    })
+    .expect("keep the account");
+}
+
+/// Connect `token` as the GitHub account through the host, as the account
+/// dialog does, and open the address again.
+fn connect_with_dialog(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, token: &str) {
+    window.click("proofread-forge-connect", cx);
+    window.render_frame(cx);
+    window.input(token, cx);
+    window.render_frame(cx);
+    window.click("proofread-account-connect", cx);
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn a_pull_request_that_does_not_exist_is_reported_and_the_workspace_stays_usable(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]).require_token(TOKEN, Hidden::AsNotFound);
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, "https://github.com/octo/proofread/pull/999")
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-forge-not-found").is_some()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        let message = alert(window, "proofread-forge-not-found");
+        assert_eq!(message, "GitHub has no pull request at this address.");
+        assert!(
+            window.try_find("proofread-forge-account-required").is_none()
+                && window.try_find("proofread-forge-unreachable").is_none(),
+            "a missing pull request is not mistaken for another failure"
+        );
+        // The workspace is still usable: the built-in review opens.
+        window.click("proofread-forge-recover", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find("proofread-sample-notice").visible());
+    })
+    .unwrap();
+    assert!(
+        github
+            .received()
+            .iter()
+            .all(|request| request.authorization.is_some()),
+        "the connected account accompanied the lookup"
+    );
+}
+
+#[gpui_kit::test]
+fn a_rejected_account_is_reported_distinctly_and_can_be_replaced(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]).require_token(TOKEN, Hidden::AsUnauthorized);
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, "ghp_expired");
+
+    cx.update_window(handle, |_, window, cx| open_pull_request(window, cx, PR_URL))
+        .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-forge-account-rejected").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let message = alert(window, "proofread-forge-account-rejected");
+        assert!(
+            message.contains("refused the connected account"),
+            "the state says the account was refused: {message}"
+        );
+        assert!(window.try_find("proofread-forge-account-required").is_none());
+        connect_with_dialog(window, cx, TOKEN);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    cx.update(|cx| {
+        assert!(
+            view.read(cx)
+                .extensions()
+                .read(cx)
+                .forge_account_connected("github")
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn an_unreachable_service_is_reported_and_trying_again_opens_it_once_it_is_back(
+    cx: &mut TestAppContext,
+) {
+    let address = support::github::refused_address();
+    let environment = Environment::new(format!("http://{address}"));
+    let (handle, _view) = open(cx, &environment);
+
+    cx.update_window(handle, |_, window, cx| open_pull_request(window, cx, PR_URL))
+        .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-forge-unreachable").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let message = alert(window, "proofread-forge-unreachable");
+        assert!(
+            message.starts_with("Couldn't reach GitHub")
+                && message.contains("Check your connection and try again."),
+            "{message}"
+        );
+        assert!(
+            window.try_find("proofread-forge-account-required").is_none()
+                && window.try_find("proofread-forge-not-found").is_none(),
+            "a connection failure is not mistaken for a missing pull request or an account problem"
+        );
+        assert!(window.find("proofread-open-pull-request").visible());
+        assert!(window.find("proofread-source-sample").visible());
+    })
+    .unwrap();
+
+    // The service comes back at the same address; Try again opens the review.
+    let github = GitHub::serving_at(&address.to_string(), [pull_request()]);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-forge-retry", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    assert!(!github.received().is_empty());
+}
+
+#[gpui_kit::test]
+fn an_address_that_cannot_be_opened_says_why_and_leaves_the_dialog_open(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-open-pull-request", cx);
+        window.render_frame(cx);
+        window.input("not an address", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            alert(window, "proofread-pull-request-problem"),
+            "Enter a web address such as https://github.com/owner/repo/pull/1."
+        );
+        window.input(" and more", cx);
+    })
+    .unwrap();
+    // The input's change reaches the dialog as an effect, which runs between
+    // window updates.
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-pull-request-problem").is_none(),
+            "editing the address clears the stale reason"
+        );
+    })
+    .unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        open_pull_request(window, cx, "https://example.com/octo/proofread/pull/12");
+        assert_eq!(
+            alert(window, "proofread-pull-request-problem"),
+            "No installed provider opens links from example.com."
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-pull-request").is_none());
+    })
+    .unwrap();
+
+    // A GitHub link that is not a pull request is the provider's own refusal,
+    // shown where the review would be.
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, "https://github.com/octo/proofread/issues/3")
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-forge-error").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            alert(window, "proofread-forge-error").contains("not a GitHub pull request"),
+        );
+    })
+    .unwrap();
+    assert!(
+        github.received().is_empty(),
+        "an address that is not a pull request makes no request"
     );
 }

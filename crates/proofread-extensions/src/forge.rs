@@ -895,7 +895,14 @@ impl ForgeState {
                 self.fetching = false;
             }
             Err(exchange::Unreachable(reason)) => {
-                self.fail_with(ForgeFailureKind::Unreachable, reason);
+                let title = self
+                    .request
+                    .as_ref()
+                    .map_or_else(|| "the service".to_owned(), |request| request.title.clone());
+                self.fail_with(
+                    ForgeFailureKind::Unreachable,
+                    format!("Couldn't reach {title}: {reason}."),
+                );
             }
         }
         true

@@ -46,11 +46,12 @@ impl Proofread {
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://github.com/owner/repo/pull/123")
         });
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| {
+        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::Change)
                 && let Some(state) = &mut this.pull_request
                 && state.problem.take().is_some()
             {
+                window.refresh();
                 cx.notify();
             }
         });
@@ -207,11 +208,12 @@ impl Proofread {
                 .placeholder("Paste an access token")
                 .masked(true)
         });
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| {
+        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::Change)
                 && let Some(state) = &mut this.account
                 && state.problem.take().is_some()
             {
+                window.refresh();
                 cx.notify();
             }
         });
