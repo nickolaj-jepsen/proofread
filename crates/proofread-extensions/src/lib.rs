@@ -68,12 +68,29 @@
 //! has nothing to organize instead of claiming a computation that is not
 //! running.
 //!
-//! The runtime offers no public host-to-script call except a component
-//! callback, and no public way to identify the calling script view. The load
-//! token returned by `register_comparison_tool` is therefore what binds a
-//! surface to the load that declared it. This is adequate for the single
-//! approved plugin Proofread hosts; it is not an isolation boundary between
-//! several plugins in one process.
+//! # Several plugins at once
+//!
+//! Any number of plugins may be loaded together. Each load gets its own session
+//! token, and each contribution family (comparison tools, review groups, forge
+//! providers) has at most one owning plugin: a second plugin that declares a
+//! family another already provides fails its own load with a message naming
+//! both, and the first keeps working. Unloading a plugin releases only the
+//! families it owns, and a result computed by an unloaded or replaced load is
+//! dropped because it does not carry the owning load's token. The runtime
+//! offers no public way to identify the calling script view, so the token a
+//! plugin received from its own registration call is what binds its surface to
+//! its load. This is how trusted plugins compose; it is not an isolation
+//! boundary between hostile plugins.
+//!
+//! # Bundled and manually installed plugins
+//!
+//! A plugin discovered under [`ExtensionSources::bundled_dir`] is bundled:
+//! first-party code shipped with the application, loaded at startup without an
+//! approval prompt. Everything else is manually installed: nothing of it runs
+//! until the user approves it, and the plugin sheet says plainly that approving
+//! it trusts its code with broad access to review data. The bundled directory
+//! is searched first, so an installed copy can neither replace a bundled plugin
+//! nor borrow its trust.
 //!
 //! # Threading and cost
 //!
@@ -86,8 +103,10 @@
 //!
 //! # Authority
 //!
-//! Approval grants exactly what the plugin's own `gpui-shell.json` requests,
-//! starting from the empty set. The fixture plugin requests storage in its own
+//! The runtime grants a plugin exactly the system access its own
+//! `gpui-shell.json` requests, starting from the empty set; that is a runtime
+//! policy, not a promise about what the plugin's code does with the review data
+//! it is given. The fixture plugin requests storage in its own
 //! data directory and nothing else: there is no network, subprocess, raw
 //! repository filesystem, or checkout capability in its grant.
 //!
