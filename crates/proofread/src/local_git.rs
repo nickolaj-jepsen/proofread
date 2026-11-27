@@ -118,6 +118,9 @@ struct PreviousContext {
 struct RunningCheckout {
     /// The shared repository the checkout belongs to.
     repository: RepositoryId,
+    /// The checkout's actual identity, captured from native data when the write
+    /// was requested, so its read-back truth is keyed without guessing.
+    checkout: CheckoutKey,
     /// The checkout the write belongs to.
     ///
     /// The browsing context can be replaced while the write runs, so the write
@@ -162,10 +165,36 @@ impl CheckoutKey {
 /// flight across that change: it captured the checkout before the write and
 /// arrived after it. The fresh summary is kept with the version it belongs to,
 /// so a later landing read adopts it instead of restoring the old branch.
-struct FreshSummary {
-    version: u64,
-    checkout: CheckoutKey,
-    summary: RepositorySummary,
+#[derive(Clone)]
+enum FreshReadback {
+    /// The checkout was read back and stands on this branch.
+    Summary {
+        version: u64,
+        checkout: CheckoutKey,
+        summary: RepositorySummary,
+    },
+    /// The checkout could not be read back. The state it showed before is no
+    /// longer known to be true, so it may not be presented as healthy.
+    Unavailable {
+        version: u64,
+        checkout: CheckoutKey,
+        path: PathBuf,
+        problem: String,
+    },
+}
+
+impl FreshReadback {
+    fn version(&self) -> u64 {
+        match self {
+            Self::Summary { version, .. } | Self::Unavailable { version, .. } => *version,
+        }
+    }
+
+    fn checkout(&self) -> &CheckoutKey {
+        match self {
+            Self::Summary { checkout, .. } | Self::Unavailable { checkout, .. } => checkout,
+        }
+    }
 }
 
 /// Whether a finished write may supersede the reads that are already in flight.
@@ -177,25 +206,27 @@ fn write_may_supersede(write_intent: u64, current_intent: u64) -> bool {
     write_intent == current_intent
 }
 
-/// What a read must show, given the newest summary a write recorded.
+/// What a read must show, given the newest read-back a write recorded.
 ///
 /// `started` is the write version the read began at. A record newer than that is
-/// the truth for the same checkout, so the read adopts it; a read that started at
-/// or after the record is at least as new, so the record is spent and the read
-/// speaks for itself. A record for another checkout is never adopted.
+/// the truth for the same checkout, so the read adopts it — a summary, or the
+/// fact that the checkout cannot be read at all, which must not be replaced by an
+/// older healthy looking state. A read that started at or after the record is at
+/// least as new, so the record is spent and the read speaks for itself. A record
+/// for another checkout is never adopted.
 fn adopt_fresh(
     started: u64,
-    fresh: Option<&FreshSummary>,
+    fresh: Option<&FreshReadback>,
     read: &RepositorySummary,
-) -> (Option<RepositorySummary>, bool) {
+) -> (Option<FreshReadback>, bool) {
     let Some(fresh) = fresh else {
         return (None, false);
     };
-    if fresh.checkout != CheckoutKey::of(read) {
+    if fresh.checkout() != &CheckoutKey::of(read) {
         return (None, false);
     }
-    if fresh.version > started {
-        (Some(fresh.summary.clone()), false)
+    if fresh.version() > started {
+        (Some(fresh.clone()), false)
     } else {
         (None, true)
     }
@@ -335,8 +366,8 @@ pub(crate) struct LocalGit {
     /// A read that started before the current value can still describe the
     /// branch the checkout stood on before the write.
     mutation: u64,
-    /// The newest summary a write read back, for its own checkout.
-    fresh: Option<FreshSummary>,
+    /// The newest read-back truth about the checkout a write changed.
+    fresh: Option<FreshReadback>,
     /// Incremented whenever the user asks for a different context.
     ///
     /// A checkout outcome is applied to the context it belongs to, which is not
@@ -630,6 +661,7 @@ impl LocalGit {
         let branch = tip.display();
         self.checkout = Some(RunningCheckout {
             repository: summary.id().clone(),
+            checkout: CheckoutKey::of(&summary),
             path: summary.path().to_path_buf(),
             branch: branch.clone(),
             intent: self.intent,
@@ -777,14 +809,37 @@ impl LocalGit {
     }
 
     /// Record the newest summary a write read back for its checkout.
-    fn record_fresh(&mut self, summary: RepositorySummary) -> RepositorySummary {
+    /// Record what a write's read-back found, before anything is shown.
+    ///
+    /// Both truths are stamped the same way: a checkout that could not be read is
+    /// as much a fact about this write as the branch it landed on, and an older
+    /// read must not be able to present the previous, healthy looking state as
+    /// current after it.
+    fn record_readback(&mut self, readback: FreshReadback) -> FreshReadback {
         self.mutation = self.mutation.wrapping_add(1);
-        self.fresh = Some(FreshSummary {
-            version: self.mutation,
-            checkout: CheckoutKey::of(&summary),
-            summary: summary.clone(),
-        });
-        summary
+        let version = self.mutation;
+        let stamped = match readback {
+            FreshReadback::Summary {
+                checkout, summary, ..
+            } => FreshReadback::Summary {
+                version,
+                checkout,
+                summary,
+            },
+            FreshReadback::Unavailable {
+                checkout,
+                path,
+                problem,
+                ..
+            } => FreshReadback::Unavailable {
+                version,
+                checkout,
+                path,
+                problem,
+            },
+        };
+        self.fresh = Some(stamped.clone());
+        stamped
     }
 
     /// Prefer the newest post-write summary over what a read captured earlier.
@@ -799,10 +854,16 @@ impl LocalGit {
             return;
         };
         let (adopt, clear) = adopt_fresh(started, self.fresh.as_ref(), summary);
-        if let Some(fresh) = adopt {
-            **summary = fresh;
-        } else if clear {
-            self.fresh = None;
+        match adopt {
+            Some(FreshReadback::Summary { summary: fresh, .. }) => **summary = fresh,
+            Some(FreshReadback::Unavailable { path, problem, .. }) => {
+                // The checkout the write found unreadable is this one, and this
+                // read is older than that finding: it may not present a healthy
+                // branch or a comparison for a state that is not known to exist.
+                *state = LocalRepositoryState::Failed { path, problem };
+            }
+            None if clear => self.fresh = None,
+            None => {}
         }
     }
 
@@ -848,6 +909,7 @@ impl LocalGit {
         }
         let generation = self.generation;
         let repository = written.repository.clone();
+        let written_key = written.checkout.clone();
         let written_path = written.path.clone();
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             let (opened, page) = cx
@@ -874,6 +936,7 @@ impl LocalGit {
                     generation,
                     announce,
                     repository,
+                    written_key,
                     written_path,
                     opened,
                     page,
@@ -890,32 +953,73 @@ impl LocalGit {
         generation: u64,
         announce: bool,
         repository: RepositoryId,
+        checkout: CheckoutKey,
         path: PathBuf,
         opened: RepositoryOpen,
         page: Option<Result<proofread_git::HistoryPage, proofread_git::Problem>>,
         cx: &mut Context<Self>,
     ) {
         self.refresh_task = None;
-        let summary = match opened {
-            RepositoryOpen::Ready(summary) | RepositoryOpen::Unborn(summary) => summary,
-            RepositoryOpen::Unusable { path, problem } => {
-                if self.shows_checkout(&repository, &path) {
-                    self.state = LocalRepositoryState::Failed { path, problem };
-                    self.target = None;
-                    self.catalog = None;
-                    self.catalog_problem = None;
-                    self.notice = None;
-                    cx.emit(LocalGitEvent::CheckoutFinished);
-                    cx.emit(LocalGitEvent::RepositoryChanged);
+        // The write's own read is the newest truth about this checkout, whatever
+        // is on screen when it lands — including the truth that it cannot be read
+        // at all. It is recorded before any question of display, so a later
+        // landing read of an older state cannot revive a branch that is no longer
+        // known to exist.
+        let readback = match opened {
+            RepositoryOpen::Ready(summary) | RepositoryOpen::Unborn(summary) => {
+                let key = CheckoutKey::of(&summary);
+                if key == checkout {
+                    FreshReadback::Summary {
+                        version: 0,
+                        checkout: key,
+                        summary,
+                    }
+                } else {
+                    // The written checkout's path now belongs to something else.
+                    // The old owner is not paired with this repository's summary;
+                    // it is known to be gone, which is the conservative truth.
+                    FreshReadback::Unavailable {
+                        version: 0,
+                        checkout: checkout.clone(),
+                        path: summary.path().to_path_buf(),
+                        problem: "This checkout no longer belongs to the repository that was \
+                                  written, so its state is unknown. Read the repository again."
+                            .to_owned(),
+                    }
                 }
-                cx.notify();
-                return;
             }
+            RepositoryOpen::Unusable { path, problem } => FreshReadback::Unavailable {
+                version: 0,
+                checkout: checkout.clone(),
+                path,
+                problem,
+            },
             _ => return,
         };
-        // The write's own read is the newest truth about this checkout's
-        // `HEAD`, whatever is on screen when it lands.
-        let summary = self.record_fresh(summary);
+        let readback = self.record_readback(readback);
+        let (summary, unavailable) = match readback {
+            FreshReadback::Summary { summary, .. } => (Some(summary), None),
+            FreshReadback::Unavailable { path, problem, .. } => (None, Some((path, problem))),
+        };
+        let Some(summary) = summary else {
+            // The checkout cannot be read. If it is the one on screen, it is shown
+            // as unreadable rather than as the last healthy state; if it is not,
+            // the record waits for that read and nothing is shown differently.
+            if self.shows_checkout(&repository, &path)
+                && let Some((path, problem)) = unavailable
+            {
+                self.state = LocalRepositoryState::Failed { path, problem };
+                self.target = None;
+                self.catalog = None;
+                self.catalog_problem = None;
+                self.notice = None;
+                cx.emit(LocalGitEvent::CheckoutFinished);
+                cx.emit(LocalGitEvent::RepositoryChanged);
+            }
+            cx.emit(LocalGitEvent::CheckoutStatusChanged);
+            cx.notify();
+            return;
+        };
         // Not the checkout on screen: the reviewer is elsewhere, or this same
         // checkout is being opened again. Nothing is displayed differently, and
         // the truth waits for that read to adopt it.
@@ -1854,12 +1958,16 @@ mod tests {
                 Some(review),
                 "the reopened checkout shows the branch the write landed on"
             );
-            let fresh = local
+            let fresh = match local
                 .fresh
                 .as_ref()
-                .expect("the write recorded its actual branch");
+                .expect("the write recorded its actual branch")
+            {
+                FreshReadback::Summary { summary, .. } => summary.clone(),
+                _ => panic!("the write recorded a summary, not an unavailable state"),
+            };
             assert_eq!(
-                CheckoutKey::of(&fresh.summary),
+                CheckoutKey::of(&fresh),
                 CheckoutKey::of(local.summary().expect("a summary")),
                 "the record names the checkout that is shown"
             );
@@ -1867,7 +1975,7 @@ mod tests {
                 local
                     .history_entries()
                     .iter()
-                    .any(|entry| entry.oid() == fresh.summary.head_oid().unwrap_or_default()),
+                    .any(|entry| entry.oid() == fresh.head_oid().unwrap_or_default()),
                 "the rows were read after the write, not before it"
             );
             assert!(
@@ -1875,16 +1983,177 @@ mod tests {
                     .ref_tips()
                     .iter()
                     .all(|tip| tip.kind() != crate::local_git::tests::head_kind()
-                        || tip.oid() == fresh.summary.head_oid().unwrap_or_default()),
+                        || tip.oid() == fresh.head_oid().unwrap_or_default()),
                 "no tip still names the branch the checkout left"
             );
         });
         drop(dir);
     }
 
+    /// The summary an adoption produced, when it produced one.
+    fn adopted(adopt: Option<FreshReadback>) -> Option<RepositorySummary> {
+        match adopt {
+            Some(FreshReadback::Summary { summary, .. }) => Some(summary),
+            _ => None,
+        }
+    }
+
     /// The reference kind whose tip is the checkout's own `HEAD`.
     fn head_kind() -> proofread_git::RefKind {
         proofread_git::RefKind::Head
+    }
+
+    /// Supplemental regression: a read-back failure is recorded as the newest
+    /// truth, so an older healthy state cannot be presented as current.
+    ///
+    /// Real native data on both sides: a healthy summary from a real open, then a
+    /// real `RepositoryOpen::Unusable` after the fixture's Git directory is moved
+    /// aside (bytes retained), driven through the production producer entry.
+    #[gpui_kit::test]
+    fn a_read_back_failure_is_recorded_and_older_health_cannot_replace_it(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (dir, before, _after) = real_summaries();
+        let path = before.path().to_path_buf();
+        let key = CheckoutKey::of(&before);
+        let local = cx.new(|cx| LocalGit::new(Arc::new(ComparisonTools::new()), cx));
+        cx.update(|cx| local.update(cx, |local, cx| local.open(path.clone(), cx)));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline
+            && cx.update(|cx| local.read(cx).summary().is_none())
+        {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            cx.update(|cx| local.read(cx).summary().is_some()),
+            "the healthy state is on screen before the damage"
+        );
+        let started = cx.update(|cx| local.read(cx).mutation);
+        // Real external damage: the Git directory is moved aside, bytes kept.
+        let gitdir = dir.path().join(".git");
+        let retained = dir.path().join("git-retained");
+        std::fs::rename(&gitdir, &retained).expect("move the Git directory aside");
+        let unusable = proofread_git::open(&path);
+        let problem = match &unusable {
+            RepositoryOpen::Unusable { problem, .. } => problem.clone(),
+            other => panic!("the damaged fixture must be unusable: {other:?}"),
+        };
+
+        // The same checkout is being reopened, so nothing is on screen when the
+        // read-back fails; the failure is still the write's recorded truth.
+        cx.update(|cx| local.update(cx, |local, cx| local.open(path.clone(), cx)));
+        let generation = cx.update(|cx| local.read(cx).generation);
+        assert!(
+            cx.update(|cx| {
+                matches!(local.read(cx).state(), LocalRepositoryState::Opening { .. })
+            }),
+            "nothing is displayed when the read-back fails"
+        );
+
+        // The production producer entry records what the read-back found.
+        cx.update(|cx| {
+            local.update(cx, |local, cx| {
+                local.finish_refresh(
+                    generation,
+                    false,
+                    before.id().clone(),
+                    key.clone(),
+                    path.clone(),
+                    unusable,
+                    None,
+                    cx,
+                )
+            })
+        });
+        cx.update(|cx| {
+            let local = local.read(cx);
+            let record = local.fresh.as_ref().expect("the failure is recorded");
+            assert!(
+                matches!(record, FreshReadback::Unavailable { .. }),
+                "the record is the unreadable truth, not a summary"
+            );
+            assert_eq!(
+                record.checkout(),
+                &key,
+                "it is keyed to the written checkout"
+            );
+            assert!(
+                local.summary().is_none(),
+                "no summary is invented for a checkout that could not be read"
+            );
+        });
+
+        // An older healthy read of that same checkout lands afterwards: it may
+        // not put the healthy branch back.
+        cx.update(|cx| {
+            local.update(cx, |local, cx| {
+                local.finish_open(
+                    generation,
+                    started,
+                    RepositoryOpen::Ready(before.clone()),
+                    None,
+                    cx,
+                )
+            })
+        });
+        cx.update(|cx| {
+            let local = local.read(cx);
+            assert!(
+                matches!(local.state(), LocalRepositoryState::Failed { .. }),
+                "the older healthy read shows the checkout as unreadable, not as healthy"
+            );
+            assert!(
+                local.summary().is_none(),
+                "no healthy branch is presented after the failure"
+            );
+        });
+
+        // Another checkout is not poisoned by this one's failure.
+        let other_dir = tempfile::TempDir::new().expect("a second repository");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        git2::Repository::init_opts(other_dir.path(), &options).expect("a second repository");
+        let other = proofread_git::open(other_dir.path())
+            .summary()
+            .expect("the second repository opens")
+            .clone();
+        cx.update(|cx| {
+            let local = local.read(cx);
+            let (adopt, clear) = adopt_fresh(started, local.fresh.as_ref(), &other);
+            assert!(
+                adopt.is_none() && !clear,
+                "another repository's read neither adopts nor spends this record"
+            );
+        });
+
+        // After repair, a new read is allowed to speak for itself.
+        std::fs::rename(&retained, &gitdir).expect("restore the Git directory");
+        let repaired = proofread_git::open(&path)
+            .summary()
+            .expect("the repaired repository opens")
+            .clone();
+        let newer = cx.update(|cx| local.read(cx).mutation);
+        cx.update(|cx| {
+            local.update(cx, |local, cx| {
+                local.finish_open(
+                    generation,
+                    newer,
+                    RepositoryOpen::Ready(repaired.clone()),
+                    None,
+                    cx,
+                )
+            })
+        });
+        cx.update(|cx| {
+            let local = local.read(cx);
+            assert_eq!(
+                local.summary().map(|summary| summary.head().clone()),
+                Some(repaired.head().clone()),
+                "a read at least as new as the record shows the repaired checkout"
+            );
+        });
+        assert!(!problem.is_empty(), "the failure had a reason: {problem}");
     }
 
     /// Supplemental regression: the *production* decision about superseding
@@ -1927,7 +2196,7 @@ mod tests {
             CheckoutKey::of(&after),
             "both summaries describe the same checkout"
         );
-        let fresh = FreshSummary {
+        let fresh = FreshReadback::Summary {
             version: 3,
             checkout: CheckoutKey::of(&after),
             summary: after.clone(),
@@ -1936,13 +2205,13 @@ mod tests {
         // version 3.
         let (adopt, clear) = adopt_fresh(2, Some(&fresh), &before);
         assert_eq!(
-            adopt.as_ref().map(RepositorySummary::head),
+            adopted(adopt.clone()).as_ref().map(RepositorySummary::head),
             Some(after.head()),
             "the read shows the branch the write actually landed on"
         );
         assert!(!clear, "a read that adopts the record does not spend it");
         assert_ne!(
-            adopt.as_ref().map(RepositorySummary::head),
+            adopted(adopt).as_ref().map(RepositorySummary::head),
             Some(before.head()),
             "the pre-write branch is never restored by an overlapping read"
         );
@@ -1953,7 +2222,7 @@ mod tests {
     #[test]
     fn a_read_that_started_at_or_after_the_write_speaks_for_itself() {
         let (_dir, _before, after) = real_summaries();
-        let fresh = FreshSummary {
+        let fresh = FreshReadback::Summary {
             version: 3,
             checkout: CheckoutKey::of(&after),
             summary: after.clone(),
@@ -2049,7 +2318,7 @@ mod tests {
             CheckoutKey::of(&linked_summary),
             "the worktree distinguishes them"
         );
-        let fresh = FreshSummary {
+        let fresh = FreshReadback::Summary {
             version: 5,
             checkout: CheckoutKey::of(&main_summary),
             summary: main_summary.clone(),
