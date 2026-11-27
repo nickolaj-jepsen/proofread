@@ -13,5 +13,11 @@ One reviewer’s private collection of unpublished findings about a review. It i
 **Finding**:
 An observation about the change under review. It need not identify a defect or refer to a specific line.
 
+**Reviewed**:
+A file-level progress mark for the particular change shown to the reviewer. It records coverage, not approval or the absence of findings.
+
+**Verdict**:
+The reviewer’s explicit choice to comment, approve, or request changes when submitting a GitHub review. It is distinct from both file coverage and the findings selected for publication.
+
 **Agent handoff**:
 A self-contained set of selected findings and the context an agent needs to act on them. Preparing a handoff is distinct from dispatching work to an agent.
