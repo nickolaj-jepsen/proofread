@@ -117,14 +117,30 @@ static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 pub struct ForgeProviderContribution {
     id: String,
     title: String,
+    /// The plugin that declared this provider.
+    plugin: String,
+    /// The load session of that plugin's load, which its surface must echo.
+    session: u64,
 }
 
 impl ForgeProviderContribution {
-    fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+    fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        plugin: impl Into<String>,
+        session: u64,
+    ) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
+            plugin: plugin.into(),
+            session,
         }
+    }
+
+    /// The plugin that owns this provider.
+    pub fn plugin(&self) -> &str {
+        &self.plugin
     }
 
     /// The provider's stable identity within its plugin.
@@ -176,12 +192,10 @@ pub(crate) enum ForgeStep {
 /// Everything the forge bridge owns, in one place.
 #[derive(Default)]
 pub(crate) struct ForgeState {
-    /// The load session of the plugin that owns the forge family.
-    session: u64,
     /// The plugin whose load is in progress, with its session token.
     loading: Option<(String, u64)>,
-    /// The plugin that owns the forge family.
-    plugin: Option<String>,
+    /// Every loaded plugin's providers, each owned by the plugin that declared
+    /// it and bound to that plugin's load session.
     providers: Vec<ForgeProviderContribution>,
     selected: Option<String>,
     generation: u64,
@@ -221,19 +235,19 @@ impl ForgeState {
     /// Removes one plugin's providers and everything that belonged to them,
     /// leaving every other loaded plugin untouched.
     pub(crate) fn unload(&mut self, plugin: &str) {
-        if self.plugin.as_deref() == Some(plugin) {
-            self.clear_plugin();
+        let selected_owner = self
+            .selected
+            .as_deref()
+            .and_then(|selected| self.providers.iter().find(|entry| entry.id == selected))
+            .map(|entry| entry.plugin.as_str());
+        let owned_selection = selected_owner == Some(plugin);
+        self.providers.retain(|entry| entry.plugin != plugin);
+        if owned_selection {
+            self.selected = None;
+            self.request = None;
+            self.reviews = None;
+            self.error = None;
         }
-    }
-
-    fn clear_plugin(&mut self) {
-        self.session = 0;
-        self.plugin = None;
-        self.providers.clear();
-        self.selected = None;
-        self.request = None;
-        self.reviews = None;
-        self.error = None;
     }
 
     /// Declares one forge provider for the plugin currently loading.
@@ -243,14 +257,6 @@ impl ForgeState {
                 "{REGISTER_PROVIDER_FUNCTION} is only available while a plugin is loading"
             ));
         };
-        if let Some(owner) = self.plugin.as_deref()
-            && owner != plugin
-        {
-            return Err(format!(
-                "forge providers are already provided by `{owner}`; unload it before \
-                 loading `{plugin}`"
-            ));
-        }
         let id = id.trim();
         if id.is_empty() || id.len() > MAX_PROVIDER_ID || !is_identity(id) {
             return Err(format!(
@@ -268,18 +274,30 @@ impl ForgeState {
                  characters"
             ));
         }
-        if self.providers.len() >= MAX_PROVIDERS {
+        if self
+            .providers
+            .iter()
+            .filter(|provider| provider.plugin == plugin)
+            .count()
+            >= MAX_PROVIDERS
+        {
             return Err(format!(
                 "a plugin may declare at most {MAX_PROVIDERS} forge providers"
             ));
         }
-        if self.providers.iter().any(|provider| provider.id == id) {
-            return Err(format!("forge provider `{id}` is already declared"));
+        if let Some(existing) = self.providers.iter().find(|provider| provider.id == id) {
+            return Err(if existing.plugin == plugin {
+                format!("forge provider `{id}` is already declared")
+            } else {
+                format!(
+                    "forge provider `{id}` is already provided by `{}`; unload it before \
+                     loading `{plugin}`",
+                    existing.plugin
+                )
+            });
         }
-        self.plugin = Some(plugin);
-        self.session = session;
         self.providers
-            .push(ForgeProviderContribution::new(id, title));
+            .push(ForgeProviderContribution::new(id, title, plugin, session));
         Ok(session)
     }
 
@@ -288,10 +306,14 @@ impl ForgeState {
         &self.providers
     }
 
-    /// The session token of the currently loaded plugin.
+    /// The session token of the load that declared one provider.
     #[cfg(test)]
-    pub(crate) fn session(&self) -> u64 {
-        self.session
+    pub(crate) fn session_of(&self, provider: &str) -> u64 {
+        self.provider(provider).map_or(0, |entry| entry.session)
+    }
+
+    fn provider(&self, id: &str) -> Option<&ForgeProviderContribution> {
+        self.providers.iter().find(|entry| entry.id == id)
     }
 
     /// The source currently selected for review requests.
@@ -304,18 +326,11 @@ impl ForgeState {
     /// A provider this load did not declare is refused: selecting a source
     /// cannot invent a contribution.
     pub(crate) fn request_reviews(&mut self, provider: &str) -> bool {
-        if !self.providers.iter().any(|entry| entry.id == provider) {
-            return false;
-        }
-        let Some(plugin) = self.plugin.clone() else {
+        let Some(declared) = self.provider(provider) else {
             return false;
         };
-        let title = self
-            .providers
-            .iter()
-            .find(|entry| entry.id == provider)
-            .map(|entry| entry.title.clone())
-            .unwrap_or_default();
+        let plugin = declared.plugin.clone();
+        let title = declared.title.clone();
         self.generation = self.generation.wrapping_add(1).max(1);
         self.selected = Some(provider.to_owned());
         self.request = Some(ForgeRequest {
@@ -338,10 +353,7 @@ impl ForgeState {
 
     /// What the forge component should do for one materialization.
     pub(crate) fn surface_step(&self, provider: &str, token: u64) -> ForgeStep {
-        if self.session != token
-            || self.plugin.is_none()
-            || !self.providers.iter().any(|entry| entry.id == provider)
-        {
+        if self.provider(provider).is_none_or(|entry| entry.session != token) {
             return ForgeStep::Stale;
         }
         if let Some(error) = &self.error {
@@ -395,7 +407,9 @@ impl ForgeState {
         let Some(request) = self.request.as_ref() else {
             return false;
         };
-        if token != self.session || request.generation != generation || request.provider != provider
+        if self.provider(provider).is_none_or(|entry| entry.session != token)
+            || request.generation != generation
+            || request.provider != provider
         {
             return false;
         }
@@ -954,6 +968,40 @@ mod tests {
     }
 
     #[test]
+    fn providers_of_several_plugins_coexist_and_unload_one_plugin_at_a_time() {
+        let mut state = ForgeState::default();
+        state.begin_load("first");
+        let first = state.register_provider("alpha", "Alpha").expect("declared");
+        state.finish_load("first");
+        state.begin_load("second");
+        let second = state
+            .register_provider("beta", "Beta")
+            .expect("a second plugin may declare its own provider");
+        let clash = state
+            .register_provider("alpha", "Alpha again")
+            .expect_err("a provider id belongs to one plugin");
+        assert!(clash.contains("`first`"), "the owner is named: {clash}");
+        state.finish_load("second");
+        assert_ne!(first, second, "each load keeps its own session token");
+        let ids: Vec<&str> = state.providers().iter().map(|p| p.id()).collect();
+        assert_eq!(ids, ["alpha", "beta"]);
+
+        assert!(state.request_reviews("beta"));
+        state.unload("first");
+        let ids: Vec<&str> = state.providers().iter().map(|p| p.id()).collect();
+        assert_eq!(ids, ["beta"], "only the unloaded plugin's provider goes");
+        assert_eq!(state.selected(), Some("beta"), "the other selection stays");
+        assert!(matches!(
+            state.surface_step("beta", second),
+            ForgeStep::Compute(_)
+        ));
+        assert!(matches!(
+            state.surface_step("alpha", first),
+            ForgeStep::Stale
+        ));
+    }
+
+    #[test]
     fn a_supplied_result_is_translated_into_common_reviews_and_comparisons() {
         let (_state, request) = request();
         let value = result(
@@ -1176,7 +1224,7 @@ mod tests {
         assert_eq!(state.selected(), Some("fixture-forge"));
         let value = result(&request, vec![]);
         let set = translate_result(&value, &request).expect("valid");
-        assert!(state.store_result(state.session(), request.generation(), "fixture-forge", set));
+        assert!(state.store_result(state.session_of("fixture-forge"), request.generation(), "fixture-forge", set));
         assert!(state.reviews().is_some());
         assert!(state.loading().is_none());
 
@@ -1184,7 +1232,7 @@ mod tests {
         assert!(state.providers().is_empty());
         assert!(state.selected().is_none());
         assert!(state.reviews().is_none());
-        assert_eq!(state.session(), 0);
+        assert_eq!(state.session_of("fixture-forge"), 0);
         assert!(!state.request_reviews("fixture-forge"));
     }
 
@@ -1199,7 +1247,7 @@ mod tests {
             "a second request begins"
         );
         assert!(
-            !state.store_result(state.session(), old_generation, "fixture-forge", set),
+            !state.store_result(state.session_of("fixture-forge"), old_generation, "fixture-forge", set),
             "the older generation's result does not answer the current request"
         );
         assert!(state.reviews().is_none());

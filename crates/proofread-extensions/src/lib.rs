@@ -71,16 +71,18 @@
 //! # Several plugins at once
 //!
 //! Any number of plugins may be loaded together. Each load gets its own session
-//! token, and each contribution family (comparison tools, review groups, forge
-//! providers) has at most one owning plugin: a second plugin that declares a
-//! family another already provides fails its own load with a message naming
-//! both, and the first keeps working. Unloading a plugin releases only the
-//! families it owns, and a result computed by an unloaded or replaced load is
-//! dropped because it does not carry the owning load's token. The runtime
-//! offers no public way to identify the calling script view, so the token a
-//! plugin received from its own registration call is what binds its surface to
-//! its load. This is how trusted plugins compose; it is not an isolation
-//! boundary between hostile plugins.
+//! token. Comparison tools and review groups each have at most one owning
+//! plugin: a second plugin that declares a family another already provides
+//! fails its own load with a message naming both, and the first keeps working.
+//! Forge providers are different: each is keyed by its provider id and owned by
+//! the plugin that declared it, so the bundled GitHub provider and any other
+//! forge plugin work side by side, and only a duplicate provider id is refused.
+//! Unloading a plugin releases only what it owns, and a result computed by an
+//! unloaded or replaced load is dropped because it does not carry the owning
+//! load's token. The runtime offers no public way to identify the calling script
+//! view, so the token a plugin received from its own registration call is what
+//! binds its surface to its load. This is how trusted plugins compose; it is not
+//! an isolation boundary between hostile plugins.
 //!
 //! # Bundled and manually installed plugins
 //!
