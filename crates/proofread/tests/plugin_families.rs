@@ -93,37 +93,82 @@ fn open(
         .expect("open the production Proofread window")
 }
 
-fn render(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.render_frame(cx);
-    window.render_frame(cx);
+/// Draw one frame inside its own application update.
+///
+/// The platform draws every frame inside its own `App::update` and applies the
+/// effects that update queued when it ends. A single test closure that draws,
+/// clicks, reads and asserts keeps those effects queued until it returns, so a
+/// completion the application only reaches between frames — an answer stored
+/// during a draw, the notification it defers, the observers that notification
+/// wakes, the frame that shows what they produced — cannot be observed at all.
+/// Drawing each frame in its own update keeps the same number of frames as
+/// before and mirrors the boundary a real window has.
+fn frame(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .expect("render the Proofread window");
 }
 
-/// A plugin answer arrives during a frame and the host asks for the frame that
-/// displays it; groups take one more materialization of the plugin view.
-fn settle(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    for _ in 0..4 {
-        window.render_frame(cx);
+/// Draw `count` frames, each one in its own application update.
+fn frames(cx: &mut TestAppContext, handle: AnyWindowHandle, count: usize) {
+    for _ in 0..count {
+        frame(cx, handle);
     }
 }
 
-fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-open-sample", cx);
-    render(window, cx);
+/// Run one user command inside its own application update.
+fn act(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    command: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App),
+) {
+    cx.update_window(handle, |_, window, cx| command(window, cx))
+        .expect("act on the Proofread window");
+}
+
+/// Observe the last completed frame without drawing another one.
+fn observe<R>(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    read: impl FnOnce(&gpui_kit::Window) -> R,
+) -> R {
+    cx.update_window(handle, |_, window, _| read(window))
+        .expect("observe the Proofread window")
+}
+
+/// Open the built-in sample through the production command.
+fn open_sample(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    act(cx, handle, |window, cx| {
+        window.click("proofread-open-sample", cx);
+    });
+    frames(cx, handle, 2);
 }
 
 /// Approve the fixture once through the production plugin sheet.
-fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-plugins", cx);
-    window.render_frame(cx);
-    window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
-    window.render_frame(cx);
-    window.click("plugins-close", cx);
-    settle(window, cx);
+fn approve_fixture(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    act(cx, handle, |window, cx| {
+        window.click("proofread-plugins", cx);
+    });
+    frame(cx, handle);
+    act(cx, handle, |window, cx| {
+        window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
+    });
+    frame(cx, handle);
+    act(cx, handle, |window, cx| {
+        window.click("plugins-close", cx);
+    });
+    // A plugin answer arrives during a frame and the host asks for the frame
+    // that displays it; groups take one more materialization of the plugin
+    // view.
+    frames(cx, handle, 4);
 }
 
-fn select_provider(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click(FORGE_SOURCE, cx);
-    settle(window, cx);
+fn select_provider(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    act(cx, handle, |window, cx| {
+        window.click(FORGE_SOURCE, cx);
+    });
+    frames(cx, handle, 4);
 }
 
 fn comparison_row(id: &str) -> gpui_kit::ElementId {
@@ -202,13 +247,13 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
     let fixtures = Fixtures::new();
     let (handle, view) = open(cx, &fixtures);
 
-    cx.update_window(handle, |_, window, cx| {
-        render(window, cx);
-        open_sample(window, cx);
-        approve_fixture(window, cx);
+    frames(cx, handle, 2);
+    open_sample(cx, handle);
+    approve_fixture(cx, handle);
 
-        // ONE approval: the source selector, the comparison tool, and the
-        // review outline are all offered, and the sample is organized too.
+    // ONE approval: the source selector, the comparison tool, and the review
+    // outline are all offered, and the sample is organized too.
+    observe(cx, handle, |window| {
         assert!(
             window.find(FORGE_SOURCE).visible(),
             "the forge provider is offered as a source"
@@ -223,8 +268,10 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
             window.find("proofread-groups").visible(),
             "the grouping provider organizes the sample review"
         );
+    });
 
-        select_provider(window, cx);
+    select_provider(cx, handle);
+    observe(cx, handle, |window| {
         assert_eq!(
             window.find("proofread-context").label(),
             Some("Fixture forge")
@@ -234,9 +281,11 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
         assert!(window.find(comparison_row(COMPARISON_12_V1)).visible());
         assert!(window.find(comparison_row(COMPARISON_12_V2)).visible());
         assert!(window.find(comparison_row(COMPARISON_13_EMPTY)).visible());
+    });
 
-        // The outline is generated by the plugin over THIS source: provider
-        // order, titles, and the explanation naming the supplied source.
+    // The outline is generated by the plugin over THIS source: provider
+    // order, titles, and the explanation naming the supplied source.
+    observe(cx, handle, |window| {
         let expected_groups = ["notes", "records", "everything"];
         let tops: Vec<_> = expected_groups
             .iter()
@@ -250,8 +299,12 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
             window.try_find(group_row("source")).is_none(),
             "a topic with no matching file contributes no group"
         );
+    });
+    act(cx, handle, |window, cx| {
         window.click(group_row("everything"), cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
+    observe(cx, handle, |window| {
         let explanation = window
             .find("proofread-group-explanation")
             .label()
@@ -263,9 +316,11 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
                 && explanation.contains("revision 1"),
             "the explanation is the plugin's own, computed from the supplied review: {explanation}"
         );
+    });
 
-        // Member navigation reaches the comparison's second file and the other
-        // comparison's own snapshot pair.
+    // Member navigation reaches the comparison's second file and the other
+    // comparison's own snapshot pair.
+    observe(cx, handle, |window| {
         assert_eq!(shown_target(window), V1_TARGET);
         assert_eq!(file_indicator(window), "File 1 of 2");
         assert!(
@@ -273,8 +328,12 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
             "the strip counts the group's destinations: {}",
             strip_label(window)
         );
+    });
+    act(cx, handle, |window, cx| {
         window.click("proofread-next-group-member", cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
+    observe(cx, handle, |window| {
         assert_eq!(shown_target(window), V1_TARGET);
         assert_eq!(
             file_indicator(window),
@@ -286,23 +345,35 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
             "the strip names the artifact file: {}",
             strip_label(window)
         );
+    });
+    act(cx, handle, |window, cx| {
         window.click("proofread-next-group-member", cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
+    observe(cx, handle, |window| {
         assert_eq!(
             shown_target(window),
             V2_TARGET,
             "the group's other comparison has its own snapshot pair"
         );
         assert_eq!(file_indicator(window), "File 1 of 1");
+    });
 
-        // Overlap inside ONE comparison: two groups select different files of
-        // review-12/v1.
+    // Overlap inside ONE comparison: two groups select different files of
+    // review-12/v1.
+    act(cx, handle, |window, cx| {
         window.click(group_row("notes"), cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
+    observe(cx, handle, |window| {
         assert_eq!(shown_target(window), V1_TARGET);
         assert_eq!(file_indicator(window), "File 1 of 2");
+    });
+    act(cx, handle, |window, cx| {
         window.click(group_row("records"), cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
+    observe(cx, handle, |window| {
         assert_eq!(
             shown_target(window),
             V1_TARGET,
@@ -313,8 +384,7 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
             "File 2 of 2",
             "the records group selects the artifact file of that comparison"
         );
-    })
-    .unwrap();
+    });
 
     // The artifact is prepared for the plugin on GPUI's background executor;
     // let that work finish before asking the tool to compute it.
@@ -326,13 +396,14 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
         gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(900.)),
     );
 
-    cx.update_window(handle, |_, window, cx| {
+    act(cx, handle, |window, cx| {
         window.click(format!("proofread-comparison-tool/{CONTRIBUTION}"), cx);
-        render(window, cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 4);
 
-        // The plugin computes the artifact with its own parser: the result is
-        // the record fields, and the digests match an outside oracle.
+    // The plugin computes the artifact with its own parser: the result is
+    // the record fields, and the digests match an outside oracle.
+    observe(cx, handle, |window| {
         let digests = window
             .find("proofread-plugin-comparison-digests")
             .label()
@@ -358,12 +429,16 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
                 .any(|row| row.label().is_some()),
             "the plugin parsed the supplied record"
         );
+    });
 
-        // Switching the comparison tool does not redirect the group: the
-        // selected group and destination still name the same comparison/file.
-        let before = strip_label(window);
+    // Switching the comparison tool does not redirect the group: the
+    // selected group and destination still name the same comparison/file.
+    let before = observe(cx, handle, strip_label);
+    act(cx, handle, |window, cx| {
         window.click("proofread-comparison-tool-text", cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
+    observe(cx, handle, |window| {
         assert_eq!(
             window.find(group_row("records")).selected(),
             Some(true),
@@ -372,11 +447,15 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
         assert_eq!(strip_label(window), before);
         assert_eq!(shown_target(window), V1_TARGET);
         assert_eq!(file_indicator(window), "File 2 of 2");
+    });
 
-        // Returning to the sample re-offers groups over the sample, and the
-        // reused group identity now resolves only against sample content.
+    // Returning to the sample re-offers groups over the sample, and the
+    // reused group identity now resolves only against sample content.
+    act(cx, handle, |window, cx| {
         window.click("proofread-source-sample", cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
+    observe(cx, handle, |window| {
         assert_eq!(
             window.find("proofread-context").label(),
             Some("Sample review")
@@ -389,16 +468,19 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
             window.try_find(comparison_row(COMPARISON_12_V1)).is_none(),
             "forge comparisons are not listed under the sample"
         );
+    });
+    act(cx, handle, |window, cx| {
         window.click(group_row("everything"), cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
+    observe(cx, handle, |window| {
         let sample_target = shown_target(window);
         assert!(
             sample_target.contains("Empty baseline") || sample_target.contains("Parent of"),
             "the group resolved against the sample's own comparisons: {sample_target}"
         );
         assert_ne!(sample_target, V1_TARGET);
-    })
-    .unwrap();
+    });
 
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
@@ -422,21 +504,29 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
     let fixtures = Fixtures::new();
     let (handle, view) = open(cx, &fixtures);
 
-    cx.update_window(handle, |_, window, cx| {
-        render(window, cx);
-        open_sample(window, cx);
-        approve_fixture(window, cx);
-        select_provider(window, cx);
+    frames(cx, handle, 2);
+    open_sample(cx, handle);
+    approve_fixture(cx, handle);
+    select_provider(cx, handle);
+    observe(cx, handle, |window| {
         assert!(window.find("proofread-groups").visible());
+    });
+    act(cx, handle, |window, cx| {
         window.click(group_row("everything"), cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
+    observe(cx, handle, |window| {
         assert_eq!(shown_target(window), V1_TARGET);
+    });
 
+    act(cx, handle, |window, cx| {
         window.click("proofread-plugin-unload", cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
 
-        // Every family the plugin contributed is gone: its source, its tool,
-        // and its outline. The built-in text comparison remains selected.
+    // Every family the plugin contributed is gone: its source, its tool,
+    // and its outline. The built-in text comparison remains selected.
+    observe(cx, handle, |window| {
         assert!(
             window.try_find("proofread-source-selector").is_none(),
             "the forge source is no longer offered"
@@ -455,11 +545,15 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
             window.find("proofread-comparison-tool-text").checked(),
             Some(true)
         );
+    });
 
-        // Opening the sample through its production command recovers a usable
-        // workspace.
+    // Opening the sample through its production command recovers a usable
+    // workspace.
+    act(cx, handle, |window, cx| {
         window.click("proofread-open-sample", cx);
-        render(window, cx);
+    });
+    frames(cx, handle, 2);
+    observe(cx, handle, |window| {
         assert_eq!(
             window.find("proofread-context").label(),
             Some("Sample review")
@@ -474,8 +568,7 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
                 .visible(),
             "the sample's comparisons are listed again"
         );
-    })
-    .unwrap();
+    });
 
     cx.update(|cx| {
         let host = view.read(cx).extensions().read(cx);
@@ -490,13 +583,10 @@ fn a_plugin_answer_settles_without_a_redraw_loop(cx: &mut TestAppContext) {
     let fixtures = Fixtures::new();
     let (handle, _view) = open(cx, &fixtures);
 
-    cx.update_window(handle, |_, window, cx| {
-        render(window, cx);
-        open_sample(window, cx);
-        approve_fixture(window, cx);
-        select_provider(window, cx);
-    })
-    .unwrap();
+    frames(cx, handle, 2);
+    open_sample(cx, handle);
+    approve_fixture(cx, handle);
+    select_provider(cx, handle);
 
     // A self-sustaining "stored data asks for another frame" loop would keep
     // the executor busy here: parking has to finish on its own.

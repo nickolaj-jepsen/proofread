@@ -963,12 +963,21 @@ impl ComparisonBridge {
     /// they need the host's observers to run and the next frame to be drawn.
     /// This is what makes a forge review set or a group list appear without the
     /// user touching another control.
+    ///
+    /// The publish is deferred to the end of the current effect cycle: a
+    /// notification issued during a draw only invalidates the view being drawn,
+    /// it does not notify the host's observers, so the answer the frame stored
+    /// would not reach the workspace that hosts it. Deferring keeps the draw
+    /// declarative and lets the runtime coalesce repeated answers into one
+    /// notification.
     pub(crate) fn notify_owner(cx: &mut App) {
         let owner = cx
             .try_global::<Self>()
             .and_then(|bridge| bridge.owner.borrow().clone());
         if let Some(owner) = owner {
-            let _ = owner.update(cx, |_, cx| cx.notify());
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |_, cx| cx.notify());
+            });
         }
     }
 

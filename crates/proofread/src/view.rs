@@ -3393,21 +3393,6 @@ impl Proofread {
 
 impl Render for Proofread {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A plugin answer replaces the review on screen during a draw and asks
-        // for a repaint; the outline it feeds is host state, so the review the
-        // workspace now shows is offered to the grouping provider here. The
-        // fingerprint guard makes this a no-op once the provider has the review.
-        // (Standards A is not completed: moving this to a completion event needs
-        // an event that also covers the group path, which the deferred owner
-        // notify alone did not — `plugin_families` kept its groups pending.)
-        let desired = self
-            .active_review_for_groups(cx)
-            .map(|(_, _, fingerprint)| fingerprint)
-            .unwrap_or_default();
-        if self.observed_groups_for.as_deref() != Some(desired.as_str()) {
-            self.sync_review_groups(cx);
-        }
-
         let theme = cx.theme();
         div()
             .id("proofread-window")
