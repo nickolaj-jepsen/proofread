@@ -552,6 +552,32 @@ fn a_file_deleted_long_before_the_tip_keeps_the_history_it_had() {
 }
 
 #[test]
+fn an_unreadable_parent_tree_ends_the_lineage_without_inventing_matches() {
+    let fixture = Fixture::empty();
+    let added = fixture.commit("Add the log", &[Change::Text("log.txt", "one\n")]);
+    fixture.commit("Edit the log", &[Change::Text("log.txt", "two\n")]);
+    // The commits stay readable, so the walk still visits them; only the older
+    // tree is gone, which is what an incomplete local object store looks like.
+    // The adapter cannot say what the file was called before the edit, so it
+    // answers with no matches instead of claiming history it cannot read.
+    fixture.remove_loose_object(
+        fixture
+            .repository()
+            .find_commit(added)
+            .expect("the added commit")
+            .tree_id(),
+    );
+
+    let page = read_file_history(fixture.path(), &follow("log.txt"), FILE_HISTORY_LIMIT)
+        .expect("an incomplete object store is not a failed read");
+    assert!(
+        page.is_empty(),
+        "the edit cannot be compared with an unreadable parent, so no row claims it"
+    );
+    assert!(!page.truncated());
+}
+
+#[test]
 fn a_followed_name_with_no_escaped_text_still_round_trips() {
     let identity = FileHistoryPath::from_display("plain/path.rs").expect("a display path");
     assert_eq!(identity.raw(), b"plain/path.rs");

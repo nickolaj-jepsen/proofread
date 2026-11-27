@@ -52,9 +52,11 @@
 //! never had the file cannot contribute an older, unrelated file at that path.
 //!
 //! A path no reachable commit touches yields an empty page, never a row for a
-//! similarly named file. A parent commit or tree that cannot be read ends the
-//! lineage through that edge for the same reason: the adapter cannot claim
-//! which older commits belong to the file.
+//! similarly named file. A parent **tree** that cannot be read — an incomplete
+//! local cache — ends the lineage through that edge for the same reason: the
+//! adapter cannot claim which older commits belong to the file, so it reports
+//! no match rather than a guessed one. A **commit** object the walk itself
+//! cannot read is different: it is a failed read, reported like any other.
 //!
 //! # Identity
 //!
