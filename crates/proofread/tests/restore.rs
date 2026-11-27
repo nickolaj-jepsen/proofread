@@ -550,6 +550,15 @@ fn a_restart_restores_the_history_width_the_reviewer_dragged(cx: &mut TestAppCon
 /// each launch, rather than assuming the requested size is the final viewport.
 #[gpui_kit::test]
 fn a_tiling_configure_does_not_rescale_the_restored_user_width(cx: &mut TestAppContext) {
+    assert_tiling_restore(cx, 120.);
+}
+
+#[gpui_kit::test]
+fn a_wide_preference_survives_a_smaller_first_frame_before_tiling(cx: &mut TestAppContext) {
+    assert_tiling_restore(cx, 450.);
+}
+
+fn assert_tiling_restore(cx: &mut TestAppContext, distance: f32) {
     fn tile(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .expect("the requested-size first frame");
@@ -566,7 +575,7 @@ fn a_tiling_configure_does_not_rescale_the_restored_user_width(cx: &mut TestAppC
         .update_window(handle, |_, window, cx| {
             let divider = window.find(("resizable-handle", 0_usize));
             let start = divider.bounds().center();
-            window.drag(start, point(start.x + px(120.), start.y), cx);
+            window.drag(start, point(start.x + px(distance), start.y), cx);
             window.render_frame(cx);
             pane_width(window, "proofread-history-pane")
         })

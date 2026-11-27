@@ -198,6 +198,8 @@ fn groups_fingerprint(
 pub struct Proofread {
     /// The retained divider position and pane sizes of the workspace split.
     split: Entity<ResizableState>,
+    split_viewport_width: Pixels,
+    _bounds_subscription: Subscription,
     /// Keyboard ownership of the history pane.
     history_focus: FocusHandle,
     /// Keyboard ownership of the detail pane.
@@ -378,8 +380,26 @@ impl Proofread {
         let local_subscription = cx.subscribe(&local, |this, _, event, cx| {
             this.on_local_event(event.clone(), cx);
         });
+        let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
+            let width = window.viewport_size().width;
+            if width == this.split_viewport_width {
+                return;
+            }
+            this.split_viewport_width = width;
+            // Kit retains measured panel sizes, including a first-frame clamp.
+            // A compositor's later configure must fit the CURRENT preference,
+            // not keep that temporary clamp. Only geometry is reseeded; all
+            // pane content and focus entities stay retained. An active drag
+            // owns its state and is never replaced by a window notification.
+            if !this.split.read(cx).is_resizing() {
+                this.split = cx.new(|_| ResizableState::default());
+                cx.notify();
+            }
+        });
         let mut this = Self {
             split: cx.new(|_| ResizableState::default()),
+            split_viewport_width: window.viewport_size().width,
+            _bounds_subscription: bounds_subscription,
             history_focus,
             detail_focus,
             detail,
