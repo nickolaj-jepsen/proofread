@@ -1053,3 +1053,185 @@ impl ComparisonBridge {
         cx.try_global::<Self>().map(|bridge| bridge.state.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofread_review::{
+        ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, ReviewGroups,
+        ReviewSource, ReviewSourceId, Snapshot, SnapshotId, SourceProvenance,
+    };
+
+    const VIEWER: &str = "viewer";
+    const GROUPER: &str = "grouper";
+
+    fn comparison() -> Comparison {
+        let side = |text: &str| FileSide::present("notes.txt", Content::text(text));
+        Comparison::new(
+            ComparisonId::new("test/comparison"),
+            Snapshot::new(SnapshotId::new("test/original"), "Original"),
+            Snapshot::new(SnapshotId::new("test/modified"), "Modified"),
+            [ChangedFile::new(
+                FileId::new("notes.txt"),
+                side("a\n"),
+                side("b\n"),
+            )],
+        )
+    }
+
+    /// Load `plugin` as the comparison owner, with one tool, and return its token.
+    fn load_viewer(state: &mut BridgeState, plugin: &str) -> u64 {
+        state.begin_load(plugin);
+        let token = state
+            .register_contribution("view", "Viewer", "text/plain", &[])
+            .expect("a viewer declares its tool");
+        state.finish_load(plugin);
+        token
+    }
+
+    fn load_grouper(state: &mut BridgeState, plugin: &str) -> u64 {
+        state.begin_load(plugin);
+        let token = state
+            .register_group_provider("groups", "Groups")
+            .expect("a grouping package declares its provider");
+        state.finish_load(plugin);
+        token
+    }
+
+    /// Select the viewer's tool on the comparison and return the answerable request.
+    fn request(state: &mut BridgeState) -> ActiveRequest {
+        let comparison = comparison();
+        let generation = state.begin_comparison();
+        let input = ArtifactInput::for_file(&comparison, &FileId::new("notes.txt"))
+            .expect("a text file is carried");
+        assert!(state.select(ComparisonToolSelection::Plugin {
+            contribution: "view".to_owned()
+        }));
+        assert!(state.apply_prepared(generation, Ok(input)));
+        state.request().cloned().expect("a request is ready")
+    }
+
+    fn result_for(request: &ActiveRequest, plugin: &str) -> PluginComparisonResult {
+        PluginComparisonResult {
+            plugin: plugin.to_owned(),
+            contribution: request.contribution().to_owned(),
+            request: request.generation(),
+            path: "notes.txt".to_owned(),
+            summary: "done".to_owned(),
+            original_digest: "00000000".to_owned(),
+            modified_digest: "00000000".to_owned(),
+            rows: Vec::new(),
+        }
+    }
+
+    fn review() -> GroupContext {
+        let source = ReviewSource::new(
+            ReviewSourceId::new("test/review"),
+            "Review",
+            SourceProvenance::Sample,
+        );
+        GroupContext::from_review(&source, [&comparison()]).expect("a small review is described")
+    }
+
+    #[test]
+    fn unloading_one_plugin_leaves_the_other_plugins_contributions_in_place() {
+        let mut state = BridgeState::default();
+        let viewer = load_viewer(&mut state, VIEWER);
+        state.begin_group_review(review());
+        let grouper = load_grouper(&mut state, GROUPER);
+        assert_ne!(viewer, grouper, "each load has its own session");
+
+        state.unload(VIEWER);
+        assert!(
+            state.contributions().is_empty(),
+            "the viewer's tool is gone"
+        );
+        assert_eq!(state.selection(), &ComparisonToolSelection::Text);
+        assert!(state.group_provider().is_some(), "the grouping stays");
+        assert_eq!(state.group_plugin(), Some(GROUPER));
+
+        let viewer = load_viewer(&mut state, VIEWER);
+        state.unload(GROUPER);
+        assert!(state.group_provider().is_none(), "the groups are gone");
+        assert_eq!(state.contributions().len(), 1, "the viewer's tool stays");
+        assert_eq!(state.plugin(), Some(VIEWER));
+        assert_eq!(state.session(), viewer);
+    }
+
+    #[test]
+    fn a_family_another_plugin_already_provides_is_refused_and_leaves_it_untouched() {
+        let mut state = BridgeState::default();
+        load_viewer(&mut state, VIEWER);
+
+        state.begin_load("second-viewer");
+        let refusal = state
+            .register_contribution("other", "Other", "text/plain", &[])
+            .expect_err("a second plugin cannot take the comparison family");
+        assert!(
+            refusal.contains("already provided by `viewer`"),
+            "{refusal}"
+        );
+        state.fail_load("second-viewer");
+
+        assert_eq!(state.plugin(), Some(VIEWER));
+        assert_eq!(state.contributions().len(), 1, "the first viewer is intact");
+    }
+
+    #[test]
+    fn a_comparison_result_from_an_unloaded_load_is_dropped_even_after_a_reload() {
+        let mut state = BridgeState::default();
+        let old_token = load_viewer(&mut state, VIEWER);
+        let old_request = request(&mut state);
+        let late = result_for(&old_request, VIEWER);
+
+        state.unload(VIEWER);
+        assert!(
+            !state.store_result(old_token, late.clone()),
+            "nothing is waiting for an unloaded plugin's answer"
+        );
+
+        // The same plugin loads again and the same comparison is selected: the
+        // request looks identical, but it belongs to a new load.
+        let new_token = load_viewer(&mut state, VIEWER);
+        let new_request = request(&mut state);
+        assert_eq!(new_request.generation(), old_request.generation() + 1);
+        let same_generation = ActiveRequest {
+            generation: old_request.generation(),
+            ..new_request.clone()
+        };
+        let late = result_for(&same_generation, VIEWER);
+        state.request = Some(same_generation);
+        assert!(
+            !state.store_result(old_token, late.clone()),
+            "the old load's token cannot answer the new load's request"
+        );
+        assert!(state.result().is_none());
+        assert!(state.store_result(new_token, late), "the current load can");
+    }
+
+    #[test]
+    fn groups_from_an_unloaded_provider_are_dropped_even_after_a_reload() {
+        let mut state = BridgeState::default();
+        state.begin_group_review(review());
+        let old_token = load_grouper(&mut state, GROUPER);
+        let generation = state.group_request().expect("a request").generation();
+
+        state.unload(GROUPER);
+        assert!(
+            !state.store_groups(old_token, generation, ReviewGroups::new([])),
+            "no provider is waiting"
+        );
+
+        let new_token = load_grouper(&mut state, GROUPER);
+        assert_eq!(
+            state.group_request().map(GroupRequest::generation),
+            Some(generation),
+            "the same review is offered to the new load under the same generation"
+        );
+        assert!(
+            !state.store_groups(old_token, generation, ReviewGroups::new([])),
+            "the old load's token cannot answer the new load's request"
+        );
+        assert!(state.store_groups(new_token, generation, ReviewGroups::new([])));
+    }
+}
