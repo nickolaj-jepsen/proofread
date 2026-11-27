@@ -239,10 +239,39 @@ fn selecting_the_fixture_forge_source_lists_the_reviews_and_comparisons_it_suppl
             "the loading state names the source: {:?}",
             loading.label()
         );
+        // Only the forge request is pending here: no review has been described
+        // to the grouping provider, so grouping is suspended rather than
+        // running. The history region is the source's loading message, so no
+        // outline is drawn and nothing claims group work.
+        assert!(
+            matches!(
+                view.read(cx).extensions().read(cx).grouping_state(),
+                proofread_extensions::GroupingState::Suspended { .. }
+            ),
+            "grouping has no review to organize while the forge answer is pending"
+        );
+        assert!(
+            window.try_find("proofread-groups").is_none(),
+            "no outline is drawn over the source's loading message"
+        );
+        assert!(
+            window.try_find("proofread-groups-loading").is_none(),
+            "the workspace never claims a group computation that is not running"
+        );
 
         // The plugin answers during that frame; the next frame displays it.
         window.render_frame(cx);
         window.render_frame(cx);
+        // With a review on screen the outline returns and the provider's groups
+        // become available.
+        assert!(
+            window.find("proofread-groups").visible(),
+            "the outline returns once there is a review to organize"
+        );
+        assert!(
+            window.try_find("proofread-groups-loading").is_none(),
+            "the provider answered within the frame, so nothing is left pending"
+        );
 
         assert_eq!(
             window.find("proofread-context").label(),
