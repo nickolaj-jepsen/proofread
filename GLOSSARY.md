@@ -8,7 +8,7 @@ Proofread is a workspace for examining changes and sharing selected findings wit
 The subject being examined, such as a proposed branch change, together with the comparisons it offers. Two reviewers examining the same pull request open the same review.
 
 **Review draft**:
-One reviewer’s private collection of unpublished findings about a review. It is distinct from the review itself and from feedback the reviewer has shared.
+One reviewer’s private working collection of findings about a review. Sharing a finding does not remove the private original or turn it into the published copy.
 
 **Finding**:
 An observation about the change under review. It need not identify a defect or refer to a specific line.
