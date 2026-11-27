@@ -23,7 +23,7 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 use tempfile::TempDir;
 
 /// A temporary real repository, created with libgit2.
@@ -660,6 +660,76 @@ fn the_scope_is_only_offered_for_a_file_of_a_local_repository(cx: &mut TestAppCo
         );
     })
     .expect("the sample source");
+}
+
+#[gpui_kit::test]
+fn the_scope_stays_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext) {
+    let (fixture, _history) = history_fixture();
+    let handle = opened_at(cx, &fixture, 4);
+
+    // The theme's base font is the application's zoom, and the window minimum
+    // follows it: the scope has to stay whole in the smallest window an author
+    // or reviewer can have on screen.
+    cx.update(|cx| {
+        gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.));
+    });
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    cx.simulate_window_resize(handle, minimum);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // The command follows the file the pane shows, so reach the followed
+        // one first; file navigation itself must still work at this size.
+        window.click("proofread-detail-pane", cx);
+        window.press("]", cx);
+        window.press("]", cx);
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 3 of 3"),
+            "file navigation still reaches the last file at the minimum window"
+        );
+        window.press("ctrl-shift-f", cx);
+    })
+    .expect("follow at the minimum window");
+    settle_until(cx, handle, |window| {
+        band(window).summary.as_deref() == Some("3 commits changed this file · newest first")
+    });
+
+    cx.update_window(handle, |_, window, _| {
+        let pane = window.find("proofread-history-pane").bounds();
+        for id in [
+            "proofread-follow-band",
+            "proofread-follow-path",
+            "proofread-follow-summary",
+            "proofread-return-to-review",
+        ] {
+            let element = window.find(id);
+            assert!(
+                element.visible(),
+                "{id} stays visible at the minimum window"
+            );
+            let bounds = element.bounds();
+            assert!(
+                bounds.left() >= pane.left() && bounds.right() <= pane.right() + px(1.),
+                "{id} stays inside the history pane: {bounds:?} pane={pane:?}"
+            );
+        }
+        assert_eq!(
+            window.find("proofread-follow-path").label(),
+            Some("src/view.rs"),
+            "the followed file is still named in full at the smallest size"
+        );
+        assert!(
+            row_count(window) > 0,
+            "the newest commit is still on screen at the smallest size"
+        );
+        assert_eq!(
+            window.find("proofread-follow-file").label(),
+            Some("Return to review"),
+            "the detail heading still says the scope is open"
+        );
+    })
+    .expect("the minimum review window");
 }
 
 /// A path no reachable commit ever touched.
