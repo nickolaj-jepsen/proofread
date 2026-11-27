@@ -529,14 +529,15 @@ const MAX_RENAME_SIMILARITY_SIDE_BYTES: usize = MAX_TEXT_SIDE_BYTES;
 /// content. A candidate whose header cannot be read is treated as unbounded:
 /// the adapter then asks for exact matches only rather than risk loading
 /// content it cannot measure.
+///
+/// This is one pass over the diff's own iterator — no indexing, no repeated
+/// `nth` over the FFI delta list — so every candidate is seen exactly once and
+/// the cost stays linear in the number of changed files.
 fn similarity_candidates_are_bounded(repository: &git2::Repository, diff: &git2::Diff<'_>) -> bool {
     let Ok(odb) = repository.odb() else {
         return false;
     };
-    for index in 0..diff.deltas().len() {
-        let Some(delta) = diff.deltas().nth(index) else {
-            return false;
-        };
+    for delta in diff.deltas() {
         let side = match delta.status() {
             git2::Delta::Added => delta.new_file(),
             git2::Delta::Deleted => delta.old_file(),

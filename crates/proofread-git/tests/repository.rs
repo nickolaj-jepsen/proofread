@@ -1251,6 +1251,109 @@ fn an_escape_looking_path_stays_distinct_from_an_invalid_byte() {
     assert_eq!(comparison.file(invalid.id()), Some(invalid));
 }
 
+/// The rename preflight visits every candidate, including one that sorts last.
+///
+/// The preflight is a single pass over the diff's deltas: one added or deleted
+/// side over the content bound makes the whole commit exact-only. This fixture
+/// puts an oversized candidate after many small added/deleted ones, and a small
+/// rename with edits before it. If the pass skipped or re-indexed its iterator,
+/// the tail candidate would be missed, content similarity would run, and the
+/// small moved note would be reported as a rename. It is reported as a delete
+/// plus an add, and every row is present.
+#[test]
+fn the_rename_preflight_sees_a_candidate_that_sorts_last() {
+    let fixture = Fixture::empty();
+    let mut root = Vec::new();
+    for name in ["one", "two", "three", "four", "five", "six"] {
+        root.push(format!("a/{name}.txt"));
+    }
+    let body = "unchanged body line\n";
+    let mut root_changes: Vec<Change> = Vec::new();
+    let mut moved_changes: Vec<Change> = Vec::new();
+    for path in &root {
+        let leaked: &'static str = Box::leak(path.clone().into_boxed_str());
+        root_changes.push(Change::Text(leaked, body));
+        let new_path: &'static str = Box::leak(path.replacen("a/", "b/", 1).into_boxed_str());
+        moved_changes.push(Change::Delete(leaked));
+        moved_changes.push(Change::Text(new_path, body));
+    }
+    let mut first = root_changes;
+    first.push(Change::Text(
+        "src/note.txt",
+        "alpha\nbeta\ngamma\ndelta\nepsilon\n",
+    ));
+    fixture.commit("Open the workspace", &first);
+
+    let mut oversized = String::new();
+    for line in 0..40_000 {
+        oversized.push_str(&format!("record {line:06}: a changed body line\n"));
+    }
+    assert!(oversized.len() > proofread_git::MAX_TEXT_SIDE_BYTES);
+    let mut second = moved_changes;
+    second.push(Change::Delete("src/note.txt"));
+    second.push(Change::Text(
+        "src/moved.txt",
+        "alpha\nbeta\ngamma\ndelta\nEPSILON\n",
+    ));
+    second.push(Change::OwnedText("zzz/oversized.bin", oversized.clone()));
+    let head = fixture.commit("Rearrange and grow", &second);
+
+    let review = read_commit(fixture.path(), &head.to_string()).expect("the commit");
+    let comparison = review.comparison();
+    assert_eq!(
+        comparison.files().len(),
+        6 + 2 + 1,
+        "six exact renames, the moved note as two rows, and the oversized add"
+    );
+    let row = |path: &str| {
+        comparison
+            .files()
+            .iter()
+            .find(|file| file.path() == path)
+            .unwrap_or_else(|| {
+                panic!(
+                    "`{path}` is a row; present: {:?}",
+                    comparison
+                        .files()
+                        .iter()
+                        .map(|file| file.path().to_owned())
+                        .collect::<Vec<_>>()
+                )
+            })
+    };
+    for name in ["one", "two", "three", "four", "five", "six"] {
+        assert_eq!(
+            row(&format!("b/{name}.txt")).status(),
+            FileStatus::Renamed,
+            "an object-identical rename is still recognised in an exact-only commit"
+        );
+    }
+    assert_eq!(
+        row("src/note.txt").status(),
+        FileStatus::Deleted,
+        "the edited rename is not detected once any candidate is unbounded"
+    );
+    assert_eq!(row("src/moved.txt").status(), FileStatus::Added);
+    let big = row("zzz/oversized.bin");
+    assert_eq!(big.status(), FileStatus::Added);
+    let unloaded = big
+        .modified()
+        .version()
+        .expect("the added side")
+        .content()
+        .as_unloaded()
+        .expect("an over-bound side stays described");
+    assert_eq!(unloaded.size(), Some(oversized.len() as u64));
+    assert!(
+        comparison
+            .files()
+            .iter()
+            .all(|file| file.status() != FileStatus::Modified
+                && !(file.status() == FileStatus::Renamed && file.path() == "src/moved.txt")),
+        "no row claims the small edited rename"
+    );
+}
+
 /// The object id of `path` in `commit`'s tree.
 fn blob_id(fixture: &Fixture, commit: git2::Oid, path: &str) -> String {
     fixture
