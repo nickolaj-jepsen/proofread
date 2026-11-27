@@ -27,7 +27,7 @@ use gpui_shell::{
     ComponentRegistry, ConstructorDescriptor, MaterializeRequest, RegistryError,
 };
 
-use crate::forge::{COMPONENT, ForgeBridge, ForgeRequest, ForgeStep, translate_result};
+use crate::forge::{Answer, COMPONENT, ForgeBridge, ForgeRequest, ForgeStep, translate_answer};
 
 /// One materialized forge surface: the provider it answers for and the load
 /// session that issued its token.
@@ -54,7 +54,8 @@ pub(crate) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                     ArgumentDescriptor::new(
                         "compute",
                         ArgumentSchema::Callback(
-                            "(generation: number, provider: string, cx: Context) => object",
+                            "(generation: number, provider: string, operation: string, \
+                             responses: string, cx: Context) => object",
                         ),
                     ),
                 ],
@@ -177,57 +178,81 @@ fn render_forge(
         ForgeStep::Error(error) => message("proofread-forge-surface-error", &error, true, cx),
         ForgeStep::Compute(request) => {
             // The one host→plugin call for reviews. Its input is the host's
-            // own request; its output is plain data the host validates before
-            // anything is displayed.
-            match invoke_reviews(compute, &request, window, cx) {
-                Ok(value) => match translate_result(&value, &request) {
-                    Ok(reviews) => {
-                        let stored = bridge.borrow_mut().store_result(
-                            payload.token,
-                            request.generation(),
-                            request.provider(),
-                            reviews,
+            // own request and whatever the host fetched for it so far; its
+            // output is plain data the host validates before anything is
+            // displayed or any request is made.
+            let (operation, responses) = bridge.borrow().request_payload(&request);
+            let answer = invoke_reviews(compute, &request, &operation, &responses, window, cx)
+                .map_err(|error| format!("The forge provider failed: {error:#}"))
+                .and_then(|value| {
+                    let state = bridge.borrow();
+                    translate_answer(&value, &request, state.responses())
+                        .map_err(|error| format!("The forge reviews were refused: {error}"))
+                });
+            match answer {
+                Ok(Answer::Reviews(reviews)) => {
+                    let stored = bridge.borrow_mut().store_result(
+                        payload.token,
+                        request.generation(),
+                        request.provider(),
+                        reviews,
+                    );
+                    if !stored {
+                        // The request moved on; the host regions must drop
+                        // the previous answer too.
+                        crate::bridge::ComparisonBridge::notify_owner(cx);
+                        cx.refresh_windows();
+                        return message(
+                            "proofread-forge-surface-stale",
+                            "The forge source changed while the plugin was answering; \
+                             its reviews were discarded.",
+                            true,
+                            cx,
                         );
-                        if !stored {
-                            // The request moved on; the host regions must drop
-                            // the previous answer too.
-                            crate::bridge::ComparisonBridge::notify_owner(cx);
-                            cx.refresh_windows();
-                            return message(
-                                "proofread-forge-surface-stale",
-                                "The forge source changed while the plugin was answering; \
-                                 its reviews were discarded.",
-                                true,
-                                cx,
-                            );
-                        }
-                        // The reviews are drawn by the host's own workspace
-                        // regions, not inside this slot. Those regions were
-                        // already rendered earlier in this frame, and the
-                        // plugin only answered while this slot was being
-                        // materialized, so the data is newer than the frame:
-                        // notify the host's observers (for entity state) and
-                        // ask the window for the frame that displays the
-                        // reviews. Only a stored answer does this, never a
-                        // cached render.
-                        crate::bridge::ComparisonBridge::notify_owner(cx);
-                        cx.refresh_windows();
-                        empty()
                     }
-                    Err(error) => {
-                        let failure = format!("The forge reviews were refused: {error}");
-                        bridge.borrow_mut().fail(failure.clone());
-                        // A failure is also host state the workspace regions
-                        // display, so both paths are told, exactly as on a
-                        // successful store.
-                        crate::bridge::ComparisonBridge::notify_owner(cx);
-                        cx.refresh_windows();
-                        message("proofread-forge-surface-error", &failure, true, cx)
+                    // The reviews are drawn by the host's own workspace
+                    // regions, not inside this slot. Those regions were
+                    // already rendered earlier in this frame, and the
+                    // plugin only answered while this slot was being
+                    // materialized, so the data is newer than the frame:
+                    // notify the host's observers (for entity state) and
+                    // ask the window for the frame that displays the
+                    // reviews. Only a stored answer does this, never a
+                    // cached render.
+                    crate::bridge::ComparisonBridge::notify_owner(cx);
+                    cx.refresh_windows();
+                    empty()
+                }
+                Ok(Answer::Fetch(requests)) => {
+                    let job = bridge.borrow_mut().begin_fetch(
+                        payload.token,
+                        request.generation(),
+                        request.provider(),
+                        requests,
+                    );
+                    // The host, not the plugin, makes these requests. Starting
+                    // them re-enters the host entity, so it happens after this
+                    // draw; the answer re-materializes this surface.
+                    if let Some(job) = job {
+                        crate::bridge::ComparisonBridge::start_fetch(cx, job);
                     }
-                },
-                Err(error) => {
-                    let failure = format!("The forge provider failed: {error:#}");
+                    crate::bridge::ComparisonBridge::notify_owner(cx);
+                    cx.refresh_windows();
+                    empty()
+                }
+                Ok(Answer::Failure(failure)) => {
+                    bridge
+                        .borrow_mut()
+                        .fail_with(failure.kind(), failure.message().to_owned());
+                    crate::bridge::ComparisonBridge::notify_owner(cx);
+                    cx.refresh_windows();
+                    message("proofread-forge-surface-error", failure.message(), true, cx)
+                }
+                Err(failure) => {
                     bridge.borrow_mut().fail(failure.clone());
+                    // A failure is also host state the workspace regions
+                    // display, so both paths are told, exactly as on a
+                    // successful store.
                     crate::bridge::ComparisonBridge::notify_owner(cx);
                     cx.refresh_windows();
                     message("proofread-forge-surface-error", &failure, true, cx)
@@ -240,10 +265,14 @@ fn render_forge(
 /// Calls the plugin's review function with the host's request.
 ///
 /// Arguments are positional plain data: the generation the answer must echo,
-/// and the provider identity it must name.
+/// the provider identity it must name, the operation as JSON text, and the
+/// responses the host fetched so far as JSON text. The runtime's callback
+/// arguments carry no objects, so structure crosses as JSON the script parses.
 fn invoke_reviews(
     compute: &ComponentDataCallback,
     request: &ForgeRequest,
+    operation: &str,
+    responses: &str,
     window: &mut Window,
     cx: &mut App,
 ) -> anyhow::Result<gpui_shell::ComponentDataValue> {
@@ -251,6 +280,8 @@ fn invoke_reviews(
         &[
             ComponentCallbackArgument::Number(request.generation() as f64),
             ComponentCallbackArgument::String(request.provider().to_owned()),
+            ComponentCallbackArgument::String(operation.to_owned()),
+            ComponentCallbackArgument::String(responses.to_owned()),
         ],
         window,
         cx,

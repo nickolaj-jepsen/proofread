@@ -23,14 +23,17 @@ use gpui_shell::{
 };
 use proofread_review::{ArtifactInput, Comparison, ReviewSet};
 
+use crate::accounts::AccountStore;
 use crate::authority::{RequestedAuthority, read_manifests};
 use crate::bridge::{
     BridgeState, ComparisonBridge, ComparisonToolContribution, ComparisonToolSelection,
     HOST_MODULE, PluginComparisonError, PluginComparisonResult, REGISTER_FUNCTION,
 };
 use crate::catalog::PluginCatalog;
+use crate::exchange::{self, ProviderResponse};
 use crate::forge::{
-    ForgeBridge, ForgeProviderContribution, ForgeState, REGISTER_PROVIDER_FUNCTION,
+    DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeFailure, ForgeProviderContribution,
+    ForgeState, ProviderOptions, REGISTER_PROVIDER_FUNCTION,
 };
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
@@ -213,6 +216,9 @@ pub(crate) struct LoadedView {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) view: gpui_kit::Entity<ScriptView>,
+    /// A bundled plugin that has nothing of its own to show: its view stays
+    /// mounted so it can answer the host, but the slot draws no band for it.
+    pub(crate) headless: bool,
 }
 
 /// Proofread's extension host.
@@ -240,6 +246,9 @@ pub struct ExtensionHost {
     /// The preparation in flight for the current comparison. Replacing the
     /// comparison drops it, which cancels work that can no longer apply.
     preparation: Option<Task<()>>,
+    /// The requests being made for a forge provider. Replacing the request
+    /// drops it, so a round nobody is waiting for is not applied.
+    fetch: Option<Task<()>>,
 }
 
 impl ExtensionHost {
@@ -294,6 +303,10 @@ impl ExtensionHost {
         let owner = cx.entity().downgrade();
         ComparisonBridge::attach_owner(cx, owner);
         let forge = ForgeBridge::install(cx);
+        forge.borrow_mut().configure(
+            AccountStore::at(sources.data_home()),
+            sources.forge_api_bases().clone(),
+        );
 
         // The native components are the elements a plugin may construct; they
         // exist to receive the plugin's callbacks, one family per contract.
@@ -312,6 +325,7 @@ impl ExtensionHost {
         let module_bridge = bridge.clone();
         let module_forge = forge.clone();
         let module_group = bridge.clone();
+        let module_headless = forge.clone();
         let module = HostModule::new(HOST_MODULE)
             .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
                 register_contribution(&module_bridge, arguments)
@@ -320,6 +334,13 @@ impl ExtensionHost {
                 REGISTER_PROVIDER_FUNCTION,
                 move |arguments: &HostArguments| register_forge_provider(&module_forge, arguments),
             )
+            .function(DECLARE_HEADLESS_FUNCTION, move |_: &HostArguments| {
+                module_headless
+                    .borrow_mut()
+                    .declare_headless()
+                    .map_err(HostError::new)?;
+                Ok(HostValue::Null)
+            })
             .function(
                 group::GROUPING_HOST_FUNCTION,
                 move |arguments: &HostArguments| group::register_provider(&module_group, arguments),
@@ -327,7 +348,9 @@ impl ExtensionHost {
             .declarations(
                 "export function register_comparison_tool(id: string, title: string, \
                  mediaType: string, sourceMediaTypes?: string[]): number;\n\
-                 export function register_forge_provider(id: string, title: string): number;\n\
+                 export function register_forge_provider(id: string, title: string, \
+                 options?: { operations?: string[]; hosts?: string[]; api?: string }): number;\n\
+                 export function declare_headless(): void;\n\
                  export function register_grouping_provider(id: string, title: string): number;\n",
             );
         let manager = match manager.with_host_module(module) {
@@ -365,6 +388,7 @@ impl ExtensionHost {
             bridge,
             forge,
             preparation: None,
+            fetch: None,
         }
     }
 
@@ -392,6 +416,7 @@ impl ExtensionHost {
             bridge,
             forge,
             preparation: None,
+            fetch: None,
         }
     }
 
@@ -653,6 +678,98 @@ impl ExtensionHost {
         self.forge.borrow().error().map(str::to_owned)
     }
 
+    /// The failure the current forge request ended with, when it did.
+    pub fn forge_failure(&self) -> Option<ForgeFailure> {
+        self.forge.borrow().failure().cloned()
+    }
+
+    /// Whether the current forge request opens one review from an address,
+    /// rather than listing a source's reviews.
+    pub fn forge_is_opening(&self) -> bool {
+        self.forge.borrow().is_opening()
+    }
+
+    /// Whether the reviewer connected an account for the provider.
+    pub fn forge_account_connected(&self, provider: &str) -> bool {
+        self.forge.borrow().account_connected(provider)
+    }
+
+    /// The API address the host sends the provider's requests to.
+    pub fn forge_api_base(&self, provider: &str) -> Option<String> {
+        self.forge.borrow().api_base(provider)
+    }
+
+    /// Keep an access token as the provider's account.
+    ///
+    /// Proofread keeps the token; the provider never receives it. The host
+    /// attaches it to the requests it makes for that provider.
+    pub fn connect_forge_account(&mut self, provider: &str, token: &str) -> Result<(), String> {
+        self.forge.borrow().connect_account(provider, token)
+    }
+
+    /// Forget the provider's account.
+    pub fn disconnect_forge_account(&mut self, provider: &str) -> Result<(), String> {
+        self.forge.borrow().disconnect_account(provider)
+    }
+
+    /// Open the review an address names with the provider that opens links
+    /// from its host, and return that provider's id.
+    ///
+    /// The refusal is for the person who typed the address: it says what to
+    /// fix. A provider's own answer arrives later through the forge state.
+    pub fn open_forge_review(
+        &mut self,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let provider = self.forge.borrow_mut().request_open(url)?;
+        self.fetch = None;
+        self.refresh_loaded_view(cx);
+        cx.notify();
+        Ok(provider)
+    }
+
+    /// Ask the provider to open the address it last opened again, such as
+    /// after the reviewer connected an account.
+    pub fn retry_forge_open(&mut self, cx: &mut Context<Self>) {
+        if !self.forge.borrow_mut().retry_open() {
+            return;
+        }
+        self.fetch = None;
+        self.refresh_loaded_view(cx);
+        cx.notify();
+    }
+
+    /// Make the requests a provider asked for, on a background thread.
+    ///
+    /// The host attaches the connected account's credential here; the answer
+    /// is applied only if it still belongs to the current request.
+    pub(crate) fn start_fetch(&mut self, job: FetchJob, cx: &mut Context<Self>) {
+        let generation = job.generation;
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    exchange::perform(&job.base, job.token.as_ref(), &job.requests)
+                })
+                .await;
+            let _ = this.update(cx, |host, cx| host.finish_fetch(generation, outcome, cx));
+        });
+        self.fetch = Some(task);
+    }
+
+    fn finish_fetch(
+        &mut self,
+        generation: u64,
+        outcome: Result<Vec<ProviderResponse>, exchange::Unreachable>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.forge.borrow_mut().finish_fetch(generation, outcome) {
+            return;
+        }
+        self.refresh_loaded_view(cx);
+        cx.notify();
+    }
+
     /// Request the selected forge source's reviews from the plugin.
     ///
     /// A provider the loaded plugin did not declare is ignored: the source
@@ -818,6 +935,12 @@ impl ExtensionHost {
                 id: plugin.id().to_owned(),
                 name: plugin.manifest().name().to_owned(),
                 view: plugin.view().clone(),
+                // Only first-party code may hide its own band: a manually
+                // installed plugin always shows its identity and Unload.
+                headless: self.forge.borrow().is_headless(plugin.id())
+                    && self.entries.iter().any(|entry| {
+                        entry.id == plugin.id() && entry.origin == PluginOrigin::Bundled
+                    }),
             })
             .collect();
         loaded.sort_by(|a, b| a.id.cmp(&b.id));
@@ -923,9 +1046,14 @@ fn register_forge_provider(
 ) -> HostResult {
     let id = arguments.string(0)?;
     let title = arguments.string(1)?;
+    let options = match arguments.get(2) {
+        None => ProviderOptions::default(),
+        Some(value) if value.is_null() => ProviderOptions::default(),
+        Some(value) => ProviderOptions::from_host_value(value).map_err(HostError::new)?,
+    };
     let session = forge
         .borrow_mut()
-        .register_provider(id, title)
+        .register_provider(id, title, options)
         .map_err(HostError::new)?;
     Ok(HostValue::from(session))
 }

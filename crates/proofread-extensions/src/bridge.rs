@@ -1048,6 +1048,21 @@ impl ComparisonBridge {
         }
     }
 
+    /// Have the host make the requests a forge provider asked for.
+    ///
+    /// Like [`Self::notify_owner`], this is deferred: it starts a task on the
+    /// host entity, which cannot happen while a frame is being drawn.
+    pub(crate) fn start_fetch(cx: &mut App, job: crate::forge::FetchJob) {
+        let owner = cx
+            .try_global::<Self>()
+            .and_then(|bridge| bridge.owner.borrow().clone());
+        if let Some(owner) = owner {
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |host, cx| host.start_fetch(job, cx));
+            });
+        }
+    }
+
     /// The bridge's state, if a host installed one.
     pub(crate) fn state(cx: &App) -> Option<Rc<RefCell<BridgeState>>> {
         cx.try_global::<Self>().map(|bridge| bridge.state.clone())

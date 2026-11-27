@@ -6577,6 +6577,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
+ "gpui-pre-reqwest",
  "gpui-shell",
  "proofread-review",
  "serde_json",

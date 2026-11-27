@@ -45,21 +45,48 @@ impl Render for PluginSlot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        let loaded: Vec<(String, String, Entity<ScriptView>)> = self
+        let all: Vec<(String, String, Entity<ScriptView>, bool)> = self
             .host
             .read(cx)
             .loaded_views()
             .iter()
-            .map(|loaded| (loaded.id.clone(), loaded.name.clone(), loaded.view.clone()))
+            .map(|loaded| {
+                (
+                    loaded.id.clone(),
+                    loaded.name.clone(),
+                    loaded.view.clone(),
+                    loaded.headless,
+                )
+            })
+            .collect();
+        // A bundled plugin with nothing of its own to draw stays mounted, so it
+        // can answer the host, but takes no room and shows no band.
+        let hidden_views: Vec<Entity<ScriptView>> = all
+            .iter()
+            .filter(|(_, _, _, headless)| *headless)
+            .map(|(_, _, view, _)| view.clone())
+            .collect();
+        let loaded: Vec<(String, String, Entity<ScriptView>)> = all
+            .into_iter()
+            .filter(|(_, _, _, headless)| !headless)
+            .map(|(id, name, view, _)| (id, name, view))
             .collect();
         let failure = self
             .host
             .read(cx)
             .failure()
             .map(|failure| (failure.name().to_owned(), failure.message().to_owned()));
-        if loaded.is_empty() && failure.is_none() {
+        if loaded.is_empty() && failure.is_none() && hidden_views.is_empty() {
             return div().into_any_element();
         }
+        let mounted = (!hidden_views.is_empty()).then(|| {
+            div()
+                .id("proofread-plugin-headless")
+                .size_0()
+                .overflow_hidden()
+                .children(hidden_views)
+                .into_any_element()
+        });
         let mut region = None;
         let mut alert = None;
 
@@ -214,16 +241,16 @@ impl Render for PluginSlot {
             );
         }
 
-        match (region, alert) {
-            (Some(region), None) => region,
-            (None, Some(alert)) => alert,
-            (Some(region), Some(alert)) => v_flex()
+        let mut parts: Vec<gpui_kit::AnyElement> =
+            region.into_iter().chain(alert).chain(mounted).collect();
+        match parts.len() {
+            0 => div().into_any_element(),
+            1 => parts.remove(0),
+            _ => v_flex()
                 .flex_shrink_1()
                 .min_h_0()
-                .child(region)
-                .child(alert)
+                .children(parts)
                 .into_any_element(),
-            (None, None) => div().into_any_element(),
         }
     }
 }

@@ -4,6 +4,7 @@
 //! discovered from, and it cannot name its own storage. Discovery reads the
 //! directory; storage is created under it only once a plugin is approved.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The directories the extension host reads plugins from and writes their data
@@ -17,6 +18,7 @@ pub struct ExtensionSources {
     plugin_dir: PathBuf,
     data_home: PathBuf,
     bundled_dir: Option<PathBuf>,
+    forge_api_bases: BTreeMap<String, String>,
 }
 
 impl ExtensionSources {
@@ -31,7 +33,25 @@ impl ExtensionSources {
             plugin_dir: plugin_dir.into(),
             data_home: data_home.into(),
             bundled_dir: None,
+            forge_api_bases: BTreeMap::new(),
         }
+    }
+
+    /// Send a forge provider's API requests to `base` instead of the address
+    /// the provider declared.
+    ///
+    /// This is a host decision, like the plugin directories: the provider
+    /// never names where its requests go, and the connected account's token is
+    /// sent only to the address chosen here or the one the provider declared.
+    /// It lets a test, or a reviewer using a self-hosted instance, point the
+    /// real provider at another endpoint.
+    pub fn with_forge_api_base(
+        mut self,
+        provider: impl Into<String>,
+        base: impl Into<String>,
+    ) -> Self {
+        self.forge_api_bases.insert(provider.into(), base.into());
+        self
     }
 
     /// Also discover the first-party plugins shipped with the application from
@@ -66,10 +86,23 @@ impl ExtensionSources {
             .unwrap_or_else(|| std::env::temp_dir().join("proofread-data"))
             .join("proofread");
         let sources = Self::at(data_home.join("plugins"), data_home);
-        match bundled_dir_from_environment() {
+        let sources = match bundled_dir_from_environment() {
             Some(bundled) => sources.with_bundled_dir(bundled),
             None => sources,
+        };
+        // A self-hosted or test GitHub API address, for the bundled provider.
+        match std::env::var("PROOFREAD_GITHUB_API_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+        {
+            Some(base) => sources.with_forge_api_base("github", base.trim()),
+            None => sources,
         }
+    }
+
+    /// The API addresses the host overrides, by provider id.
+    pub fn forge_api_bases(&self) -> &BTreeMap<String, String> {
+        &self.forge_api_bases
     }
 
     /// The directory discovery reads.

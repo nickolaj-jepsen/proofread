@@ -117,9 +117,11 @@
 //! hostile script is not sandboxed from the host the way a separate process
 //! would be.
 
+mod accounts;
 mod authority;
 mod bridge;
 mod catalog;
+mod exchange;
 mod forge;
 mod forge_surface;
 mod group;
@@ -134,7 +136,7 @@ pub use bridge::{
     ComparisonResultRow, ComparisonToolContribution, ComparisonToolSelection,
     PluginComparisonError, PluginComparisonResult,
 };
-pub use forge::ForgeProviderContribution;
+pub use forge::{ForgeCapability, ForgeFailure, ForgeFailureKind, ForgeProviderContribution};
 pub use group::{
     GROUPING_COMPONENT, GROUPING_HOST_FUNCTION, GroupingProviderContribution, GroupingState,
     PluginGroupError,

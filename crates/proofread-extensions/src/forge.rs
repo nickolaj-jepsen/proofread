@@ -25,21 +25,29 @@
 //! therefore see no forge-specific objects.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::{App, Global};
 use gpui_shell::ComponentDataValue;
 use proofread_review::{
-    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, Review, ReviewId,
-    ReviewMetadata, ReviewSet, ReviewSource, ReviewSourceId, Snapshot, SnapshotId,
-    SourceProvenance,
+    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
+    ReviewId, ReviewMetadata, ReviewRevision, ReviewSet, ReviewSource, ReviewSourceId, Snapshot,
+    SnapshotId, SourceProvenance,
 };
+
+use crate::accounts::{AccountStore, Secret};
+use crate::exchange::{self, BodyUse, ProviderRequest, ProviderResponse};
 
 /// The function a plugin calls from its view's `init` to declare its forge
 /// provider. It returns the load-session token the plugin passes to
 /// [`COMPONENT`].
 pub const REGISTER_PROVIDER_FUNCTION: &str = "register_forge_provider";
+
+/// The function a bundled plugin with no view of its own calls from `init`, so
+/// the slot draws no band for it. It has no effect for any other plugin.
+pub const DECLARE_HEADLESS_FUNCTION: &str = "declare_headless";
 
 /// The native component a plugin constructs with its review callback.
 pub const COMPONENT: &str = "ForgeReviews";
@@ -87,7 +95,25 @@ const MAX_SNAPSHOT_ID: usize = 160;
 const MAX_SNAPSHOT_LABEL: usize = 120;
 
 /// The most files one comparison may carry.
-const MAX_FILES: usize = 32;
+const MAX_FILES: usize = 100;
+
+/// The longest description a review may carry.
+const MAX_DESCRIPTION: usize = 8000;
+
+/// The most revisions one review may name.
+const MAX_REVISIONS: usize = 4;
+
+const MAX_REVISION_ROLE: usize = 24;
+const MAX_REVISION_NAME: usize = 120;
+const MAX_REVISION_ID: usize = 64;
+
+/// The largest file side the host retains from a fetched response; a larger
+/// side is described as not loaded with its real size.
+const MAX_SIDE_BYTES: usize = 256 * 1024;
+
+/// The media type and schema of fetched bytes that are not text.
+const BLOB_MEDIA: &str = "application/octet-stream";
+const BLOB_SCHEMA: &str = "forge/blob";
 
 /// The longest path one file side may carry.
 const MAX_PATH: usize = 200;
@@ -112,6 +138,95 @@ pub(crate) const MAX_RESULT_BYTES: usize = 512 * 1024;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
+/// The schema of an answer that asks the host to make requests first.
+pub(crate) const FETCH_SCHEMA: &str = "proofread.forge-fetch/1";
+
+/// The schema of an answer that says why the provider cannot supply a review.
+pub(crate) const FAILURE_SCHEMA: &str = "proofread.forge-failure/1";
+
+/// The longest failure message a provider may supply.
+const MAX_FAILURE_MESSAGE: usize = 300;
+
+/// What a forge provider can do. A provider declares the operations it
+/// supports; the host never asks for one it did not declare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForgeCapability {
+    /// Supply the reviews of a source the reviewer browses.
+    List,
+    /// Open one review from an address the reviewer typed.
+    Open,
+}
+
+impl ForgeCapability {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "list" => Some(Self::List),
+            "open" => Some(Self::Open),
+            _ => None,
+        }
+    }
+}
+
+/// Everything a plugin may declare about one provider besides its identity.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProviderOptions {
+    pub(crate) operations: Option<Vec<ForgeCapability>>,
+    pub(crate) hosts: Vec<String>,
+    pub(crate) api_base: Option<String>,
+}
+
+impl ProviderOptions {
+    /// Reads the optional options object of `register_forge_provider`.
+    pub(crate) fn from_host_value(value: &gpui_shell::HostValue) -> Result<Self, String> {
+        let Some(fields) = value.as_object() else {
+            return Err("the provider options must be an object".to_owned());
+        };
+        let mut options = Self::default();
+        for (name, value) in fields {
+            match name.as_str() {
+                "operations" => {
+                    let names = strings(value, "operations")?;
+                    let mut operations = Vec::new();
+                    for name in names {
+                        operations.push(ForgeCapability::parse(&name).ok_or_else(|| {
+                            format!("unknown forge operation `{name}`; expected `list` or `open`")
+                        })?);
+                    }
+                    options.operations = Some(operations);
+                }
+                "hosts" => {
+                    options.hosts = strings(value, "hosts")?
+                        .into_iter()
+                        .map(|host| host.to_ascii_lowercase())
+                        .collect();
+                }
+                "api" => {
+                    let Some(api) = value.as_str() else {
+                        return Err("`api` must be a string".to_owned());
+                    };
+                    options.api_base = Some(api.to_owned());
+                }
+                other => return Err(format!("unknown provider option `{other}`")),
+            }
+        }
+        Ok(options)
+    }
+}
+
+fn strings(value: &gpui_shell::HostValue, name: &str) -> Result<Vec<String>, String> {
+    let Some(items) = value.as_array() else {
+        return Err(format!("`{name}` must be an array of strings"));
+    };
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("`{name}` must be an array of strings"))
+        })
+        .collect()
+}
+
 /// One forge provider a plugin declared while loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForgeProviderContribution {
@@ -121,28 +236,12 @@ pub struct ForgeProviderContribution {
     plugin: String,
     /// The load session of that plugin's load, which its surface must echo.
     session: u64,
+    operations: Vec<ForgeCapability>,
+    hosts: Vec<String>,
+    api_base: Option<String>,
 }
 
 impl ForgeProviderContribution {
-    fn new(
-        id: impl Into<String>,
-        title: impl Into<String>,
-        plugin: impl Into<String>,
-        session: u64,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            title: title.into(),
-            plugin: plugin.into(),
-            session,
-        }
-    }
-
-    /// The plugin that owns this provider.
-    pub fn plugin(&self) -> &str {
-        &self.plugin
-    }
-
     /// The provider's stable identity within its plugin.
     pub fn id(&self) -> &str {
         &self.id
@@ -151,6 +250,84 @@ impl ForgeProviderContribution {
     /// The title the source selector shows.
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// The plugin that owns this provider.
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
+    /// Whether the provider declared this operation.
+    pub fn supports(&self, capability: ForgeCapability) -> bool {
+        self.operations.contains(&capability)
+    }
+
+    /// The web addresses' hosts this provider opens reviews from.
+    pub fn hosts(&self) -> &[String] {
+        &self.hosts
+    }
+}
+
+/// What a forge request asks the provider to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ForgeOperation {
+    /// Supply the reviews of the source.
+    List,
+    /// Open the review the reviewer's address names.
+    Open { url: String },
+}
+
+/// Why a request ended without reviews, in terms a reviewer acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForgeFailureKind {
+    /// The forge will not show this without an account the reviewer connects.
+    AccountRequired,
+    /// The forge refused the connected account.
+    AccountRejected,
+    /// The forge has no such review.
+    NotFound,
+    /// The forge could not be reached, or answered with a server error.
+    Unreachable,
+    /// Anything else, with the provider's or the host's own message.
+    Other,
+}
+
+impl ForgeFailureKind {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "account-required" => Some(Self::AccountRequired),
+            "account-rejected" => Some(Self::AccountRejected),
+            "not-found" => Some(Self::NotFound),
+            "unavailable" => Some(Self::Unreachable),
+            "failed" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+
+/// A request's failure: its kind and the message that explains it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgeFailure {
+    kind: ForgeFailureKind,
+    message: String,
+}
+
+impl ForgeFailure {
+    fn new(kind: ForgeFailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// What kind of failure this is.
+    pub fn kind(&self) -> ForgeFailureKind {
+        self.kind
+    }
+
+    /// The explanation, from the provider or the host.
+    pub fn message(&self) -> &str {
+        &self.message
     }
 }
 
@@ -161,6 +338,7 @@ pub(crate) struct ForgeRequest {
     plugin: String,
     provider: String,
     title: String,
+    operation: ForgeOperation,
 }
 
 impl ForgeRequest {
@@ -179,7 +357,8 @@ pub(crate) enum ForgeStep {
     Stale,
     /// The provider is declared, but its source is not selected.
     Idle,
-    /// The selected source's reviews are being requested.
+    /// The selected source's reviews are being requested, or the host is
+    /// making the requests the provider asked for.
     Pending,
     /// The previous request failed with this message.
     Error(String),
@@ -187,6 +366,21 @@ pub(crate) enum ForgeStep {
     Ready,
     /// The host must ask the plugin for the selected source's reviews.
     Compute(ForgeRequest),
+}
+
+/// The requests the host must now make on a provider's behalf.
+pub(crate) struct FetchJob {
+    pub(crate) generation: u64,
+    pub(crate) base: String,
+    pub(crate) token: Option<Secret>,
+    pub(crate) requests: Vec<ProviderRequest>,
+}
+
+/// What a provider's answer means.
+pub(crate) enum Answer {
+    Reviews(ReviewSet),
+    Fetch(Vec<ProviderRequest>),
+    Failure(ForgeFailure),
 }
 
 /// Everything the forge bridge owns, in one place.
@@ -197,14 +391,35 @@ pub(crate) struct ForgeState {
     /// Every loaded plugin's providers, each owned by the plugin that declared
     /// it and bound to that plugin's load session.
     providers: Vec<ForgeProviderContribution>,
+    /// Plugins that asked not to be drawn in the plugin slot.
+    headless: std::collections::BTreeSet<String>,
     selected: Option<String>,
     generation: u64,
     request: Option<ForgeRequest>,
     reviews: Option<ReviewSet>,
-    error: Option<String>,
+    failure: Option<ForgeFailure>,
+    /// What the host fetched for the current request so far.
+    responses: Vec<ProviderResponse>,
+    round: u32,
+    fetching: bool,
+    /// The address the reviewer last asked a provider to open.
+    last_open: Option<(String, String)>,
+    accounts: Option<AccountStore>,
+    api_overrides: BTreeMap<String, String>,
 }
 
 impl ForgeState {
+    /// Tells the bridge where accounts are kept and which API addresses the
+    /// host overrides.
+    pub(crate) fn configure(
+        &mut self,
+        accounts: AccountStore,
+        api_overrides: BTreeMap<String, String>,
+    ) {
+        self.accounts = Some(accounts);
+        self.api_overrides = api_overrides;
+    }
+
     /// Starts a plugin load and returns its session token.
     ///
     /// Plugins compose: another plugin's providers stay in place, and each load
@@ -238,20 +453,43 @@ impl ForgeState {
         let selected_owner = self
             .selected
             .as_deref()
-            .and_then(|selected| self.providers.iter().find(|entry| entry.id == selected))
+            .and_then(|selected| self.provider(selected))
             .map(|entry| entry.plugin.as_str());
         let owned_selection = selected_owner == Some(plugin);
         self.providers.retain(|entry| entry.plugin != plugin);
+        self.headless.remove(plugin);
         if owned_selection {
             self.selected = None;
             self.request = None;
             self.reviews = None;
-            self.error = None;
+            self.failure = None;
+            self.responses.clear();
+            self.round = 0;
+            self.fetching = false;
         }
     }
 
+    /// Records that the plugin currently loading draws nothing of its own.
+    pub(crate) fn declare_headless(&mut self) -> Result<(), String> {
+        let Some((plugin, _)) = self.loading.clone() else {
+            return Err("declare_headless is only available while a plugin is loading".to_owned());
+        };
+        self.headless.insert(plugin);
+        Ok(())
+    }
+
+    /// Whether the plugin asked not to be drawn in the slot.
+    pub(crate) fn is_headless(&self, plugin: &str) -> bool {
+        self.headless.contains(plugin)
+    }
+
     /// Declares one forge provider for the plugin currently loading.
-    pub(crate) fn register_provider(&mut self, id: &str, title: &str) -> Result<u64, String> {
+    pub(crate) fn register_provider(
+        &mut self,
+        id: &str,
+        title: &str,
+        options: ProviderOptions,
+    ) -> Result<u64, String> {
         let Some((plugin, session)) = self.loading.clone() else {
             return Err(format!(
                 "{REGISTER_PROVIDER_FUNCTION} is only available while a plugin is loading"
@@ -273,6 +511,24 @@ impl ForgeState {
                 "a forge provider needs a title of at most {MAX_PROVIDER_TITLE} printable \
                  characters"
             ));
+        }
+        if let Some(api) = &options.api_base
+            && !(api.starts_with("https://")
+                && api.len() <= 200
+                && !api.contains(char::is_whitespace))
+        {
+            return Err("a provider's declared `api` must be an https:// address".to_owned());
+        }
+        if options.hosts.len() > 4
+            || options.hosts.iter().any(|host| {
+                host.is_empty()
+                    || host.len() > 100
+                    || !host
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'))
+            })
+        {
+            return Err("`hosts` must be at most 4 plain host names".to_owned());
         }
         if self
             .providers
@@ -296,12 +552,21 @@ impl ForgeState {
                 )
             });
         }
-        self.providers
-            .push(ForgeProviderContribution::new(id, title, plugin, session));
+        self.providers.push(ForgeProviderContribution {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            plugin,
+            session,
+            operations: options
+                .operations
+                .unwrap_or_else(|| vec![ForgeCapability::List]),
+            hosts: options.hosts,
+            api_base: options.api_base,
+        });
         Ok(session)
     }
 
-    /// What the loaded plugin declared, in declaration order.
+    /// What the loaded plugins declared, in declaration order.
     pub(crate) fn providers(&self) -> &[ForgeProviderContribution] {
         &self.providers
     }
@@ -321,11 +586,55 @@ impl ForgeState {
         self.selected.as_deref()
     }
 
-    /// Starts a review request for a declared provider.
+    /// Starts a request for a provider's own listing of reviews.
     ///
-    /// A provider this load did not declare is refused: selecting a source
-    /// cannot invent a contribution.
+    /// A provider this load did not declare, or one that did not declare the
+    /// operation, is refused: selecting a source cannot invent a contribution.
     pub(crate) fn request_reviews(&mut self, provider: &str) -> bool {
+        if !self
+            .provider(provider)
+            .is_some_and(|entry| entry.supports(ForgeCapability::List))
+        {
+            return false;
+        }
+        self.begin_request(provider, ForgeOperation::List)
+    }
+
+    /// Starts opening the review `url` names, with the provider that opens
+    /// links from its host. Returns that provider's id.
+    pub(crate) fn request_open(&mut self, url: &str) -> Result<String, String> {
+        let parsed = reqwest::Url::parse(url.trim()).ok().filter(|parsed| {
+            matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+        });
+        let Some(parsed) = parsed else {
+            return Err(
+                "Enter a web address such as https://github.com/owner/repo/pull/1.".to_owned(),
+            );
+        };
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        let Some(provider) = self
+            .providers
+            .iter()
+            .find(|entry| entry.supports(ForgeCapability::Open) && entry.hosts.contains(&host))
+            .map(|entry| entry.id.clone())
+        else {
+            return Err(format!("No installed provider opens links from {host}."));
+        };
+        let url = parsed.to_string();
+        self.last_open = Some((provider.clone(), url.clone()));
+        self.begin_request(&provider, ForgeOperation::Open { url });
+        Ok(provider)
+    }
+
+    /// Asks the same provider to open the same address again.
+    pub(crate) fn retry_open(&mut self) -> bool {
+        let Some((provider, url)) = self.last_open.clone() else {
+            return false;
+        };
+        self.begin_request(&provider, ForgeOperation::Open { url })
+    }
+
+    fn begin_request(&mut self, provider: &str, operation: ForgeOperation) -> bool {
         let Some(declared) = self.provider(provider) else {
             return false;
         };
@@ -338,9 +647,13 @@ impl ForgeState {
             plugin,
             provider: provider.to_owned(),
             title,
+            operation,
         });
         self.reviews = None;
-        self.error = None;
+        self.failure = None;
+        self.responses.clear();
+        self.round = 0;
+        self.fetching = false;
         true
     }
 
@@ -353,11 +666,14 @@ impl ForgeState {
 
     /// What the forge component should do for one materialization.
     pub(crate) fn surface_step(&self, provider: &str, token: u64) -> ForgeStep {
-        if self.provider(provider).is_none_or(|entry| entry.session != token) {
+        if self
+            .provider(provider)
+            .is_none_or(|entry| entry.session != token)
+        {
             return ForgeStep::Stale;
         }
-        if let Some(error) = &self.error {
-            return ForgeStep::Error(error.clone());
+        if let Some(failure) = &self.failure {
+            return ForgeStep::Error(failure.message.clone());
         }
         if self.selected.as_deref() != Some(provider) {
             return ForgeStep::Idle;
@@ -365,10 +681,61 @@ impl ForgeState {
         if self.reviews.is_some() {
             return ForgeStep::Ready;
         }
+        if self.fetching {
+            return ForgeStep::Pending;
+        }
         match self.request_for(provider) {
             Some(request) => ForgeStep::Compute(request.clone()),
             None => ForgeStep::Pending,
         }
+    }
+
+    /// The operation and the responses so far, as the JSON text the provider's
+    /// review function receives.
+    ///
+    /// Only response bodies a provider parses cross as text; file content is
+    /// referred to by id and read by the host. Neither contains a credential.
+    pub(crate) fn request_payload(&self, request: &ForgeRequest) -> (String, String) {
+        use serde_json::json;
+        let operation = match &request.operation {
+            ForgeOperation::List => json!({"kind": "list"}),
+            ForgeOperation::Open { url } => json!({"kind": "open", "url": url}),
+        };
+        let mut text_budget = exchange::MAX_TEXT_BYTES;
+        let responses: Vec<serde_json::Value> = self
+            .responses
+            .iter()
+            .map(|response| {
+                let utf8 = response
+                    .body
+                    .as_deref()
+                    .is_some_and(|body| std::str::from_utf8(body).is_ok());
+                let text = match (&response.body, response.body_use) {
+                    (Some(body), BodyUse::Text) if utf8 && body.len() <= text_budget => {
+                        text_budget -= body.len();
+                        Some(String::from_utf8_lossy(body).into_owned())
+                    }
+                    _ => None,
+                };
+                json!({
+                    "id": response.id,
+                    "status": response.status,
+                    "authenticated": response.authenticated,
+                    "utf8": utf8,
+                    "size": response.body.as_ref().map(Vec::len),
+                    "text": text,
+                })
+            })
+            .collect();
+        (
+            operation.to_string(),
+            serde_json::Value::Array(responses).to_string(),
+        )
+    }
+
+    /// What the host fetched for the current request so far.
+    pub(crate) fn responses(&self) -> &[ProviderResponse] {
+        &self.responses
     }
 
     /// The reviews the selected source supplied, when a result is current.
@@ -380,7 +747,7 @@ impl ForgeState {
     /// answered yet.
     #[cfg(test)]
     pub(crate) fn loading(&self) -> Option<&str> {
-        if self.reviews.is_some() || self.error.is_some() {
+        if self.reviews.is_some() || self.failure.is_some() {
             return None;
         }
         self.request
@@ -388,9 +755,24 @@ impl ForgeState {
             .map(|request| request.provider.as_str())
     }
 
+    /// The operation the current request performs, as a short phrase for the
+    /// loading line.
+    pub(crate) fn is_opening(&self) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|request| matches!(request.operation, ForgeOperation::Open { .. }))
+    }
+
     /// The latest request failure, if any.
+    pub(crate) fn failure(&self) -> Option<&ForgeFailure> {
+        self.failure.as_ref()
+    }
+
+    /// The latest request failure's message, if any.
     pub(crate) fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.failure
+            .as_ref()
+            .map(|failure| failure.message.as_str())
     }
 
     /// Stores a validated review set if it still answers the current request.
@@ -407,21 +789,150 @@ impl ForgeState {
         let Some(request) = self.request.as_ref() else {
             return false;
         };
-        if self.provider(provider).is_none_or(|entry| entry.session != token)
+        if self
+            .provider(provider)
+            .is_none_or(|entry| entry.session != token)
             || request.generation != generation
             || request.provider != provider
         {
             return false;
         }
         self.reviews = Some(set);
-        self.error = None;
+        self.failure = None;
         true
     }
 
     /// Records a failure that is visible near the source.
     pub(crate) fn fail(&mut self, message: impl Into<String>) {
+        self.fail_with(ForgeFailureKind::Other, message);
+    }
+
+    /// Records a failure of one kind.
+    pub(crate) fn fail_with(&mut self, kind: ForgeFailureKind, message: impl Into<String>) {
         self.reviews = None;
-        self.error = Some(message.into());
+        self.fetching = false;
+        self.failure = Some(ForgeFailure::new(kind, message));
+    }
+
+    /// Accepts a provider's request for host-made requests and prepares them.
+    ///
+    /// Returns `None` when the answer no longer belongs to the current request
+    /// or the host refuses the fetch, in which case the failure is recorded.
+    pub(crate) fn begin_fetch(
+        &mut self,
+        token: u64,
+        generation: u64,
+        provider: &str,
+        requests: Vec<ProviderRequest>,
+    ) -> Option<FetchJob> {
+        let current = self.request.as_ref()?;
+        let declared = self.provider(provider)?;
+        if declared.session != token
+            || current.generation != generation
+            || current.provider != provider
+            || self.fetching
+        {
+            return None;
+        }
+        if self.round >= exchange::MAX_ROUNDS {
+            self.fail(format!(
+                "{} did not finish after {} rounds of requests.",
+                declared.title,
+                exchange::MAX_ROUNDS
+            ));
+            return None;
+        }
+        if requests
+            .iter()
+            .any(|request| self.responses.iter().any(|seen| seen.id == request.id))
+        {
+            self.fail("The provider repeated a request id from an earlier round.");
+            return None;
+        }
+        let base = self
+            .api_overrides
+            .get(provider)
+            .cloned()
+            .or_else(|| declared.api_base.clone());
+        let Some(base) = base else {
+            let title = declared.title.clone();
+            self.fail(format!(
+                "{title} declared no API address for the host to use."
+            ));
+            return None;
+        };
+        let token = self
+            .accounts
+            .as_ref()
+            .and_then(|accounts| accounts.token(provider));
+        self.fetching = true;
+        Some(FetchJob {
+            generation,
+            base,
+            token,
+            requests,
+        })
+    }
+
+    /// Takes the outcome of a fetch, if it still answers the current request.
+    pub(crate) fn finish_fetch(
+        &mut self,
+        generation: u64,
+        outcome: Result<Vec<ProviderResponse>, exchange::Unreachable>,
+    ) -> bool {
+        if !self.fetching
+            || self
+                .request
+                .as_ref()
+                .is_none_or(|request| request.generation != generation)
+        {
+            return false;
+        }
+        match outcome {
+            Ok(responses) => {
+                self.responses.extend(responses);
+                self.round += 1;
+                self.fetching = false;
+            }
+            Err(exchange::Unreachable(reason)) => {
+                self.fail_with(ForgeFailureKind::Unreachable, reason);
+            }
+        }
+        true
+    }
+
+    /// The API address requests to `provider` go to.
+    pub(crate) fn api_base(&self, provider: &str) -> Option<String> {
+        self.api_overrides.get(provider).cloned().or_else(|| {
+            self.provider(provider)
+                .and_then(|entry| entry.api_base.clone())
+        })
+    }
+
+    /// Whether the reviewer has connected an account for `provider`.
+    pub(crate) fn account_connected(&self, provider: &str) -> bool {
+        self.accounts
+            .as_ref()
+            .is_some_and(|accounts| accounts.is_connected(provider))
+    }
+
+    /// Keeps `token` as `provider`'s account.
+    pub(crate) fn connect_account(&self, provider: &str, token: &str) -> Result<(), String> {
+        if self.provider(provider).is_none() {
+            return Err("That provider is not loaded.".to_owned());
+        }
+        match &self.accounts {
+            Some(accounts) => accounts.connect(provider, token),
+            None => Err("Accounts are unavailable.".to_owned()),
+        }
+    }
+
+    /// Forgets `provider`'s account.
+    pub(crate) fn disconnect_account(&self, provider: &str) -> Result<(), String> {
+        match &self.accounts {
+            Some(accounts) => accounts.disconnect(provider),
+            None => Ok(()),
+        }
     }
 }
 
@@ -432,9 +943,92 @@ impl ForgeState {
 /// content becomes review text, and any other content keeps its declared media
 /// type, schema, and bytes. A value that does not match the contract is refused
 /// with a message naming where it was wrong; nothing is truncated or guessed.
+#[cfg(test)]
 pub(crate) fn translate_result(
     value: &ComponentDataValue,
     request: &ForgeRequest,
+) -> Result<ReviewSet, String> {
+    translate_reviews(value, request, &[])
+}
+
+/// Reads what a provider answered: reviews, a request for the host to make
+/// some requests, or the reason it cannot supply a review.
+pub(crate) fn translate_answer(
+    value: &ComponentDataValue,
+    request: &ForgeRequest,
+    responses: &[ProviderResponse],
+) -> Result<Answer, String> {
+    let fields = as_object(value, "the answer")?;
+    let schema = as_string(field(fields, "schema", "the answer")?, "schema")?;
+    match schema {
+        RESULT_SCHEMA => translate_reviews(value, request, responses).map(Answer::Reviews),
+        FETCH_SCHEMA => {
+            only(
+                fields,
+                &["schema", "request", "provider", "requests"],
+                "the fetch",
+            )?;
+            echo(fields, request, "the fetch")?;
+            let requests = exchange::parse_requests(field(fields, "requests", "the fetch")?)?;
+            Ok(Answer::Fetch(requests))
+        }
+        FAILURE_SCHEMA => {
+            only(
+                fields,
+                &["schema", "request", "provider", "kind", "message"],
+                "the failure",
+            )?;
+            echo(fields, request, "the failure")?;
+            let kind = as_string(field(fields, "kind", "the failure")?, "kind")?;
+            let kind = ForgeFailureKind::parse(kind).ok_or_else(|| {
+                format!("the failure kind `{kind}` is not one this contract names")
+            })?;
+            let message = text(
+                field(fields, "message", "the failure")?,
+                "message",
+                "the failure",
+                MAX_FAILURE_MESSAGE,
+            )?;
+            Ok(Answer::Failure(ForgeFailure::new(kind, message)))
+        }
+        other => Err(format!(
+            "the answer schema is `{other}`, expected `{RESULT_SCHEMA}`, `{FETCH_SCHEMA}` or \
+             `{FAILURE_SCHEMA}`"
+        )),
+    }
+}
+
+/// Checks that an answer names the current generation and provider.
+fn echo(
+    fields: &[(String, ComponentDataValue)],
+    request: &ForgeRequest,
+    at: &str,
+) -> Result<(), String> {
+    match field(fields, "request", at)? {
+        ComponentDataValue::Number(value)
+            if value.is_finite() && value.fract() == 0. && *value as u64 == request.generation => {}
+        other => {
+            return Err(format!(
+                "{at} answers {}, but generation {} is current",
+                describe(other),
+                request.generation
+            ));
+        }
+    }
+    let provider = as_string(field(fields, "provider", at)?, "provider")?;
+    if provider != request.provider {
+        return Err(format!(
+            "{at} belongs to another provider (`{provider}`, not `{}`)",
+            request.provider
+        ));
+    }
+    Ok(())
+}
+
+fn translate_reviews(
+    value: &ComponentDataValue,
+    request: &ForgeRequest,
+    responses: &[ProviderResponse],
 ) -> Result<ReviewSet, String> {
     let fields = as_object(value, "the review set")?;
     only(
@@ -493,7 +1087,18 @@ pub(crate) fn translate_result(
     for (index, review) in reviews.iter().enumerate() {
         let at = format!("review {index}");
         let fields = as_object(review, &at)?;
-        only(fields, &["id", "title", "context", "comparisons"], &at)?;
+        only(
+            fields,
+            &[
+                "id",
+                "title",
+                "context",
+                "description",
+                "revisions",
+                "comparisons",
+            ],
+            &at,
+        )?;
 
         let id = identity(field(fields, "id", &at)?, "id", &at, MAX_REVIEW_ID)?;
         let title = text(field(fields, "title", &at)?, "title", &at, MAX_REVIEW_TITLE)?;
@@ -503,6 +1108,14 @@ pub(crate) fn translate_result(
             &at,
             MAX_REVIEW_CONTEXT,
         )?;
+        let description = match optional(fields, "description") {
+            Some(value) => description_text(value, &at)?,
+            None => String::new(),
+        };
+        let revisions = match optional(fields, "revisions") {
+            Some(value) => translate_revisions(value, &at)?,
+            None => Vec::new(),
+        };
         let review_id = format!("forge/{}/review/{id}", request.provider);
         if review_id.chars().count() > MAX_REVIEW_ID {
             return Err(format!("{at} id is too long once translated"));
@@ -528,12 +1141,15 @@ pub(crate) fn translate_result(
                 comparison,
                 &at,
                 request,
+                responses,
                 &mut budget,
                 &mut comparison_ids,
             )?);
         }
         translated.push(Review::new(
-            ReviewMetadata::new(ReviewId::new(review_id), title, context),
+            ReviewMetadata::new(ReviewId::new(review_id), title, context)
+                .with_description(description)
+                .with_revisions(revisions),
             list,
         ));
     }
@@ -553,6 +1169,7 @@ fn translate_comparison(
     value: &ComponentDataValue,
     at: &str,
     request: &ForgeRequest,
+    responses: &[ProviderResponse],
     budget: &mut usize,
     seen: &mut std::collections::BTreeSet<String>,
 ) -> Result<Comparison, String> {
@@ -591,7 +1208,7 @@ fn translate_comparison(
     let mut changed = Vec::with_capacity(files.len());
     for (position, file) in files.iter().enumerate() {
         let at = format!("{at} file {position}");
-        changed.push(translate_file(file, &at, budget)?);
+        changed.push(translate_file(file, &at, responses, budget)?);
     }
 
     Ok(Comparison::new(
@@ -622,6 +1239,7 @@ fn translate_snapshot(
 fn translate_file(
     value: &ComponentDataValue,
     at: &str,
+    responses: &[ProviderResponse],
     budget: &mut usize,
 ) -> Result<ChangedFile, String> {
     let fields = as_object(value, at)?;
@@ -630,11 +1248,13 @@ fn translate_file(
     let original = translate_side(
         field(fields, "original", at)?,
         &format!("{at} original"),
+        responses,
         budget,
     )?;
     let modified = translate_side(
         field(fields, "modified", at)?,
         &format!("{at} modified"),
+        responses,
         budget,
     )?;
     if original.is_none() && modified.is_none() {
@@ -659,12 +1279,16 @@ fn side_of(path: &str, content: Option<Content>) -> FileSide {
 fn translate_side(
     value: &ComponentDataValue,
     at: &str,
+    responses: &[ProviderResponse],
     budget: &mut usize,
 ) -> Result<Option<Content>, String> {
     if matches!(value, ComponentDataValue::Null) {
         return Ok(None);
     }
     let fields = as_object(value, at)?;
+    if fields.iter().any(|(name, _)| name == "response") {
+        return translate_response_side(fields, at, responses, budget).map(Some);
+    }
     only(fields, &["media", "schema", "encoding", "bytes"], at)?;
     let media = as_string(field(fields, "media", at)?, &format!("{at} media"))?;
     let schema = as_string(field(fields, "schema", at)?, &format!("{at} schema"))?;
@@ -695,6 +1319,107 @@ fn translate_side(
         return Ok(Some(Content::text(text)));
     }
     Ok(Some(Content::artifact(media, schema, bytes)))
+}
+
+/// A side whose content is a response the host fetched, named by id.
+///
+/// The provider never handles the bytes: it says which response holds this
+/// side, and the host reads them. Text becomes review text; any other bytes
+/// keep an opaque media type. A side larger than the retained limit, or past the
+/// shared budget, is described as not loaded with its real size.
+fn translate_response_side(
+    fields: &[(String, ComponentDataValue)],
+    at: &str,
+    responses: &[ProviderResponse],
+    budget: &mut usize,
+) -> Result<Content, String> {
+    only(fields, &["response"], at)?;
+    let id = as_string(field(fields, "response", at)?, &format!("{at} response"))?;
+    let response = responses
+        .iter()
+        .find(|response| response.id == id)
+        .ok_or_else(|| format!("{at} refers to response `{id}`, which the host never made"))?;
+    if response.body_use != BodyUse::Content {
+        return Err(format!(
+            "{at} refers to response `{id}`, which was requested as text, not content"
+        ));
+    }
+    if response.status != 200 {
+        return Err(format!(
+            "{at} refers to response `{id}`, which the service answered with status {}",
+            response.status
+        ));
+    }
+    let Some(body) = response.body.as_deref() else {
+        return Ok(Content::unloaded_unknown_size(
+            Content::TEXT_MEDIA_TYPE,
+            Content::TEXT_SCHEMA,
+        ));
+    };
+    let text = std::str::from_utf8(body).ok();
+    let (media, schema) = match text {
+        Some(_) => (Content::TEXT_MEDIA_TYPE, Content::TEXT_SCHEMA),
+        None => (BLOB_MEDIA, BLOB_SCHEMA),
+    };
+    if body.len() > MAX_SIDE_BYTES || body.len() > *budget {
+        return Ok(Content::unloaded(media, schema, body.len() as u64));
+    }
+    *budget -= body.len();
+    Ok(match text {
+        Some(text) => Content::text(text),
+        None => Content::artifact(media, schema, body.to_vec()),
+    })
+}
+
+fn translate_revisions(
+    value: &ComponentDataValue,
+    at: &str,
+) -> Result<Vec<ReviewRevision>, String> {
+    let at = format!("{at} revisions");
+    let items = as_array(value, &at)?;
+    if items.len() > MAX_REVISIONS {
+        return Err(format!(
+            "{at} carries {}; at most {MAX_REVISIONS} are accepted",
+            items.len()
+        ));
+    }
+    let mut revisions = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let at = format!("{at} {index}");
+        let fields = as_object(item, &at)?;
+        only(fields, &["role", "name", "id"], &at)?;
+        let role = text(field(fields, "role", &at)?, "role", &at, MAX_REVISION_ROLE)?;
+        let name = text(field(fields, "name", &at)?, "name", &at, MAX_REVISION_NAME)?;
+        let id = identity(field(fields, "id", &at)?, "id", &at, MAX_REVISION_ID)?;
+        revisions.push(ReviewRevision::new(role, PinnedRevision::new(name, id)));
+    }
+    Ok(revisions)
+}
+
+/// A review's long description: printable text with its own line breaks.
+fn description_text(value: &ComponentDataValue, at: &str) -> Result<String, String> {
+    let value = as_string(value, &format!("{at} description"))?;
+    if value.chars().count() > MAX_DESCRIPTION
+        || value
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t' | '\r'))
+    {
+        return Err(format!(
+            "{at} description must be printable text of at most {MAX_DESCRIPTION} characters"
+        ));
+    }
+    Ok(value.replace("\r\n", "\n").trim_end().to_owned())
+}
+
+fn optional<'a>(
+    fields: &'a [(String, ComponentDataValue)],
+    name: &str,
+) -> Option<&'a ComponentDataValue> {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+        .filter(|value| !matches!(value, ComponentDataValue::Null))
 }
 
 fn as_object<'a>(
@@ -1224,7 +1949,12 @@ mod tests {
         assert_eq!(state.selected(), Some("fixture-forge"));
         let value = result(&request, vec![]);
         let set = translate_result(&value, &request).expect("valid");
-        assert!(state.store_result(state.session_of("fixture-forge"), request.generation(), "fixture-forge", set));
+        assert!(state.store_result(
+            state.session_of("fixture-forge"),
+            request.generation(),
+            "fixture-forge",
+            set
+        ));
         assert!(state.reviews().is_some());
         assert!(state.loading().is_none());
 
@@ -1247,7 +1977,12 @@ mod tests {
             "a second request begins"
         );
         assert!(
-            !state.store_result(state.session_of("fixture-forge"), old_generation, "fixture-forge", set),
+            !state.store_result(
+                state.session_of("fixture-forge"),
+                old_generation,
+                "fixture-forge",
+                set
+            ),
             "the older generation's result does not answer the current request"
         );
         assert!(state.reviews().is_none());
