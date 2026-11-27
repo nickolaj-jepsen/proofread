@@ -44,6 +44,7 @@ use proofread_sample::{SampleCommit, SampleReview};
 use crate::branch::{self, BranchReview};
 use crate::close_guard::CloseGuard;
 use crate::detail::{DetailPosition, ReviewDetail};
+use crate::files;
 use crate::follow::{self, FollowOrigin, FollowScope};
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::history;
@@ -54,9 +55,11 @@ use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
 
 mod pull_request;
+mod reading;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, CompareBranches, DETAIL_COMPARISON_MIN_HEIGHT,
-    DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FollowFile, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
+    DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT, FILES_PANE_MIN_VIEWPORT, FollowFile,
+    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
     HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory, OpenPullRequest, OpenRepository,
     ReturnToReview, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
     SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip, SelectPreviousCommit,
@@ -278,6 +281,14 @@ pub struct Proofread {
     /// only the rows in view, so keyboard selection must be able to scroll to a
     /// row that does not exist yet.
     history_scroll: VirtualListScrollHandle,
+    /// The changed-file list's retained scroll position: the same need as the
+    /// history list's, for the list that is the navigator of a branch review.
+    files_scroll: VirtualListScrollHandle,
+    /// The file row the list was last scrolled to. The selection can move from
+    /// the list, the diff's own commands or the picker, so the list reveals the
+    /// selected row whenever it differs from this, and leaves the reviewer's own
+    /// scrolling alone otherwise.
+    files_revealed: std::cell::Cell<Option<usize>>,
     /// The reference the reviewer explicitly asked to inspect.
     ///
     /// Inspection is an intent, not an inference: a clone whose `origin/main`
@@ -498,6 +509,8 @@ impl Proofread {
             pull_request: None,
             account: None,
             history_scroll: VirtualListScrollHandle::new(),
+            files_scroll: VirtualListScrollHandle::new(),
+            files_revealed: std::cell::Cell::new(None),
             inspected_ref: None,
             pending_ref_tip: None,
             history_notice: None,
@@ -3297,6 +3310,11 @@ impl Proofread {
     /// they belong to, so waiting is never mistaken for no reviews and a
     /// failure is never mistaken for an empty source.
     fn history_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // A branch review is read through its changed files: they take the
+        // place of the history, which stays one disclosure away.
+        if self.files_navigator(cx) {
+            return self.files_body(window, cx);
+        }
         match &self.active {
             None => render_empty_body(
                 EmptySpec {
@@ -3718,23 +3736,30 @@ impl Proofread {
     }
 
     fn render_history_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let files = self.files_navigator(cx);
         let body = self.history_body(window, cx);
-        // The pane keeps its job — choose the commit to read next — and names the
+        // The pane keeps its job — choose the next thing to read — and names the
         // scope it is choosing from, so a narrowed list is never mistaken for the
         // whole repository.
-        let title = if self.follow.is_some() {
-            follow::PANE_TITLE
+        let title = if files {
+            self.files_pane_title(cx)
+        } else if self.follow.is_some() {
+            follow::PANE_TITLE.to_owned()
         } else {
-            HISTORY_PANE_TITLE
+            HISTORY_PANE_TITLE.to_owned()
         };
         render_pane(
             PaneSpec {
                 pane_id: "proofread-history-pane",
                 header_id: "proofread-history-header",
-                title,
+                title: title.into(),
                 focus: &self.history_focus,
-                key_context: HISTORY_KEY_CONTEXT,
-                trailing: Some(
+                key_context: if files {
+                    FILES_KEY_CONTEXT
+                } else {
+                    HISTORY_KEY_CONTEXT
+                },
+                trailing: (!files).then(|| {
                     // The command belongs to the region it changes, so it sits
                     // in this pane's heading. It is deliberately not another
                     // tab stop: the pane's Tab order stays "history, then
@@ -3749,8 +3774,8 @@ impl Proofread {
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_repository_dialog(window, cx);
                         }))
-                        .into_any_element(),
-                ),
+                        .into_any_element()
+                }),
             },
             body,
             cx,
@@ -3839,7 +3864,7 @@ impl Proofread {
             PaneSpec {
                 pane_id: "proofread-detail-pane",
                 header_id: "proofread-detail-header",
-                title: DETAIL_PANE_TITLE,
+                title: DETAIL_PANE_TITLE.into(),
                 focus: &self.detail_focus,
                 key_context: DETAIL_KEY_CONTEXT,
                 trailing: (self.follow.is_some() || self.detail.read(cx).has_comparison())
@@ -4533,7 +4558,7 @@ fn history_message(
 struct PaneSpec<'a> {
     pane_id: &'static str,
     header_id: &'static str,
-    title: &'static str,
+    title: gpui_kit::SharedString,
     /// The focus handle this pane owns as a tab stop.
     focus: &'a FocusHandle,
     /// The key context the pane's commands dispatch in.
@@ -4560,7 +4585,7 @@ fn render_pane(
         // can clip it the way it would clip an outward ring.
         .focus(|style| style.bg(theme.muted))
         .key_context(spec.key_context)
-        .aria_label(spec.title)
+        .aria_label(spec.title.clone())
         .flex()
         .flex_col()
         .flex_1()
@@ -4572,7 +4597,7 @@ fn render_pane(
                 .id(spec.header_id)
                 .role(Role::Heading)
                 .test_support()
-                .aria_label(spec.title)
+                .aria_label(spec.title.clone())
                 .flex()
                 .flex_shrink_0()
                 .items_center()

@@ -1,0 +1,500 @@
+//! The changed-file list: what each file's change is, in words, and the rows
+//! that carry it.
+//!
+//! A branch review is read file by file, so the list is the navigator. Every
+//! row says honestly what kind of change its file is — added, deleted,
+//! modified, renamed (with the path it came from), rename-only, mode-only,
+//! binary, too large — in text and a glyph, never in colour alone. A file the
+//! built-in text comparison cannot show says so on its row, so an unavailable
+//! text diff never looks like an unchanged or empty file.
+//!
+//! The descriptions are derived from the review model's own [`ChangedFile`], not
+//! from any Git or forge type, so one list serves a local branch and a pull
+//! request alike.
+
+use std::rc::Rc;
+
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _, rems,
+};
+use proofread_review::{ChangedFile, Content, FileId, FileSide, FileStatus};
+
+use crate::identity;
+
+/// The height one file row occupies, in rems.
+///
+/// The virtualized list is told this height for every row, and the row is
+/// given the same definite height, so measured and declared geometry cannot
+/// drift apart at any zoom.
+pub(crate) const ROW_HEIGHT_REMS: f32 = 2.75;
+
+/// The media type a repository source declares for a submodule pointer.
+const SUBMODULE_MEDIA: &str = "application/vnd.git.submodule";
+
+/// Why a side of a file has no text to compare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opaque {
+    /// Non-text bytes the source carried.
+    Binary,
+    /// A side the source did not load because it is over the reader's bound.
+    TooLarge,
+    /// A submodule pointer: it names a commit of another repository.
+    Submodule,
+    /// A side the source could not load or size.
+    NotLoaded,
+}
+
+impl Opaque {
+    /// What the file is, as a phrase inside a sentence.
+    fn phrase(self) -> &'static str {
+        match self {
+            Self::Binary => "binary file",
+            Self::TooLarge => "too large to load",
+            Self::Submodule => "submodule",
+            Self::NotLoaded => "not loaded",
+        }
+    }
+}
+
+/// One side's text availability.
+fn opaque_side(side: &FileSide) -> Option<Opaque> {
+    let content = side.version()?.content();
+    match content {
+        Content::Text(_) => None,
+        Content::Artifact(_) => Some(Opaque::Binary),
+        Content::Unloaded(unloaded) => Some(if unloaded.media_type() == SUBMODULE_MEDIA {
+            Opaque::Submodule
+        } else if unloaded.size().is_some() {
+            Opaque::TooLarge
+        } else {
+            Opaque::NotLoaded
+        }),
+        // A kind of content this reader does not know is not text either.
+        _ => Some(Opaque::NotLoaded),
+    }
+}
+
+/// What one file's change is, said once for every place that names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileChange {
+    glyph: &'static str,
+    /// The kind of change in words: `Renamed from a.rs, no content change`.
+    kind: String,
+    /// Why there is no text diff, when there is none to show.
+    reason: Option<String>,
+}
+
+impl FileChange {
+    /// Describes one changed file.
+    ///
+    /// `no_text_diff` says whether the comparison tool in use presents no text
+    /// diff for the file; the content facts (binary, too large) are the file's
+    /// own, but "no text diff" is only true of the tool that cannot show it.
+    pub(crate) fn describe(file: &ChangedFile, no_text_diff: bool) -> Self {
+        let opaque = opaque_side(file.modified()).or_else(|| opaque_side(file.original()));
+        let unchanged = file.content_is_unchanged();
+        let old_path = match (file.original().version(), file.modified().version()) {
+            (Some(original), Some(modified)) if original.path() != modified.path() => {
+                Some(original.path())
+            }
+            _ => None,
+        };
+        let (glyph, mut kind) = match file.status() {
+            FileStatus::Added => ("A", "Added".to_owned()),
+            FileStatus::Deleted => ("D", "Deleted".to_owned()),
+            FileStatus::Modified => ("M", "Modified".to_owned()),
+            FileStatus::Renamed => {
+                let from = old_path.unwrap_or_default();
+                let what = if unchanged {
+                    ", no content change"
+                } else if opaque.is_none() {
+                    ", content edited"
+                } else {
+                    ""
+                };
+                ("R", format!("Renamed from {from}{what}"))
+            }
+            FileStatus::ModeChanged => {
+                let mode = |side: &FileSide| {
+                    side.version()
+                        .and_then(|version| version.mode())
+                        .unwrap_or("unknown")
+                        .to_owned()
+                };
+                (
+                    "±",
+                    format!(
+                        "Mode changed {} → {}, content unchanged",
+                        mode(file.original()),
+                        mode(file.modified())
+                    ),
+                )
+            }
+            // A status this reader does not know is still a change.
+            _ => ("?", "Changed".to_owned()),
+        };
+        if let Some(opaque) = opaque {
+            kind.push_str(", ");
+            kind.push_str(opaque.phrase());
+        }
+        if no_text_diff {
+            kind.push_str(", no text diff");
+        }
+        let reason = no_text_diff.then(|| reason(file, opaque));
+        Self {
+            glyph,
+            kind,
+            reason,
+        }
+    }
+
+    /// The one-letter or one-symbol mark of the change kind.
+    pub(crate) fn glyph(&self) -> &'static str {
+        self.glyph
+    }
+
+    /// The kind of change in words.
+    pub(crate) fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    /// Why the file has no text diff, when it has none.
+    pub(crate) fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+}
+
+/// The sentence the detail area gives for a file with no text diff.
+fn reason(file: &ChangedFile, opaque: Option<Opaque>) -> String {
+    let why = match opaque {
+        Some(Opaque::Binary) => "This is a binary file",
+        Some(Opaque::TooLarge) => "This file is too large to load",
+        Some(Opaque::Submodule) => "This is a submodule pointer",
+        Some(Opaque::NotLoaded) => "This file's content could not be loaded",
+        None => "The comparison tool in use does not present this file as text",
+    };
+    format!(
+        "{why}, so there is no text diff to show. It is not unchanged: original {}, modified {}.",
+        describe_side(file.original()),
+        describe_side(file.modified())
+    )
+}
+
+/// One side in a few words: absent, or what it holds and how big it is.
+fn describe_side(side: &FileSide) -> String {
+    let Some(version) = side.version() else {
+        return "absent".to_owned();
+    };
+    match version.content() {
+        Content::Text(text) => format!("{} bytes of text", text.len()),
+        Content::Artifact(artifact) => format!("{} bytes", artifact.len()),
+        Content::Unloaded(unloaded) => match unloaded.size() {
+            Some(size) => format!("{size} bytes, not loaded"),
+            None => "size unknown, not loaded".to_owned(),
+        },
+        _ => "not loaded".to_owned(),
+    }
+}
+
+/// One row of the file list: a file by its identity, path and change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileEntry {
+    id: FileId,
+    path: String,
+    old_path: Option<String>,
+    change: FileChange,
+}
+
+impl FileEntry {
+    /// A row for a file the comparison model describes.
+    pub(crate) fn of(file: &ChangedFile, no_text_diff: bool) -> Self {
+        let old_path = match (file.original().version(), file.modified().version()) {
+            (Some(original), Some(modified)) if original.path() != modified.path() => {
+                Some(original.path().to_owned())
+            }
+            _ => None,
+        };
+        Self {
+            id: file.id().clone(),
+            path: file.path().to_owned(),
+            old_path,
+            change: FileChange::describe(file, no_text_diff),
+        }
+    }
+
+    /// A row for a file only the comparison tool knows: a path, and no claim
+    /// about what kind of change it is.
+    pub(crate) fn path_only(id: FileId, path: String) -> Self {
+        Self {
+            id,
+            path,
+            old_path: None,
+            change: FileChange {
+                glyph: "?",
+                kind: "Changed".to_owned(),
+                reason: None,
+            },
+        }
+    }
+
+    pub(crate) fn id(&self) -> &FileId {
+        &self.id
+    }
+
+    /// The path the file has now.
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The path a renamed file had, when it was renamed.
+    pub(crate) fn old_path(&self) -> Option<&str> {
+        self.old_path.as_deref()
+    }
+
+    pub(crate) fn change(&self) -> &FileChange {
+        &self.change
+    }
+
+    /// The row's accessible name: what changed, then where.
+    pub(crate) fn label(&self) -> String {
+        format!("{}: {}", self.change.kind, self.path)
+    }
+
+    /// Where the file is: its directory, empty for a file at the root.
+    fn directory(&self) -> &str {
+        self.path.rsplit_once('/').map_or("", |(directory, _)| directory)
+    }
+
+    /// The file's own name.
+    fn name(&self) -> &str {
+        self.path.rsplit_once('/').map_or(&self.path, |(_, name)| name)
+    }
+}
+
+/// A request from a row to select one file.
+pub(crate) type SelectHandler = Rc<dyn Fn(&FileId, &mut Window, &mut App)>;
+
+/// One file row.
+///
+/// The first line is the file's own name — the part that identifies it — and
+/// the second says what kind of change it is, then where it lives. A long
+/// directory is shortened in the middle, never the name. The full path, and
+/// the path a rename came from, stay reachable in the tooltip and the
+/// accessible name. The trailing lane is reserved: a coverage mark belongs
+/// there, so it can appear without moving the name.
+pub(crate) fn file_row(
+    entry: &FileEntry,
+    selected: bool,
+    on_select: SelectHandler,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let row_height = window.rem_size() * ROW_HEIGHT_REMS;
+    let id = entry.id.clone();
+    let tooltip = match entry.old_path() {
+        Some(old) => format!("{}\nrenamed from {old}", entry.path),
+        None => entry.path.clone(),
+    };
+    let directory = entry.directory().to_owned();
+    let second = if directory.is_empty() {
+        entry.change.kind.clone()
+    } else {
+        format!("{} · {directory}", entry.change.kind)
+    };
+    div()
+        .id(identity::file_row(&entry.id))
+        .role(Role::ListItem)
+        .test_support()
+        .aria_label(entry.label())
+        .aria_selected(selected)
+        .flex_shrink_0()
+        .h(row_height)
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .when(selected, |this| {
+            this.bg(theme.list_active).text_color(theme.foreground)
+        })
+        .when(!selected, |this| {
+            this.hover(|style| style.bg(theme.list_hover))
+                .text_color(theme.foreground)
+        })
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        })
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(rems(1.))
+                .text_center()
+                .text_xs()
+                .font_semibold()
+                .text_color(theme.muted_foreground)
+                .child(entry.change.glyph),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_middle()
+                        .text_xs()
+                        .child(entry.name().to_owned()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_middle()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(second),
+                ),
+        )
+        .child(div().flex_shrink_0().w(rems(1.)))
+        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            on_select(&id, window, cx);
+        })
+        .into_any_element()
+}
+
+/// The pixel height a row of the list occupies at the window's current zoom.
+pub(crate) fn row_height(window: &Window) -> Pixels {
+    window.rem_size() * ROW_HEIGHT_REMS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofread_review::{SideFacts};
+
+    fn side(path: &str, content: Content, identity: &str, mode: &str) -> FileSide {
+        FileSide::present_with(
+            path,
+            content,
+            SideFacts::new().with_identity(identity).with_mode(mode),
+        )
+    }
+
+    fn file(original: FileSide, modified: FileSide) -> ChangedFile {
+        ChangedFile::new(FileId::new("file"), original, modified)
+    }
+
+    #[test]
+    fn a_rename_without_edits_is_not_an_empty_diff() {
+        let change = FileChange::describe(
+            &file(
+                side("old.rs", Content::text("same\n"), "blob", "100644"),
+                side("new/name.rs", Content::text("same\n"), "blob", "100644"),
+            ),
+            false,
+        );
+        assert_eq!(change.kind(), "Renamed from old.rs, no content change");
+        assert_eq!(change.glyph(), "R");
+        assert_eq!(change.reason(), None);
+    }
+
+    #[test]
+    fn a_rename_with_edits_says_so() {
+        let change = FileChange::describe(
+            &file(
+                side("old.rs", Content::text("a\n"), "one", "100644"),
+                side("new.rs", Content::text("b\n"), "two", "100644"),
+            ),
+            false,
+        );
+        assert_eq!(change.kind(), "Renamed from old.rs, content edited");
+    }
+
+    #[test]
+    fn a_mode_only_change_names_both_modes() {
+        let change = FileChange::describe(
+            &file(
+                side("run.sh", Content::text("x\n"), "blob", "100644"),
+                side("run.sh", Content::text("x\n"), "blob", "100755"),
+            ),
+            false,
+        );
+        assert_eq!(
+            change.kind(),
+            "Mode changed 100644 → 100755, content unchanged"
+        );
+    }
+
+    #[test]
+    fn content_that_cannot_be_read_as_text_is_never_described_as_empty() {
+        let binary = FileChange::describe(
+            &file(
+                side("a.bin", Content::artifact("application/octet-stream", "git/blob", vec![0, 1]), "one", "100644"),
+                side("a.bin", Content::artifact("application/octet-stream", "git/blob", vec![0, 2]), "two", "100644"),
+            ),
+            true,
+        );
+        assert_eq!(binary.kind(), "Modified, binary file, no text diff");
+        let reason = binary.reason().expect("a reason");
+        assert!(reason.contains("binary file") && reason.contains("not unchanged"));
+
+        let large = FileChange::describe(
+            &file(
+                FileSide::Missing,
+                side("big.txt", Content::unloaded("application/octet-stream", "git/blob", 900_000), "one", "100644"),
+            ),
+            true,
+        );
+        assert_eq!(large.kind(), "Added, too large to load, no text diff");
+        assert!(large.reason().expect("a reason").contains("900000 bytes"));
+
+        let submodule = FileChange::describe(
+            &file(
+                FileSide::Missing,
+                side("vendor/lib", Content::unloaded_unknown_size(SUBMODULE_MEDIA, "git/submodule"), "one", "160000"),
+            ),
+            true,
+        );
+        assert_eq!(submodule.kind(), "Added, submodule, no text diff");
+    }
+
+    #[test]
+    fn a_tool_that_presents_the_file_leaves_the_no_text_diff_claim_out() {
+        let change = FileChange::describe(
+            &file(
+                side("a.bin", Content::artifact("application/x-record", "record", vec![0]), "one", "100644"),
+                side("a.bin", Content::artifact("application/x-record", "record", vec![1]), "two", "100644"),
+            ),
+            false,
+        );
+        assert_eq!(change.kind(), "Modified, binary file");
+        assert_eq!(change.reason(), None);
+    }
+
+    #[test]
+    fn a_path_is_split_into_its_name_and_directory() {
+        let entry = FileEntry::of(
+            &file(FileSide::Missing, side("a/b/c.rs", Content::text("x"), "one", "100644")),
+            false,
+        );
+        assert_eq!(entry.name(), "c.rs");
+        assert_eq!(entry.directory(), "a/b");
+        let root = FileEntry::of(
+            &file(FileSide::Missing, side("c.rs", Content::text("x"), "one", "100644")),
+            false,
+        );
+        assert_eq!(root.name(), "c.rs");
+        assert_eq!(root.directory(), "");
+    }
+}

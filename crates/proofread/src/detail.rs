@@ -23,6 +23,7 @@ use gpui_kit::{
 use proofread_extensions::ExtensionHost;
 use proofread_review::{Comparison, ComparisonId, ComparisonTools, FileId};
 
+use crate::files::FileEntry;
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 
 /// How many comparisons' navigation positions are remembered at once.
@@ -36,6 +37,8 @@ const REMEMBERED_COMPARISONS: usize = 64;
 #[derive(Clone, Debug)]
 struct ShownComparison {
     files: Vec<ShownFile>,
+    /// What kind of change each file is, in the same order as `files`.
+    entries: Vec<FileEntry>,
     selected_file: usize,
     selected_change: usize,
 }
@@ -201,6 +204,16 @@ impl ReviewDetail {
         self.pending.is_some() || self.error.is_some()
     }
 
+    /// Whether a comparison is being prepared and none is shown yet.
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Whether the selected comparison could not be prepared.
+    pub(crate) fn has_failed(&self) -> bool {
+        self.error.is_some()
+    }
+
     /// Whether a comparison is currently displayed.
     ///
     /// The comparison-tool choice belongs to a shown comparison; before one is
@@ -333,8 +346,25 @@ impl ReviewDetail {
         self.diff
             .update(cx, |state, cx| state.set_files(presentation.files(), cx));
         self.comparison = Some(comparison.clone());
+        let shown = presentation.shown();
+        let entries = {
+            let changed: std::collections::HashMap<&FileId, &proofread_review::ChangedFile> =
+                comparison
+                    .files()
+                    .iter()
+                    .map(|file| (file.id(), file))
+                    .collect();
+            shown
+                .iter()
+                .map(|file| match changed.get(&file.file) {
+                    Some(changed) => FileEntry::of(changed, file.unsupported.is_some()),
+                    None => FileEntry::path_only(file.file.clone(), file.path.clone()),
+                })
+                .collect()
+        };
         self.shown = Some(ShownComparison {
-            files: presentation.shown(),
+            files: shown,
+            entries,
             selected_file: 0,
             selected_change: 0,
         });
@@ -481,6 +511,19 @@ impl ReviewDetail {
         shown.selected_change = 0;
         self.reveal_file(cx);
         true
+    }
+
+    /// The changed files of the displayed comparison, in order, each with the
+    /// kind of change it is.
+    pub(crate) fn file_entries(&self) -> &[FileEntry] {
+        self.shown
+            .as_ref()
+            .map_or(&[], |shown| shown.entries.as_slice())
+    }
+
+    /// The position of the selected file among [`Self::file_entries`].
+    pub(crate) fn selected_file_index(&self) -> Option<usize> {
+        self.shown.as_ref().map(|shown| shown.selected_file)
     }
 
     /// The display path of the file the region currently selects.

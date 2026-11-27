@@ -7,6 +7,7 @@
 mod branch;
 mod close_guard;
 mod detail;
+mod files;
 mod follow;
 mod graph;
 mod groups;
@@ -125,6 +126,16 @@ const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
 
 /// The key context in which file and change navigation is bound.
 const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
+
+/// The key context in which the changed-file list's navigation is bound.
+const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
+
+/// The narrowest window that keeps the changed-file list beside the diff.
+///
+/// The list takes its comfortable width and the diff keeps at least the width a
+/// side-by-side comparison needs; below it the list gives up its column, the
+/// diff keeps the whole window, and the same files stay one command away.
+pub const FILES_PANE_MIN_VIEWPORT: Rems = rems(54.);
 
 /// The key context in which review-outline navigation is bound.
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";

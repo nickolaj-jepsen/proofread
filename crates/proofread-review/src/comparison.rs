@@ -489,6 +489,9 @@ impl ChangedFile {
 
     /// Whether both sides hold the same content, as their source declares.
     ///
+    /// A presentation uses this to tell a rename or mode change that left the
+    /// content alone from one that also edited it.
+    ///
     /// The declared content identity is authoritative when both sides have
     /// one: two different identities are two different contents, even for
     /// sides whose bytes the source did not load, and equal identities are the
@@ -496,7 +499,7 @@ impl ChangedFile {
     /// two [`Content::Unloaded`] descriptions with equal media, schema and size
     /// describe two things to load, not two equal byte strings, so they never
     /// count as unchanged.
-    fn content_is_unchanged(&self) -> bool {
+    pub fn content_is_unchanged(&self) -> bool {
         let (Some(original), Some(modified)) = (self.original.version(), self.modified.version())
         else {
             return false;

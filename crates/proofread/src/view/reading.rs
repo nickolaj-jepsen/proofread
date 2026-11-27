@@ -1,0 +1,155 @@
+//! Reading a branch review file by file: the changed-file list as the
+//! navigator, and the commands that move between it and the diff.
+//!
+//! One reader serves a local branch comparison and a pull request: the list is
+//! built from whatever comparison the detail region shows, so no source has a
+//! layout of its own. Everything here is workspace composition; the retained
+//! selection belongs to [`ReviewDetail`](crate::detail::ReviewDetail).
+
+use proofread_review::FileId;
+
+use super::*;
+
+/// The title of the file list's pane.
+const FILES_PANE_TITLE: &str = "Changed files";
+
+impl Proofread {
+    /// Whether the changed-file list is the navigator of what is on screen.
+    ///
+    /// A branch review — two local branches or one pull request — is read as one
+    /// change, file by file, so its files take the history pane's place. A
+    /// source that lists several reviews to choose from keeps that list: choosing
+    /// a review is its own task, and its files stay reachable from the diff's
+    /// file picker.
+    pub(super) fn files_navigator(&self, cx: &App) -> bool {
+        match &self.active {
+            Some(ActiveSource::Local) => self.branch.is_some(),
+            Some(ActiveSource::Forge { provider }) => {
+                let host = self.extensions.read(cx);
+                if host.forge_selected().as_deref() != Some(provider.as_str()) {
+                    return false;
+                }
+                host.forge_reviews().is_some_and(|reviews| {
+                    reviews.reviews().len() == 1
+                        && reviews
+                            .reviews()
+                            .first()
+                            .is_some_and(|review| review.comparisons().len() == 1)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the window is wide enough to keep the file list beside the diff.
+    ///
+    /// Below this width the list does not take a column: the diff keeps the
+    /// whole window, and the same files are one command away in the picker.
+    pub(super) fn files_pane_fits(&self, window: &Window) -> bool {
+        window.viewport_size().width >= FILES_PANE_MIN_VIEWPORT.to_pixels(window.rem_size())
+    }
+
+    /// The pane's title: what it lists, and how many.
+    pub(super) fn files_pane_title(&self, cx: &App) -> String {
+        match self.detail.read(cx).file_entries().len() {
+            0 => FILES_PANE_TITLE.to_owned(),
+            count => format!("{FILES_PANE_TITLE} · {count}"),
+        }
+    }
+
+    /// The file list, or the state that replaces it.
+    ///
+    /// Waiting, a failure and an answer of no files are each stated here, beside
+    /// the list they replace, so none can be mistaken for another.
+    pub(super) fn files_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (count, selected, pending, failed) = {
+            let detail = self.detail.read(cx);
+            (
+                detail.file_entries().len(),
+                detail.selected_file_index(),
+                detail.is_pending(),
+                detail.has_failed(),
+            )
+        };
+        if pending {
+            return history_message(
+                "proofread-files-loading",
+                "Reading this comparison…",
+                false,
+                false,
+                cx,
+            );
+        }
+        if failed {
+            return history_message(
+                "proofread-files-unavailable",
+                "There is no file list: this comparison could not be read. The details say why.",
+                true,
+                false,
+                cx,
+            );
+        }
+        if count == 0 {
+            return history_message(
+                "proofread-files-empty",
+                "This comparison has no changed files.",
+                false,
+                false,
+                cx,
+            );
+        }
+        if self.files_revealed.get() != selected {
+            self.files_revealed.set(selected);
+            if let Some(index) = selected {
+                self.files_scroll
+                    .scroll_to_item(index, ScrollStrategy::Nearest);
+            }
+        }
+        let row_height = files::row_height(window);
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(vec![size(px(0.), row_height); count]);
+        let entity = cx.entity();
+        let list = v_virtual_list(
+            entity,
+            "proofread-file-list",
+            sizes,
+            move |this, range, window, cx| {
+                let on_select: files::SelectHandler =
+                    Rc::new(cx.listener(|this, id: &FileId, _, cx| this.select_file_row(id, cx)));
+                let detail = this.detail.read(cx);
+                let selected = detail.selected_file_index();
+                let entries = detail.file_entries();
+                range
+                    .filter_map(|index| {
+                        entries.get(index).map(|entry| {
+                            files::file_row(
+                                entry,
+                                selected == Some(index),
+                                on_select.clone(),
+                                window,
+                                cx,
+                            )
+                        })
+                    })
+                    .collect()
+            },
+        )
+        .track_scroll(&self.files_scroll);
+        div()
+            .id("proofread-files-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(div().flex().flex_1().min_w_0().min_h_0().child(list))
+            .into_any_element()
+    }
+
+    /// Select one file from the list and show its diff.
+    fn select_file_row(&mut self, id: &FileId, cx: &mut Context<Self>) {
+        self.detail.update(cx, |detail, cx| {
+            detail.select_file(id, cx);
+        });
+        cx.notify();
+    }
+}

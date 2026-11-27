@@ -1,0 +1,314 @@
+//! UI integration tests: read a branch review file by file.
+//!
+//! Every test drives the production Proofread window as a reviewer does: the
+//! compare command, the changed-file list that is the navigator, the selected
+//! file's diff, and the keyboard. The repository is a real temporary one with a
+//! diverged history whose feature branch carries every kind of change a file
+//! list must name honestly. Assertions are about what a reviewer can see and
+//! reach — labels, focus, and resolved geometry — never about widget nesting.
+
+mod support;
+
+use std::path::Path;
+
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, Window, px, size,
+};
+use tempfile::TempDir;
+
+/// A path far longer than any list column: every directory is long too.
+const LONG_PATH: &str = "packages/workspace/crates/review-reader/src/presentation/aggregate_changes/\
+     very_long_directory_name_for_reading_files/module_with_a_remarkably_long_descriptive_name.rs";
+
+const GUIDE: &str = "guide one\nguide two\nguide three\nguide four\nguide five\nguide six\n";
+const NOTES: &str = "note 1\nnote 2\nnote 3\nnote 4\nnote 5\nnote 6\nnote 7\nnote 8\n";
+const NOTES_EDITED: &str = "note 1\nnote 2\nnote 3\nnote 4 edited\nnote 5\nnote 6\nnote 7\nnote 8\n";
+
+/// ```text
+/// root --- main  (checked out; adds target-only.txt)
+///      \-- topic (modifies, adds, deletes, renames, changes a mode, ...)
+/// ```
+struct Kinds {
+    dir: TempDir,
+}
+
+fn entry(path: &str, id: git2::Oid, mode: u32) -> git2::IndexEntry {
+    git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id,
+        flags: 0,
+        flags_extended: 0,
+        path: path.as_bytes().to_vec(),
+    }
+}
+
+/// `(path, bytes, mode)` entries as one tree.
+fn tree<'repo>(
+    repository: &'repo git2::Repository,
+    entries: &[(&str, Vec<u8>, u32)],
+) -> git2::Tree<'repo> {
+    let mut index = git2::Index::new().expect("an in-memory index");
+    for (path, bytes, mode) in entries {
+        let id = repository.blob(bytes).expect("a blob");
+        index.add(&entry(path, id, *mode)).expect("an entry");
+    }
+    let id = index.write_tree_to(repository).expect("a tree");
+    repository.find_tree(id).expect("the tree")
+}
+
+fn kinds() -> Kinds {
+    let dir = TempDir::new().expect("a temporary directory");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .expect("a signature");
+    let later = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520 + 3_600, 60),
+    )
+    .expect("a signature");
+
+    let regular = 0o100_644;
+    let executable = 0o100_755;
+    let huge: Vec<u8> = "xxxxxxxxx\n".repeat(60_000).into_bytes();
+
+    let root_tree = tree(
+        &repository,
+        &[
+            ("src/lib.rs", b"fn one() {}\n".to_vec(), regular),
+            ("old.txt", b"to be deleted\n".to_vec(), regular),
+            ("guide.txt", GUIDE.as_bytes().to_vec(), regular),
+            ("notes.txt", NOTES.as_bytes().to_vec(), regular),
+            ("script.sh", b"#!/bin/sh\necho hi\n".to_vec(), regular),
+            ("assets/logo.bin", vec![0, 1, 2, 3, 255], regular),
+            ("big.txt", b"small\n".to_vec(), regular),
+            (LONG_PATH, b"fn long() {}\n".to_vec(), regular),
+        ],
+    );
+    let root = repository
+        .commit(
+            Some("refs/heads/main"),
+            &later,
+            &later,
+            "Open the workspace",
+            &root_tree,
+            &[],
+        )
+        .expect("the root commit");
+    let root_commit = repository.find_commit(root).expect("the root");
+
+    let topic_tree = tree(
+        &repository,
+        &[
+            (
+                "src/lib.rs",
+                b"fn one() {}\nfn two() {}\n".to_vec(),
+                regular,
+            ),
+            ("docs/added.md", b"# Added\n".to_vec(), regular),
+            ("docs/guide.txt", GUIDE.as_bytes().to_vec(), regular),
+            ("notes-final.txt", NOTES_EDITED.as_bytes().to_vec(), regular),
+            ("script.sh", b"#!/bin/sh\necho hi\n".to_vec(), executable),
+            ("assets/logo.bin", vec![0, 1, 2, 3, 4, 255], regular),
+            ("big.txt", huge, regular),
+            (
+                LONG_PATH,
+                b"fn long() {}\nfn longer() {}\n".to_vec(),
+                regular,
+            ),
+        ],
+    );
+    repository
+        .commit(
+            Some("refs/heads/topic"),
+            &signature,
+            &signature,
+            "Propose every kind of change",
+            &topic_tree,
+            &[&root_commit],
+        )
+        .expect("the topic commit");
+
+    let main_tree = tree(
+        &repository,
+        &[
+            ("src/lib.rs", b"fn one() {}\n".to_vec(), regular),
+            ("old.txt", b"to be deleted\n".to_vec(), regular),
+            ("guide.txt", GUIDE.as_bytes().to_vec(), regular),
+            ("notes.txt", NOTES.as_bytes().to_vec(), regular),
+            ("script.sh", b"#!/bin/sh\necho hi\n".to_vec(), regular),
+            ("assets/logo.bin", vec![0, 1, 2, 3, 255], regular),
+            ("big.txt", b"small\n".to_vec(), regular),
+            (LONG_PATH, b"fn long() {}\n".to_vec(), regular),
+            ("target-only.txt", b"landed on main\n".to_vec(), regular),
+        ],
+    );
+    repository
+        .commit(
+            Some("refs/heads/main"),
+            &later,
+            &later,
+            "Land unrelated work",
+            &main_tree,
+            &[&root_commit],
+        )
+        .expect("the main commit");
+    drop(root_commit);
+    drop(root_tree);
+    drop(topic_tree);
+    drop(main_tree);
+    Kinds { dir }
+}
+
+impl Kinds {
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
+    cx.update(proofread::init);
+    let (handle, _view) = cx
+        .update(proofread::open)
+        .expect("open the production Proofread window");
+    handle
+}
+
+/// Run queued work and frames until `done` observes the expected state.
+fn settle_until(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    mut done: impl FnMut(&mut Window, &mut gpui_kit::App) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        let reached = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window, cx)
+            })
+            .expect("render the Proofread window");
+        if reached {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the workspace did not reach the expected state within 30 s");
+}
+
+fn label_of(window: &Window, id: &'static str) -> Option<String> {
+    window
+        .try_find(id)
+        .and_then(|element| element.label().map(str::to_owned))
+}
+
+/// Every visible file row's accessible label, top to bottom.
+fn file_rows(window: &Window) -> Vec<String> {
+    window
+        .find_all_by_role(Role::ListItem)
+        .iter()
+        .filter(|row| row.visible())
+        .filter_map(|row| row.label().map(str::to_owned))
+        .collect()
+}
+
+/// Open the repository, choose `main` as the target and `topic` as the
+/// feature, and wait until the comparison is on screen.
+fn review_topic(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-open-repository", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(fixture.path().to_string_lossy().as_ref(), cx);
+        window.click("proofread-repository-open", cx);
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-compare-branches").is_some()
+            && window.find_all_by_role(Role::ListItem).len() >= 2
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-compare-branches", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target picker");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-branch-target/refs/heads/main")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-branch-target/refs/heads/main", cx);
+        window.render_frame(cx);
+    })
+    .expect("choose the target");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-branch-feature/refs/heads/topic")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-branch-feature/refs/heads/topic", cx);
+    })
+    .expect("choose the feature");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-file-indicator").is_some()
+    });
+    handle
+}
+
+/// A pointer click on the centre of `element`, as a reviewer would make it.
+fn click_element(window: &mut Window, element: &ElementSnapshot, cx: &mut gpui_kit::App) {
+    let center = element.bounds().center();
+    window.pointer_down(center, MouseButton::Left, cx);
+    window.pointer_up(center, MouseButton::Left, cx);
+}
+
+#[gpui_kit::test]
+fn every_changed_file_is_listed_with_the_kind_of_change_it_is(cx: &mut TestAppContext) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+
+    cx.update_window(handle, |_, window, _| {
+        let rows = file_rows(window);
+        let expected = [
+            "Modified: src/lib.rs",
+            "Added: docs/added.md",
+            "Deleted: old.txt",
+            "Renamed from guide.txt, no content change: docs/guide.txt",
+            "Renamed from notes.txt, content edited: notes-final.txt",
+            "Mode changed 100644 → 100755, content unchanged: script.sh",
+            "Modified, binary file, no text diff: assets/logo.bin",
+            "Modified, too large to load, no text diff: big.txt",
+            &format!("Modified: {LONG_PATH}"),
+        ];
+        for label in expected {
+            assert!(
+                rows.iter().any(|row| row == label),
+                "the file list names `{label}`; it lists {rows:#?}"
+            );
+        }
+        assert!(
+            rows.iter().all(|row| !row.contains("target-only")),
+            "what the target gained is not a change of the feature"
+        );
+    })
+    .expect("the file list");
+}
