@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 pub struct ExtensionSources {
     plugin_dir: PathBuf,
     data_home: PathBuf,
+    bundled_dir: Option<PathBuf>,
 }
 
 impl ExtensionSources {
@@ -29,7 +30,23 @@ impl ExtensionSources {
         Self {
             plugin_dir: plugin_dir.into(),
             data_home: data_home.into(),
+            bundled_dir: None,
         }
+    }
+
+    /// Also discover the first-party plugins shipped with the application from
+    /// `bundled_dir`.
+    ///
+    /// A plugin found here is bundled: it loads at startup without an approval
+    /// prompt, because it shipped with the application the user already chose
+    /// to trust. Where the directory is, and so which plugins count as bundled,
+    /// is a decision of the application's packaging, never of a plugin and
+    /// never of the user's own plugin directory. Bundled plugins shadow a
+    /// manually installed plugin with the same id, so installing a copy cannot
+    /// borrow a bundled plugin's trust or replace it.
+    pub fn with_bundled_dir(mut self, bundled_dir: impl Into<PathBuf>) -> Self {
+        self.bundled_dir = Some(bundled_dir.into());
+        self
     }
 
     /// The production locations: `${XDG_DATA_HOME:-$HOME/.local/share}/proofread`.
@@ -48,7 +65,11 @@ impl ExtensionSources {
             })
             .unwrap_or_else(|| std::env::temp_dir().join("proofread-data"))
             .join("proofread");
-        Self::at(data_home.join("plugins"), data_home)
+        let sources = Self::at(data_home.join("plugins"), data_home);
+        match bundled_dir_from_environment() {
+            Some(bundled) => sources.with_bundled_dir(bundled),
+            None => sources,
+        }
     }
 
     /// The directory discovery reads.
@@ -56,8 +77,33 @@ impl ExtensionSources {
         &self.plugin_dir
     }
 
+    /// The directory of first-party plugins shipped with the application, when
+    /// this installation has one.
+    pub fn bundled_dir(&self) -> Option<&Path> {
+        self.bundled_dir.as_deref()
+    }
+
     /// The application data directory a plugin's storage is nested under.
     pub fn data_home(&self) -> &Path {
         &self.data_home
     }
+}
+
+/// Where the packaged application keeps its first-party plugins.
+///
+/// `PROOFREAD_BUNDLED_PLUGINS` names the directory explicitly (a launcher
+/// wrapper sets it); otherwise `share/proofread/plugins` beside the
+/// executable's `bin` directory is used when it exists. A development build has
+/// neither and simply has no bundled plugins.
+fn bundled_dir_from_environment() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("PROOFREAD_BUNDLED_PLUGINS").filter(|v| !v.is_empty())
+    {
+        return Some(PathBuf::from(explicit));
+    }
+    let executable = std::env::current_exe().ok()?;
+    let packaged = executable
+        .parent()?
+        .parent()?
+        .join("share/proofread/plugins");
+    packaged.is_dir().then_some(packaged)
 }

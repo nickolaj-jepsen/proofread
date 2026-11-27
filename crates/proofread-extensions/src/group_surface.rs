@@ -177,8 +177,8 @@ fn render_surface(
             .group_provider()
             .map(|provider| provider.title().to_owned())
             .unwrap_or_else(|| "Review groups".to_owned());
-        if state.session() != payload.token
-            || state.plugin().is_none()
+        if state.group_session() != payload.token
+            || state.group_plugin().is_none()
             || provider.as_deref() != Some(payload.provider.as_str())
         {
             Step::Message {
@@ -236,9 +236,11 @@ fn render_surface(
             match invoke_compute(compute, &request, window, cx) {
                 Ok(value) => match validate_groups(&value, &request) {
                     Ok(groups) => {
-                        let stored = bridge
-                            .borrow_mut()
-                            .store_groups(request.generation(), groups.clone());
+                        let stored = bridge.borrow_mut().store_groups(
+                            payload.token,
+                            request.generation(),
+                            groups.clone(),
+                        );
                         if stored {
                             // The review outline belongs to the application
                             // root, which renders before this surface

@@ -304,9 +304,16 @@ impl ActiveRequest {
 /// Everything the bridge owns, in one place.
 #[derive(Default)]
 pub(crate) struct BridgeState {
+    /// The load session of the plugin that owns the comparison family.
     session: u64,
+    /// The plugin that owns the comparison family: the one whose tools are
+    /// offered. Other loaded plugins own other families, or none.
     plugin: Option<String>,
-    loading: Option<String>,
+    /// The plugin whose load is in progress, with its session token. Only one
+    /// load runs at a time; every contribution it declares is bound to it.
+    loading: Option<(String, u64)>,
+    /// The plugin that owns the grouping family, with its load session.
+    group_owner: Option<(String, u64)>,
     contributions: Vec<ComparisonToolContribution>,
     selection: ComparisonToolSelection,
     generation: u64,
@@ -334,35 +341,58 @@ pub(crate) struct BridgeState {
 }
 
 impl BridgeState {
-    /// Starts a plugin load: the previous plugin's contributions and results
-    /// cannot survive it.
+    /// Starts a plugin load and returns its session token.
+    ///
+    /// Plugins compose: another plugin's contributions stay in place. Each load
+    /// gets its own token, so a surface or result that belongs to an earlier
+    /// load of any plugin can never be mistaken for this one.
     pub(crate) fn begin_load(&mut self, plugin: &str) -> u64 {
-        self.clear_plugin();
-        self.session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-        self.loading = Some(plugin.to_owned());
-        self.session
+        let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+        self.loading = Some((plugin.to_owned(), session));
+        session
     }
 
     /// Finishes a successful load.
     pub(crate) fn finish_load(&mut self, plugin: &str) {
-        self.loading = None;
-        self.plugin = Some(plugin.to_owned());
+        if self
+            .loading
+            .as_ref()
+            .is_some_and(|(loading, _)| loading == plugin)
+        {
+            self.loading = None;
+        }
     }
 
     /// Abandons a failed load without keeping anything it declared.
-    pub(crate) fn fail_load(&mut self) {
-        self.clear_plugin();
+    pub(crate) fn fail_load(&mut self, plugin: &str) {
+        self.release(plugin);
+        self.loading = None;
     }
 
-    /// Removes the loaded plugin and everything that belonged to it.
-    pub(crate) fn unload(&mut self) {
-        self.clear_plugin();
+    /// Removes one plugin and everything that belonged to it, leaving every
+    /// other loaded plugin's contributions untouched.
+    pub(crate) fn unload(&mut self, plugin: &str) {
+        self.release(plugin);
     }
 
-    fn clear_plugin(&mut self) {
+    /// Releases the families `plugin` owns.
+    fn release(&mut self, plugin: &str) {
+        if self.plugin.as_deref() == Some(plugin) {
+            self.clear_comparison_owner();
+        }
+        if self
+            .group_owner
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == plugin)
+        {
+            self.groups.clear();
+            self.group_owner = None;
+        }
+    }
+
+    fn clear_comparison_owner(&mut self) {
         self.session = 0;
         self.plugin = None;
-        self.loading = None;
         self.contributions.clear();
         // The built-in tool is what remains after an unload: it needs no plugin
         // and always presents text.
@@ -370,7 +400,6 @@ impl BridgeState {
         self.request = None;
         self.result = None;
         self.error = None;
-        self.groups.clear();
         // `prepared` and `generation` are deliberately *not* reset. The
         // prepared artifact belongs to the comparison the workspace is showing,
         // not to the plugin, so a later load may still ask a new tool about the
@@ -393,11 +422,19 @@ impl BridgeState {
         media_type: &str,
         source_media_types: &[String],
     ) -> Result<u64, String> {
-        let Some(plugin) = self.loading.clone() else {
+        let Some((plugin, session)) = self.loading.clone() else {
             return Err(format!(
                 "{REGISTER_FUNCTION} is only available while a plugin is loading"
             ));
         };
+        if let Some(owner) = self.plugin.as_deref()
+            && owner != plugin
+        {
+            return Err(format!(
+                "comparison tools are already provided by `{owner}`; unload it before \
+                 loading `{plugin}`"
+            ));
+        }
         let id = id.trim();
         if id.is_empty()
             || id.len() > MAX_CONTRIBUTION_ID
@@ -448,10 +485,11 @@ impl BridgeState {
             return Err(format!("comparison tool `{id}` is already declared"));
         }
         self.plugin = Some(plugin);
+        self.session = session;
         self.contributions.push(ComparisonToolContribution::new(
             id, title, media_type, accepted,
         ));
-        Ok(self.session)
+        Ok(session)
     }
 
     /// What the loaded plugin declared, in declaration order.
@@ -617,11 +655,16 @@ impl BridgeState {
     }
 
     /// Stores a validated result if it still answers the current request.
-    pub(crate) fn store_result(&mut self, result: PluginComparisonResult) -> bool {
+    ///
+    /// `token` is the load session of the surface that computed it: a result
+    /// from an unloaded or replaced load is dropped even when a newer load
+    /// declared the same contribution for the same comparison.
+    pub(crate) fn store_result(&mut self, token: u64, result: PluginComparisonResult) -> bool {
         let Some(request) = self.request.as_ref() else {
             return false;
         };
-        if result.request != request.generation
+        if token != self.session
+            || result.request != request.generation
             || result.contribution != request.contribution
             || result.plugin != request.plugin
         {
@@ -644,13 +687,33 @@ impl BridgeState {
     /// tool, so one unload removes both and a late group result can never
     /// answer a later load.
     pub(crate) fn register_group_provider(&mut self, id: &str, title: &str) -> Result<u64, String> {
-        if self.loading.is_none() {
+        let Some((plugin, session)) = self.loading.clone() else {
             return Err(format!(
                 "{} is only available while a plugin is loading",
                 crate::group::GROUPING_HOST_FUNCTION
             ));
+        };
+        if let Some((owner, _)) = self.group_owner.as_ref()
+            && *owner != plugin
+        {
+            return Err(format!(
+                "review groups are already provided by `{owner}`; unload it before \
+                 loading `{plugin}`"
+            ));
         }
-        self.groups.register_provider(id, title, self.session)
+        let session = self.groups.register_provider(id, title, session)?;
+        self.group_owner = Some((plugin, session));
+        Ok(session)
+    }
+
+    /// The load session of the plugin that owns the grouping family.
+    pub(crate) fn group_session(&self) -> u64 {
+        self.group_owner.as_ref().map_or(0, |(_, session)| *session)
+    }
+
+    /// Whether a plugin owns the grouping family.
+    pub(crate) fn group_plugin(&self) -> Option<&str> {
+        self.group_owner.as_ref().map(|(plugin, _)| plugin.as_str())
     }
 
     /// Starts a new review context for the grouping provider and returns its
@@ -691,9 +754,13 @@ impl BridgeState {
     /// Stores validated groups only if they still answer the current request.
     pub(crate) fn store_groups(
         &mut self,
+        token: u64,
         generation: u64,
         groups: proofread_review::ReviewGroups,
     ) -> bool {
+        if token != self.group_session() {
+            return false;
+        }
         self.groups.store_groups(generation, groups)
     }
 
@@ -704,7 +771,7 @@ impl BridgeState {
 
     /// What the review outline should show for the current plugin and review.
     pub(crate) fn grouping_state(&self) -> GroupingState {
-        self.groups.state(self.plugin.is_some())
+        self.groups.state(self.group_owner.is_some())
     }
 }
 

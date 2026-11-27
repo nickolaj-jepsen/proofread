@@ -205,7 +205,7 @@ fn reload_fixture(
     fixtures: &Fixtures,
     change: impl FnOnce(&str) -> String,
 ) {
-    window.click("proofread-plugin-unload", cx);
+    window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
     window.render_frame(cx);
     let path = fixtures.entry();
     let source = fs::read_to_string(&path).expect("read the fixture entry");
@@ -817,7 +817,7 @@ fn unloading_removes_the_contribution_and_its_result_while_the_artifact_stays(
 
     cx.update_window(handle, |_, window, cx| {
         assert!(window.find("proofread-plugin-comparison").visible());
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         window.render_frame(cx);
 
@@ -1090,7 +1090,7 @@ fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
                     .is_none(),
                 "the plugin's own media needs no allowlist entry"
             );
-            window.click("proofread-plugin-unload", cx);
+            window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
             window.render_frame(cx);
         })
         .unwrap();
@@ -1132,7 +1132,7 @@ fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
             );
         });
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-plugin-unload", cx);
+            window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
             window.render_frame(cx);
         })
         .unwrap();
@@ -1231,7 +1231,7 @@ fn a_refused_source_media_allowlist_leaves_no_tool_and_a_usable_host(cx: &mut Te
                     .visible(),
                 "the corrected fixture loads its tool"
             );
-            window.click("proofread-plugin-unload", cx);
+            window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
             window.render_frame(cx);
         })
         .unwrap();
@@ -1673,7 +1673,7 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
     // Unloading removes the plugin's result and leaves the built-in route: the
     // record is still named as an artifact no text presentation covers.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(

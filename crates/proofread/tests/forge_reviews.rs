@@ -550,7 +550,7 @@ fn changing_the_plugin_fixture_data_changes_the_visible_review_on_the_same_host(
 
         // Unload, change only the separately supplied script's review data,
         // and load it again with the same host binary.
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         fixtures.rewrite(|source| {
             source
@@ -633,7 +633,7 @@ fn an_empty_answer_and_a_malformed_answer_are_shown_and_the_built_in_source_reco
 
     // An empty review list is a real answer, not a failure or a stuck load.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         fixtures.rewrite(|source| source.replace("reviews: forgeReviews(),", "reviews: [],"));
         approve_fixture(window, cx);
@@ -651,7 +651,7 @@ fn an_empty_answer_and_a_malformed_answer_are_shown_and_the_built_in_source_reco
         assert!(window.try_find(row(COMPARISON_V1)).is_none());
 
         // A malformed answer is refused by the host and named near the source.
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         fixtures.rewrite(|source| {
             source.replace(
@@ -696,7 +696,7 @@ fn unloading_the_forge_plugin_leaves_a_clear_built_in_recovery(cx: &mut TestAppC
 
     cx.update_window(handle, |_, window, cx| {
         assert!(window.find(row(COMPARISON_V1)).visible());
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         window.render_frame(cx);
 

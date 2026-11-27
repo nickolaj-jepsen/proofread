@@ -522,7 +522,7 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
 
         // Unloading the plugin restores the full sample detail; the comparison,
         // its selection and its navigation still work.
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-plugin-slot").is_none());
         assert_eq!(

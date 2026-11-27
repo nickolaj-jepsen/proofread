@@ -520,7 +520,7 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
     });
 
     act(cx, handle, |window, cx| {
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
     });
     frames(cx, handle, 2);
 

@@ -118,7 +118,9 @@ pub use group::{
     GROUPING_COMPONENT, GROUPING_HOST_FUNCTION, GroupingProviderContribution, GroupingState,
     PluginGroupError,
 };
-pub use host::{DiscoveryProblem, ExtensionHost, LoadFailure, PluginEntry, PluginStatus};
+pub use host::{
+    DiscoveryProblem, ExtensionHost, LoadFailure, PluginEntry, PluginOrigin, PluginStatus,
+};
 pub use slot::PluginSlot;
 pub use sources::ExtensionSources;
 

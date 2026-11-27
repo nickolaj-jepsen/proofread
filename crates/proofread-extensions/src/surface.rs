@@ -254,7 +254,10 @@ fn render_surface(
                         // Only a result that still answers the current request
                         // may update the view; a failure here means the
                         // comparison moved on during the call.
-                        if bridge.borrow_mut().store_result(result.clone()) {
+                        if bridge
+                            .borrow_mut()
+                            .store_result(payload.token, result.clone())
+                        {
                             render_result(&result, &title, cx)
                         } else {
                             message(

@@ -183,6 +183,7 @@ fn render_forge(
                 Ok(value) => match translate_result(&value, &request) {
                     Ok(reviews) => {
                         let stored = bridge.borrow_mut().store_result(
+                            payload.token,
                             request.generation(),
                             request.provider(),
                             reviews,

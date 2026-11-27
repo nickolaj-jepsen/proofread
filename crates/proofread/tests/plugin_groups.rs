@@ -435,7 +435,7 @@ fn reload_fixture(
     fixtures: &Fixtures,
     change: impl FnOnce(&str) -> String,
 ) {
-    window.click("proofread-plugin-unload", cx);
+    window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
     render(window, cx);
     let path = fixtures.entry();
     let source = fs::read_to_string(&path).expect("read the fixture entry");
@@ -739,7 +739,7 @@ fn unloading_removes_the_outline_and_reloading_it_recomputes(cx: &mut TestAppCon
         approve_fixture(window, cx);
         assert!(window.find("proofread-groups").visible());
 
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         render(window, cx);
         assert!(
             window.try_find("proofread-groups").is_none(),

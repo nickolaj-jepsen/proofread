@@ -783,7 +783,7 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
             window.try_find("proofread-plugin-comparison").is_none(),
             "the previous comparison's result does not answer the new one"
         );
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         render(window, cx);
 
         assert!(window.try_find("proofread-plugin-slot").is_none());
@@ -921,7 +921,7 @@ fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_rec
     // The runtime itself survived being cut off: the supplied fixture, put
     // back and loaded again on this host, computes its result again.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-plugin-unload", cx);
+        window.click(format!("proofread-plugin-unload/{FIXTURE_ID}"), cx);
         render(window, cx);
         fixtures.restore();
         approve_fixture(window, cx);

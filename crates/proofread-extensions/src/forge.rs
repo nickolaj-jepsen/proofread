@@ -176,8 +176,11 @@ pub(crate) enum ForgeStep {
 /// Everything the forge bridge owns, in one place.
 #[derive(Default)]
 pub(crate) struct ForgeState {
+    /// The load session of the plugin that owns the forge family.
     session: u64,
-    loading: Option<String>,
+    /// The plugin whose load is in progress, with its session token.
+    loading: Option<(String, u64)>,
+    /// The plugin that owns the forge family.
     plugin: Option<String>,
     providers: Vec<ForgeProviderContribution>,
     selected: Option<String>,
@@ -188,35 +191,44 @@ pub(crate) struct ForgeState {
 }
 
 impl ForgeState {
-    /// Starts a plugin load: the previous plugin's providers and reviews
-    /// cannot survive it.
+    /// Starts a plugin load and returns its session token.
+    ///
+    /// Plugins compose: another plugin's providers stay in place, and each load
+    /// gets its own token.
     pub(crate) fn begin_load(&mut self, plugin: &str) -> u64 {
-        self.clear_plugin();
-        self.session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-        self.loading = Some(plugin.to_owned());
-        self.session
+        let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+        self.loading = Some((plugin.to_owned(), session));
+        session
     }
 
     /// Finishes a successful load.
     pub(crate) fn finish_load(&mut self, plugin: &str) {
-        self.loading = None;
-        self.plugin = Some(plugin.to_owned());
+        if self
+            .loading
+            .as_ref()
+            .is_some_and(|(loading, _)| loading == plugin)
+        {
+            self.loading = None;
+        }
     }
 
     /// Abandons a failed load without keeping anything it declared.
-    pub(crate) fn fail_load(&mut self) {
-        self.clear_plugin();
+    pub(crate) fn fail_load(&mut self, plugin: &str) {
+        self.unload(plugin);
+        self.loading = None;
     }
 
-    /// Removes the loaded plugin and everything that belonged to it.
-    pub(crate) fn unload(&mut self) {
-        self.clear_plugin();
+    /// Removes one plugin's providers and everything that belonged to them,
+    /// leaving every other loaded plugin untouched.
+    pub(crate) fn unload(&mut self, plugin: &str) {
+        if self.plugin.as_deref() == Some(plugin) {
+            self.clear_plugin();
+        }
     }
 
     fn clear_plugin(&mut self) {
         self.session = 0;
         self.plugin = None;
-        self.loading = None;
         self.providers.clear();
         self.selected = None;
         self.request = None;
@@ -226,11 +238,19 @@ impl ForgeState {
 
     /// Declares one forge provider for the plugin currently loading.
     pub(crate) fn register_provider(&mut self, id: &str, title: &str) -> Result<u64, String> {
-        let Some(plugin) = self.loading.clone() else {
+        let Some((plugin, session)) = self.loading.clone() else {
             return Err(format!(
                 "{REGISTER_PROVIDER_FUNCTION} is only available while a plugin is loading"
             ));
         };
+        if let Some(owner) = self.plugin.as_deref()
+            && owner != plugin
+        {
+            return Err(format!(
+                "forge providers are already provided by `{owner}`; unload it before \
+                 loading `{plugin}`"
+            ));
+        }
         let id = id.trim();
         if id.is_empty() || id.len() > MAX_PROVIDER_ID || !is_identity(id) {
             return Err(format!(
@@ -257,9 +277,10 @@ impl ForgeState {
             return Err(format!("forge provider `{id}` is already declared"));
         }
         self.plugin = Some(plugin);
+        self.session = session;
         self.providers
             .push(ForgeProviderContribution::new(id, title));
-        Ok(self.session)
+        Ok(session)
     }
 
     /// What the loaded plugin declared, in declaration order.
@@ -361,11 +382,21 @@ impl ForgeState {
     }
 
     /// Stores a validated review set if it still answers the current request.
-    pub(crate) fn store_result(&mut self, generation: u64, provider: &str, set: ReviewSet) -> bool {
+    ///
+    /// `token` is the load session of the surface that answered: a result from
+    /// an unloaded or replaced load is dropped.
+    pub(crate) fn store_result(
+        &mut self,
+        token: u64,
+        generation: u64,
+        provider: &str,
+        set: ReviewSet,
+    ) -> bool {
         let Some(request) = self.request.as_ref() else {
             return false;
         };
-        if request.generation != generation || request.provider != provider {
+        if token != self.session || request.generation != generation || request.provider != provider
+        {
             return false;
         }
         self.reviews = Some(set);
@@ -1145,11 +1176,11 @@ mod tests {
         assert_eq!(state.selected(), Some("fixture-forge"));
         let value = result(&request, vec![]);
         let set = translate_result(&value, &request).expect("valid");
-        assert!(state.store_result(request.generation(), "fixture-forge", set));
+        assert!(state.store_result(state.session(), request.generation(), "fixture-forge", set));
         assert!(state.reviews().is_some());
         assert!(state.loading().is_none());
 
-        state.unload();
+        state.unload("dev.proofread.fixture.comparison");
         assert!(state.providers().is_empty());
         assert!(state.selected().is_none());
         assert!(state.reviews().is_none());
@@ -1168,7 +1199,7 @@ mod tests {
             "a second request begins"
         );
         assert!(
-            !state.store_result(old_generation, "fixture-forge", set),
+            !state.store_result(state.session(), old_generation, "fixture-forge", set),
             "the older generation's result does not answer the current request"
         );
         assert!(state.reviews().is_none());

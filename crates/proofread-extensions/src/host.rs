@@ -62,6 +62,34 @@ impl PluginStatus {
     }
 }
 
+/// Where a plugin came from, which decides how it is trusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginOrigin {
+    /// A first-party plugin shipped with the application. It loads at startup
+    /// without an approval prompt: the user already trusted it by installing
+    /// Proofread.
+    Bundled,
+    /// A plugin the user installed into their own plugin directory. Nothing of
+    /// it runs until the user approves it, and approving it trusts its code
+    /// with broad access.
+    Manual,
+}
+
+impl PluginOrigin {
+    /// The short line the plugin sheet shows for this origin.
+    pub fn label(self) -> &'static str {
+        match self {
+            PluginOrigin::Bundled => "Bundled with Proofread",
+            PluginOrigin::Manual => "Installed manually",
+        }
+    }
+
+    /// Whether the user must approve this plugin before it runs.
+    pub fn needs_approval(self) -> bool {
+        matches!(self, PluginOrigin::Manual)
+    }
+}
+
 /// One discovered plugin, as the approval sheet presents it before anything
 /// runs.
 ///
@@ -73,6 +101,7 @@ pub struct PluginEntry {
     id: String,
     name: String,
     version: String,
+    origin: PluginOrigin,
     /// The manifest's requested authority, or `None` when the host could not
     /// read it and must refuse approval.
     requests: Option<RequestedAuthority>,
@@ -92,6 +121,12 @@ impl PluginEntry {
     /// The plugin's own version, or `unknown` when the manifest omits it.
     pub fn version(&self) -> &str {
         &self.version
+    }
+
+    /// Whether the plugin shipped with the application or was installed by the
+    /// user.
+    pub fn origin(&self) -> PluginOrigin {
+        self.origin
     }
 
     /// Whether the host could read what this plugin asks for.
@@ -173,7 +208,7 @@ enum Decision {
     Denied,
 }
 
-/// The one mounted script view; the slot is bounded and single.
+/// One mounted script view; the slot shows every loaded plugin's view.
 pub(crate) struct LoadedView {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -193,7 +228,8 @@ pub struct ExtensionHost {
     entries: Vec<PluginEntry>,
     problems: Vec<DiscoveryProblem>,
     decisions: BTreeMap<String, Decision>,
-    loaded: Option<LoadedView>,
+    /// Every loaded plugin's view, in plugin-id order.
+    loaded: Vec<LoadedView>,
     failure: Option<LoadFailure>,
     /// The comparison request/result bridge, shared with the host module and
     /// the materialized comparison surface through a GPUI global.
@@ -212,21 +248,41 @@ impl ExtensionHost {
     /// Nothing a manifest asks for is granted here, and no script is read
     /// beyond its manifest.
     pub fn new(sources: ExtensionSources, cx: &mut Context<Self>) -> Self {
-        let mut manager = PluginManager::new(vec![sources.plugin_dir().to_path_buf()])
-            .with_data_home(sources.data_home().to_path_buf());
+        // The bundled directory is searched first: discovery lets the first
+        // directory win a duplicate id and reports the loser, so a manual copy
+        // can neither replace a bundled plugin nor borrow its trust.
+        let mut directories = Vec::new();
+        directories.extend(sources.bundled_dir().map(Path::to_path_buf));
+        directories.push(sources.plugin_dir().to_path_buf());
+        let mut manager =
+            PluginManager::new(directories).with_data_home(sources.data_home().to_path_buf());
 
         // Read every manifest's own `capabilities` block before anything is
         // shown or run: the resolved grant cannot enumerate every requested
         // value, and an approval sheet must not hide authority.
-        let authorities = read_manifests(sources.plugin_dir());
+        let mut authorities = read_manifests(sources.plugin_dir());
+        let bundled = sources
+            .bundled_dir()
+            .map(read_manifests)
+            .unwrap_or_default();
+        let bundled_ids: Vec<String> = bundled.keys().cloned().collect();
+        authorities.extend(bundled);
         let mut entries = Vec::new();
         let mut problems = Vec::new();
         for result in manager.discover() {
             match result {
-                Ok(manifest) => entries.push(entry_for(
-                    &manifest,
-                    authorities.get(manifest.id()).cloned(),
-                )),
+                Ok(manifest) => {
+                    let origin = if bundled_ids.iter().any(|id| id == manifest.id()) {
+                        PluginOrigin::Bundled
+                    } else {
+                        PluginOrigin::Manual
+                    };
+                    entries.push(entry_for(
+                        &manifest,
+                        origin,
+                        authorities.get(manifest.id()).cloned(),
+                    ));
+                }
                 Err(error) => problems.push(problem_for(&error)),
             }
         }
@@ -304,7 +360,7 @@ impl ExtensionHost {
             entries,
             problems,
             decisions: BTreeMap::new(),
-            loaded: None,
+            loaded: Vec::new(),
             failure: None,
             bridge,
             forge,
@@ -331,7 +387,7 @@ impl ExtensionHost {
             entries,
             problems,
             decisions: BTreeMap::new(),
-            loaded: None,
+            loaded: Vec::new(),
             failure: None,
             bridge,
             forge,
@@ -381,11 +437,21 @@ impl ExtensionHost {
         self.runtime_problem.as_deref()
     }
 
-    /// The plugin currently holding the slot.
+    /// The first loaded plugin, by id: the convenient answer when exactly one
+    /// plugin is loaded. Use [`ExtensionHost::loaded_plugins`] when several may
+    /// be.
     pub fn loaded(&self) -> Option<(&str, &str)> {
         self.loaded
-            .as_ref()
+            .first()
             .map(|loaded| (loaded.id.as_str(), loaded.name.as_str()))
+    }
+
+    /// Every loaded plugin as `(id, name)`, in id order.
+    pub fn loaded_plugins(&self) -> Vec<(&str, &str)> {
+        self.loaded
+            .iter()
+            .map(|loaded| (loaded.id.as_str(), loaded.name.as_str()))
+            .collect()
     }
 
     /// Approve one plugin and load it into the slot.
@@ -421,9 +487,10 @@ impl ExtensionHost {
             return;
         };
 
-        // The slot is bounded and single: approving another plugin replaces the
-        // view that currently holds it.
-        self.unload_all();
+        // Approving a plugin that is already loaded reloads it. Every other
+        // loaded plugin stays: plugins compose, and one unloads without
+        // touching the rest.
+        self.unload_plugin(id);
 
         self.decisions.insert(id.to_owned(), Decision::Approved);
         // The load session is what a contribution declared during this load is
@@ -448,8 +515,8 @@ impl ExtensionHost {
                 self.sync_loaded();
             }
             Err(error) => {
-                self.bridge.borrow_mut().fail_load();
-                self.forge.borrow_mut().fail_load();
+                self.bridge.borrow_mut().fail_load(id);
+                self.forge.borrow_mut().fail_load(id);
                 self.decisions.remove(id);
                 self.sync_loaded();
                 self.failure = Some(self.failure_for(id, format!("{error:#}")));
@@ -458,20 +525,44 @@ impl ExtensionHost {
         cx.notify();
     }
 
+    /// Load every bundled plugin without asking.
+    ///
+    /// Bundled plugins are first-party code that shipped with the application,
+    /// so the user has already made the trust decision by installing it. This
+    /// is the one path that loads code without a per-plugin approval, and it
+    /// reads only the bundled directory the application's packaging named. A
+    /// bundled plugin that fails to load is reported like any other load
+    /// failure and does not stop the rest.
+    pub fn load_bundled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bundled: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.origin == PluginOrigin::Bundled)
+            .map(|entry| entry.id.clone())
+            .collect();
+        for id in bundled {
+            if self.manager.plugin(&id).is_none() {
+                self.approve(&id, window, cx);
+            }
+        }
+    }
+
     /// Refuse one plugin without running anything.
     pub fn deny(&mut self, id: &str, cx: &mut Context<Self>) {
         self.decisions.insert(id.to_owned(), Decision::Denied);
         cx.notify();
     }
 
-    /// Remove the plugin view from the slot and free it.
+    /// Unload one plugin and free its view.
     ///
-    /// Everything the plugin owned — its view, its declared contributions, the
-    /// selected tool, and any request or result — is dropped with it. The
+    /// Everything that plugin owned — its view, its declared contributions, the
+    /// selected tool, and any request or result — is dropped with it. Every
+    /// other loaded plugin keeps its contributions and keeps working. The
     /// comparison context remains, and the built-in text tool is selectable
-    /// again.
-    pub fn unload_loaded(&mut self, cx: &mut Context<Self>) {
-        self.unload_all();
+    /// again when the unloaded plugin supplied the selected tool.
+    pub fn unload(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.unload_plugin(id);
+        self.refresh_loaded_view(cx);
         cx.notify();
     }
 
@@ -674,7 +765,12 @@ impl ExtensionHost {
     /// Ask the loaded view to rebuild, re-running its computation when its
     /// contribution is selected.
     fn refresh_loaded_view(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.loaded.as_ref().map(|loaded| loaded.view.clone()) {
+        let views: Vec<_> = self
+            .loaded
+            .iter()
+            .map(|loaded| loaded.view.clone())
+            .collect();
+        for view in views {
             view.update(cx, |view, cx| view.refresh(cx));
         }
     }
@@ -702,31 +798,30 @@ impl ExtensionHost {
         });
     }
 
-    pub(crate) fn loaded_view(&self) -> Option<&LoadedView> {
-        self.loaded.as_ref()
+    pub(crate) fn loaded_views(&self) -> &[LoadedView] {
+        &self.loaded
     }
 
-    fn unload_all(&mut self) {
-        let ids: Vec<String> = self
-            .manager
-            .loaded()
-            .map(|plugin| plugin.id().to_owned())
-            .collect();
-        for id in ids {
-            self.manager.unload(&id);
-            self.decisions.remove(&id);
-        }
-        self.bridge.borrow_mut().unload();
-        self.forge.borrow_mut().unload();
+    fn unload_plugin(&mut self, id: &str) {
+        self.manager.unload(id);
+        self.decisions.remove(id);
+        self.bridge.borrow_mut().unload(id);
+        self.forge.borrow_mut().unload(id);
         self.sync_loaded();
     }
 
     fn sync_loaded(&mut self) {
-        self.loaded = self.manager.loaded().next().map(|plugin| LoadedView {
-            id: plugin.id().to_owned(),
-            name: plugin.manifest().name().to_owned(),
-            view: plugin.view().clone(),
-        });
+        let mut loaded: Vec<LoadedView> = self
+            .manager
+            .loaded()
+            .map(|plugin| LoadedView {
+                id: plugin.id().to_owned(),
+                name: plugin.manifest().name().to_owned(),
+                view: plugin.view().clone(),
+            })
+            .collect();
+        loaded.sort_by(|a, b| a.id.cmp(&b.id));
+        self.loaded = loaded;
     }
 
     /// The requested authority of one discovered plugin, if it was readable.
@@ -754,11 +849,16 @@ impl ExtensionHost {
 }
 
 /// Read one discovered manifest into the sheet's inert row.
-fn entry_for(manifest: &PluginManifest, requests: Option<RequestedAuthority>) -> PluginEntry {
+fn entry_for(
+    manifest: &PluginManifest,
+    origin: PluginOrigin,
+    requests: Option<RequestedAuthority>,
+) -> PluginEntry {
     PluginEntry {
         id: manifest.id().to_owned(),
         name: manifest.name().to_owned(),
         version: manifest.version().to_owned(),
+        origin,
         requests,
     }
 }

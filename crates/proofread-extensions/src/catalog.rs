@@ -12,7 +12,20 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _,
 };
 
-use crate::host::{ExtensionHost, PluginEntry, PluginStatus};
+use crate::host::{ExtensionHost, PluginEntry, PluginOrigin, PluginStatus};
+
+/// What the sheet says about a plugin the user installed themselves.
+///
+/// It states the trust decision plainly: manually installed code runs inside
+/// Proofread with broad access to review data, and there is no sandbox. The
+/// requests listed beside it are what the runtime is asked to grant, not a
+/// limit on what the code can do with the data it is given.
+pub const MANUAL_TRUST_WARNING: &str = "Installed by you, not shipped with Proofread. Approving it \
+trusts its code with broad access: it runs inside Proofread and can read the review data it is \
+given. Proofread does not sandbox plugins.";
+
+/// What the sheet says about a plugin that shipped with Proofread.
+pub const BUNDLED_NOTE: &str = "Shipped with Proofread. It runs without asking.";
 
 /// The plugin sheet's content: inert discovery plus approval and denial.
 pub(crate) struct PluginCatalog {
@@ -42,15 +55,17 @@ impl PluginCatalog {
         let deny_id = id.clone();
         let host_for_unload = self.host.clone();
         let unload_id = id.clone();
+        let origin = entry.origin();
 
         v_flex()
             .id(format!("plugin-row-{}", entry.id()))
             .role(Role::Group)
             .test_support()
             .aria_label(format!(
-                "{} {} — {}",
+                "{} {} — {} — {}",
                 entry.name(),
                 entry.version(),
+                origin.label(),
                 status.label()
             ))
             .gap_2()
@@ -81,6 +96,32 @@ impl PluginCatalog {
                             .child(format!("{} · {}", entry.id(), entry.version())),
                     ),
             )
+            .child({
+                let (text, color) = match origin {
+                    PluginOrigin::Bundled => (BUNDLED_NOTE, muted_foreground),
+                    PluginOrigin::Manual => (MANUAL_TRUST_WARNING, danger),
+                };
+                v_flex()
+                    .id(format!("plugin-origin-{}", entry.id()))
+                    .test_support()
+                    .aria_label(format!("{}. {}", origin.label(), text))
+                    .gap_1()
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_medium()
+                            .text_color(foreground)
+                            .child(origin.label()),
+                    )
+                    .child(
+                        div()
+                            .id(format!("plugin-trust-{}", entry.id()))
+                            .test_support()
+                            .aria_label(text)
+                            .text_color(color)
+                            .child(text),
+                    )
+            })
             .child({
                 let requests = entry.request_summary();
                 let lines: Vec<String> = entry.request_lines().to_vec();
@@ -128,13 +169,14 @@ impl PluginCatalog {
                     .child(div().flex_1())
                     .when(status == PluginStatus::Loaded, |row| {
                         let host = host_for_unload.clone();
+                        let unload_id = unload_id.clone();
                         row.child(
                             Button::new(format!("plugin-unload-{}", unload_id))
                                 .small()
                                 .outline()
                                 .label("Unload")
                                 .on_click(move |_: &ClickEvent, _window, cx| {
-                                    host.update(cx, |host, cx| host.unload_loaded(cx));
+                                    host.update(cx, |host, cx| host.unload(&unload_id, cx));
                                 }),
                         )
                     })
@@ -143,7 +185,11 @@ impl PluginCatalog {
                             Button::new(format!("plugin-approve-{}", approve_id))
                                 .small()
                                 .outline()
-                                .label("Approve and load")
+                                .label(if origin.needs_approval() {
+                                    "Approve and load"
+                                } else {
+                                    "Load"
+                                })
                                 .disabled(!entry.requests_are_known())
                                 .on_click(move |_: &ClickEvent, window, cx| {
                                     host_for_approve.update(cx, |host, cx| {
@@ -151,15 +197,18 @@ impl PluginCatalog {
                                     });
                                 }),
                         )
-                        .child(
-                            Button::new(format!("plugin-deny-{}", deny_id))
-                                .small()
-                                .ghost()
-                                .label("Deny")
-                                .on_click(move |_: &ClickEvent, _window, cx| {
-                                    host_for_deny.update(cx, |host, cx| host.deny(&deny_id, cx));
-                                }),
-                        )
+                        .when(origin.needs_approval(), |row| {
+                            row.child(
+                                Button::new(format!("plugin-deny-{}", deny_id))
+                                    .small()
+                                    .ghost()
+                                    .label("Deny")
+                                    .on_click(move |_: &ClickEvent, _window, cx| {
+                                        host_for_deny
+                                            .update(cx, |host, cx| host.deny(&deny_id, cx));
+                                    }),
+                            )
+                        })
                     }),
             )
     }
@@ -192,10 +241,10 @@ impl Render for PluginCatalog {
                 div()
                     .id("plugins-intro")
                     .test_support()
-                    .aria_label("Local plugins. Nothing runs until you approve it.")
+                    .aria_label("Plugins you install run only after you approve them. Bundled plugins ship with Proofread.")
                     .text_xs()
                     .text_color(muted_foreground)
-                    .child("Local plugins. Nothing runs until you approve it."),
+                    .child("Plugins you install run only after you approve them. Bundled plugins ship with Proofread."),
             )
             .child(
                 div()
@@ -265,13 +314,18 @@ impl Render for PluginCatalog {
                 .id("plugins-grant-note")
                 .test_support()
                 .aria_label(
-                    "Approval grants exactly the entries above; only non-secret session variables are ambient.",
+                    "Plugins are not sandboxed. Approving one trusts its code with the review data it is given; unloading stops it but cannot take back anything it already sent.",
                 )
                 .v_flex()
                 .gap_1()
                 .text_xs()
                 .text_color(muted_foreground)
-                .child("Approval grants exactly the entries above. A grant that is not listed is not given.")
+                .child(
+                    "Plugins are not sandboxed. Approving one trusts its code with the review \
+                     data it is given; the requests above are what it asks the runtime for, \
+                     not a limit on what it can do. Unloading stops it but cannot take back \
+                     anything it already sent.",
+                )
                 .child(
                     "The runtime also exposes a fixed list of non-secret session variables \
                      (home, locale, paths) to every plugin without a request.",
