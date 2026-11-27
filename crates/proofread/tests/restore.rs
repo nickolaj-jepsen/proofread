@@ -1904,6 +1904,69 @@ fn a_native_completion_commits_its_actual_context_before_the_window_closes(
 }
 
 #[gpui_kit::test]
+fn a_close_before_an_occupied_branch_hands_off_keeps_its_settled_context(cx: &mut TestAppContext) {
+    let (fixture, [_, second, _]) = history_fixture();
+    let (_checkout, linked) = fixture.link_worktree("review", second);
+    let before_main = fixture.watch_checkout(fixture.path());
+    let before_linked = fixture.watch_checkout(&linked);
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    // The store is already flushed with the main checkout, and the picker's rows
+    // are read: neither is what this scenario is about.
+    cx.run_until_parked();
+    warm_checkout_picker(cx, handle, "review");
+    let state_a = std::fs::read_to_string(root.state_file()).expect("the main context was saved");
+    assert!(
+        state_a.contains(&fixture.path().to_string_lossy().to_string())
+            && !state_a.contains(&linked.to_string_lossy().to_string()),
+        "the state on file names the main checkout only: {state_a}"
+    );
+
+    // Choose the occupied branch and close at once, while the write is running.
+    // Nothing here waits for the write: the close is what the scenario is about.
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.update(|window, cx| choose_prepared_checkout(window, cx, "review"));
+    visual.update(|window, cx| window.render_frame(cx));
+    assert!(
+        !visual.simulate_close(),
+        "the close waits while the checkout command is still owned"
+    );
+    assert_eq!(
+        visual.windows().len(),
+        1,
+        "the window is still there while the command settles"
+    );
+
+    // The write finishes, the occupancy is resolved by opening that worktree, its
+    // actual context is committed and saved, and only then does the window go —
+    // by itself.
+    close_window(&mut visual.cx, handle);
+    let state_b =
+        std::fs::read_to_string(root.state_file()).expect("the settled context was saved");
+    assert!(
+        state_b.contains(&linked.to_string_lossy().to_string()),
+        "the settled actual context — the linked worktree — is on file: {state_b}"
+    );
+
+    // A fresh root from the same store restores it, and neither checkout moved.
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("review")
+    });
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch review")
+    });
+    assert_eq!(fixture.watch_checkout(fixture.path()), before_main);
+    assert_eq!(fixture.watch_checkout(&linked), before_linked);
+}
+
+#[gpui_kit::test]
 fn a_refused_checkout_still_lets_the_deferred_close_finish(cx: &mut TestAppContext) {
     let (fixture, [_, second, _]) = history_fixture();
     branch_at(&fixture, "review", second);
