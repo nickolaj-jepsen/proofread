@@ -203,11 +203,17 @@ pub(crate) fn body(
         FollowState::Failed(problem) => Some(problem.clone()),
         _ => None,
     };
+    // An empty answer has three honest explanations, and the band above names
+    // the outcome. The difference matters to the reviewer: a file newer than the
+    // history held here is expected, an undetected rename means the older
+    // commits are listed under another name, and a review whose commit is no
+    // longer reachable is stale rather than missing.
     let empty_hint =
         matches!(&scope.state, FollowState::Ready(page) if page.is_empty()).then(|| {
             format!(
-                "No reachable commit changed {}. The file may be new to this \
-                 history, or an earlier name of it was not detected as a rename.",
+                "{} may be newer than the commits this repository holds, an earlier \
+                 name of it may not have been detected as a rename, or the commit \
+                 this review came from may no longer be reachable from a ref.",
                 scope.display()
             )
         });

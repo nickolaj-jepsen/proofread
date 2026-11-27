@@ -817,8 +817,9 @@ fn a_file_whose_commits_left_the_reachable_history_states_no_matches(cx: &mut Te
         assert_eq!(
             window.find("proofread-follow-empty").label(),
             Some(
-                "No reachable commit changed src/view.rs. The file may be new to this \
-                 history, or an earlier name of it was not detected as a rename."
+                "src/view.rs may be newer than the commits this repository holds, an \
+                 earlier name of it may not have been detected as a rename, or the \
+                 commit this review came from may no longer be reachable from a ref."
             ),
             "the empty answer is explained, not left as a blank list"
         );
