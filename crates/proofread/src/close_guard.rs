@@ -66,10 +66,17 @@ impl CloseGuard {
         if wait {
             return;
         }
-        self.deferred.set(false);
-        self.window
+        // The close is forgotten only once the window is actually going; a
+        // removal that could not run now (the window is mid-update, say) leaves
+        // the request waiting, so the next completion or close request retries it
+        // instead of leaving the reviewer with a window nobody closes.
+        if self
+            .window
             .update(cx, |_, window, _| window.remove_window())
-            .ok();
+            .is_ok()
+        {
+            self.deferred.set(false);
+        }
     }
 }
 
@@ -106,7 +113,8 @@ pub(crate) fn install(window: &mut Window, delays: Vec<CloseDelay>, cx: &App) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext, VisualContext as _};
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -147,11 +155,93 @@ mod tests {
         assert_eq!(asks.get(), 2, "both participants were asked");
 
         busy.set(false);
-        visual.update(|_, cx| guard.complete(cx));
+        visual.cx.update(|cx| guard.complete(cx));
         assert!(!guard.deferred(), "the completed close is forgotten");
         assert_eq!(asks.get(), 4, "both participants were asked again");
         // Whether the window the guard removed is gone is asserted through the
         // production composition in `tests/restore.rs`, where the real window
         // and the real writer exist; here the composition rule is the subject.
+    }
+
+    /// Supplemental: whichever of the two participants finishes last completes
+    /// the close, in either order, and neither order removes the window early.
+    ///
+    /// The participants stand for the two real ones — a native checkout write and
+    /// the workspace state save — which the production scenarios in
+    /// `tests/restore.rs` drive together with a real repository and a real store.
+    /// That seam cannot force one completion order deterministically without an
+    /// artificial delay, so the ordering rule itself is pinned here on the real
+    /// production guard: a completion re-asks every participant and removes the
+    /// window only when all have let go.
+    #[gpui_kit::test]
+    fn the_last_finishing_participant_completes_the_close_in_either_order(cx: &mut TestAppContext) {
+        for native_first in [false, true] {
+            let native_busy = Rc::new(Cell::new(true));
+            let state_busy = Rc::new(Cell::new(true));
+            let native = {
+                let busy = Rc::clone(&native_busy);
+                Box::new(move |_: &mut App| busy.get())
+            };
+            let state = {
+                let busy = Rc::clone(&state_busy);
+                Box::new(move |_: &mut App| busy.get())
+            };
+            let visual = cx.add_empty_window();
+            let window = visual.window_handle();
+            let guard = visual.update(|window, cx| install(window, vec![native, state], cx));
+
+            assert!(
+                !visual.simulate_close(),
+                "both participants are busy, so the close waits"
+            );
+            // The participant that finishes first completes nothing by itself.
+            if native_first {
+                native_busy.set(false);
+            } else {
+                state_busy.set(false);
+            }
+            visual.cx.update(|cx| guard.complete(cx));
+            assert!(
+                guard.deferred(),
+                "one participant is still busy, so the close is still deferred \
+                 (native first: {native_first})"
+            );
+            assert!(
+                !window_is_gone(visual, window),
+                "the window is still there while a participant works \
+                 (native first: {native_first})"
+            );
+
+            // The last one to finish completes the close the reviewer asked for.
+            if native_first {
+                state_busy.set(false);
+            } else {
+                native_busy.set(false);
+            }
+            visual.cx.update(|cx| guard.complete(cx));
+            assert!(
+                !guard.deferred(),
+                "the close is completed once both participants are done \
+                 (native first: {native_first})"
+            );
+            assert!(
+                window_is_gone(visual, window),
+                "the deferred close removed the window without a second request \
+                 (native first: {native_first})"
+            );
+        }
+    }
+
+    /// Whether the platform has finished removing this window.
+    fn window_is_gone(cx: &mut gpui_kit::VisualTestContext, window: AnyWindowHandle) -> bool {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if cx.windows().is_empty() {
+                return true;
+            }
+            let _ = cx.update_window(window, |_, window, cx| window.render_frame(cx));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        cx.windows().is_empty()
     }
 }

@@ -834,7 +834,13 @@ impl Proofread {
                 }
                 // Only a context the workspace actually shows is remembered: a
                 // refused path or a rejected worktree never reaches the store.
+                // A checkout's own read-back arrives here too, so the context it
+                // committed is queued *before* any deferred close is considered;
+                // the save it starts then keeps that close waiting until on disk.
                 self.note_committed_context(cx);
+                if !self.local.read(cx).checkout_in_flight() {
+                    self.complete_deferred_close(cx);
+                }
                 cx.notify();
             }
             LocalGitEvent::Prepared {
@@ -870,10 +876,12 @@ impl Proofread {
                 // workspace displays is untouched until the checkout reports.
                 // A write that ended — succeeded, was refused, or could not read
                 // its checkout back — may be the last participant a deferred
-                // close was waiting for, so the guard is asked again; it stays
-                // deferred while anything else, this workspace's save included,
-                // is still working.
-                self.complete_deferred_close(cx);
+                // close was waiting for. A write that is *still* running is not
+                // asked again here: its own participant just said so, and
+                // re-asking while it runs would only repeat that answer.
+                if !self.local.read(cx).checkout_in_flight() {
+                    self.complete_deferred_close(cx);
+                }
                 cx.notify();
             }
             LocalGitEvent::CheckoutFinished => {

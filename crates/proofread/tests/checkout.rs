@@ -11,6 +11,7 @@
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext};
@@ -992,15 +993,33 @@ fn a_running_checkout_defers_the_normal_window_close(cx: &mut TestAppContext) {
         "the deferred close is explained: {notice:?}"
     );
 
-    settle_until(&mut visual.cx, handle, |window| {
-        window.find("proofread-repository-head").label() == Some("branch review")
-    });
+    // The write finishes even though the close was requested mid-write, and the
+    // close the reviewer asked for is then completed by the window's one close
+    // guard itself: it asks every participant — this checkout write and the
+    // workspace state save beside it — and removes the window only when none is
+    // busy. A second close is therefore not needed, which is what the composed
+    // single callback means; the durable fact below still proves the write was
+    // not dropped with the close request.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && !visual.windows().is_empty() {
+        visual.run_until_parked();
+        if visual.windows().is_empty() {
+            break;
+        }
+        let _ = visual
+            .cx
+            .update_window(handle, |_, window, cx| window.render_frame(cx));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        visual.windows().is_empty(),
+        "the close the reviewer asked for completes once the checkout write finishes"
+    );
     assert_eq!(
         fixture.head_name(fixture.path()).as_deref(),
         Some("refs/heads/review"),
         "the checkout finished rather than being dropped with the close request"
     );
-    assert!(visual.simulate_close(), "an idle window closes normally");
 }
 
 #[gpui_kit::test]

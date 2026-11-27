@@ -112,6 +112,37 @@ impl Fixture {
     }
 
     /// Everything a restart must leave untouched, in both checkouts.
+    /// The full name of the branch `HEAD` points at, when it names one.
+    ///
+    /// Read from the checkout's own `HEAD`, which is the durable fact; the
+    /// library's `head()` resolves it to a commit, losing the symbolic name.
+    fn head_name(&self, at: &Path) -> Option<String> {
+        let repository = git2::Repository::open(at).expect("the checkout");
+        let head = std::fs::read_to_string(repository.path().join("HEAD")).ok()?;
+        head.trim().strip_prefix("ref: ").map(str::to_owned)
+    }
+
+    /// Every reference and the commit it names, sorted, for comparisons.
+    fn refs(&self) -> Vec<(String, String)> {
+        let mut refs: Vec<(String, String)> = self
+            .repository
+            .references()
+            .expect("refs")
+            .map(|reference| {
+                let reference = reference.expect("a reference");
+                (
+                    reference.name().unwrap_or_default().to_owned(),
+                    reference
+                        .target()
+                        .map(|oid| oid.to_string())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        refs.sort();
+        refs
+    }
+
     fn snapshot(&self) -> Snapshot {
         let mut checkouts = vec![self.path().to_path_buf()];
         let mut snapshots = Vec::new();
@@ -1616,4 +1647,267 @@ fn a_relative_dot_dot_path_through_a_symlink_restores_the_opened_repository(
         before,
         "neither checkout was moved by opening or restoring"
     );
+}
+
+/// An existing local branch at an earlier commit, so it can be checked out in
+/// place (it is checked out nowhere else yet).
+fn branch_at(fixture: &Fixture, name: &str, at: git2::Oid) {
+    let commit = fixture
+        .repository
+        .find_commit(at)
+        .expect("the branch's commit");
+    fixture
+        .repository
+        .branch(name, &commit, false)
+        .expect("an existing local branch");
+}
+
+/// Open the checkout picker, choose `branch`, and confirm the write started.
+fn choose_checkout(cx: &mut TestAppContext, handle: AnyWindowHandle, branch: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-checkout-branch", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the checkout picker");
+    let row = format!("proofread-checkout/refs/heads/{branch}");
+    settle_until(cx, handle, |window| window.try_find(row.clone()).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.click(row, cx);
+        window.render_frame(cx);
+    })
+    .expect("choose the branch to check out");
+}
+
+/// Wait, in bounded steps, until the window is gone, rendering while it exists.
+fn close_window(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        cx.run_until_parked();
+        if cx.windows().is_empty() {
+            return;
+        }
+        let _ = cx.update_window(handle, |_, window, cx| window.render_frame(cx));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the window did not close within 30 s");
+}
+
+#[gpui_kit::test]
+fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &mut TestAppContext) {
+    let (fixture, [_, second, _]) = history_fixture();
+    branch_at(&fixture, "review", second);
+    let refs_before = fixture.refs();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+
+    // The reviewer drags the divider (queueing a state save) and asks for a
+    // checkout, then closes the window before either can be written.
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    let dragged = visual.update(|window, cx| {
+        let divider = window.find(("resizable-handle", 0_usize));
+        let start = divider.bounds().center();
+        window.drag(start, point(start.x + px(120.), start.y), cx);
+        window.render_frame(cx);
+        pane_width(window, "proofread-history-pane")
+    });
+    choose_checkout(&mut visual.cx, handle, "review");
+    visual.update(|window, _cx| {
+        assert!(
+            window.find("proofread-checkout-busy").visible(),
+            "the checkout write is running when the close is asked for"
+        );
+    });
+    assert!(
+        !visual.simulate_close(),
+        "the window stays open while the write and the queued save are outstanding"
+    );
+    assert_eq!(
+        visual.windows().len(),
+        1,
+        "the window is still there until both participants finish"
+    );
+
+    // Neither participant is abandoned: the window goes by itself once both are
+    // done, and no second close is asked for.
+    close_window(&mut visual.cx, handle);
+
+    // The intended checkout landed, and nothing else in the repository moved.
+    assert_eq!(
+        fixture.head_name(fixture.path()).as_deref(),
+        Some("refs/heads/review"),
+        "the checkout wrote the branch the reviewer chose"
+    );
+    assert_eq!(
+        fixture.refs(),
+        refs_before,
+        "checking out an existing branch created and moved no ref"
+    );
+    let state = root.state_file();
+    assert!(
+        state.starts_with(root.dir.path()),
+        "the state file is the application's own, outside the repository"
+    );
+
+    // A fresh root from the same isolated store restores the committed checkout,
+    // its actual branch, and the geometry the drag queued before the close.
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch review")
+    });
+    settle_until(&mut restarted, handle, |window| {
+        (pane_width(window, "proofread-history-pane").as_f32() - dragged.as_f32()).abs() <= 1.
+    });
+    assert_eq!(
+        fixture.head_name(fixture.path()).as_deref(),
+        Some("refs/heads/review"),
+        "restoring performed no checkout of its own"
+    );
+}
+
+#[gpui_kit::test]
+fn a_close_after_a_checkout_queued_a_new_context_keeps_that_context(cx: &mut TestAppContext) {
+    let (fixture, [_, second, _]) = history_fixture();
+    let (_checkout, _linked) = fixture.link_worktree("review", second);
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+
+    // The branch is checked out in another worktree, so choosing it is the
+    // read-only route that opens that worktree — a navigation whose committed
+    // context is what the state must have on disk when the window closes.
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    choose_checkout(&mut visual.cx, handle, "review");
+    settle_until(&mut visual.cx, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("review")
+    });
+    if visual.simulate_close() {
+        // A close the workspace does not defer is the platform's to perform.
+        let _ = visual
+            .cx
+            .update_window(handle, |_, window, _| window.remove_window());
+    }
+    close_window(&mut visual.cx, handle);
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-worktree").label() == Some("review")
+    });
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch review")
+    });
+}
+
+#[gpui_kit::test]
+fn a_refused_checkout_still_lets_the_deferred_close_finish(cx: &mut TestAppContext) {
+    let (fixture, [_, second, _]) = history_fixture();
+    branch_at(&fixture, "review", second);
+    // The reviewer has unstaged work: the checkout will be refused, and the
+    // refusal must clear the busy state so a deferred close can complete.
+    std::fs::write(fixture.path().join("notes.txt"), "local work\n").expect("unstaged work");
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    let _dragged = visual.update(|window, cx| {
+        let divider = window.find(("resizable-handle", 0_usize));
+        let start = divider.bounds().center();
+        window.drag(start, point(start.x + px(120.), start.y), cx);
+        window.render_frame(cx);
+        pane_width(window, "proofread-history-pane")
+    });
+    choose_checkout(&mut visual.cx, handle, "review");
+    assert!(
+        !visual.simulate_close(),
+        "the close waits while the refusal is still being decided"
+    );
+    close_window(&mut visual.cx, handle);
+
+    // The refused write changed nothing, and the committed context is what the
+    // next run restores.
+    assert_eq!(
+        fixture.head_name(fixture.path()).as_deref(),
+        Some("refs/heads/main"),
+        "the refusal left the checked-out branch alone"
+    );
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch main")
+    });
+}
+
+#[gpui_kit::test]
+fn a_failed_state_save_still_lets_the_deferred_close_finish_and_keeps_the_old_state(
+    cx: &mut TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (fixture, _) = history_fixture();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+    let good = std::fs::read_to_string(root.state_file()).expect("the first state was written");
+
+    // The state directory stops accepting writes, and the reviewer then changes
+    // the layout and closes.
+    let directory = root
+        .state_file()
+        .parent()
+        .expect("the state directory")
+        .to_path_buf();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o500))
+        .expect("make the state directory read-only");
+
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.update(|window, cx| {
+        let divider = window.find(("resizable-handle", 0_usize));
+        let start = divider.bounds().center();
+        window.drag(start, point(start.x + px(160.), start.y), cx);
+        window.render_frame(cx);
+    });
+    assert!(
+        !visual.simulate_close(),
+        "the close waits for the save that was queued"
+    );
+    // A save that cannot be written releases the close instead of holding the
+    // window for ever.
+    close_window(&mut visual.cx, handle);
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .expect("restore the state directory's permissions");
+
+    // The state that was already good is still there, and a restart uses it.
+    let after = std::fs::read_to_string(root.state_file()).expect("the earlier state survives");
+    assert_eq!(
+        after, good,
+        "the failed write left the previous state intact"
+    );
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-crumb-repository").label() == Some(fixture.display_name().as_str())
+    });
 }
