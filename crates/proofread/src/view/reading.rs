@@ -145,6 +145,20 @@ impl Proofread {
             .into_any_element()
     }
 
+    /// Take the keyboard back to the changed-file list.
+    ///
+    /// Where the list is not on screen — a narrow window gives its column to
+    /// the diff — the same intent is the file picker, which is where the list
+    /// lives then.
+    pub(super) fn focus_file_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.files_navigator(cx) {
+            return;
+        }
+        if self.files_pane_fits(window) {
+            self.history_focus.focus(window, cx);
+        }
+    }
+
     /// Select one file from the list and show its diff.
     fn select_file_row(&mut self, id: &FileId, cx: &mut Context<Self>) {
         self.detail.update(cx, |detail, cx| {

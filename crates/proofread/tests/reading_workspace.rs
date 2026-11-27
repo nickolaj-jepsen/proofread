@@ -378,3 +378,84 @@ fn the_features_commits_are_one_disclosure_away_and_open_on_their_own(cx: &mut T
                 == Some("Propose every kind of change")
     });
 }
+
+/// The file indicator's text, such as `File 2 of 9`.
+fn file_position(window: &Window) -> String {
+    label_of(window, "proofread-file-indicator").unwrap_or_default()
+}
+
+/// The accessible label of the selected file row.
+fn selected_row(window: &Window) -> Option<String> {
+    window
+        .find_all_by_role(Role::ListItem)
+        .iter()
+        .find(|row| row.selected() == Some(true) && row.visible())
+        .and_then(|row| row.label().map(str::to_owned))
+        .filter(|label| label.contains(": "))
+}
+
+#[gpui_kit::test]
+fn a_branch_is_read_file_by_file_and_back_without_a_pointer(cx: &mut TestAppContext) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+
+    cx.update_window(handle, |_, window, cx| {
+        // The rows as the reviewer sees them, top to bottom.
+        let order: Vec<String> = file_rows(window)
+            .into_iter()
+            .filter(|label| label.contains(": "))
+            .collect();
+        assert_eq!(order.len(), 9);
+
+        window.click("proofread-history-header", cx);
+        assert_eq!(
+            window.find("proofread-history-header").label(),
+            Some("Changed files · 9"),
+            "the navigator says what it lists and how many"
+        );
+        assert_eq!(file_position(window), "File 1 of 9");
+        assert_eq!(selected_row(window).as_deref(), Some(order[0].as_str()));
+
+        window.press("down", cx);
+        assert_eq!(file_position(window), "File 2 of 9");
+        assert_eq!(
+            selected_row(window).as_deref(),
+            Some(order[1].as_str()),
+            "the arrow keys move the selection through the files"
+        );
+        window.press("end", cx);
+        assert_eq!(file_position(window), "File 9 of 9");
+        assert_eq!(selected_row(window).as_deref(), Some(order[8].as_str()));
+        window.press("home", cx);
+        assert_eq!(file_position(window), "File 1 of 9");
+        window.press("down", cx);
+        window.press("up", cx);
+        assert_eq!(file_position(window), "File 1 of 9");
+
+        // Enter hands the keyboard to the diff, and Escape brings it back.
+        window.press("down", cx);
+        window.press("enter", cx);
+        assert_eq!(window.find("proofread-detail-pane").focused(), Some(true));
+        assert_eq!(window.find("proofread-history-pane").focused(), Some(false));
+        window.press("]", cx);
+        assert_eq!(file_position(window), "File 3 of 9");
+        window.press("escape", cx);
+        assert_eq!(
+            window.find("proofread-history-pane").focused(),
+            Some(true),
+            "Escape returns to the file list"
+        );
+        assert_eq!(
+            selected_row(window).as_deref(),
+            Some(order[2].as_str()),
+            "the file the diff moved to is the one selected in the list"
+        );
+        window.press("]", cx);
+        assert_eq!(
+            file_position(window),
+            "File 4 of 9",
+            "the file commands work from the list as well"
+        );
+    })
+    .expect("read the branch from the keyboard");
+}

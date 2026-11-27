@@ -45,6 +45,16 @@ gpui_kit::actions!(
         ShowPreviousFile,
         /// Reveal the next file of the displayed comparison.
         ShowNextFile,
+        /// Reveal the first file of the displayed comparison.
+        ShowFirstFile,
+        /// Reveal the last file of the displayed comparison.
+        ShowLastFile,
+        /// Move the keyboard from the changed-file list into the diff.
+        FocusDiff,
+        /// Move the keyboard from the diff back to the changed-file list.
+        FocusFileList,
+        /// Choose a changed file of the displayed comparison by name.
+        GoToFile,
         /// Reveal the previous changed group of the displayed comparison.
         ShowPreviousChange,
         /// Reveal the next changed group of the displayed comparison.
@@ -187,6 +197,20 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("]", ShowNextFile, Some(DETAIL_KEY_CONTEXT)),
         KeyBinding::new("p", ShowPreviousChange, Some(DETAIL_KEY_CONTEXT)),
         KeyBinding::new("n", ShowNextChange, Some(DETAIL_KEY_CONTEXT)),
+        // The changed-file list is the navigator of a branch review: arrows move
+        // through the files, and the diff's own file and change keys work from
+        // it too, so the reviewer never has to remember which pane has focus.
+        KeyBinding::new("up", ShowPreviousFile, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("down", ShowNextFile, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("home", ShowFirstFile, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("end", ShowLastFile, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("[", ShowPreviousFile, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("]", ShowNextFile, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("p", ShowPreviousChange, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("n", ShowNextChange, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("enter", FocusDiff, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("escape", FocusFileList, Some(DETAIL_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-g", GoToFile, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("up", SelectPreviousGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("home", SelectFirstGroup, Some(GROUPS_KEY_CONTEXT)),

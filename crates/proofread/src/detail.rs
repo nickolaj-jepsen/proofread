@@ -578,6 +578,26 @@ impl ReviewDetail {
                 .is_some_and(|held| held.id() == comparison)
     }
 
+    /// Reveal the first file's first change.
+    pub fn show_first_file(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        shown.selected_file = 0;
+        shown.selected_change = 0;
+        self.reveal_file(cx);
+    }
+
+    /// Reveal the last file's first change.
+    pub fn show_last_file(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        shown.selected_file = shown.files.len().saturating_sub(1);
+        shown.selected_change = 0;
+        self.reveal_file(cx);
+    }
+
     /// Reveal the previous file's first change.
     pub fn show_previous_file(&mut self, cx: &mut Context<Self>) {
         let Some(shown) = self.shown.as_mut() else {

@@ -67,6 +67,7 @@ use crate::{
     ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
     ToggleBranchMode, ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
 };
+use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
 use pull_request::{AccountDialog, PullRequestDialog};
 
 /// The workspace context shown while no review source is open.
@@ -3808,6 +3809,35 @@ impl Proofread {
             body,
             cx,
         )
+        // The changed-file list's commands: the same file and change steps the
+        // diff owns, so they work from whichever pane has the keyboard.
+        .on_action(cx.listener(|this, _: &ShowPreviousFile, _, cx| {
+            this.detail
+                .update(cx, |detail, cx| detail.show_previous_file(cx))
+        }))
+        .on_action(cx.listener(|this, _: &ShowNextFile, _, cx| {
+            this.detail
+                .update(cx, |detail, cx| detail.show_next_file(cx))
+        }))
+        .on_action(cx.listener(|this, _: &ShowFirstFile, _, cx| {
+            this.detail
+                .update(cx, |detail, cx| detail.show_first_file(cx))
+        }))
+        .on_action(cx.listener(|this, _: &ShowLastFile, _, cx| {
+            this.detail
+                .update(cx, |detail, cx| detail.show_last_file(cx))
+        }))
+        .on_action(cx.listener(|this, _: &ShowPreviousChange, _, cx| {
+            this.detail
+                .update(cx, |detail, cx| detail.show_previous_change(cx))
+        }))
+        .on_action(cx.listener(|this, _: &ShowNextChange, _, cx| {
+            this.detail
+                .update(cx, |detail, cx| detail.show_next_change(cx))
+        }))
+        .on_action(cx.listener(|this, _: &FocusDiff, window, cx| {
+            this.detail_focus.focus(window, cx);
+        }))
         .on_action(
             cx.listener(|this, _: &SelectPreviousRefTip, _, cx| this.select_ref_tip(false, cx)),
         )
@@ -3916,6 +3946,9 @@ impl Proofread {
         .on_action(cx.listener(|this, _: &ShowNextChange, _, cx| {
             this.detail
                 .update(cx, |detail, cx| detail.show_next_change(cx))
+        }))
+        .on_action(cx.listener(|this, _: &FocusFileList, window, cx| {
+            this.focus_file_list(window, cx);
         }))
     }
 
