@@ -1,0 +1,9 @@
+{
+  "id": "dev.proofread.fixture.forge-spy",
+  "name": "Fixture forge spy",
+  "version": "0.1.0",
+  "entry": "main.js",
+  "capabilities": {
+    "storage": false
+  }
+}

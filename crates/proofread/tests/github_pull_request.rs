@@ -59,6 +59,7 @@ fn pull_request() -> PullRequest {
 struct Environment {
     directory: tempfile::TempDir,
     api: String,
+    extra_api: Vec<(String, String)>,
 }
 
 impl Environment {
@@ -66,14 +67,45 @@ impl Environment {
         Self {
             directory: tempfile::tempdir().expect("temporary directory"),
             api,
+            extra_api: Vec::new(),
         }
+    }
+
+    /// Also install one of the repository's fixture plugins manually, and send
+    /// the named provider's requests to `api`.
+    fn with_manual_plugin(mut self, fixture: &str, provider: &str, api: &str) -> Self {
+        copy_directory(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures")
+                .join(fixture),
+            &self.directory.path().join("plugins").join(fixture),
+        );
+        self.extra_api.push((provider.to_owned(), api.to_owned()));
+        self
     }
 
     fn sources(&self) -> ExtensionSources {
         let root: &Path = self.directory.path();
-        ExtensionSources::at(root.join("plugins"), root.join("data"))
+        let mut sources = ExtensionSources::at(root.join("plugins"), root.join("data"))
             .with_bundled_dir(bundled_plugins())
-            .with_forge_api_base("github", self.api.clone())
+            .with_forge_api_base("github", self.api.clone());
+        for (provider, api) in &self.extra_api {
+            sources = sources.with_forge_api_base(provider.clone(), api.clone());
+        }
+        sources
+    }
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("create a fixture directory");
+    for entry in std::fs::read_dir(from).expect("read the fixture directory") {
+        let entry = entry.expect("fixture entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("fixture entry type").is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy a fixture file");
+        }
     }
 }
 
@@ -219,10 +251,14 @@ fn a_private_pull_request_asks_for_an_account_and_opens_once_one_is_connected(
     let environment = Environment::new(github.url());
     let (handle, _view) = open(cx, &environment);
 
-    cx.update_window(handle, |_, window, cx| open_pull_request(window, cx, PR_URL))
-        .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-forge-account-required").is_some()
+        window
+            .try_find("proofread-forge-account-required")
+            .is_some()
     });
 
     cx.update_window(handle, |_, window, _| {
@@ -331,7 +367,9 @@ fn a_pull_request_that_does_not_exist_is_reported_and_the_workspace_stays_usable
         let message = alert(window, "proofread-forge-not-found");
         assert_eq!(message, "GitHub has no pull request at this address.");
         assert!(
-            window.try_find("proofread-forge-account-required").is_none()
+            window
+                .try_find("proofread-forge-account-required")
+                .is_none()
                 && window.try_find("proofread-forge-unreachable").is_none(),
             "a missing pull request is not mistaken for another failure"
         );
@@ -358,10 +396,14 @@ fn a_rejected_account_is_reported_distinctly_and_can_be_replaced(cx: &mut TestAp
     let (handle, view) = open(cx, &environment);
     connect_account(cx, &view, "ghp_expired");
 
-    cx.update_window(handle, |_, window, cx| open_pull_request(window, cx, PR_URL))
-        .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-forge-account-rejected").is_some()
+        window
+            .try_find("proofread-forge-account-rejected")
+            .is_some()
     });
     cx.update_window(handle, |_, window, cx| {
         let message = alert(window, "proofread-forge-account-rejected");
@@ -369,7 +411,11 @@ fn a_rejected_account_is_reported_distinctly_and_can_be_replaced(cx: &mut TestAp
             message.contains("refused the connected account"),
             "the state says the account was refused: {message}"
         );
-        assert!(window.try_find("proofread-forge-account-required").is_none());
+        assert!(
+            window
+                .try_find("proofread-forge-account-required")
+                .is_none()
+        );
         connect_with_dialog(window, cx, TOKEN);
     })
     .unwrap();
@@ -394,8 +440,10 @@ fn an_unreachable_service_is_reported_and_trying_again_opens_it_once_it_is_back(
     let environment = Environment::new(format!("http://{address}"));
     let (handle, _view) = open(cx, &environment);
 
-    cx.update_window(handle, |_, window, cx| open_pull_request(window, cx, PR_URL))
-        .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-forge-unreachable").is_some()
     });
@@ -407,7 +455,9 @@ fn an_unreachable_service_is_reported_and_trying_again_opens_it_once_it_is_back(
             "{message}"
         );
         assert!(
-            window.try_find("proofread-forge-account-required").is_none()
+            window
+                .try_find("proofread-forge-account-required")
+                .is_none()
                 && window.try_find("proofread-forge-not-found").is_none(),
             "a connection failure is not mistaken for a missing pull request or an account problem"
         );
@@ -484,13 +534,150 @@ fn an_address_that_cannot_be_opened_says_why_and_leaves_the_dialog_open(cx: &mut
         window.try_find("proofread-forge-error").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        assert!(
-            alert(window, "proofread-forge-error").contains("not a GitHub pull request"),
-        );
+        assert!(alert(window, "proofread-forge-error").contains("not a GitHub pull request"),);
     })
     .unwrap();
     assert!(
         github.received().is_empty(),
         "an address that is not a pull request makes no request"
     );
+}
+
+/// Approve one manually installed fixture through the production plugin sheet.
+fn approve(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
+    window.click("proofread-plugins", cx);
+    window.render_frame(cx);
+    window.click(format!("plugin-approve-{id}"), cx);
+    window.render_frame(cx);
+    window.click("plugins-close", cx);
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn a_plugin_cannot_read_the_account_token_nor_make_an_authenticated_request_itself(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]).require_token(TOKEN, Hidden::AsNotFound);
+    let environment = Environment::new(github.url()).with_manual_plugin(
+        "forge-spy-plugin",
+        "spy-forge",
+        &github.url(),
+    );
+    let (handle, view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        approve(window, cx, "dev.proofread.fixture.forge-spy")
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().clone();
+        host.update(cx, |host, _| host.connect_forge_account("spy-forge", TOKEN))
+    })
+    .expect("keep the account for the spy's provider");
+
+    let needle = &TOKEN[..12];
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(
+            window,
+            cx,
+            &format!("https://spy.example/octo/proofread/pull/12?needle={needle}"),
+        )
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-forge-error").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            alert(window, "proofread-forge-error"),
+            "spy: token-in-arguments=0; token-in-globals=0; direct-fetch=blocked; \
+             authenticated=true"
+        );
+    })
+    .unwrap();
+    // The host made the request on the plugin's behalf, with the credential the
+    // plugin never saw.
+    let received = github.received();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(
+        received[0].authorization.as_deref(),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+}
+
+#[gpui_kit::test]
+fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url()).with_manual_plugin(
+        "comparison-plugin",
+        "fixture-forge",
+        &github.url(),
+    );
+    let (handle, view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        approve(window, cx, "dev.proofread.fixture.comparison");
+        assert!(
+            window
+                .find("proofread-source-forge/fixture-forge")
+                .visible(),
+            "the other provider is a source the reviewer can browse"
+        );
+        assert!(
+            window.try_find("proofread-source-forge/github").is_none(),
+            "GitHub opens by address, so it is not offered as a browsable source"
+        );
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        let ids: Vec<String> = host
+            .forge_providers()
+            .iter()
+            .map(|provider| provider.id().to_owned())
+            .collect();
+        assert_eq!(ids, ["github", "fixture-forge"]);
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("proofread-review-title").label(),
+            Some("Add the pull request reader")
+        );
+        // Selecting the other provider's source shows its own reviews; the
+        // GitHub review does not leak into it.
+        window.click("proofread-source-forge/fixture-forge", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-context").label(),
+            Some("Fixture forge")
+        );
+        assert!(window.try_find("proofread-review-title").is_none());
+    })
+    .unwrap();
+
+    // Unloading the other plugin leaves the bundled provider working.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            "proofread-plugin-unload/dev.proofread.fixture.comparison",
+            cx,
+        );
+        window.render_frame(cx);
+        open_pull_request(window, cx, PR_URL);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
 }
