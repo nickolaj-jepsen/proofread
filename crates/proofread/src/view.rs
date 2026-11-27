@@ -617,21 +617,35 @@ impl Proofread {
                         // The selection is still a commit of the rows shown. The
                         // owner dropped the prepared comparison with the old
                         // context, so it is requested again from the actual
-                        // repository instead of being cleared.
-                        self.local_review = None;
+                        // repository — with the baseline the reviewer chose, not
+                        // silently reset to the first parent.
+                        let base = self
+                            .local_outcome
+                            .as_ref()
+                            .filter(|outcome| outcome.commit == selected)
+                            .map(|outcome| outcome.base.clone())
+                            .or_else(|| self.pending_parent(cx).map(ComparisonBase::Parent))
+                            .unwrap_or(ComparisonBase::FirstParent);
+                        self.local_outcome = None;
                         self.detail
                             .update(cx, |detail, cx| detail.begin_comparison(&selected, cx));
-                        let started = self
-                            .local
-                            .update(cx, |local, cx| local.request_commit(&selected, cx));
+                        let started = self.local.update(cx, |local, cx| {
+                            local.request_commit(&selected, base.clone(), cx)
+                        });
                         if let Err(problem) = started {
+                            self.local_outcome = Some(LocalOutcome {
+                                commit: selected,
+                                base,
+                                shown: false,
+                            });
                             self.detail
                                 .update(cx, |detail, cx| detail.show_problem(problem, cx));
                         }
                     } else {
                         // The rows no longer contain what was selected, so the
                         // comparison no longer describes anything on screen.
-                        self.local_review = None;
+                        self.local_description = None;
+                        self.local_outcome = None;
                         self.selected = None;
                         self.selected_group = None;
                         self.group_member = 0;
