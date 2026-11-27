@@ -38,7 +38,7 @@ pub use group::{
     GroupMember, GroupReference, REVIEW_GROUP_CONTRACT_VERSION, ReviewGroup, ReviewGroups,
 };
 pub use id::{ComparisonId, FileId, GroupId, ReviewId, ReviewSourceId, SnapshotId};
-pub use review::{Review, ReviewMetadata, ReviewSet};
+pub use review::{Review, ReviewMetadata, ReviewRevision, ReviewSet};
 pub use source::{ReviewSource, SourceProvenance};
 pub use tool::{
     ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,

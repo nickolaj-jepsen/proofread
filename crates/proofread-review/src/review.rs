@@ -10,6 +10,7 @@
 //! Selection uses the stable [`ComparisonId`]: given an identity, a set finds
 //! that comparison and the review it belongs to regardless of display order.
 
+use crate::branch::PinnedRevision;
 use crate::comparison::Comparison;
 use crate::id::{ComparisonId, ReviewId};
 use crate::source::ReviewSource;
@@ -24,6 +25,39 @@ pub struct ReviewMetadata {
     id: ReviewId,
     title: String,
     context: String,
+    description: String,
+    revisions: Vec<ReviewRevision>,
+}
+
+/// One named revision a review rests on, such as a pull request's base or head.
+///
+/// The role says what the revision is to the review; the pinned revision keeps
+/// the name the reviewer recognises and the full identity it resolved to, so
+/// what is shown is exactly what is being read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewRevision {
+    role: String,
+    revision: PinnedRevision,
+}
+
+impl ReviewRevision {
+    /// Names `revision` as the review's `role` (for example `Base`).
+    pub fn new(role: impl Into<String>, revision: PinnedRevision) -> Self {
+        Self {
+            role: role.into(),
+            revision,
+        }
+    }
+
+    /// What this revision is to the review.
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+
+    /// The revision, by name and full identity.
+    pub fn revision(&self) -> &PinnedRevision {
+        &self.revision
+    }
 }
 
 impl ReviewMetadata {
@@ -33,7 +67,21 @@ impl ReviewMetadata {
             id,
             title: title.into(),
             context: context.into(),
+            description: String::new(),
+            revisions: Vec::new(),
         }
+    }
+
+    /// Adds the author's longer description of the review.
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    /// Adds the exact revisions the review compares.
+    pub fn with_revisions(mut self, revisions: impl IntoIterator<Item = ReviewRevision>) -> Self {
+        self.revisions = revisions.into_iter().collect();
+        self
     }
 
     /// The stable identity of this review.
@@ -49,6 +97,16 @@ impl ReviewMetadata {
     /// Where this review sits, as its source described it.
     pub fn context(&self) -> &str {
         &self.context
+    }
+
+    /// The author's longer description, or an empty string when there is none.
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// The exact revisions the review rests on, in the source's order.
+    pub fn revisions(&self) -> &[ReviewRevision] {
+        &self.revisions
     }
 }
 
@@ -239,5 +297,31 @@ mod tests {
         );
         assert!(set.is_empty());
         assert_eq!(set.comparisons().count(), 0);
+    }
+
+    #[test]
+    fn a_review_carries_its_description_and_the_exact_revisions_it_compares() {
+        let plain = ReviewMetadata::new(ReviewId::new("review/1"), "Title", "Context");
+        assert_eq!(plain.description(), "");
+        assert!(plain.revisions().is_empty());
+
+        let described = plain
+            .with_description("Why this change exists.\n\nMore detail.")
+            .with_revisions([
+                ReviewRevision::new("Base", PinnedRevision::new("main", "a".repeat(40))),
+                ReviewRevision::new("Head", PinnedRevision::new("topic", "b".repeat(40))),
+            ]);
+        assert_eq!(
+            described.description(),
+            "Why this change exists.\n\nMore detail."
+        );
+        let roles: Vec<&str> = described
+            .revisions()
+            .iter()
+            .map(ReviewRevision::role)
+            .collect();
+        assert_eq!(roles, ["Base", "Head"]);
+        assert_eq!(described.revisions()[1].revision().id(), "b".repeat(40));
+        assert_eq!(described.revisions()[1].revision().name(), "topic");
     }
 }
