@@ -1971,20 +1971,23 @@ mod tests {
     /// repository never adopts its truth.
     #[test]
     fn the_mutation_key_names_the_actual_checkout_not_the_typed_path() {
-        let (_dir, before, after) = real_summaries();
-        // The summary keeps the path the user typed; the key does not.
-        let dir = tempfile::TempDir::new().expect("a temporary directory");
-        let relative = {
-            // `..`-style accepted spelling of the same physical directory.
-            let inside = dir.path().join("repo");
-            std::fs::create_dir_all(&inside).expect("a directory");
-            inside
-        };
-        let _ = relative;
+        let (checkout, before, _after) = real_summaries();
+        let aliases = tempfile::TempDir::new().expect("a temporary alias directory");
+        let alias_path = aliases.path().join("checkout-alias");
+        std::os::unix::fs::symlink(checkout.path(), &alias_path).expect("a real checkout alias");
+        let alias = proofread_git::open(&alias_path)
+            .summary()
+            .expect("the repository opened through its alias")
+            .clone();
+        assert_ne!(
+            before.path(),
+            alias.path(),
+            "the accepted paths must differ as Paths, not merely as displayed text"
+        );
         assert_eq!(
-            CheckoutKey::of(&before).worktree,
-            CheckoutKey::of(&after).worktree,
-            "reopening the same checkout by another accepted path keeps one identity"
+            CheckoutKey::of(&before),
+            CheckoutKey::of(&alias),
+            "one physical checkout has one mutation key through a real symlink"
         );
 
         // A different worktree of the same repository is a different identity,
