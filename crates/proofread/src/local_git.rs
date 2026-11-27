@@ -349,6 +349,9 @@ pub(crate) enum LocalGitEvent {
     CheckoutFinished,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CheckoutOperation(u64);
+
 /// A checkout command whose *actual* state is still being established.
 ///
 /// The raw write is tracked separately (`checkout`) and is never abandoned; this
@@ -357,9 +360,12 @@ pub(crate) enum LocalGitEvent {
 /// branch. A normal close waits for it, and it is released with an event even
 /// when the checkout is not the one on screen or could not be read back. At most
 /// one is outstanding: a second command is refused while one is running, so the
-/// owner itself identifies the operation.
+/// operation id identifies it even if an abandoned handoff answers later.
 struct PendingSettlement {
+    operation: CheckoutOperation,
     branch: String,
+    /// Only this read-only handoff may be superseded by user navigation.
+    handoff_generation: Option<u64>,
 }
 
 /// The local-repository capability owner.
@@ -399,6 +405,7 @@ pub(crate) struct LocalGit {
     checkout_task: Option<Task<()>>,
     /// The owned settlement a checkout command still owes after its write.
     pending_settlement: Option<PendingSettlement>,
+    next_checkout_operation: u64,
     /// What the last checkout could not do, or what it is waiting on.
     checkout_notice: Option<CheckoutNotice>,
     /// The read that makes a written checkout's state current again.
@@ -448,6 +455,7 @@ impl LocalGit {
             checkout: None,
             checkout_task: None,
             pending_settlement: None,
+            next_checkout_operation: 0,
             checkout_notice: None,
             refresh_task: None,
             mutation: 0,
@@ -497,7 +505,7 @@ impl LocalGit {
     /// Any previous repository, its history, and its prepared comparison are
     /// replaced: an answer about another repository may not stay live.
     pub(crate) fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.begin_navigation();
+        self.begin_navigation(cx);
         self.begin_request();
         // The catalog belongs to the repository and checkout, so a different
         // repository always abandons the previous read.
@@ -549,7 +557,7 @@ impl LocalGit {
         }
         let expected = summary.id().clone();
         let previous = self.previous_context();
-        self.begin_navigation();
+        self.begin_navigation(cx);
         self.begin_request();
         // A different checkout is a different repository identity for the
         // catalog (its worktree list and heads), so its read is abandoned; the
@@ -598,7 +606,7 @@ impl LocalGit {
         }
         let path = summary.path().to_path_buf();
         let previous = self.previous_context();
-        self.begin_navigation();
+        self.begin_navigation(cx);
         self.begin_request();
         let generation = self.generation;
         self.target = target.clone();
@@ -790,7 +798,12 @@ impl LocalGit {
 
     /// Take ownership of the settlement the command about to start will need.
     fn begin_settlement(&mut self, branch: String) {
-        self.pending_settlement = Some(PendingSettlement { branch });
+        self.next_checkout_operation = self.next_checkout_operation.wrapping_add(1);
+        self.pending_settlement = Some(PendingSettlement {
+            operation: CheckoutOperation(self.next_checkout_operation),
+            branch,
+            handoff_generation: None,
+        });
     }
 
     /// Release the owned settlement, whatever its outcome, and say so.
@@ -798,18 +811,15 @@ impl LocalGit {
     /// Emitted unconditionally: the caller may be recording that the checkout is
     /// not the one on screen, or that it could not be read at all. A deferred
     /// normal close is waiting for this answer, not for a displayed status line.
-    fn settle_owned_checkout(&mut self, cx: &mut Context<Self>) {
-        if self.pending_settlement.take().is_some() {
+    fn settle_owned_checkout(&mut self, operation: CheckoutOperation, cx: &mut Context<Self>) {
+        if self
+            .pending_settlement
+            .as_ref()
+            .is_some_and(|pending| pending.operation == operation)
+        {
+            self.pending_settlement = None;
             cx.emit(LocalGitEvent::CheckoutSettled);
         }
-    }
-
-    /// Whether a checkout command's actual state is still being established.
-    ///
-    /// This is the whole owned operation after its write — a read-back or an
-    /// occupied branch's worktree open — and never a browse/navigation task.
-    fn owns_pending_settlement(&self) -> bool {
-        self.pending_settlement.is_some()
     }
 
     /// Whether the window must stay open for this controller's checkout command.
@@ -876,6 +886,10 @@ impl LocalGit {
         // at all. "Did the reviewer ask for something newer?" decides only
         // whether this answer may *navigate* them; it never suppresses the truth
         // about the checkout they are still looking at.
+        let operation = self
+            .pending_settlement
+            .as_ref()
+            .map(|pending| pending.operation);
         let same_checkout = self.shows_checkout(&written.repository, &written.path);
         let same_intent = self.intent == written.intent;
         let occupied = match &outcome {
@@ -888,11 +902,19 @@ impl LocalGit {
                     // Nobody has asked for anything else, so the checkout that
                     // owns the branch is opened — a read-only navigation that
                     // happens before any working-tree gate.
+                    let before = self.generation;
                     self.switch_worktree(owner.clone(), name, cx);
+                    if self.generation != before
+                        && let Some(pending) = &mut self.pending_settlement
+                    {
+                        pending.handoff_generation = Some(self.generation);
+                        self.checkout_notice =
+                            self.notice_for(&written.repository, &owner, outcome.explanation());
+                        cx.emit(LocalGitEvent::CheckoutStatusChanged);
+                        return;
+                    }
                     self.checkout_notice =
                         self.notice_for(&written.repository, &owner, outcome.explanation());
-                    // The open of that worktree is the settlement; it releases it
-                    // when it lands, or when a newer navigation supersedes it.
                 } else {
                     // The reviewer is reading something else in this same
                     // checkout. Overriding that would be the hijack this guard
@@ -912,7 +934,9 @@ impl LocalGit {
             }
             // Nothing is going to be opened, so this command has nothing left to
             // settle.
-            self.settle_owned_checkout(cx);
+            if let Some(operation) = operation {
+                self.settle_owned_checkout(operation, cx);
+            }
             cx.emit(LocalGitEvent::CheckoutStatusChanged);
             return;
         }
@@ -1033,6 +1057,10 @@ impl LocalGit {
         let repository = written.repository.clone();
         let written_key = written.checkout.clone();
         let written_path = written.path.clone();
+        let operation = self
+            .pending_settlement
+            .as_ref()
+            .map(|pending| pending.operation);
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             let (opened, page) = cx
                 .background_spawn(async move {
@@ -1063,7 +1091,12 @@ impl LocalGit {
                     opened,
                     page,
                     cx,
-                )
+                );
+                // Truth is stamped and display decisions have finished, even
+                // when this checkout is no longer on screen or is unreadable.
+                if let Some(operation) = operation {
+                    this.settle_owned_checkout(operation, cx);
+                }
             })
             .ok();
         }));
@@ -1138,7 +1171,6 @@ impl LocalGit {
                 cx.emit(LocalGitEvent::CheckoutFinished);
                 cx.emit(LocalGitEvent::RepositoryChanged);
             }
-            self.settle_owned_checkout(cx);
             cx.emit(LocalGitEvent::CheckoutStatusChanged);
             cx.notify();
             return;
@@ -1148,7 +1180,6 @@ impl LocalGit {
         // the truth waits for that read to adopt it.
         if !self.shows_checkout(&repository, &path) {
             // The truth is recorded; it waits for a read that shows this checkout.
-            self.settle_owned_checkout(cx);
             cx.emit(LocalGitEvent::CheckoutStatusChanged);
             cx.notify();
             return;
@@ -1159,7 +1190,6 @@ impl LocalGit {
             if let LocalRepositoryState::Open { summary: shown, .. } = &mut self.state {
                 **shown = summary;
             }
-            self.settle_owned_checkout(cx);
             cx.emit(LocalGitEvent::CheckoutStatusChanged);
             cx.notify();
             return;
@@ -1221,7 +1251,6 @@ impl LocalGit {
         cx.emit(LocalGitEvent::RepositoryChanged);
         // The written checkout's actual state is recorded and shown; the command
         // this workspace owned is settled.
-        self.settle_owned_checkout(cx);
         self.load_catalog(cx);
         cx.notify();
     }
@@ -1230,15 +1259,18 @@ impl LocalGit {
     ///
     /// A status line described the checkout that was showing, so it belongs to
     /// that context and is not carried into the one the user chose.
-    fn begin_navigation(&mut self) {
+    fn begin_navigation(&mut self, cx: &mut Context<Self>) {
         self.intent = self.intent.wrapping_add(1);
         self.checkout_notice = None;
-        // A newer navigation the reviewer asked for supersedes the read-only
-        // handoff an occupied branch would have opened; the write itself is
-        // never abandoned, and a settlement whose write is still running keeps
-        // waiting for its own read-back.
-        if self.checkout.is_none() && self.owns_pending_settlement() {
-            self.pending_settlement = None;
+        // Only an already-started read-only handoff can be canceled. A raw
+        // write or required read-back keeps its owner through newer navigation.
+        if let Some(operation) = self
+            .pending_settlement
+            .as_ref()
+            .filter(|pending| pending.handoff_generation.is_some())
+            .map(|pending| pending.operation)
+        {
+            self.settle_owned_checkout(operation, cx);
         }
     }
 
@@ -1362,10 +1394,30 @@ impl LocalGit {
         switching: Option<(String, RepositoryId, PreviousContext)>,
         cx: &mut Context<Self>,
     ) {
+        let operation = self
+            .pending_settlement
+            .as_ref()
+            .filter(|pending| pending.handoff_generation == Some(generation))
+            .map(|pending| pending.operation);
+        self.finish_open_state(generation, summary_version, opened, switching, cx);
+        // Every open outcome has now committed/restored its context or rejected
+        // its stale generation. It may release only its own handoff.
+        if let Some(operation) = operation {
+            self.settle_owned_checkout(operation, cx);
+        }
+    }
+
+    fn finish_open_state(
+        &mut self,
+        generation: u64,
+        summary_version: u64,
+        opened: RepositoryOpen,
+        switching: Option<(String, RepositoryId, PreviousContext)>,
+        cx: &mut Context<Self>,
+    ) {
         if generation != self.generation {
             // A newer navigation owns the context now; the handoff this command
             // would have opened is no longer this workspace's to wait for.
-            self.settle_owned_checkout(cx);
             return;
         }
         if let RepositoryOpen::Unusable { path, problem } = opened {
@@ -1379,7 +1431,6 @@ impl LocalGit {
                     self.history_task = None;
                     self.ensure_catalog(cx);
                     // The handoff could not be opened; the command is answered.
-                    self.settle_owned_checkout(cx);
                     cx.emit(LocalGitEvent::RepositoryChanged);
                     cx.notify();
                 }
@@ -1389,7 +1440,6 @@ impl LocalGit {
                     self.catalog = None;
                     self.catalog_problem = None;
                     self.notice = None;
-                    self.settle_owned_checkout(cx);
                     cx.emit(LocalGitEvent::RepositoryChanged);
                     cx.notify();
                 }
@@ -1443,7 +1493,6 @@ impl LocalGit {
             self.page_in_flight = false;
             self.history_task = None;
             self.ensure_catalog(cx);
-            self.settle_owned_checkout(cx);
             cx.emit(LocalGitEvent::RepositoryChanged);
             cx.notify();
             return;
@@ -1455,7 +1504,6 @@ impl LocalGit {
         self.remember_repository();
         cx.emit(LocalGitEvent::RepositoryChanged);
         // The owned handoff landed: its actual context is committed and shown.
-        self.settle_owned_checkout(cx);
         cx.notify();
         if matches!(self.state, LocalRepositoryState::Open { .. }) {
             self.load_more(cx);
@@ -1867,6 +1915,86 @@ pub(crate) fn head_label(head: &HeadState) -> String {
 mod tests {
     use super::*;
     use proofread_review::ComparisonTools;
+
+    /// Supplemental production-coordinator policy: the UI tests exercise real
+    /// native handoffs, but cannot pin a canceled callback's delivery ordering.
+    /// Use a real native open DTO, not a substitute backend or state machine.
+    #[gpui_kit::test]
+    fn an_abandoned_handoff_cannot_finish_a_later_checkout(cx: &mut gpui_kit::TestAppContext) {
+        let (_dir, before, _) = real_summaries();
+        let local = cx.new(|cx| LocalGit::new(Arc::new(ComparisonTools::new()), cx));
+        let events = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = events.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&local, move |_, event, _| {
+                if matches!(event, LocalGitEvent::CheckoutSettled) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+        });
+        let (old_operation, old_generation) = cx.update(|cx| {
+            local.update(cx, |local, cx| {
+                local.begin_settlement("old".to_owned());
+                let generation = local.generation;
+                let pending = local.pending_settlement.as_mut().expect("an owned command");
+                pending.handoff_generation = Some(generation);
+                let operation = pending.operation;
+                local.begin_navigation(cx);
+                local.begin_request();
+                assert!(
+                    local.pending_settlement.is_none(),
+                    "new navigation cancels only the read-only handoff"
+                );
+                (operation, generation)
+            })
+        });
+        assert_eq!(
+            events.get(),
+            1,
+            "canceling the handoff must re-ask a deferred close even without a save"
+        );
+        let current = cx.update(|cx| {
+            local.update(cx, |local, cx| {
+                local.begin_settlement("current".to_owned());
+                let current = local
+                    .pending_settlement
+                    .as_ref()
+                    .expect("the new command")
+                    .operation;
+                local.finish_open(old_generation, 0, RepositoryOpen::Ready(before), None, cx);
+                local.settle_owned_checkout(old_operation, cx);
+                assert_eq!(
+                    local
+                        .pending_settlement
+                        .as_ref()
+                        .map(|pending| pending.operation),
+                    Some(current),
+                    "an old callback cannot release a newer owner"
+                );
+                local.begin_navigation(cx);
+                assert_eq!(
+                    local
+                        .pending_settlement
+                        .as_ref()
+                        .map(|pending| pending.operation),
+                    Some(current),
+                    "navigation cannot abandon a write or its required read-back"
+                );
+                current
+            })
+        });
+        assert_eq!(
+            events.get(),
+            1,
+            "stale callbacks are not terminal events for the current command"
+        );
+        cx.update(|cx| local.update(cx, |local, cx| local.settle_owned_checkout(current, cx)));
+        assert_eq!(
+            events.get(),
+            2,
+            "only the current owner completes its command"
+        );
+    }
 
     /// Focused async-owner invariant (supplemental to the production UI seam).
     ///

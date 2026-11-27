@@ -1023,6 +1023,50 @@ fn a_running_checkout_defers_the_normal_window_close(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_occupied_checkout_completes_a_normal_close_without_a_state_store(cx: &mut TestAppContext) {
+    let (fixture, root, _) = checkout_fixture();
+    let (_owner, linked) = fixture.link_worktree("occupied", root);
+    let before = fixture.snapshot(fixture.path());
+    let owner_before = fixture.snapshot(&linked);
+    // This ordinary library entry point has no store: persistence must not
+    // incidentally supply the native command's missing completion signal.
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 2);
+    choose_checkout(cx, handle, "occupied");
+    let mut visual = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert!(!visual.simulate_close(), "the owned command defers close");
+    assert_eq!(visual.windows().len(), 1, "the window is not abandoned");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline && !visual.windows().is_empty() {
+        visual.run_until_parked();
+        if !visual.windows().is_empty() {
+            let _ = visual
+                .cx
+                .update_window(handle, |_, window, cx| window.render_frame(cx));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert!(
+        visual.windows().is_empty(),
+        "the owned handoff completes the close without a state writer or second click"
+    );
+    assert_eq!(
+        fixture.snapshot(fixture.path()),
+        before,
+        "the original checkout is untouched"
+    );
+    assert_eq!(
+        fixture.snapshot(&linked),
+        owner_before,
+        "the occupied owner is untouched"
+    );
+}
+
+#[gpui_kit::test]
 fn the_checkout_command_is_reachable_from_the_keyboard(cx: &mut TestAppContext) {
     let (fixture, root, _head) = checkout_fixture();
     let handle = open_proofread(cx);
