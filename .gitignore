@@ -11,3 +11,6 @@
 /.agents/workflows
 /.agents/tmp
 /.agents/claude-memory
+
+# Typings gpui-shell regenerates beside every plugin it runs
+gpui-kit.d.ts
