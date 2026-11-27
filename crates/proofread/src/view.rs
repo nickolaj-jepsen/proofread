@@ -3333,10 +3333,19 @@ impl Proofread {
                     .role(Role::Label)
                     .test_support()
                     .aria_label(metadata.body().to_owned())
-                    .whitespace_normal()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(metadata.body().to_owned()),
+                    // The full message keeps its own overflow at narrow pane
+                    // widths rather than pushing the comparison/plugin floors
+                    // outside the minimum-height window.
+                    .min_h_0()
+                    .child(
+                        div()
+                            .max_h_12()
+                            .overflow_y_scrollbar()
+                            .whitespace_normal()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(metadata.body().to_owned()),
+                    ),
             )
             .child(
                 div()

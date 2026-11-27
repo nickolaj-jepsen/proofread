@@ -678,7 +678,15 @@ fn assert_minimum_coexistence(
             slot.bounds().top() >= metadata.bounds().bottom() - gpui_kit::px(1.),
             "the slot stays below the comparison's metadata"
         );
-        assert!(slot.bounds().bottom() <= detail.bounds().bottom() + gpui_kit::px(1.));
+        assert!(
+            slot.bounds().bottom() <= detail.bounds().bottom() + gpui_kit::px(1.),
+            "slot {:?} must stay inside detail {:?}; comparison {:?}, metadata {:?}, rem {:?}",
+            slot.bounds(),
+            detail.bounds(),
+            comparison.bounds(),
+            metadata.bounds(),
+            rem
+        );
         assert!(
             slot.bounds().size.height <= gpui_kit::rems(18.).to_pixels(rem) + gpui_kit::px(1.),
             "the plugin region stays bounded"
