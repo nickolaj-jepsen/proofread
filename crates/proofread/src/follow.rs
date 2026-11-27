@@ -152,9 +152,9 @@ impl FollowScope {
     fn summary(&self) -> String {
         match &self.state {
             FollowState::Reading => "Reading this file's history…".to_owned(),
-            FollowState::Failed(problem) => {
-                format!("This file's history could not be read. {problem}")
-            }
+            // The reason itself belongs to the region below, beside the control
+            // that reads it again; the band states the outcome once.
+            FollowState::Failed(_) => "This file's history could not be read.".to_owned(),
             FollowState::Ready(page) if page.is_empty() => {
                 format!("No commit in this history touched {}.", self.path.display())
             }
@@ -206,9 +206,8 @@ pub(crate) fn body(
     let empty_hint =
         matches!(&scope.state, FollowState::Ready(page) if page.is_empty()).then(|| {
             format!(
-                "{} is in this comparison, but no reachable commit changed it: \
-                 this may be the commit that added it, or its earlier name was \
-                 not detected as a rename.",
+                "No reachable commit changed {}. The file may be new to this \
+                 history, or an earlier name of it was not detected as a rename.",
                 scope.display()
             )
         });
