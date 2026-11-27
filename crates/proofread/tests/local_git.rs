@@ -3620,18 +3620,16 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
             "a remembered position is navigation, not a failure"
         );
 
-        // Choosing the commit already on screen is a selection of what is
-        // already shown.
+        // Choosing the commit already on screen is not a navigation step: it
+        // must not restart the read, so the region never shows a preparation
+        // and the reviewer's file and change are still there.
         window.click(proofread::identity::commit_row(&head), cx);
-    })
-    .expect("start the same commit again");
-    // Choosing the commit already on screen is not a navigation step: whenever
-    // the region has answered (with the caller's short circuit it never leaves
-    // the comparison at all), the reviewer's file and change are still there.
-    settle_until(cx, handle, |window, _| {
-        file_and_change(window).0.as_deref() == Some("File 2 of 3")
-    });
-    cx.update_window(handle, |_, window, _| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-comparison-loading").is_none(),
+            "re-selecting the shown commit does not reload it"
+        );
         assert_eq!(
             file_and_change(window),
             (

@@ -64,21 +64,6 @@ impl DetailPosition {
             change: 0,
         }
     }
-
-    /// The file this position names, when it names one by identity.
-    pub fn file(&self) -> Option<&FileId> {
-        self.file.as_ref()
-    }
-
-    /// The display path this position names, when it names one.
-    pub fn path(&self) -> Option<&str> {
-        self.path.as_deref()
-    }
-
-    /// The change within the file, as a zero-based index.
-    pub fn change(&self) -> usize {
-        self.change
-    }
 }
 
 /// A destination chosen for one selection, before its comparison is presented.
@@ -498,40 +483,6 @@ impl ReviewDetail {
         true
     }
 
-    /// Reveal one changed file selected by the path the presentation displays.
-    ///
-    /// The path is what survives a comparison boundary: following a file to
-    /// another commit or another parent names the file it is now, while the
-    /// identity it had in the comparison being left may no longer exist (a
-    /// rename changes it by definition). The match is the presentation's own
-    /// display path, compared exactly, and a path this comparison does not
-    /// contain is refused without moving the current selection. Returns whether
-    /// the file is part of the displayed comparison.
-    pub fn select_file_path(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
-        let Some(index) = self
-            .shown
-            .as_ref()
-            .and_then(|shown| shown.files.iter().position(|held| held.path == path))
-        else {
-            return false;
-        };
-        if let Some(shown) = self.shown.as_mut() {
-            shown.selected_file = index;
-            shown.selected_change = 0;
-        }
-        self.reveal_file(cx);
-        true
-    }
-
-    /// The file the region currently selects, by identity.
-    pub(crate) fn selected_file(&self) -> Option<FileId> {
-        let shown = self.shown.as_ref()?;
-        shown
-            .files
-            .get(shown.selected_file)
-            .map(|file| file.file.clone())
-    }
-
     /// The display path of the file the region currently selects.
     pub fn selected_file_path(&self) -> Option<String> {
         let shown = self.shown.as_ref()?;
@@ -550,23 +501,6 @@ impl ReviewDetail {
             path: file.map(|held| held.path.clone()),
             change: shown.selected_change,
         })
-    }
-
-    /// Return to a captured position: its file by identity, else by path, and
-    /// its change clamped to what that file now has.
-    ///
-    /// Returning to the original review must be exact for the file and its
-    /// change, not merely for the file. Returns whether the position's file was
-    /// found; a file this comparison no longer contains falls back to the first
-    /// file rather than to a same-numbered different one.
-    pub fn restore_position(&mut self, position: &DetailPosition, cx: &mut Context<Self>) -> bool {
-        if self.shown.is_none() {
-            return false;
-        }
-        let found = self.apply_position(position);
-        self.reveal_selected(cx);
-        cx.notify();
-        found
     }
 
     /// Land the next presented comparison on `position`, instead of the
@@ -1152,10 +1086,12 @@ mod tests {
     }
 
     #[test]
-    fn a_position_at_a_path_names_no_file_identity_and_no_change() {
+    fn a_landing_at_a_path_names_that_path_and_the_first_change() {
+        // The constructor a follow row uses: no identity (it survives a rename
+        // only as a path) and the file's first change.
         let position = DetailPosition::at_path("src/lib.rs");
-        assert_eq!(position.file(), None);
-        assert_eq!(position.path(), Some("src/lib.rs"));
-        assert_eq!(position.change(), 0);
+        assert_eq!(position.file, None);
+        assert_eq!(position.path.as_deref(), Some("src/lib.rs"));
+        assert_eq!(position.change, 0);
     }
 }
