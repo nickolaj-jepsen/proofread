@@ -1096,9 +1096,28 @@ fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
         .unwrap();
 
         // Restoring the array form still declares the accepted source media.
+        // The restore is anchored to the tool's own fourth argument: a bare
+        // token would also rewrite unrelated fixture code that happens to
+        // contain `null` (for example `String.fromCharCode.apply(null, codes)`).
         let source = fs::read_to_string(&path).expect("read the fixture entry");
-        fs::write(&path, source.replace(argument, "[OPAQUE_MEDIA]"))
-            .expect("restore the fixture entry");
+        let injected = format!("      MEDIA,\n      {argument},\n    );");
+        assert!(
+            source.contains(&injected),
+            "the injected argument is the tool's own fourth argument"
+        );
+        let restored = source.replace(&injected, "      MEDIA,\n      [OPAQUE_MEDIA],\n    );");
+        assert!(
+            restored.contains("String.fromCharCode.apply(null, codes)"),
+            "unrelated fixture code is left exactly as it was"
+        );
+        assert_eq!(
+            restored
+                .matches("String.fromCharCode.apply(null, codes)")
+                .count(),
+            1,
+            "the restore did not duplicate or drop the decoder"
+        );
+        fs::write(&path, restored).expect("restore the fixture entry");
         cx.update_window(handle, |_, window, cx| {
             approve_fixture(window, cx);
         })
