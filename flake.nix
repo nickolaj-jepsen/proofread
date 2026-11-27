@@ -115,6 +115,7 @@
           buildInputs = with pkgs; [
             cargo
             clippy
+            just
             pkg-config
             rustc
             rustfmt
