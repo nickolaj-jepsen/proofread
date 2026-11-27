@@ -65,7 +65,7 @@ use crate::{
     SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip, SelectPreviousCommit,
     SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip, ShowNextChange, ShowNextFile,
     ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
-    ToggleBranchMode, WORKSPACE_KEY_CONTEXT,
+    ToggleBranchMode, ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
 };
 use pull_request::{AccountDialog, PullRequestDialog};
 
@@ -289,6 +289,9 @@ pub struct Proofread {
     /// selected row whenever it differs from this, and leaves the reviewer's own
     /// scrolling alone otherwise.
     files_revealed: std::cell::Cell<Option<usize>>,
+    /// Whether the pull request's description is shown under its band. It is
+    /// within reach, not part of the default view.
+    description_open: bool,
     /// The reference the reviewer explicitly asked to inspect.
     ///
     /// Inspection is an intent, not an inference: a clone whose `origin/main`
@@ -511,6 +514,7 @@ impl Proofread {
             history_scroll: VirtualListScrollHandle::new(),
             files_scroll: VirtualListScrollHandle::new(),
             files_revealed: std::cell::Cell::new(None),
+            description_open: false,
             inspected_ref: None,
             pending_ref_tip: None,
             history_notice: None,
@@ -846,6 +850,7 @@ impl Proofread {
         }
         self.active = Some(source);
         self.selected = None;
+        self.description_open = false;
         self.branch = None;
         self.branch_target = None;
         self.before_branch = None;
@@ -1398,7 +1403,13 @@ impl Proofread {
         self.selected = Some(id.clone());
         self.selected_group = None;
         self.group_member = 0;
-        self.branch = Some(BranchReview::preparing(request.clone()));
+        let mut review = BranchReview::preparing(request.clone());
+        if let Some(earlier) = self.branch.as_ref() {
+            // The same review read again — in the other mode, or after a
+            // checkout — keeps what the reviewer chose to have open.
+            review.keep_disclosure_of(earlier);
+        }
+        self.branch = Some(review);
         self.detail
             .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
         let started = self
@@ -1435,6 +1446,23 @@ impl Proofread {
             BranchComparisonMode::TipToTip => BranchComparisonMode::MergeBase,
         };
         self.set_branch_mode(mode, cx);
+    }
+
+    /// Show or hide what stands behind the review on screen: a branch's own
+    /// commits, or a pull request's description.
+    pub(crate) fn toggle_review_context(&mut self, cx: &mut Context<Self>) {
+        if let Some(branch) = self.branch.as_mut() {
+            branch.toggle_commits();
+        } else {
+            self.description_open = !self.description_open;
+        }
+        cx.notify();
+    }
+
+    /// Open one commit of the feature on its own, which leaves the aggregate
+    /// review: the commit is a different subject, read from its own parent.
+    pub(crate) fn open_branch_commit(&mut self, oid: &str, cx: &mut Context<Self>) {
+        self.select_comparison(commit_comparison_id(oid), cx);
     }
 
     /// Leave the branch review for the commit the reviewer came from.
@@ -4135,7 +4163,7 @@ impl Proofread {
         match entry {
             SelectedEntry::Sample(commit) => self.render_sample_metadata(commit, cx),
             SelectedEntry::Forge { review, comparison } => {
-                render_forge_metadata(review, comparison, cx)
+                render_forge_metadata(review, comparison, self.description_open, cx)
             }
             SelectedEntry::Local(description) => {
                 let state = self.band_state(cx);
@@ -4332,6 +4360,9 @@ impl Render for Proofread {
             .on_action(cx.listener(|this, _: &ToggleBranchMode, _, cx| {
                 this.toggle_branch_mode(cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleReviewContext, _, cx| {
+                this.toggle_review_context(cx);
+            }))
             .on_action(cx.listener(|this, _: &CheckoutBranch, window, cx| {
                 if this.local.read(cx).summary().is_some() {
                     this.open_picker(PickerKind::Checkout, window, cx);
@@ -4382,13 +4413,21 @@ enum SelectedEntry {
 /// This is the common detail band for extension-supplied reviews: the review's
 /// identity, context, and the explicit snapshot pair are displayed, and the
 /// comparison below them is drawn by the same detail region as any other.
-fn render_forge_metadata(review: &ReviewMetadata, comparison: &Comparison, cx: &App) -> AnyElement {
+fn render_forge_metadata(
+    review: &ReviewMetadata,
+    comparison: &Comparison,
+    description_open: bool,
+    cx: &mut Context<Proofread>,
+) -> AnyElement {
     let theme = cx.theme();
     let target = format!(
         "{} → {}",
         comparison.original().label(),
         comparison.modified().label()
     );
+    let has_description = !review.description().is_empty();
+    // The revisions the review compares are its identity, so they are always
+    // shown; the author's long description is one disclosure away.
     div()
         .id("proofread-review-metadata")
         .role(Role::Group)
@@ -4404,62 +4443,76 @@ fn render_forge_metadata(review: &ReviewMetadata, comparison: &Comparison, cx: &
         .border_color(theme.border)
         .child(
             div()
+                .flex()
+                .items_center()
+                .gap_2()
                 .min_w_0()
-                .truncate()
+                .child(
+                    div()
+                        .id("proofread-review-title")
+                        .role(Role::Heading)
+                        .test_support()
+                        .aria_label(review.title().to_owned())
+                        .min_w_0()
+                        .flex_1()
+                        .line_clamp(2)
+                        .text_sm()
+                        .font_medium()
+                        .text_color(theme.foreground)
+                        .child(review.title().to_owned()),
+                )
+                .when(has_description, |this| {
+                    this.child(
+                        Button::new("proofread-review-description-toggle")
+                            .xsmall()
+                            .ghost()
+                            .flex_shrink_0()
+                            .label("Description")
+                            .selected(description_open)
+                            .aria_expanded(description_open)
+                            .accessibility_label("Description of the pull request")
+                            .tooltip_with_action(
+                                if description_open {
+                                    "Hide the description"
+                                } else {
+                                    "Show the description"
+                                },
+                                &ToggleReviewContext,
+                                Some(WORKSPACE_KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_review_context(cx)
+                            })),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(
                     div()
                         .id("proofread-review-id")
                         .test_support()
+                        .flex_shrink_0()
                         .aria_label(review.id().as_str().to_owned())
                         .child(review.id().as_str().to_owned()),
+                )
+                .child(
+                    div()
+                        .id("proofread-review-context")
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(review.context().to_owned())
+                        .min_w_0()
+                        .truncate()
+                        .child(review.context().to_owned()),
                 ),
         )
-        .child(
-            div()
-                .id("proofread-review-title")
-                .role(Role::Heading)
-                .test_support()
-                .aria_label(review.title().to_owned())
-                .text_sm()
-                .font_medium()
-                .text_color(theme.foreground)
-                .child(review.title().to_owned()),
-        )
-        .child(
-            div()
-                .id("proofread-review-context")
-                .role(Role::Label)
-                .test_support()
-                .aria_label(review.context().to_owned())
-                .whitespace_normal()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(review.context().to_owned()),
-        )
-        .when(!review.description().is_empty(), |this| {
-            // The author's own words, kept whole and readable: long text
-            // scrolls inside its own bounded area instead of pushing the
-            // files out of view.
-            this.child(
-                div()
-                    .id("proofread-review-description")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(review.description().to_owned())
-                    .min_h_0()
-                    .child(
-                        div()
-                            .max_h(rems(7.))
-                            .overflow_y_scrollbar()
-                            .whitespace_normal()
-                            .text_xs()
-                            .text_color(theme.foreground)
-                            .child(review.description().to_owned()),
-                    ),
-            )
-        })
         .when(!review.revisions().is_empty(), |this| {
             this.child(
                 div()
@@ -4504,6 +4557,28 @@ fn render_forge_metadata(review: &ReviewMetadata, comparison: &Comparison, cx: &
                 .text_color(theme.muted_foreground)
                 .child(target),
         )
+        .when(has_description && description_open, |this| {
+            // The author's own words, kept whole and readable: long text
+            // scrolls inside its own bounded area instead of pushing the
+            // files out of view.
+            this.child(
+                div()
+                    .id("proofread-review-description")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(review.description().to_owned())
+                    .min_h_0()
+                    .child(
+                        div()
+                            .max_h(rems(9.))
+                            .overflow_y_scrollbar()
+                            .whitespace_normal()
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(review.description().to_owned()),
+                    ),
+            )
+        })
         .into_any_element()
 }
 

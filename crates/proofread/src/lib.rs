@@ -83,6 +83,8 @@ gpui_kit::actions!(
         CompareBranches,
         /// Switch a branch review between the merge base and tip to tip.
         ToggleBranchMode,
+        /// Show or hide the commits or the description behind the review on screen.
+        ToggleReviewContext,
         /// Read the next page of the open repository's history.
         LoadMoreHistory,
         /// Follow the displayed file across the repository's commits.
@@ -204,6 +206,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(
             "ctrl-shift-t",
             ToggleBranchMode,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "ctrl-shift-h",
+            ToggleReviewContext,
             Some(WORKSPACE_KEY_CONTEXT),
         ),
         KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),

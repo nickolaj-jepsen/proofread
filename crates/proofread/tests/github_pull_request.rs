@@ -182,11 +182,16 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
         window.try_find("proofread-review-title").is_some()
     });
 
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             window.find("proofread-review-title").label(),
             Some("Add the pull request reader")
         );
+        assert!(
+            window.try_find("proofread-review-description").is_none(),
+            "the description is within reach, not in the default view"
+        );
+        window.click("proofread-review-description-toggle", cx);
         assert_eq!(
             window.find("proofread-review-description").label(),
             Some("Opens a pull request without a clone.\n\nIt reads the files over the API.")

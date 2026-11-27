@@ -31,6 +31,7 @@ const NOTES_EDITED: &str = "note 1\nnote 2\nnote 3\nnote 4 edited\nnote 5\nnote 
 /// ```
 struct Kinds {
     dir: TempDir,
+    topic_tip: git2::Oid,
 }
 
 fn entry(path: &str, id: git2::Oid, mode: u32) -> git2::IndexEntry {
@@ -132,7 +133,7 @@ fn kinds() -> Kinds {
             ),
         ],
     );
-    repository
+    let topic_tip = repository
         .commit(
             Some("refs/heads/topic"),
             &signature,
@@ -171,7 +172,7 @@ fn kinds() -> Kinds {
     drop(root_tree);
     drop(topic_tree);
     drop(main_tree);
-    Kinds { dir }
+    Kinds { dir, topic_tip }
 }
 
 impl Kinds {
@@ -311,4 +312,69 @@ fn every_changed_file_is_listed_with_the_kind_of_change_it_is(cx: &mut TestAppCo
         );
     })
     .expect("the file list");
+}
+
+#[gpui_kit::test]
+fn the_features_commits_are_one_disclosure_away_and_open_on_their_own(cx: &mut TestAppContext) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    let commit_row = format!(
+        "{} · Propose every kind of change · Ada Lovelace",
+        &fixture.topic_tip.to_string()[..7]
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            label_of(window, "proofread-branch-commits-toggle").as_deref(),
+            Some("Commits of the feature"),
+            "the commits are offered by name"
+        );
+        assert!(
+            window.try_find("proofread-branch-commits").is_none(),
+            "the default view is the files and the diff, not the commits"
+        );
+        assert_eq!(
+            window.find("proofread-branch-commits-toggle").expanded(),
+            Some(false)
+        );
+
+        window.click("proofread-branch-commits-toggle", cx);
+        assert_eq!(
+            window.find("proofread-branch-commits-toggle").expanded(),
+            Some(true),
+            "the open disclosure is marked"
+        );
+        assert!(
+            window
+                .find_all_by_label(&commit_row)
+                .iter()
+                .any(|row| row.visible()),
+            "the feature's own commit is listed"
+        );
+
+        window.press("ctrl-shift-h", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-branch-commits").is_none(),
+            "the same command from the keyboard hides them"
+        );
+        window.press("ctrl-shift-h", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-branch-commits").is_some());
+
+        let row = window
+            .find_all_by_label(&commit_row)
+            .into_iter()
+            .find(|row| row.visible())
+            .expect("the commit row");
+        click_element(window, &row, cx);
+    })
+    .expect("disclose the commits");
+
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_none()
+            && label_of(window, "proofread-commit-subject").as_deref()
+                == Some("Propose every kind of change")
+    });
 }
