@@ -2388,3 +2388,187 @@ fn reopening_the_same_checkout_during_a_write_still_lands_the_actual_branch(
         "the following checkout did not stay on the first branch"
     );
 }
+
+/// A repository whose `main` is a two-parent merge, with a `review` branch at
+/// the root the checkout can switch to.
+fn merge_checkout_fixture() -> (Fixture, git2::Oid, git2::Oid, git2::Oid) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit("Open the workspace", &[("base.txt", Some("base\n"))]);
+    let first = fixture.commit(
+        "Add the main side",
+        &[("main.txt", Some("main side only\n"))],
+    );
+    let root_commit = fixture
+        .repository
+        .find_commit(root)
+        .expect("the root commit");
+    // The second side exists only in the object store, so the checkout stays on
+    // `main` and the merge is the commit the workspace selects first.
+    let side_tree = {
+        let mut builder = fixture
+            .repository
+            .treebuilder(Some(&root_commit.tree().expect("the root tree")))
+            .expect("a tree builder");
+        let blob = fixture
+            .repository
+            .blob(b"side branch only\n")
+            .expect("a side blob");
+        builder
+            .insert("side.txt", blob, 0o100_644)
+            .expect("a side entry");
+        builder.write().expect("a side tree")
+    };
+    let side_tree = fixture.repository.find_tree(side_tree).expect("the tree");
+    let signature = Fixture::signature();
+    let second = fixture
+        .repository
+        .commit(
+            Some("refs/heads/side"),
+            &signature,
+            &signature,
+            "Add the side branch",
+            &side_tree,
+            &[&root_commit],
+        )
+        .expect("a side commit");
+    // The merge names both parents and resolves to a tree no parent has.
+    let merge_tree = {
+        let mut builder = fixture
+            .repository
+            .treebuilder(Some(&root_commit.tree().expect("the root tree")))
+            .expect("a tree builder");
+        for (name, bytes) in [
+            ("main.txt", b"main side only\n".as_slice()),
+            ("side.txt", b"side branch only\n".as_slice()),
+            ("merged.txt", b"resolution\n".as_slice()),
+        ] {
+            let blob = fixture.repository.blob(bytes).expect("a blob");
+            builder
+                .insert(name, blob, 0o100_644)
+                .expect("a merge entry");
+        }
+        builder.write().expect("a merge tree")
+    };
+    let merge_tree = fixture.repository.find_tree(merge_tree).expect("the tree");
+    let merge = {
+        let first_commit = fixture
+            .repository
+            .find_commit(first)
+            .expect("the main commit");
+        let second_commit = fixture
+            .repository
+            .find_commit(second)
+            .expect("the side commit");
+        fixture
+            .repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Merge the sides",
+                &merge_tree,
+                &[&first_commit, &second_commit],
+            )
+            .expect("a merge commit")
+    };
+    drop(side_tree);
+    drop(merge_tree);
+    drop(root_commit);
+    fixture.branch("review", root);
+    // Put the merge's tree into the working directory so the checkout under
+    // test starts from a genuinely clean checkout.
+    {
+        let repository = git2::Repository::open(fixture.path()).expect("the checkout");
+        let mut options = git2::build::CheckoutBuilder::new();
+        options.force();
+        repository
+            .checkout_head(Some(&mut options))
+            .expect("the merged tree in the working directory");
+    }
+    (fixture, merge, first, second)
+}
+
+#[gpui_kit::test]
+fn a_checkout_behind_an_inspected_merge_keeps_the_scope_commit_and_chosen_parent(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, merge, first, second) = merge_checkout_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) >= 3);
+
+    // An explicit ref scope, a selected merge commit, and its *second* parent as
+    // the comparison's baseline.
+    inspect_ref_now(cx, handle, "main");
+    let comparison = proofread_review::ComparisonId::new(format!("git/{merge}"));
+    let row = proofread::identity::commit_row(&comparison);
+    settle_until(cx, handle, |window| window.try_find(row.clone()).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.click(row.clone(), cx);
+        window.render_frame(cx);
+    })
+    .expect("select the merge");
+    let choice = proofread::identity::parent_choice(&comparison, &second.to_string());
+    settle_until(cx, handle, |window| {
+        window.try_find(choice.clone()).is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click(choice.clone(), cx);
+        window.render_frame(cx);
+    })
+    .expect("compare with the second parent");
+    settle_until(cx, handle, |window| visible_label(window, "main side only"));
+
+    // A clean checkout runs behind that inspected scope.
+    choose_checkout(cx, handle, "review");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch review")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            fixture.head_name(fixture.path()).as_deref(),
+            Some("refs/heads/review"),
+            "the checkout really happened on disk"
+        );
+        let inspected = window
+            .find("proofread-repository-inspected")
+            .label()
+            .expect("the inspected scope survives the checkout")
+            .to_owned();
+        assert!(
+            inspected.contains("main"),
+            "the reviewer's scope is still the one inspected: {inspected}"
+        );
+        assert_eq!(
+            window.find(row.clone()).selected(),
+            Some(true),
+            "the selected merge commit is retained"
+        );
+        assert!(
+            window.find(choice.clone()).selected() == Some(true)
+                || window.find(choice.clone()).checked() == Some(true),
+            "the chosen second parent is still the comparison's baseline"
+        );
+        assert!(
+            visible_label(window, "main side only"),
+            "the retained second-parent baseline's own side is still what is shown"
+        );
+        assert!(
+            !visible_label(window, "side branch only"),
+            "the first parent's side did not replace the chosen baseline"
+        );
+        assert!(
+            window
+                .find("proofread-comparison-target")
+                .label()
+                .is_some_and(|label| label.contains(&second.to_string()[..7])),
+            "the band names the baseline the reviewer chose"
+        );
+    })
+    .expect("the retained scope after the checkout");
+    let _ = first;
+}
