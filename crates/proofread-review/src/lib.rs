@@ -29,7 +29,7 @@ pub use artifact::{
     ARTIFACT_CONTRACT_VERSION, ArtifactInput, ArtifactProblem, ArtifactSide,
     MAX_ARTIFACT_SIDE_BYTES,
 };
-pub use branch::{BranchComparison, BranchComparisonMode, PinnedRevision};
+pub use branch::{BranchCommit, BranchComparison, BranchComparisonMode, PinnedRevision};
 pub use comparison::{
     ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,
     SideFacts, Snapshot, UnloadedContent,

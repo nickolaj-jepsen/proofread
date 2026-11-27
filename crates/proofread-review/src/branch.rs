@@ -79,6 +79,50 @@ impl PinnedRevision {
     }
 }
 
+/// One commit of the feature: what a reader needs to recognise it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchCommit {
+    id: String,
+    subject: String,
+    author: String,
+}
+
+impl BranchCommit {
+    /// Describes one commit of the feature by its full identity, subject and
+    /// author.
+    pub fn new(
+        id: impl Into<String>,
+        subject: impl Into<String>,
+        author: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            subject: subject.into(),
+            author: author.into(),
+        }
+    }
+
+    /// The full revision identity.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The abbreviated identity, as a reader recognises a revision.
+    pub fn short_id(&self) -> String {
+        self.id.chars().take(7).collect()
+    }
+
+    /// The commit's first message line.
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    /// Who wrote the commit.
+    pub fn author(&self) -> &str {
+        &self.author
+    }
+}
+
 /// A target and a feature revision with the comparison they produce.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchComparison {
@@ -87,6 +131,8 @@ pub struct BranchComparison {
     merge_base: Option<String>,
     mode: BranchComparisonMode,
     comparison: Comparison,
+    commits: Vec<BranchCommit>,
+    commits_truncated: bool,
 }
 
 impl BranchComparison {
@@ -112,7 +158,30 @@ impl BranchComparison {
             merge_base,
             mode,
             comparison,
+            commits: Vec::new(),
+            commits_truncated: false,
         })
+    }
+
+    /// Names the feature's own commits, newest first: what it added since it
+    /// left the target.
+    ///
+    /// `truncated` says the source stopped listing before the last one, so a
+    /// reader is never told a longer history is the whole of it.
+    pub fn with_commits(mut self, commits: Vec<BranchCommit>, truncated: bool) -> Self {
+        self.commits = commits;
+        self.commits_truncated = truncated;
+        self
+    }
+
+    /// The feature's own commits, newest first.
+    pub fn commits(&self) -> &[BranchCommit] {
+        &self.commits
+    }
+
+    /// Whether more commits exist than [`Self::commits`] lists.
+    pub fn commits_truncated(&self) -> bool {
+        self.commits_truncated
     }
 
     /// The target revision.

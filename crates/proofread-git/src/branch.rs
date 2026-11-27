@@ -9,8 +9,8 @@
 use std::path::Path;
 
 use proofread_review::{
-    BranchComparison, BranchComparisonMode, Comparison, ComparisonId, PinnedRevision, Snapshot,
-    SnapshotId,
+    BranchCommit, BranchComparison, BranchComparisonMode, Comparison, ComparisonId, PinnedRevision,
+    Snapshot, SnapshotId,
 };
 
 use crate::commit::{changed_files, diff_against};
@@ -112,6 +112,7 @@ pub fn read_branch_comparison(
             )));
         }
     };
+    let base_commit_id = base_commit.id();
     let (original_commit, original_label) = match request.mode() {
         BranchComparisonMode::MergeBase => {
             let oid = merge_base.ok_or_else(|| {
@@ -164,6 +165,7 @@ pub fn read_branch_comparison(
         ),
         files,
     );
+    let (commits, truncated) = feature_commits(&repository, &head_commit, &base_commit_id)?;
     BranchComparison::new(
         request.base().clone(),
         request.head().clone(),
@@ -171,7 +173,46 @@ pub fn read_branch_comparison(
         request.mode(),
         comparison,
     )
+    .map(|review| review.with_commits(commits, truncated))
     .ok_or_else(|| Problem::new("The merge base disappeared while it was being read."))
+}
+
+/// How many of the feature's commits are named; a longer branch is reported as
+/// truncated rather than read without bound.
+const MAX_FEATURE_COMMITS: usize = 200;
+
+/// What the feature added since the target: every commit reachable from the
+/// feature and not from the target, newest first.
+///
+/// This is the same set in both modes — the comparison's baseline decides what
+/// the diff shows, not which commits the feature made.
+fn feature_commits(
+    repository: &git2::Repository,
+    head: &git2::Commit<'_>,
+    base: &git2::Oid,
+) -> Result<(Vec<BranchCommit>, bool), Problem> {
+    let unreadable = |error: git2::Error| {
+        Problem::new(format!("The feature's commits could not be listed: {error}"))
+    };
+    let mut walk = repository.revwalk().map_err(unreadable)?;
+    walk.set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)
+        .map_err(unreadable)?;
+    walk.push(head.id()).map_err(unreadable)?;
+    walk.hide(*base).map_err(unreadable)?;
+    let mut commits = Vec::new();
+    for oid in walk {
+        let oid = oid.map_err(unreadable)?;
+        if commits.len() == MAX_FEATURE_COMMITS {
+            return Ok((commits, true));
+        }
+        let commit = repository.find_commit(oid).map_err(unreadable)?;
+        commits.push(BranchCommit::new(
+            oid.to_string(),
+            commit.summary().ok().flatten().unwrap_or("(no subject)"),
+            commit.author().name().unwrap_or("unknown author"),
+        ));
+    }
+    Ok((commits, false))
 }
 
 fn find_commit<'repo>(

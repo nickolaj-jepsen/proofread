@@ -277,3 +277,52 @@ fn reading_a_branch_comparison_changes_no_checkout_ref_index_or_working_file() {
         "no object was written"
     );
 }
+
+#[test]
+fn the_features_own_commits_are_named_and_the_targets_are_not() {
+    let history = diverged();
+    let second = history.fixture.tree(&[
+        ("shared.txt", "one\nTWO\n"),
+        ("base.txt", "base\n"),
+        ("feature.txt", "the proposal\nand more\n"),
+    ]);
+    let second_tip = history.fixture.commit_tree(
+        "Extend the proposal",
+        second,
+        &[history.topic_tip],
+        Some("refs/heads/topic"),
+    );
+    let base = pin_revision(history.fixture.path(), "main").expect("the target resolves");
+    let head = pin_revision(history.fixture.path(), "topic").expect("the feature resolves");
+
+    for mode in [BranchComparisonMode::MergeBase, BranchComparisonMode::TipToTip] {
+        let review = read_branch_comparison(
+            history.fixture.path(),
+            &BranchRequest::new(base.clone(), head.clone(), mode),
+        )
+        .expect("the comparison reads");
+
+        let commits: Vec<(&str, &str, &str)> = review
+            .commits()
+            .iter()
+            .map(|commit| (commit.id(), commit.subject(), commit.author()))
+            .collect();
+        assert_eq!(
+            commits,
+            [
+                (
+                    second_tip.to_string().as_str(),
+                    "Extend the proposal",
+                    "Ada Lovelace"
+                ),
+                (
+                    history.topic_tip.to_string().as_str(),
+                    "Propose the feature",
+                    "Ada Lovelace"
+                ),
+            ],
+            "{mode:?}: newest first, only what the feature added since the target"
+        );
+        assert!(!review.commits_truncated());
+    }
+}
