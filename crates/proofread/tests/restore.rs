@@ -1662,20 +1662,55 @@ fn branch_at(fixture: &Fixture, name: &str, at: git2::Oid) {
         .expect("an existing local branch");
 }
 
-/// Open the checkout picker, choose `branch`, and confirm the write started.
-fn choose_checkout(cx: &mut TestAppContext, handle: AnyWindowHandle, branch: &str) {
+/// The production row id for one local branch in the checkout picker.
+fn checkout_row(branch: &str) -> String {
+    format!("proofread-checkout/refs/heads/{branch}")
+}
+
+/// Read the checkout picker's rows once, then dismiss it.
+///
+/// Preparing before the temporal critical sequence keeps the catalog read out of
+/// it: the rows are then drawn from the same catalog by a plain frame, which
+/// runs no background work.
+fn warm_checkout_picker(cx: &mut TestAppContext, handle: AnyWindowHandle, branch: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-checkout-branch", cx);
         window.render_frame(cx);
     })
     .expect("open the checkout picker");
-    let row = format!("proofread-checkout/refs/heads/{branch}");
+    let row = checkout_row(branch);
     settle_until(cx, handle, |window| window.try_find(row.clone()).is_some());
     cx.update_window(handle, |_, window, cx| {
-        window.click(row, cx);
-        window.render_frame(cx);
+        window.press("escape", cx);
     })
-    .expect("choose the branch to check out");
+    .expect("dismiss the prepared picker");
+    settle_until(cx, handle, |window| support::picker_input(window).is_none());
+}
+
+/// Choose a prepared branch through the production command: open it, type the
+/// branch to narrow the rows, and confirm with Enter.
+///
+/// This is the picker's own keyboard path, whose query is focused when the
+/// picker opens. Every step draws frames only — no background queue runs — so a
+/// save queued just before still has not reached disk when the picker confirms.
+fn choose_prepared_checkout(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, branch: &str) {
+    window.click("proofread-checkout-branch", cx);
+    window.render_frame(cx);
+    window.render_frame(cx);
+    window.input(branch, cx);
+    window.render_frame(cx);
+    let row = checkout_row(branch);
+    assert!(
+        window.try_find(row.clone()).is_some(),
+        "the prepared {branch} row is drawn and matches the query"
+    );
+    assert!(
+        window
+            .try_find("proofread-checkout/refs/heads/main")
+            .is_none(),
+        "the query narrowed the picker to the branch to check out"
+    );
+    window.press("enter", cx);
 }
 
 /// Wait, in bounded steps, until the window is gone, rendering while it exists.
@@ -1697,6 +1732,7 @@ fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &m
     let (fixture, [_, second, _]) = history_fixture();
     branch_at(&fixture, "review", second);
     let refs_before = fixture.refs();
+    let head_before = fixture.head_name(fixture.path());
     let root = Root::new();
     let handle = open_app(cx, &root);
     cx.update_window(handle, |_, window, cx| {
@@ -1706,26 +1742,52 @@ fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &m
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.run_until_parked();
 
-    // The reviewer drags the divider (queueing a state save) and asks for a
-    // checkout, then closes the window before either can be written.
+    // Everything that needs background work happens here, before the sequence
+    // whose ordering is the subject: the checkout catalog and its rows.
+    warm_checkout_picker(cx, handle, "review");
+    let state_before =
+        std::fs::read_to_string(root.state_file()).expect("the opened repository was saved");
+    assert!(
+        !state_before.contains("history_width_rem"),
+        "no layout has been chosen yet: {state_before}"
+    );
+
+    // The critical sequence, uninterrupted by any background drain: the reviewer
+    // drags the divider (queueing a save), chooses the branch through the
+    // production row (starting the write) and closes the window.
     let mut visual = VisualTestContext::from_window(handle, cx);
     let dragged = visual.update(|window, cx| {
         let divider = window.find(("resizable-handle", 0_usize));
         let start = divider.bounds().center();
         window.drag(start, point(start.x + px(120.), start.y), cx);
         window.render_frame(cx);
-        pane_width(window, "proofread-history-pane")
+        let width = pane_width(window, "proofread-history-pane");
+        choose_prepared_checkout(window, cx, "review");
+        width
     });
-    choose_checkout(&mut visual.cx, handle, "review");
-    visual.update(|window, _cx| {
-        assert!(
-            window.find("proofread-checkout-busy").visible(),
-            "the checkout write is running when the close is asked for"
-        );
-    });
+    // The confirmation is applied as a deferred effect of the update above, so
+    // the running write is observed in the next frame — still without running
+    // any background work.
+    visual.update(|window, cx| window.render_frame(cx));
+    assert!(
+        visual.update(|window, _cx| window
+            .try_find("proofread-checkout-busy")
+            .is_some_and(|busy| busy.visible())),
+        "the checkout write is running when the close is asked for"
+    );
+
+    // Both owners are outstanding at the close: the native write is busy above,
+    // and the layout the pointer just set is not on disk yet — the real state
+    // file still has no width, while the workspace shows the dragged one.
+    let state_at_close =
+        std::fs::read_to_string(root.state_file()).expect("the earlier state is still there");
+    assert_eq!(
+        state_at_close, state_before,
+        "the queued layout has not reached disk when the close is asked for"
+    );
     assert!(
         !visual.simulate_close(),
-        "the window stays open while the write and the queued save are outstanding"
+        "the window stays open while the write and the queued save are both outstanding"
     );
     assert_eq!(
         visual.windows().len(),
@@ -1743,15 +1805,16 @@ fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &m
         Some("refs/heads/review"),
         "the checkout wrote the branch the reviewer chose"
     );
+    assert_ne!(head_before.as_deref(), Some("refs/heads/review"));
     assert_eq!(
         fixture.refs(),
         refs_before,
         "checking out an existing branch created and moved no ref"
     );
-    let state = root.state_file();
+    let saved = std::fs::read_to_string(root.state_file()).expect("the state was written");
     assert!(
-        state.starts_with(root.dir.path()),
-        "the state file is the application's own, outside the repository"
+        saved.contains("history_width_rem"),
+        "the queued layout reached disk once the writers ran: {saved}"
     );
 
     // A fresh root from the same isolated store restores the committed checkout,
@@ -1772,9 +1835,13 @@ fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &m
 }
 
 #[gpui_kit::test]
-fn a_close_after_a_checkout_queued_a_new_context_keeps_that_context(cx: &mut TestAppContext) {
+fn a_native_completion_commits_its_actual_context_before_the_window_closes(
+    cx: &mut TestAppContext,
+) {
     let (fixture, [_, second, _]) = history_fixture();
-    let (_checkout, _linked) = fixture.link_worktree("review", second);
+    let (_checkout, linked) = fixture.link_worktree("review", second);
+    let before_main = fixture.watch_checkout(fixture.path());
+    let before_linked = fixture.watch_checkout(&linked);
     let root = Root::new();
     let handle = open_app(cx, &root);
     cx.update_window(handle, |_, window, cx| {
@@ -1783,17 +1850,39 @@ fn a_close_after_a_checkout_queued_a_new_context_keeps_that_context(cx: &mut Tes
     .expect("open the repository");
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.run_until_parked();
+    warm_checkout_picker(cx, handle, "review");
 
-    // The branch is checked out in another worktree, so choosing it is the
-    // read-only route that opens that worktree — a navigation whose committed
-    // context is what the state must have on disk when the window closes.
+    // The state on file names the main checkout. The branch is occupied by
+    // another worktree, so choosing it is the read-only route that opens that
+    // worktree: the actual committed context changes to the linked checkout.
+    let state_a = std::fs::read_to_string(root.state_file()).expect("the first context was saved");
+    assert!(
+        state_a.contains(&fixture.path().to_string_lossy().to_string())
+            && !state_a.contains(&linked.to_string_lossy().to_string()),
+        "the earlier state names the main checkout only: {state_a}"
+    );
+
     let mut visual = VisualTestContext::from_window(handle, cx);
-    choose_checkout(&mut visual.cx, handle, "review");
+    visual.update(|window, cx| choose_prepared_checkout(window, cx, "review"));
+    // The read-only navigation the completion starts is what commits the new
+    // context; it is read here as the committed fact, before any close.
     settle_until(&mut visual.cx, handle, |window| {
         window.find("proofread-crumb-worktree").label() == Some("review")
     });
+    settle_until(&mut visual.cx, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch review")
+    });
+    visual.cx.run_until_parked();
+    let state_b = std::fs::read_to_string(root.state_file()).expect("the newer context was saved");
+    assert!(
+        state_b.contains(&linked.to_string_lossy().to_string()),
+        "the completed checkout's actual context — the linked worktree — reached the state \
+         before any close: {state_b}"
+    );
+
+    // A close now is the platform's, and the next run restores that committed
+    // context: the completion's own context was not lost to a close.
     if visual.simulate_close() {
-        // A close the workspace does not defer is the platform's to perform.
         let _ = visual
             .cx
             .update_window(handle, |_, window, _| window.remove_window());
@@ -1808,6 +1897,10 @@ fn a_close_after_a_checkout_queued_a_new_context_keeps_that_context(cx: &mut Tes
     settle_until(&mut restarted, handle, |window| {
         window.find("proofread-repository-head").label() == Some("branch review")
     });
+    // Neither checkout was moved: opening an occupied branch's worktree is a
+    // read, and restoring it is another.
+    assert_eq!(fixture.watch_checkout(fixture.path()), before_main);
+    assert_eq!(fixture.watch_checkout(&linked), before_linked);
 }
 
 #[gpui_kit::test]
@@ -1825,19 +1918,19 @@ fn a_refused_checkout_still_lets_the_deferred_close_finish(cx: &mut TestAppConte
     .expect("open the repository");
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.run_until_parked();
+    warm_checkout_picker(cx, handle, "review");
 
     let mut visual = VisualTestContext::from_window(handle, cx);
-    let _dragged = visual.update(|window, cx| {
+    visual.update(|window, cx| {
         let divider = window.find(("resizable-handle", 0_usize));
         let start = divider.bounds().center();
         window.drag(start, point(start.x + px(120.), start.y), cx);
         window.render_frame(cx);
-        pane_width(window, "proofread-history-pane")
+        choose_prepared_checkout(window, cx, "review");
     });
-    choose_checkout(&mut visual.cx, handle, "review");
     assert!(
         !visual.simulate_close(),
-        "the close waits while the refusal is still being decided"
+        "the close waits while the refusal and the queued save are outstanding"
     );
     close_window(&mut visual.cx, handle);
 
@@ -1910,4 +2003,87 @@ fn a_failed_state_save_still_lets_the_deferred_close_finish_and_keeps_the_old_st
     settle_until(&mut restarted, handle, |window| {
         window.find("proofread-crumb-repository").label() == Some(fixture.display_name().as_str())
     });
+}
+
+#[gpui_kit::test]
+fn a_failed_checkout_publish_lands_its_actual_state_and_lets_the_close_finish(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, [_, second, _]) = history_fixture();
+    branch_at(&fixture, "review", second);
+    let before = fixture.snapshot();
+    let refs_before = fixture.refs();
+    let head_before = fixture.head_name(fixture.path());
+    // Another process holds the checkout's own `HEAD` lock, so the write can
+    // update the index and the working files but cannot publish the branch. The
+    // failure is a real one produced by the production command, not an injected
+    // outcome.
+    let lock = fixture.repository.path().join("HEAD.lock");
+    std::fs::write(&lock, b"").expect("a HEAD lock");
+
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.run_until_parked();
+    warm_checkout_picker(cx, handle, "review");
+
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    let dragged = visual.update(|window, cx| {
+        let divider = window.find(("resizable-handle", 0_usize));
+        let start = divider.bounds().center();
+        window.drag(start, point(start.x + px(120.), start.y), cx);
+        window.render_frame(cx);
+        choose_prepared_checkout(window, cx, "review");
+        pane_width(window, "proofread-history-pane")
+    });
+    visual.update(|window, cx| window.render_frame(cx));
+    assert!(
+        visual.update(|window, _cx| window
+            .try_find("proofread-checkout-busy")
+            .is_some_and(|busy| busy.visible())),
+        "the failing write is running when the close is asked for"
+    );
+    assert!(
+        !visual.simulate_close(),
+        "the close waits while the write and the queued save are outstanding"
+    );
+    // The failure clears the busy state, so the deferred close completes instead
+    // of holding the window for ever.
+    close_window(&mut visual.cx, handle);
+    std::fs::remove_file(&lock).ok();
+
+    // The truth of the partial failure: the checkout did not move, and the
+    // workspace says the branch it actually holds.
+    assert_eq!(
+        fixture.head_name(fixture.path()).as_deref(),
+        head_before.as_deref(),
+        "HEAD did not move to a branch the write could not publish"
+    );
+    assert_eq!(
+        fixture.refs(),
+        refs_before,
+        "the failed write moved and created no ref"
+    );
+    let after = fixture.snapshot();
+    assert_ne!(
+        after, before,
+        "the permitted partial state is recorded as it is, not papered over"
+    );
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.find("proofread-repository-head").label() == Some("branch main")
+    });
+    settle_until(&mut restarted, handle, |window| {
+        (pane_width(window, "proofread-history-pane").as_f32() - dragged.as_f32()).abs() <= 1.
+    });
+    assert_eq!(
+        fixture.head_name(fixture.path()).as_deref(),
+        head_before.as_deref(),
+        "restoring a partially failed checkout performed no checkout of its own"
+    );
 }
