@@ -391,6 +391,9 @@ impl Proofread {
         // explicitly rather than left to whichever control happens to exist.
         history_focus.focus(window, cx);
         let extensions = cx.new(|cx| ExtensionHost::new(sources, cx));
+        // First-party plugins shipped with the application load without an
+        // approval prompt; everything the user installed waits for approval.
+        extensions.update(cx, |host, cx| host.load_bundled(window, cx));
         let plugin_slot = cx.new(|cx| PluginSlot::new(extensions.clone(), cx));
         // One tool set is shared with the background executor: the local
         // repository prepares its comparisons there through the same contract

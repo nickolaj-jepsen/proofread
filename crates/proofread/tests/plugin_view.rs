@@ -97,6 +97,32 @@ fn label_of(window: &gpui_kit::Window, prefix: &str, id: &str) -> String {
         .to_string()
 }
 
+/// Click a sheet button the way a reviewer does when its row is below the fold:
+/// scroll the list until the button clears the sheet's footer.
+fn click_in_sheet(
+    window: &mut gpui_kit::Window,
+    button: String,
+    row_name: String,
+    cx: &mut gpui_kit::App,
+) {
+    for _ in 0..8 {
+        let footer = window.find("plugins-close").bounds().top();
+        if window
+            .try_find(button.clone())
+            .is_some_and(|b| b.visible() && b.bounds().bottom() + gpui_kit::px(24.) < footer)
+        {
+            break;
+        }
+        window.scroll(
+            row_name.clone(),
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-200.))),
+            cx,
+        );
+        window.render_frame(cx);
+    }
+    window.click(button, cx);
+}
+
 /// Open the plugin sheet through its production chrome command.
 fn open_plugins(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.click("proofread-plugins", cx);
@@ -261,7 +287,12 @@ fn an_invalid_script_fails_visibly_and_the_host_recovers(cx: &mut TestAppContext
 
         // A later valid approval still works in the same host.
         open_plugins(window, cx);
-        window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
+        click_in_sheet(
+            window,
+            format!("plugin-approve-{FIXTURE_ID}"),
+            format!("plugin-name-{FIXTURE_ID}"),
+            cx,
+        );
         window.render_frame(cx);
         assert_eq!(label_of(window, "plugin-status", FIXTURE_ID), "Loaded");
         assert!(window.find("proofread-plugin-slot").visible());
@@ -377,7 +408,12 @@ fn requested_authority_is_shown_in_full_before_any_execution(cx: &mut TestAppCon
 
         // Refusing it executes nothing, and no broader grant is hidden behind
         // the summary.
-        window.click(format!("plugin-deny-{NETWORK}"), cx);
+        click_in_sheet(
+            window,
+            format!("plugin-deny-{NETWORK}"),
+            format!("plugin-name-{NETWORK}"),
+            cx,
+        );
         assert_eq!(
             label_of(window, "plugin-status", NETWORK),
             "Denied — no code has run"

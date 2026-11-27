@@ -47,8 +47,23 @@ impl Fixtures {
         Self { base }
     }
 
+    /// A plugin directory of manually installed fixtures beside a directory of
+    /// bundled ones, as a packaged installation lays them out.
+    fn with_bundled(bundled: &[&str], manual: &[&str]) -> Self {
+        let fixtures = Self::new(manual);
+        for name in bundled {
+            copy_directory(&fixture(name), &fixtures.base.join("bundled").join(name));
+        }
+        fixtures
+    }
+
     fn sources(&self) -> ExtensionSources {
-        ExtensionSources::at(self.base.join("plugins"), self.base.join("data"))
+        let sources = ExtensionSources::at(self.base.join("plugins"), self.base.join("data"));
+        if self.base.join("bundled").is_dir() {
+            sources.with_bundled_dir(self.base.join("bundled"))
+        } else {
+            sources
+        }
     }
 }
 
@@ -288,6 +303,237 @@ fn disabling_the_grouping_package_leaves_the_viewer_usable(cx: &mut TestAppConte
                 .find(format!("proofread-plugin-view/{VIEWER_ID}"))
                 .visible(),
             "the viewer's view stays"
+        );
+    })
+    .unwrap();
+}
+
+const MANUAL_WARNING: &str = "Installed by you, not shipped with Proofread. Approving it trusts its \
+code with broad access: it runs inside Proofread and can read the review data it is given. \
+Proofread does not sandbox plugins.";
+
+fn open_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        render(window, cx);
+        window.click("proofread-plugins", cx);
+        render(window, cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_manually_installed_plugin_carries_a_broad_access_trust_warning_before_it_runs(
+    cx: &mut TestAppContext,
+) {
+    let fixtures = Fixtures::new(&["viewer-plugin"]);
+    let (handle, view) = open(cx, &fixtures);
+    open_sheet(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window
+                .find(format!("plugin-trust-{VIEWER_ID}"))
+                .label()
+                .map(|label| label.to_string()),
+            Some(MANUAL_WARNING.to_owned()),
+            "the warning states the trust decision plainly"
+        );
+        let origin = window.find(format!("plugin-origin-{VIEWER_ID}"));
+        assert!(
+            origin
+                .label()
+                .is_some_and(|label| label.starts_with("Installed manually")),
+            "the row says where the plugin came from: {:?}",
+            origin.label()
+        );
+        assert!(
+            window.find(format!("plugin-approve-{VIEWER_ID}")).visible(),
+            "running it takes an explicit approval"
+        );
+        assert!(window.find(format!("plugin-deny-{VIEWER_ID}")).visible());
+        let note = window
+            .find("plugins-grant-note")
+            .label()
+            .expect("the sheet closes with a plain statement of the trust model")
+            .to_string();
+        assert!(
+            note.contains("not sandboxed") && !note.contains("not given"),
+            "no sandbox or granular-grant promise: {note}"
+        );
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert!(
+            view.read(cx).extensions().read(cx).loaded().is_none(),
+            "nothing of a manually installed plugin runs before approval"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_bundled_plugin_runs_without_a_prompt_beside_a_manually_installed_one(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::with_bundled(&["grouping-plugin"], &["viewer-plugin"]);
+    let (handle, view) = open(cx, &fixtures);
+
+    // Nothing was approved: the bundled grouping package is already working in
+    // the review the reviewer opens.
+    cx.update_window(handle, |_, window, cx| {
+        render(window, cx);
+        window.click("proofread-open-sample", cx);
+        render(window, cx);
+        assert!(
+            window.find("proofread-group-row/record").visible(),
+            "a bundled plugin's groups need no approval"
+        );
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        assert_eq!(
+            host.loaded_plugins()
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            [GROUPING_ID],
+            "the manually installed plugin did not run"
+        );
+    });
+
+    open_sheet(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let origin = window.find(format!("plugin-origin-{GROUPING_ID}"));
+        assert!(
+            origin
+                .label()
+                .is_some_and(|label| label.starts_with("Bundled with Proofread")),
+            "bundled shows as bundled: {:?}",
+            origin.label()
+        );
+        assert!(
+            window
+                .try_find(format!("plugin-approve-{GROUPING_ID}"))
+                .is_none()
+                && window
+                    .try_find(format!("plugin-deny-{GROUPING_ID}"))
+                    .is_none(),
+            "a bundled plugin offers no approval to repeat"
+        );
+        assert!(
+            window
+                .try_find(format!("plugin-trust-{GROUPING_ID}"))
+                .is_some_and(|note| {
+                    note.label()
+                        .is_some_and(|label| !label.contains("broad access"))
+                }),
+            "the broad-access warning belongs to manually installed code"
+        );
+        assert!(
+            window
+                .find(format!("plugin-trust-{VIEWER_ID}"))
+                .label()
+                .is_some_and(|label| label.contains("broad access")),
+            "the manual plugin beside it still carries the warning"
+        );
+        assert_eq!(
+            window
+                .find(format!("plugin-status-{GROUPING_ID}"))
+                .label()
+                .map(|label| label.to_string()),
+            Some("Loaded".to_owned())
+        );
+    })
+    .unwrap();
+
+    // The manual viewer then composes with the bundled grouping package.
+    cx.update_window(handle, |_, window, cx| {
+        approve_in_sheet(window, VIEWER_ID, cx);
+        window.click("plugins-close", cx);
+        render(window, cx);
+        window.click(
+            format!("proofread-commit-row/{}", record_comparison_id()),
+            cx,
+        );
+        render(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    select_viewer_tool(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(visible_summary(window).is_some(), "the viewer computes");
+        assert!(window.find("proofread-group-row/record").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_manual_copy_of_a_bundled_plugin_neither_replaces_it_nor_borrows_its_trust(
+    cx: &mut TestAppContext,
+) {
+    let fixtures = Fixtures::with_bundled(&["grouping-plugin"], &["grouping-plugin"]);
+    let (handle, view) = open(cx, &fixtures);
+    open_sheet(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window
+                .find(format!("plugin-origin-{GROUPING_ID}"))
+                .label()
+                .is_some_and(|label| label.starts_with("Bundled with Proofread")),
+            "the bundled copy is the one listed"
+        );
+        assert!(
+            window
+                .find("plugin-problem-0")
+                .label()
+                .is_some_and(|label| label.contains(GROUPING_ID)),
+            "the shadowed manual copy is reported, not silently dropped"
+        );
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        assert_eq!(host.entries().len(), 1);
+        assert_eq!(host.loaded().map(|(id, _)| id), Some(GROUPING_ID));
+    });
+}
+
+#[gpui_kit::test]
+fn a_plugin_that_wants_a_family_another_already_provides_fails_alone(cx: &mut TestAppContext) {
+    // The comparison fixture also declares a grouping provider, which the
+    // grouping package already owns: its load is refused, and the package that
+    // was working keeps working.
+    let fixtures = Fixtures::new(&["comparison-plugin", "grouping-plugin"]);
+    let (handle, _view) = open(cx, &fixtures);
+    open_record_with(
+        cx,
+        handle,
+        &[GROUPING_ID, "dev.proofread.fixture.comparison"],
+    );
+
+    cx.update_window(handle, |_, window, _| {
+        let alert = window
+            .find("proofread-plugin-error")
+            .label()
+            .expect("the refusal is shown")
+            .to_string();
+        assert!(
+            alert.contains("Couldn't load Fixture comparison")
+                && alert.contains("already provided by `dev.proofread.fixture.grouping`"),
+            "the refusal names both plugins: {alert}"
+        );
+        assert!(
+            window
+                .find(format!("proofread-plugin-view/{GROUPING_ID}"))
+                .visible(),
+            "the plugin that was already loaded stays"
+        );
+        assert!(window.find("proofread-group-row/record").visible());
+        assert!(
+            window
+                .try_find("proofread-comparison-tool/artifact-diff")
+                .is_none(),
+            "nothing the refused plugin declared stays active"
         );
     })
     .unwrap();
