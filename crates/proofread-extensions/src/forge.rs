@@ -59,6 +59,9 @@ pub const COMPONENT: &str = "ForgeReviews";
 /// per byte. The earlier shape spent the runtime's whole return envelope on the
 /// first few kilobytes; the script runtime marshals a returned value node by
 /// node and counts every array element.
+///
+/// A file may also carry an `original_path` — the path a renamed file had on
+/// its original side. Without it both sides are the same path.
 pub const RESULT_SCHEMA: &str = "proofread.forge-reviews/2";
 
 /// The most forge providers one plugin load may declare.
@@ -1251,8 +1254,15 @@ fn translate_file(
     budget: &mut usize,
 ) -> Result<ChangedFile, String> {
     let fields = as_object(value, at)?;
-    only(fields, &["path", "original", "modified"], at)?;
+    only(fields, &["path", "original_path", "original", "modified"], at)?;
     let path = text(field(fields, "path", at)?, "path", at, MAX_PATH)?;
+    // A renamed file names the path it had, so its original side is not
+    // mistaken for the same file at the same path.
+    let previous = fields
+        .iter()
+        .find(|(name, _)| name == "original_path")
+        .map(|(_, value)| text(value, "original_path", at, MAX_PATH))
+        .transpose()?;
     let original = translate_side(
         field(fields, "original", at)?,
         &format!("{at} original"),
@@ -1270,7 +1280,7 @@ fn translate_file(
             "{at} path `{path}`: a changed file needs at least one side"
         ));
     }
-    let original = side_of(&path, original);
+    let original = side_of(previous.as_deref().unwrap_or(&path), original);
     let modified = side_of(&path, modified);
     Ok(ChangedFile::new(FileId::new(path), original, modified))
 }
@@ -2252,6 +2262,45 @@ mod tests {
             body_use: BodyUse::Content,
             body,
         }
+    }
+
+    #[test]
+    fn a_renamed_file_names_the_path_it_had_before() {
+        let (_state, request, _) = opening_state();
+        let by_ref = |id: &str| object(vec![("response", string(id))]);
+        let renamed = |previous: Option<&str>| {
+            let mut fields = vec![
+                ("path", string("src/new.rs")),
+                ("original", by_ref("o0")),
+                ("modified", by_ref("m0")),
+            ];
+            if let Some(previous) = previous {
+                fields.push(("original_path", string(previous)));
+            }
+            result(
+                &request,
+                vec![review(
+                    "octo/proofread#12",
+                    vec![comparison("pull", vec![object(fields)])],
+                )],
+            )
+        };
+        let responses = vec![
+            content_response("o0", 200, Some(b"same\n".to_vec())),
+            content_response("m0", 200, Some(b"same\n".to_vec())),
+        ];
+
+        let set = translate_reviews(&renamed(Some("src/old.rs")), &request, &responses)
+            .expect("a rename names both paths");
+        let file = &set.reviews()[0].comparisons()[0].files()[0];
+        assert_eq!(file.status(), proofread_review::FileStatus::Renamed);
+        assert_eq!(file.original().version().unwrap().path(), "src/old.rs");
+        assert_eq!(file.modified().version().unwrap().path(), "src/new.rs");
+
+        let set = translate_reviews(&renamed(None), &request, &responses)
+            .expect("a file with no previous path is an ordinary modification");
+        let file = &set.reviews()[0].comparisons()[0].files()[0];
+        assert_eq!(file.status(), proofread_review::FileStatus::Modified);
     }
 
     #[test]

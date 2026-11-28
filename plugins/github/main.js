@@ -214,6 +214,11 @@ function openPullRequest(generation, provider, url, responses) {
             modified: { id: pr.head.sha, label: `${shorten(headName, 80)}@${pr.head.sha.slice(0, 7)}` },
             files: sides.map((side) => ({
               path: side.file.filename,
+              // A renamed file names the path it had, so the reader shows a
+              // rename instead of a modification at the new path.
+              ...(side.file.status === "renamed" && side.file.previous_filename
+                ? { original_path: side.file.previous_filename }
+                : {}),
               original: side.original ? { response: side.original.id } : null,
               modified: side.modified ? { response: side.modified.id } : null,
             })),

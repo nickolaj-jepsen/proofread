@@ -849,3 +849,149 @@ fn diff_header_top(window: &Window, path: &str) -> gpui_kit::Pixels {
     try_diff_header_top(window, path)
         .unwrap_or_else(|| panic!("the diff has a header for {path}"))
 }
+
+mod pull_request_reading {
+    use super::*;
+    use proofread_extensions::ExtensionSources;
+    use support::github::{GitHub, PrFile, PullRequest};
+
+    const URL: &str = "https://github.com/octo/proofread/pull/12";
+    const BASE_SHA: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";
+    const HEAD_SHA: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766";
+    const MERGE_BASE_SHA: &str = "5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7";
+
+    pub fn pull_request() -> PullRequest {
+        PullRequest {
+            owner: "octo",
+            repo: "proofread",
+            number: 12,
+            title: "Rename the reader",
+            body: Some("Moves the reader and edits its handbook."),
+            base_ref: "main",
+            base_sha: BASE_SHA,
+            head_ref: "reader",
+            head_sha: HEAD_SHA,
+            merge_base_sha: MERGE_BASE_SHA,
+            files: vec![
+                PrFile {
+                    path: "src/lib.rs",
+                    previous: None,
+                    status: "modified",
+                    old: Some("fn one() {}\n"),
+                    new: Some("fn one() {}\nfn two() {}\n"),
+                },
+                PrFile {
+                    path: "src/new.rs",
+                    previous: Some("src/old.rs"),
+                    status: "renamed",
+                    old: Some("fn same() {}\n"),
+                    new: Some("fn same() {}\n"),
+                },
+                PrFile {
+                    path: "docs/handbook.md",
+                    previous: Some("docs/guide.md"),
+                    status: "renamed",
+                    old: Some("# Guide\n\nOld words.\n"),
+                    new: Some("# Guide\n\nNew words.\n"),
+                },
+                PrFile {
+                    path: "docs/notes.md",
+                    previous: None,
+                    status: "added",
+                    old: None,
+                    new: Some("# Notes\n"),
+                },
+            ],
+        }
+    }
+
+    pub fn open(cx: &mut TestAppContext, github: &GitHub) -> (AnyWindowHandle, TempDir) {
+        let directory = TempDir::new().expect("a temporary directory");
+        let root = directory.path();
+        let sources = ExtensionSources::at(root.join("plugins"), root.join("data"))
+            .with_bundled_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"))
+            .with_forge_api_base("github", github.url());
+        cx.update(proofread::init);
+        let (handle, _view) = cx
+            .update(|cx| proofread::open_with(sources, cx))
+            .expect("open the production Proofread window");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-shift-p", cx);
+            window.render_frame(cx);
+            window.input(URL, cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+        })
+        .expect("open the pull request");
+        settle_until(cx, handle, |window, _| {
+            window.try_find("proofread-file-indicator").is_some()
+        });
+        (handle, directory)
+    }
+}
+
+#[gpui_kit::test]
+fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
+    cx: &mut TestAppContext,
+) {
+    let github = support::github::GitHub::serving([pull_request_reading::pull_request()]);
+    let (handle, _directory) = pull_request_reading::open(cx, &github);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-history-header").label(),
+            Some("Changed files · 4"),
+            "the same navigator serves a pull request"
+        );
+        let rows = file_rows(window);
+        for expected in [
+            "Modified: src/lib.rs",
+            "Added: docs/notes.md",
+            "Renamed from src/old.rs, no content change: src/new.rs",
+            "Renamed from docs/guide.md, content edited: docs/handbook.md",
+        ] {
+            assert!(
+                rows.iter().any(|row| row == expected),
+                "the pull request's list names `{expected}`; it lists {rows:#?}"
+            );
+        }
+        assert!(
+            window.try_find("proofread-review-revision/head").is_some(),
+            "the compared revisions stay visible while reading"
+        );
+        assert!(
+            window.try_find("proofread-review-description").is_none(),
+            "the description is within reach, not in the way"
+        );
+
+        // The same reader: select by pointer, read the banner, move by keyboard.
+        select_row(window, "Renamed from src/old.rs, no content change: src/new.rs", cx);
+        assert_eq!(
+            label_of(window, "proofread-file-banner").as_deref(),
+            Some("Renamed from src/old.rs, no content change: src/new.rs"),
+            "a rename is not shown as an empty diff, nor as a plain modification"
+        );
+        window.press("down", cx);
+        assert!(file_position(window).starts_with("File "));
+        window.press("escape", cx);
+    })
+    .expect("read the pull request");
+
+    // And a narrow window keeps the diff and the files by name.
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    cx.simulate_window_resize(handle, minimum);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-history-pane").is_none());
+        window.click("proofread-open-pull-request", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-pull-request").is_some(),
+            "Open pull request stays reachable at the minimum window"
+        );
+    })
+    .expect("the narrow pull request");
+}
