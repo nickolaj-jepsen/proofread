@@ -411,6 +411,9 @@ pub struct Proofread {
     /// notification that changed nothing about the review does not re-request
     /// groups.
     observed_groups_for: Option<String>,
+    /// The provider whose review's plugin work was dropped when the provider
+    /// was turned off, so one unload drops it once.
+    comparison_work_dropped_for: Option<String>,
     /// The local-repository capability: what is open and what is being read.
     local: Entity<LocalGit>,
     /// The searchable picker that is open, if one is.
@@ -762,6 +765,7 @@ impl Proofread {
             group_member: 0,
             group_problem: None,
             observed_groups_for: None,
+            comparison_work_dropped_for: None,
             local,
             picker: None,
             pull_request: None,
@@ -1072,14 +1076,14 @@ impl Proofread {
     /// Opening an address names exactly one review, so its comparison is the
     /// thing to read: nothing is left to pick. A source the reviewer browses
     /// keeps its list until they choose.
-    /// Leave the review on screen when the plugin that supplied it is turned
+    /// Drop the plugin work that described a review whose provider was turned
     /// off.
     ///
-    /// The history pane says the provider is gone. The comparison, and the
-    /// plugin work that described it (a viewer's result, for one), must go with
-    /// it, or a result for a review nobody can see would stay on screen. The
-    /// draft is a file on disk and is not touched; loading the plugin again and
-    /// opening the pull request again brings it back.
+    /// The history pane already says the provider is gone and no review is
+    /// shown. A viewer's result for that review must go with it, or a result
+    /// for a review nobody can see would stay on screen. Only plugin work is
+    /// discarded: the draft is a file on disk and is not touched, and loading
+    /// the plugin again and opening the pull request again brings it back.
     fn drop_review_of_unloaded_provider(&mut self, cx: &mut Context<Self>) {
         let Some(ActiveSource::Forge { provider }) = self.active.clone() else {
             return;
@@ -1094,14 +1098,15 @@ impl Proofread {
             .iter()
             .any(|entry| entry.id() == provider);
         if declared {
+            self.comparison_work_dropped_for = None;
             return;
         }
-        self.selected = None;
-        self.selected_group = None;
-        self.group_member = 0;
-        self.observed_groups_for = None;
-        self.suspend_groups(cx);
-        self.detail.update(cx, |detail, cx| detail.clear(cx));
+        if self.comparison_work_dropped_for.as_ref() == Some(&provider) {
+            return;
+        }
+        self.comparison_work_dropped_for = Some(provider);
+        self.extensions
+            .update(cx, |host, cx| host.clear_comparison(cx));
     }
 
     fn show_opened_review(&mut self, cx: &mut Context<Self>) {
