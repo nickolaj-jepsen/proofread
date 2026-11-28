@@ -2318,7 +2318,7 @@ impl ReviewDetail {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .max_h(rems(12.))
+            .max_h(rems(8.))
             .overflow_y_scrollbar();
         for shown in here {
             list = list.child(discussion::card(

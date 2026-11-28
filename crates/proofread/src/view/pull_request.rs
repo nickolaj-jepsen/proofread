@@ -298,7 +298,10 @@ impl Proofread {
             let this = this.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
-                this.update(cx, |view, _| view.account = None);
+                this.update(cx, |view, _| {
+                    view.account = None;
+                    view.discussion.after_account = None;
+                });
             }
         };
         let confirm = {
@@ -341,6 +344,7 @@ impl Proofread {
                         .is_some_and(|state| state.input.entity_id() == owner)
                     {
                         view.account = None;
+                        view.discussion.after_account = None;
                     }
                 });
             })
@@ -360,8 +364,15 @@ impl Proofread {
             Ok(()) => {
                 self.account = None;
                 window.close_dialog(cx);
-                self.extensions
-                    .update(cx, |host, cx| host.retry_forge_open(cx));
+                // An account connected for a reply leads back to that reply,
+                // with the words the reviewer had written; the pull request
+                // itself is not opened again.
+                match self.discussion.after_account.take() {
+                    Some(thread) => self.reply_to_thread(Some(thread), window, cx),
+                    None => self
+                        .extensions
+                        .update(cx, |host, cx| host.retry_forge_open(cx)),
+                }
                 cx.notify();
             }
             Err(problem) => {

@@ -207,7 +207,10 @@ impl Proofread {
         self.thread_set(cx)?.thread(id).cloned()
     }
 
-    /// Show or hide the discussion panel.
+    /// Show or hide the discussion.
+    ///
+    /// The discussion is read in its own dialog, not in a strip of the pane: it
+    /// can be long, and the diff keeps all the height it has.
     pub(super) fn toggle_discussion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.threads_state(cx).is_none() {
             self.say_discussion(
@@ -216,21 +219,31 @@ impl Proofread {
             );
             return;
         }
-        self.discussion.panel_open = !self.discussion.panel_open;
         if self.discussion.panel_open {
-            self.discussion_focus.focus(window, cx);
-        } else {
-            self.detail_focus.focus(window, cx);
+            if self.discussion.editor.is_none() {
+                self.discussion.panel_open = false;
+                window.close_dialog(cx);
+                self.detail_focus.focus(window, cx);
+                cx.notify();
+            }
+            return;
         }
-        cx.notify();
+        self.open_discussion(window, cx);
     }
 
-    pub(super) fn close_discussion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_discussion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.discussion.panel_open {
-            self.discussion.panel_open = false;
-            self.detail_focus.focus(window, cx);
-            cx.notify();
+            return;
         }
+        self.discussion.panel_open = true;
+        let this = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let view = this.clone();
+            this.update(cx, |this, cx| {
+                this.render_discussion_dialog(view, dialog, cx)
+            })
+        });
+        cx.notify();
     }
 
     /// Read the discussion again.
@@ -298,9 +311,8 @@ impl Proofread {
         if revealed {
             self.detail_focus.focus(window, cx);
         } else {
-            // Not on this comparison: the discussion list is where it is.
-            self.discussion.panel_open = true;
-            self.discussion_focus.focus(window, cx);
+            // Not on this comparison: the discussion is where it is.
+            self.open_discussion(window, cx);
         }
         self.discussion.notice = Some(format!(
             "GitHub thread {} of {}: {place}",
@@ -890,21 +902,25 @@ impl Proofread {
             )
             .child(
                 div()
-                    .id("proofread-reply-confirm-text")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(prepared.text().to_owned())
                     .min_w_0()
                     .max_h(rems(10.))
                     .overflow_y_scrollbar()
-                    .whitespace_normal()
-                    .px_2()
-                    .py_1()
                     .rounded(theme.radius)
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.muted)
-                    .child(prepared.text().to_owned()),
+                    .child(
+                        div()
+                            .id("proofread-reply-confirm-text")
+                            .role(Role::Label)
+                            .test_support()
+                            .aria_label(prepared.text().to_owned())
+                            .min_w_0()
+                            .whitespace_normal()
+                            .px_2()
+                            .py_1()
+                            .child(prepared.text().to_owned()),
+                    ),
             )
             .into_any_element()
     }
@@ -1094,21 +1110,56 @@ impl Proofread {
     /// The discussion: the pull request's conversation and review summaries as
     /// context, every thread that is not on this comparison, and every thread
     /// with a way to it.
-    pub(super) fn render_discussion_panel(
+    fn render_discussion_dialog(
         &self,
-        window: &Window,
+        this: Entity<Proofread>,
+        dialog: Dialog,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Dialog {
+        let Some(panel) = self.render_discussion_panel(cx) else {
+            return dialog;
+        };
+        dialog
+            .title("GitHub discussion")
+            .child(panel)
+            .footer(
+                gpui_kit::base::h_flex().justify_end().child(
+                    Button::new("proofread-discussion-close")
+                        .small()
+                        .ghost()
+                        .label("Close")
+                        .accessibility_label("Close the GitHub discussion")
+                        .on_click({
+                            let this = this.clone();
+                            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                window.close_dialog(cx);
+                                this.update(cx, |view, cx| {
+                                    view.discussion.panel_open = false;
+                                    view.detail_focus.focus(window, cx);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                ),
+            )
+            .on_close(move |_, _, cx| {
+                this.update(cx, |view, cx| {
+                    view.discussion.panel_open = false;
+                    cx.notify();
+                });
+            })
+    }
+
+    fn render_discussion_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.discussion.panel_open {
             return None;
         }
         let state = self.threads_state(cx)?;
         let theme = cx.theme();
-        let focused = self.discussion_focus.contains_focused(window, cx);
         let mut rows = div()
             .flex()
             .flex_col()
-            .max_h(rems(16.))
+            .max_h(rems(26.))
             .overflow_y_scrollbar();
         let status = |id: &'static str, text: &str| {
             div()
@@ -1239,16 +1290,7 @@ impl Proofread {
                 .role(Role::Group)
                 .test_support()
                 .aria_label("GitHub discussion")
-                .track_focus(&self.discussion_focus)
-                .tab_stop(true)
-                .key_context(crate::DISCUSSION_KEY_CONTEXT)
-                .border_2()
-                .border_color(if focused {
-                    theme.primary
-                } else {
-                    gpui_kit::transparent_black()
-                })
-                .flex_shrink_0()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .child(
@@ -1257,7 +1299,7 @@ impl Proofread {
                         .role(Role::Heading)
                         .test_support()
                         .aria_label(format!(
-                            "{heading} · shared on GitHub, plain text as written · Esc closes"
+                            "{heading} · shared on GitHub, plain text as written"
                         ))
                         .flex()
                         .items_center()
@@ -1267,7 +1309,7 @@ impl Proofread {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(div().min_w_0().flex_1().truncate().child(format!(
-                            "{heading} · shared on GitHub, plain text as written · Esc closes"
+                            "{heading} · shared on GitHub, plain text as written"
                         )))
                         .child(
                             Button::new("proofread-discussion-refresh")
@@ -1282,9 +1324,6 @@ impl Proofread {
                         ),
                 )
                 .child(rows)
-                .on_action(cx.listener(|this, _: &crate::CloseDiscussion, window, cx| {
-                    this.close_discussion(window, cx);
-                }))
                 .into_any_element(),
         )
     }

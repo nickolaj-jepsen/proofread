@@ -185,6 +185,9 @@ pub(crate) fn thread_label(shown: &ShownThread) -> String {
         label.push_str(" | ");
         label.push_str(&outcome.words());
     }
+    if shown.selected {
+        label.push_str(" | Selected thread: Ctrl+Alt+R replies in it");
+    }
     if let Some(unsent) = &shown.unsent {
         label.push_str(&format!(
             " | Unsent reply, private to this device: {}",

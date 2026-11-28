@@ -291,8 +291,6 @@ pub struct Proofread {
     /// The pull request's GitHub discussion, and the replies being written to
     /// it. Shared threads are kept apart from the private draft above.
     discussion: DiscussionState,
-    /// Keyboard ownership of the discussion panel.
-    discussion_focus: FocusHandle,
     /// Keyboard ownership of the reply confirmation.
     reply_focus: FocusHandle,
     /// Takes what the host learned about a reply in flight.
@@ -501,7 +499,6 @@ impl Proofread {
         });
         let detail_observer = cx.observe(&detail, |this, _, cx| this.note_review(cx));
         let draft_focus = cx.focus_handle().tab_stop(true);
-        let discussion_focus = cx.focus_handle().tab_stop(true);
         let reply_focus = cx.focus_handle().tab_stop(true);
         let local = cx.new(|cx| LocalGit::new(tools, cx));
         // Owners may have to finish something before this window goes away: a
@@ -590,7 +587,6 @@ impl Proofread {
             finding_editor: None,
             draft_focus,
             discussion: DiscussionState::default(),
-            discussion_focus,
             reply_focus,
             _reply_observer: reply_observer,
             _detail_subscription: detail_subscription,
@@ -4237,7 +4233,6 @@ impl Proofread {
                 .children(self.render_finding_notice(cx))
                 .children(self.render_draft_panel(window, cx))
                 .children(self.render_discussion_notice(cx))
-                .children(self.render_discussion_panel(window, cx))
                 .child(self.comparison_region(window))
                 // The plugin is an independent bounded region: approving one
                 // adds it below the comparison rather than replacing it.

@@ -291,6 +291,13 @@ impl GitHub {
         }
     }
 
+    /// Stop answering: the address refuses connections from now on, while what
+    /// was received stays readable.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(100));
+    }
+
     /// The base URL the plugin's API requests are sent to.
     pub fn url(&self) -> String {
         format!("http://{}", self.address)

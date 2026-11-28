@@ -134,8 +134,6 @@ gpui_kit::actions!(
         ReplyToThread,
         /// Read the pull request's GitHub discussion again.
         RefreshDiscussion,
-        /// Close the GitHub discussion panel and return to the diff.
-        CloseDiscussion,
         /// Post the reply the confirmation shows, once.
         PostReply,
     ]
@@ -178,7 +176,6 @@ const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
 
 /// The key context of the private draft panel.
 const DRAFT_KEY_CONTEXT: &str = "ProofreadDraft";
-const DISCUSSION_KEY_CONTEXT: &str = "ProofreadDiscussion";
 const REPLY_CONFIRM_KEY_CONTEXT: &str = "ProofreadReplyConfirm";
 
 /// The key context in which the changed-file list's navigation is bound.
@@ -321,7 +318,6 @@ pub fn init(cx: &mut App) {
             RefreshDiscussion,
             Some(WORKSPACE_KEY_CONTEXT),
         ),
-        KeyBinding::new("escape", CloseDiscussion, Some(DISCUSSION_KEY_CONTEXT)),
         // Posting a reply is a different chord from reviewing it, so a second
         // press of the one cannot become the other.
         KeyBinding::new(
