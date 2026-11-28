@@ -174,7 +174,8 @@ fn clicking_a_commit_selects_it_and_shows_its_metadata_and_changes(cx: &mut Test
         );
         assert_eq!(
             window.find("proofread-change-indicator").label(),
-            Some("Change 1 of 2")
+            Some("Change 1 of 3"),
+            "each run of changed lines is one change"
         );
     })
     .expect("render the Proofread window");
@@ -332,7 +333,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         );
         assert_eq!(
             window.find("proofread-change-indicator").label(),
-            Some("Change 1 of 1")
+            Some("Change 1 of 2")
         );
         assert!(visible_label(window, FIRST_FILE_LINE));
 
@@ -365,7 +366,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         );
         assert_eq!(
             window.find("proofread-change-indicator").label(),
-            Some("Change 1 of 2")
+            Some("Change 1 of 4")
         );
         assert!(
             visible_label(window, SECOND_FILE_LINE),
@@ -382,15 +383,23 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-change-indicator").label(),
-            Some("Change 2 of 2")
+            Some("Change 2 of 4")
         );
         assert!(
             visible_label(window, SECOND_CHANGE_LINE),
             "the second changed group's source is visible"
         );
 
-        // The next change crosses into the third file, a deleted file, whose
-        // removed source is what must be shown.
+        // Two more changes end the second file; the next one crosses into the
+        // third file, a deleted file, whose removed source is what must be shown.
+        for _ in 0..2 {
+            window.click("proofread-next-change", cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(
+            window.find("proofread-change-indicator").label(),
+            Some("Change 4 of 4")
+        );
         window.click("proofread-next-change", cx);
         window.render_frame(cx);
         assert_eq!(
@@ -428,7 +437,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         );
         assert_eq!(
             window.find("proofread-change-indicator").label(),
-            Some("Change 1 of 2")
+            Some("Change 1 of 4")
         );
         assert!(visible_label(window, SECOND_FILE_LINE));
 
@@ -436,7 +445,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-change-indicator").label(),
-            Some("Change 2 of 2")
+            Some("Change 2 of 4")
         );
         assert!(visible_label(window, SECOND_CHANGE_LINE));
 
@@ -444,7 +453,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-change-indicator").label(),
-            Some("Change 1 of 2")
+            Some("Change 1 of 4")
         );
 
         window.press("]", cx);

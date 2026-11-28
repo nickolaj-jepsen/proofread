@@ -57,6 +57,9 @@ gpui_kit::actions!(
         FocusFileList,
         /// Choose a changed file of the displayed comparison by name.
         GoToFile,
+        /// Show or hide the keys for reading a review, where the window has no
+        /// room to keep them on screen.
+        ToggleKeys,
         /// Reveal the previous changed group of the displayed comparison.
         ShowPreviousChange,
         /// Reveal the next changed group of the displayed comparison.
@@ -225,6 +228,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("n", ShowNextChange, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("enter", FocusDiff, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusFileList, Some(DETAIL_KEY_CONTEXT)),
+        // `?` is typed as Shift and the slash key on a US layout, and some
+        // platforms report it either way, so both spellings are bound.
+        KeyBinding::new("?", ToggleKeys, Some(DETAIL_KEY_CONTEXT)),
+        KeyBinding::new("shift-/", ToggleKeys, Some(DETAIL_KEY_CONTEXT)),
+        KeyBinding::new("?", ToggleKeys, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("shift-/", ToggleKeys, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("ctrl-g", GoToFile, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("up", SelectPreviousGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextGroup, Some(GROUPS_KEY_CONTEXT)),

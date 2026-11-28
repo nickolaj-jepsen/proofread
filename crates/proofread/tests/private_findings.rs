@@ -358,13 +358,12 @@ fn a_finding_on_a_line_is_written_from_the_keyboard_and_shown_at_that_line(
 
     cx.update_window(handle, |_, window, cx| {
         // From the list to the diff. The first press selects the first line
-        // of the change; Shift+Down moves the selection to the line below it.
+        // of the change, which is a changed line (line 3), not the context
+        // above it; Shift+Down moves the selection to the line below it.
         window.press("enter", cx);
         window.press("ctrl-alt-l", cx);
         window.render_frame(cx);
-        for _ in 0..3 {
-            window.press("shift-down", cx);
-        }
+        window.press("shift-down", cx);
         window.press("ctrl-alt-l", cx);
         window.render_frame(cx);
         assert!(finding_input(window).is_some(), "the finding editor opens");
@@ -471,7 +470,7 @@ fn a_saved_finding_is_there_when_a_fresh_workspace_opens_the_same_review(cx: &mu
     settle_until(&mut restarted, reopened, |window, _| {
         sees(
             window,
-            "Private finding on line 1 of src/lib.rs (modified side): Remember to ask about the return type",
+            "Private finding on line 3 of src/lib.rs (modified side): Remember to ask about the return type",
         )
     });
     assert!(
@@ -591,7 +590,7 @@ fn each_kind_of_finding_is_edited_and_removed_from_the_keyboard(cx: &mut TestApp
     write_with_keys(cx, handle, "ctrl-alt-l", "line words");
     press(cx, handle, "ctrl-alt-d");
     settle_until(cx, handle, |window, _| {
-        sees_part(window, "line 1 of src/lib.rs (modified side): line words")
+        sees_part(window, "line 3 of src/lib.rs (modified side): line words")
     });
 
     for (id, before, after) in [
@@ -607,8 +606,8 @@ fn each_kind_of_finding_is_edited_and_removed_from_the_keyboard(cx: &mut TestApp
         ),
         (
             "finding-3",
-            "line 1 of src/lib.rs (modified side): line words",
-            "line 1 of src/lib.rs (modified side): line reworded",
+            "line 3 of src/lib.rs (modified side): line words",
+            "line 3 of src/lib.rs (modified side): line reworded",
         ),
     ] {
         cx.update_window(handle, |_, window, cx| {
@@ -853,7 +852,7 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
         // What it was written against: the pinned revisions, and the line as
         // it then read.
         let expected = format!(
-            "Written against {} → {} · the line said: fn one() {{}}",
+            "Written against {} → {} · the line said: fn three() -> u8 {{ 3 }}",
             &fixture.main_tip[..7],
             &fixture.topic_tip[..7]
         );
@@ -1012,6 +1011,11 @@ fn private_findings_on_a_pull_request_never_reach_the_forge(cx: &mut TestAppCont
     let github = GitHub::serving([pull_request()]);
     let data = Data::new();
     let handle = data.open_with(pull_request_sources(&data, &github.url()), cx);
+    // Tall enough for the reading chrome and a finding card under its line.
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1104.), gpui_kit::px(900.)),
+    );
     open_pull_request(cx, handle);
     open_file(cx, handle, "Modified: src/lib.rs");
     let opened = github.received();
@@ -1097,7 +1101,7 @@ fn the_draft_leads_to_each_finding_where_it_was_written(cx: &mut TestAppContext)
             .any(|row| row.selected() == Some(true))
             && sees(
                 window,
-                "Private finding on line 1 of src/lib.rs (modified side): A line of the library",
+                "Private finding on line 3 of src/lib.rs (modified side): A line of the library",
             )
     });
 

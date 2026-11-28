@@ -32,6 +32,7 @@ use crate::files::FileEntry;
 use crate::findings::{self, FindingHandler, PRIVATE_NOTE};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 use gpui_kit::Action as _;
+use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
 
 /// How many comparisons' navigation positions are remembered at once.
@@ -215,6 +216,8 @@ pub struct ReviewDetail {
     /// Stepping past a file's last change moves to the next file; the caption
     /// says so until the reviewer moves again, so the step is never a surprise.
     crossed: Option<Crossing>,
+    /// Whether the keys are shown in a window too narrow to keep them there.
+    keys_open: bool,
     _diff_subscription: Subscription,
 }
 
@@ -268,6 +271,7 @@ impl ReviewDetail {
             findings: None,
             picked: None,
             crossed: None,
+            keys_open: false,
             _diff_subscription: diff_subscription,
         }
     }
@@ -328,6 +332,13 @@ impl ReviewDetail {
             .iter()
             .find(|file| file.path == path)
             .map(|file| file.file.clone())
+    }
+
+    /// Show or hide the keys for reading, in a window too narrow to keep them
+    /// on screen.
+    pub(crate) fn toggle_keys(&mut self, cx: &mut Context<Self>) {
+        self.keys_open = !self.keys_open;
+        cx.notify();
     }
 
     /// Put the keyboard in the diff itself, where lines are selected.
@@ -906,7 +917,7 @@ impl ReviewDetail {
         })
     }
 
-    fn render_nav(&self, nav: NavState, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_nav(&self, nav: NavState, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let has_previous_file = nav.file > 1;
@@ -997,6 +1008,17 @@ impl ReviewDetail {
                     .aria_label(file_label.clone())
                     .child(file_label),
             )
+            .children(narrow.then(|| {
+                Button::new("proofread-keys-toggle")
+                    .xsmall()
+                    .ghost()
+                    .flex_shrink_0()
+                    .label("Keys")
+                    .accessibility_label("Show or hide the keys for reading a review")
+                    .selected(self.keys_open)
+                    .tooltip("Show or hide the keys for reading a review · press ?")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_keys(cx)))
+            }))
             .child(div().flex_1())
             .children(note.map(|note| {
                 div()
@@ -1107,7 +1129,7 @@ fn nav_button(
 }
 
 impl Render for ReviewDetail {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let mut root = div()
             .id("proofread-detail-content")
@@ -1166,8 +1188,13 @@ impl Render for ReviewDetail {
                     .child("This comparison has no changed files."),
             );
         }
-        root = root.child(self.render_nav(nav, cx));
-        root = root.child(
+        // Where the window keeps the file list beside the diff, one line of keys
+        // is always on screen; where it does not, the keys are one press of `?`
+        // away, so they never cost the diff its height.
+        let roomy = window.viewport_size().width
+            >= crate::FILES_PANE_MIN_VIEWPORT.to_pixels(window.rem_size());
+        root = root.child(self.render_nav(nav, !roomy, cx));
+        root = root.children((roomy || self.keys_open).then(|| {
             div()
                 .id("proofread-keys-hint")
                 .role(Role::Label)
@@ -1180,8 +1207,8 @@ impl Render for ReviewDetail {
                 .border_color(cx.theme().border)
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(DIFF_KEYS),
-        );
+                .child(DIFF_KEYS)
+        }));
         if self.findings.is_some() {
             root = root.child(self.render_finding_strip(cx));
         }
@@ -1596,12 +1623,7 @@ impl ReviewDetail {
             if count == 1 { "file" } else { "files" },
             names.join(", ")
         );
-        let mut rows = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .max_h_20()
-            .overflow_y_scrollbar();
+        let mut rows = div().flex().flex_col().max_h_20().overflow_y_scrollbar();
         for unsupported in &self.unsupported {
             let file = unsupported.file.clone();
             rows = rows.child(
@@ -1614,6 +1636,7 @@ impl ReviewDetail {
                     .test_support()
                     .aria_label(unsupported.summary.clone())
                     .cursor_pointer()
+                    .truncate()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_file(&file, cx);
                     }))
@@ -1630,9 +1653,8 @@ impl ReviewDetail {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .gap_1()
             .px_3()
-            .py_2()
+            .py_1()
             .border_b_1()
             .border_color(theme.border)
             .text_xs()
@@ -1660,7 +1682,7 @@ impl ReviewDetail {
             .id("proofread-selected-no-text")
             .role(Role::Status)
             .test_support()
-            .aria_label(summary.clone())
+            .aria_label(format!("No text diff for this file. {summary}"))
             .flex()
             .flex_col()
             .flex_1()

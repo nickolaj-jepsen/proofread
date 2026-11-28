@@ -71,7 +71,7 @@ use crate::{
     ToggleBranchMode, ToggleDraft, ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
     WriteComparisonFinding, WriteFileFinding, WriteLineFinding,
 };
-use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile};
+use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, ToggleKeys};
 use findings::FindingEditor;
 use pull_request::{AccountDialog, PullRequestDialog};
 
@@ -3888,6 +3888,9 @@ impl Proofread {
             this.detail
                 .update(cx, |detail, cx| detail.show_next_change(cx))
         }))
+        .on_action(cx.listener(|this, _: &ToggleKeys, _, cx| {
+            this.detail.update(cx, |detail, cx| detail.toggle_keys(cx))
+        }))
         .on_action(cx.listener(|this, _: &FocusDiff, window, cx| {
             // The diff's own body, not the pane around it: the arrow, page and
             // Home/End keys scroll the body only while it holds the focus.
@@ -4004,6 +4007,9 @@ impl Proofread {
         .on_action(cx.listener(|this, _: &ShowNextChange, _, cx| {
             this.detail
                 .update(cx, |detail, cx| detail.show_next_change(cx))
+        }))
+        .on_action(cx.listener(|this, _: &ToggleKeys, _, cx| {
+            this.detail.update(cx, |detail, cx| detail.toggle_keys(cx))
         }))
         .on_action(cx.listener(|this, _: &FocusFileList, window, cx| {
             this.focus_file_list(window, cx);

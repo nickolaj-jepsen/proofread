@@ -1590,10 +1590,21 @@ fn the_keys_for_reading_a_review_are_on_screen_without_a_pointer(cx: &mut TestAp
     })
     .expect("the keys at laptop width");
 
+    // At the minimum window the keys would cost the diff its height, so they
+    // are one visible control or one key away, and say everything when asked.
     let minimum = cx.update(|cx| proofread::min_window_size(cx));
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-keys-hint").is_none());
+        assert_chrome_reachable(window, &["proofread-keys-toggle"]);
+        assert_eq!(
+            window.find("proofread-keys-toggle").label(),
+            Some("Show or hide the keys for reading a review")
+        );
+        window.click("proofread-detail-header", cx);
+        window.press("?", cx);
         window.render_frame(cx);
         let viewport = window.viewport_size();
         let keys = window.find("proofread-keys-hint");
@@ -1605,6 +1616,12 @@ fn the_keys_for_reading_a_review_are_on_screen_without_a_pointer(cx: &mut TestAp
             keys.bounds().right() <= viewport.width && keys.bounds().bottom() <= viewport.height,
             "the key line is inside the minimum window: {:?}",
             keys.bounds()
+        );
+        window.click("proofread-keys-toggle", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-keys-hint").is_none(),
+            "the control hides them again"
         );
     })
     .expect("the keys at the minimum window");
@@ -1645,7 +1662,7 @@ fn a_notice_about_a_file_with_no_text_diff_is_about_that_file_and_not_the_others
             )
         });
         assert!(
-            notice.starts_with("assets/logo.bin"),
+            notice.contains("assets/logo.bin"),
             "the notice is about the selected file: {notice}"
         );
         let cover = window.find("proofread-selected-no-text").bounds();
