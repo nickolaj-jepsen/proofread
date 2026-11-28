@@ -20,7 +20,10 @@ The reviewer's explicit move of a review from the revisions it is pinned to, to 
 A line finding whose line could not be found with certainty in the updated review. It stays a line finding, labelled, with the revisions, path, line and text it was written on; the reviewer keeps it, places it on a line they choose, or removes it. It is never turned into a file or comparison finding on its own.
 
 **Reviewed**:
-A file-level coverage mark for the particular change shown to the reviewer. Its source is the reviewer, Proofread’s automatic navigation rule, or a named plugin; the total includes all three and implies neither personal inspection nor approval.
+A file-level coverage mark for the particular change shown to the reviewer. Its source is the reviewer, Proofread’s automatic navigation rule, or a named plugin; the total includes all three and implies neither personal inspection nor approval. A mark is carried across a review update only for an identical change (before and after paths, contents and modes); otherwise it is an earlier mark.
+
+**Needs another look**:
+A file the reviewer or the automatic rule had marked Reviewed whose change after a review update is different from the marked one: a rename, a changed final content, a changed baseline under an identical final file, or a changed mode. It counts as not reviewed, keeps the earlier mark inspectable, and counts again if the change returns to the marked one.
 
 **Verdict**:
 The reviewer’s explicit choice to comment, approve, or request changes when submitting a GitHub review. It is distinct from both file coverage and the findings selected for publication.
