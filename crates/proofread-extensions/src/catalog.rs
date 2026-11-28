@@ -5,11 +5,12 @@ use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
+    scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Role, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
-    div, prelude::FluentBuilder as _,
+    ClickEvent, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 
 use crate::host::{ExtensionHost, PluginEntry, PluginOrigin, PluginStatus};
@@ -30,6 +31,13 @@ pub const BUNDLED_NOTE: &str = "Shipped with Proofread. It runs without asking."
 /// The plugin sheet's content: inert discovery plus approval and denial.
 pub(crate) struct PluginCatalog {
     host: Entity<ExtensionHost>,
+    /// The list scrolls: with several plugins it is taller than the window.
+    scroll: ScrollHandle,
+    /// Which plugin's row the keyboard is in, one handle per row, so Tab to a
+    /// control below the fold scrolls its row into view.
+    rows: Vec<(String, FocusHandle)>,
+    /// The row the list was last scrolled to for the keyboard.
+    followed: Option<String>,
     _host_subscription: Subscription,
 }
 
@@ -38,11 +46,29 @@ impl PluginCatalog {
         let subscription = cx.observe(&host, |_, _, cx| cx.notify());
         Self {
             host,
+            scroll: ScrollHandle::new(),
+            rows: Vec::new(),
+            followed: None,
             _host_subscription: subscription,
         }
     }
 
-    fn render_entry(&self, entry: &PluginEntry, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The focus handle of the row of the plugin `id`, made on first use.
+    fn row_focus(&mut self, id: &str, cx: &mut Context<Self>) -> FocusHandle {
+        if let Some((_, handle)) = self.rows.iter().find(|(held, _)| held == id) {
+            return handle.clone();
+        }
+        let handle = cx.focus_handle();
+        self.rows.push((id.to_owned(), handle.clone()));
+        handle
+    }
+
+    fn render_entry(
+        &self,
+        entry: &PluginEntry,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let border = cx.theme().border;
         let foreground = cx.theme().foreground;
         let muted_foreground = cx.theme().muted_foreground;
@@ -60,6 +86,7 @@ impl PluginCatalog {
         v_flex()
             .id(format!("plugin-row-{}", entry.id()))
             .role(Role::Group)
+            .track_focus(focus)
             .test_support()
             .aria_label(format!(
                 "{} {} — {} — {}",
@@ -215,7 +242,7 @@ impl PluginCatalog {
 }
 
 impl Render for PluginCatalog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = cx.theme().border;
         let muted_foreground = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
@@ -234,8 +261,20 @@ impl Render for PluginCatalog {
             })
             .collect::<Vec<_>>();
         let runtime_problem = self.host.read(cx).runtime_problem().map(str::to_owned);
+        let has_runtime_problem = runtime_problem.is_some();
 
+        // The list is as tall as the window allows less the dialog's own title,
+        // footer and margins, and scrolls beyond that: every plugin's controls
+        // stay reachable with the wheel, the scrollbar, and Tab.
+        let room = window.viewport_size().height - rems(14.).to_pixels(window.rem_size());
         let mut content = v_flex()
+            .id("plugins-list")
+            .role(Role::List)
+            .test_support()
+            .aria_label("Plugins")
+            .track_scroll(&self.scroll)
+            .max_h(room.max(rems(8.).to_pixels(window.rem_size())))
+            .overflow_y_scroll()
             .gap_3()
             .child(
                 div()
@@ -283,8 +322,24 @@ impl Render for PluginCatalog {
             );
         }
 
-        for entry in &entries {
-            content = content.child(self.render_entry(entry, cx));
+        // The row the keyboard just entered is scrolled into view, once: the
+        // wheel and the scrollbar stay free to move the list after that.
+        let leading = 2 + usize::from(has_runtime_problem);
+        let mut keyboard_in = None;
+        for (index, entry) in entries.iter().enumerate() {
+            let focus = self.row_focus(entry.id(), cx);
+            if focus.contains_focused(window, cx) {
+                keyboard_in = Some((entry.id().to_owned(), leading + index));
+            }
+            content = content.child(self.render_entry(entry, &focus, cx));
+        }
+        match keyboard_in {
+            Some((id, child)) if self.followed.as_deref() != Some(id.as_str()) => {
+                self.scroll.scroll_to_item(child);
+                self.followed = Some(id);
+            }
+            None => self.followed = None,
+            _ => {}
         }
 
         for (index, (path, message)) in problems.iter().enumerate() {
@@ -309,7 +364,7 @@ impl Render for PluginCatalog {
             );
         }
 
-        content.child(
+        let list = content.child(
             div()
                 .id("plugins-grant-note")
                 .test_support()
@@ -330,6 +385,10 @@ impl Render for PluginCatalog {
                     "The runtime also exposes a fixed list of non-secret session variables \
                      (home, locale, paths) to every plugin without a request.",
                 ),
-        )
+        );
+        div()
+            .relative()
+            .child(list)
+            .vertical_scrollbar(&self.scroll)
     }
 }

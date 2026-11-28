@@ -600,10 +600,29 @@ fn an_address_that_cannot_be_opened_says_why_and_leaves_the_dialog_open(cx: &mut
 }
 
 /// Approve one manually installed fixture through the production plugin sheet.
+///
+/// Two bundled plugins are listed above the fixture, so at the default window
+/// size the sheet's list scrolls: the reviewer turns the wheel until the
+/// control is on screen, and then presses it.
 fn approve(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
     window.click("proofread-plugins", cx);
     window.render_frame(cx);
-    window.click(format!("plugin-approve-{id}"), cx);
+    let button = format!("plugin-approve-{id}");
+    for _ in 0..40 {
+        if window
+            .try_find(button.clone())
+            .is_some_and(|button| button.visible())
+        {
+            break;
+        }
+        window.scroll(
+            "plugins-list",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-120.))),
+            cx,
+        );
+        window.render_frame(cx);
+    }
+    window.click(button, cx);
     window.render_frame(cx);
     window.click("plugins-close", cx);
     window.render_frame(cx);
@@ -620,11 +639,6 @@ fn a_plugin_cannot_read_the_account_token_nor_make_an_authenticated_request_itse
         &github.url(),
     );
     let (handle, view) = open(cx, &environment);
-    // Two bundled plugins and the fixture are listed: tall enough for the sheet.
-    cx.simulate_window_resize(
-        handle,
-        gpui_kit::size(gpui_kit::px(1104.), gpui_kit::px(1400.)),
-    );
     cx.update_window(handle, |_, window, cx| {
         approve(window, cx, "dev.proofread.fixture.forge-spy")
     })
@@ -674,11 +688,6 @@ fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppConte
         &github.url(),
     );
     let (handle, view) = open(cx, &environment);
-    // Two bundled plugins and the fixture are listed: tall enough for the sheet.
-    cx.simulate_window_resize(
-        handle,
-        gpui_kit::size(gpui_kit::px(1104.), gpui_kit::px(1400.)),
-    );
     cx.update_window(handle, |_, window, cx| {
         approve(window, cx, "dev.proofread.fixture.comparison");
         assert!(
