@@ -88,6 +88,12 @@ pub(crate) struct FileChange {
     plain: bool,
     /// The kind of change in words: `Renamed from a.rs, no content change`.
     kind: String,
+    /// The kind of change in few words, for a list row that cannot hold the
+    /// full sentence: the rest is in the row's tooltip and accessible name.
+    brief: String,
+    /// What a diff's own file header cannot say about a change with no text, in
+    /// a few words: a mode change's meaning. Absent for the rest.
+    header_note: Option<String>,
     /// Why there is no text diff, when there is none to show.
     reason: Option<String>,
 }
@@ -107,6 +113,8 @@ impl FileChange {
             }
             _ => None,
         };
+        let mut brief = None;
+        let mut header_note = None;
         let (glyph, mut kind) = match file.status() {
             FileStatus::Added => ("A", "Added".to_owned()),
             FileStatus::Deleted => ("D", "Deleted".to_owned()),
@@ -120,6 +128,7 @@ impl FileChange {
                 } else {
                     ""
                 };
+                brief = Some(format!("Renamed{what}"));
                 ("R", format!("Renamed from {from}{what}"))
             }
             FileStatus::ModeChanged => {
@@ -129,13 +138,22 @@ impl FileChange {
                         .unwrap_or("unknown")
                         .to_owned()
                 };
+                let (from, to) = (mode(file.original()), mode(file.modified()));
+                let meaning = match (is_executable(&from), is_executable(&to)) {
+                    (Some(false), Some(true)) => Some("now executable"),
+                    (Some(true), Some(false)) => Some("no longer executable"),
+                    _ => None,
+                };
+                if let Some(meaning) = meaning {
+                    let mut capital = meaning.to_owned();
+                    capital[..1].make_ascii_uppercase();
+                    brief = Some(capital.clone());
+                    header_note = Some(format!("{capital} (mode {from} → {to})"));
+                }
+                let said = meaning.map_or_else(String::new, |meaning| format!(" ({meaning})"));
                 (
                     "±",
-                    format!(
-                        "Mode changed {} → {}, content unchanged",
-                        mode(file.original()),
-                        mode(file.modified())
-                    ),
+                    format!("Mode changed {from} → {to}{said}, content unchanged"),
                 )
             }
             // A status this reader does not know is still a change.
@@ -148,6 +166,7 @@ impl FileChange {
         if no_text_diff {
             kind.push_str(", no text diff");
         }
+        let brief = brief.unwrap_or_else(|| kind.clone());
         let reason = no_text_diff.then(|| reason(file, opaque));
         let plain = opaque.is_none()
             && matches!(
@@ -158,8 +177,21 @@ impl FileChange {
             glyph,
             plain,
             kind,
+            brief,
+            header_note,
             reason,
         }
+    }
+
+    /// The kind of change in few words, for a row that cannot hold the sentence.
+    pub(crate) fn brief(&self) -> &str {
+        &self.brief
+    }
+
+    /// What the diff's file header adds about a change with no text, if
+    /// anything.
+    pub(crate) fn header_note(&self) -> Option<&str> {
+        self.header_note.as_deref()
     }
 
     /// The one-letter or one-symbol mark of the change kind.
@@ -194,10 +226,17 @@ fn reason(file: &ChangedFile, opaque: Option<Opaque>) -> String {
         None => "The comparison tool in use does not present this file as text",
     };
     format!(
-        "{why}, so there is no text diff to show. It is not unchanged: original {}, modified {}.",
+        "{why}, so there is no text diff to show. The file did change: original {}, modified {}.",
         describe_side(file.original()),
         describe_side(file.modified())
     )
+}
+
+/// Whether a Git file mode (`100755`) has an executable bit, when it is a mode.
+fn is_executable(mode: &str) -> Option<bool> {
+    u32::from_str_radix(mode, 8)
+        .ok()
+        .map(|mode| mode & 0o111 != 0)
 }
 
 /// One side in a few words: absent, or what it holds and how big it is.
@@ -253,6 +292,8 @@ impl FileEntry {
                 glyph: "?",
                 plain: true,
                 kind: "Changed".to_owned(),
+                brief: "Changed".to_owned(),
+                header_note: None,
                 reason: None,
             },
         }
@@ -274,6 +315,12 @@ impl FileEntry {
 
     pub(crate) fn change(&self) -> &FileChange {
         &self.change
+    }
+
+    /// What hovering the row says: the whole path, and the whole change, which
+    /// the row itself may have to shorten.
+    pub(crate) fn tooltip(&self) -> String {
+        format!("{}\n{}", self.path, self.change.kind)
     }
 
     /// The row's accessible name: what changed, then where.
@@ -329,15 +376,12 @@ pub(crate) fn file_row(
     let theme = cx.theme();
     let row_height = window.rem_size() * ROW_HEIGHT_REMS;
     let id = entry.id.clone();
-    let tooltip = match entry.old_path() {
-        Some(old) => format!("{}\nrenamed from {old}", entry.path),
-        None => entry.path.clone(),
-    };
+    let tooltip = entry.tooltip();
     let directory = entry.directory().to_owned();
     let second = if directory.is_empty() {
-        entry.change.kind.clone()
+        entry.change.brief.clone()
     } else {
-        format!("{} · {directory}", entry.change.kind)
+        format!("{} · {directory}", entry.change.brief)
     };
     div()
         .id(identity::file_row(&entry.id))
@@ -488,7 +532,55 @@ mod tests {
         );
         assert_eq!(
             change.kind(),
-            "Mode changed 100644 → 100755, content unchanged"
+            "Mode changed 100644 → 100755 (now executable), content unchanged"
+        );
+    }
+
+    #[test]
+    fn a_mode_change_says_when_a_file_became_or_stopped_being_executable() {
+        let change = |from: &str, to: &str| {
+            FileChange::describe(
+                &file(
+                    side("run.sh", Content::text("x\n"), "blob", from),
+                    side("run.sh", Content::text("x\n"), "blob", to),
+                ),
+                false,
+            )
+        };
+        let on = change("100644", "100755");
+        assert_eq!(
+            on.kind(),
+            "Mode changed 100644 → 100755 (now executable), content unchanged"
+        );
+        assert_eq!(on.brief(), "Now executable");
+        assert_eq!(
+            on.header_note(),
+            Some("Now executable (mode 100644 → 100755)")
+        );
+        let off = change("100755", "100644");
+        assert_eq!(off.brief(), "No longer executable");
+        assert!(off.kind().contains("(no longer executable)"));
+        assert_eq!(change("100644", "100644").header_note(), None);
+    }
+
+    #[test]
+    fn a_rename_row_stays_short_and_its_tooltip_says_everything() {
+        let entry = FileEntry::of(
+            &file(
+                side("docs/guide.md", Content::text("same\n"), "blob", "100644"),
+                side(
+                    "docs/handbook.md",
+                    Content::text("same\n"),
+                    "blob",
+                    "100644",
+                ),
+            ),
+            false,
+        );
+        assert_eq!(entry.change().brief(), "Renamed, no content change");
+        assert_eq!(
+            entry.tooltip(),
+            "docs/handbook.md\nRenamed from docs/guide.md, no content change"
         );
     }
 
@@ -513,7 +605,7 @@ mod tests {
         );
         assert_eq!(binary.kind(), "Modified, binary file, no text diff");
         let reason = binary.reason().expect("a reason");
-        assert!(reason.contains("binary file") && reason.contains("not unchanged"));
+        assert!(reason.contains("binary file") && reason.contains("did change"));
 
         let large = FileChange::describe(
             &file(

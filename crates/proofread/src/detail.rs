@@ -1301,8 +1301,35 @@ impl ReviewDetail {
         // each half of a side-by-side diff is about 500 px there, so a long line
         // wraps onto further rows (one numbered line, drawn over several rows)
         // instead of being cut off at the edge with nothing to say it goes on.
+        // A change with no text still needs its meaning in the diff's own file
+        // header: a mode change would otherwise read "+0 −0" and nothing more.
+        let notes: std::collections::HashMap<String, String> = self
+            .shown
+            .as_ref()
+            .map(|shown| {
+                shown
+                    .entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let note = entry.change().header_note()?;
+                        Some((entry.path().to_owned(), note.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let diff = Diff::new(&self.diff)
             .soft_wrap(true)
+            .render_header_title_suffix(move |file, _, cx| {
+                let note = notes.get(file.path().as_ref()).cloned();
+                div()
+                    .id(format!("proofread-header-note/{}", file.path()))
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(note.clone().unwrap_or_default())
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .children(note)
+            })
             .gutter_markers(self.current_change_markers())
             .render_gutter_marker(|marker, _, cx| {
                 // A shape in the lane beside the line numbers, not a colour: the
@@ -1525,10 +1552,7 @@ impl ReviewDetail {
     /// last thing to give way.
     fn render_file_banner(entry: &FileEntry, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let tooltip = match entry.old_path() {
-            Some(old) => format!("{}\nrenamed from {old}", entry.path()),
-            None => entry.path().to_owned(),
-        };
+        let tooltip = entry.tooltip();
         div()
             .id("proofread-file-banner")
             .role(Role::Status)

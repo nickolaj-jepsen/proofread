@@ -341,7 +341,7 @@ fn every_changed_file_is_listed_with_the_kind_of_change_it_is(cx: &mut TestAppCo
             "Deleted: old.txt",
             "Renamed from guide.txt, no content change: docs/guide.txt",
             "Renamed from notes.txt, content edited: notes-final.txt",
-            "Mode changed 100644 → 100755, content unchanged: script.sh",
+            "Mode changed 100644 → 100755 (now executable), content unchanged: script.sh",
             "Modified, binary file, no text diff: assets/logo.bin",
             "Modified, too large to load, no text diff: big.txt",
             &format!("Modified: {LONG_PATH}"),
@@ -706,12 +706,12 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
 
         select_row(
             window,
-            "Mode changed 100644 → 100755, content unchanged: script.sh",
+            "Mode changed 100644 → 100755 (now executable), content unchanged: script.sh",
             cx,
         );
         assert_eq!(
             label_of(window, "proofread-file-banner").as_deref(),
-            Some("Mode changed 100644 → 100755, content unchanged: script.sh")
+            Some("Mode changed 100644 → 100755 (now executable), content unchanged: script.sh")
         );
 
         select_row(
@@ -723,7 +723,7 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
         assert!(
             reason.contains("binary file")
                 && reason.contains("no text diff")
-                && reason.contains("not unchanged"),
+                && reason.contains("did change"),
             "the detail says why there is nothing to read as text: {reason}"
         );
         assert_eq!(
@@ -1794,4 +1794,26 @@ fn with_no_repository_compare_says_why_and_leads_to_opening_one(cx: &mut TestApp
         assert!(support::picker_input(window).is_some());
     })
     .expect("compare without a repository");
+}
+
+#[gpui_kit::test]
+fn a_mode_only_change_says_in_its_diff_header_that_the_file_became_executable(
+    cx: &mut TestAppContext,
+) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    pick_file(cx, handle, "build.sh");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let note = label_of(window, "proofread-header-note/scripts/build.sh")
+            .expect("the diff's header for the file carries the meaning of the change");
+        assert_eq!(note, "Now executable (mode 100644 → 100755)");
+        assert!(
+            window
+                .find("proofread-header-note/scripts/build.sh")
+                .visible()
+        );
+    })
+    .expect("read the mode-only file");
 }
