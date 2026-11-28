@@ -88,7 +88,8 @@ Opening another review, or closing the dialog, drops a prepared review that was 
 | Keys | Action |
 | --- | --- |
 | Ctrl-Alt-S | Open the submission dialog |
-| Tab, Enter or Space | Select a finding in the draft; choose a verdict; Review submission… |
+| Tab, Enter or Space | Select a finding in the draft; in the preview, Back to editing or Submit |
+| Ctrl-Alt-1 / 2 / 3 | Choose Comment / Approve / Request changes, from anywhere in the dialog (the summary field keeps Tab for itself); a verdict the provider does not declare is shown as not offered |
 | Ctrl-Enter | In the summary: prepare the review and show the preview |
 | Ctrl-Shift-Enter | In the preview: send the review, once |
 | Esc | Close; nothing is sent and everything is kept |
