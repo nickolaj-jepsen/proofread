@@ -537,6 +537,27 @@ impl ReviewDetail {
         }
     }
 
+    /// A review update is about to replace the comparison on screen with `next`.
+    ///
+    /// An update is not the reviewer leaving a file, so it marks nothing. A visit
+    /// to a file whose change is exactly the same in `next` goes on, carrying
+    /// what was seen of its end; a visit to a file whose change differs, or that
+    /// `next` no longer has, ends here, because the end that was painted was the
+    /// end of a different change.
+    pub(crate) fn carry_visit_into(&mut self, next: &Comparison) {
+        let Some(visit) = self.visit.as_mut() else {
+            return;
+        };
+        let same = next
+            .file(&visit.file)
+            .is_some_and(|file| ChangeIdentity::of(file) == visit.change);
+        if same {
+            visit.comparison = next.id().clone();
+        } else {
+            self.visit = None;
+        }
+    }
+
     /// The reviewer unmarked the selected file: leaving it does not mark it
     /// again, and what was seen of its end is not counted again this visit.
     pub(crate) fn note_unmarked(&mut self, cx: &mut Context<Self>) {

@@ -362,6 +362,7 @@ impl Proofread {
                 .and_then(|place| Some((place.file()?, place.path()?, place.change())));
             plan_update(old.as_ref(), place, &comparison)
         };
+        let covered_left = self.covered_files_leaving(&comparison, cx);
         let against = ComparisonContext::new(&comparison, request.base().id(), request.head().id());
         self.findings.carry_forward(&comparison, &against);
 
@@ -382,6 +383,7 @@ impl Proofread {
             ),
             changed: plan.changed.clone(),
             left: plan.left,
+            covered_left,
             notes: plan.notes.clone(),
         });
         let landing = plan
@@ -392,6 +394,7 @@ impl Proofread {
             if let Some(landing) = landing {
                 detail.land_next_on(landing);
             }
+            detail.carry_visit_into(&comparison);
             detail.show_prepared(&comparison, presentation, cx);
             detail.set_updated_paths(changed, cx);
         });
@@ -453,8 +456,26 @@ impl Proofread {
             )
     }
 
+    /// How many files the reviewer had covered that the comparison on screen
+    /// does not have once `next` replaces it.
+    fn covered_files_leaving(
+        &mut self,
+        next: &proofread_review::Comparison,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        self.sync_coverage(cx);
+        self.coverage.covered_files_leaving(next)
+    }
+
     fn render_applied(&self, applied: &Applied, cx: &mut Context<Self>) -> AnyElement {
         let mut text = applied.summary();
+        // Only while coverage is shown: Off says nothing about it.
+        if let Some(attention) = self.coverage.needing_another_look() {
+            for phrase in applied.coverage_phrases(attention) {
+                text.push_str(" · ");
+                text.push_str(&phrase);
+            }
+        }
         for note in &applied.notes {
             text.push_str(" · ");
             text.push_str(note);
@@ -827,6 +848,7 @@ impl Proofread {
                 .and_then(|place| Some((place.file()?, place.path()?, place.change())));
             plan_update(old.as_ref(), place, &comparison)
         };
+        let covered_left = self.covered_files_leaving(&comparison, cx);
         let against = ComparisonContext::new(&comparison, base.clone(), head.clone());
         self.findings.carry_forward(&comparison, &against);
         self.extensions.update(cx, |host, cx| {
@@ -842,6 +864,7 @@ impl Proofread {
             to: (base, head),
             changed: plan.changed.clone(),
             left: plan.left,
+            covered_left,
             notes: plan.notes.clone(),
         });
         let landing = plan
@@ -852,6 +875,7 @@ impl Proofread {
             if let Some(landing) = landing {
                 detail.land_next_on(landing);
             }
+            detail.carry_visit_into(&comparison);
             detail.show(&comparison, cx);
             detail.set_updated_paths(changed, cx);
         });

@@ -871,12 +871,13 @@ fn a_mark_never_covers_a_change_that_differs_and_is_not_deleted(cx: &mut TestApp
     advance_topic(&fixture, "Rewrite the library", "fn rewritten() {}\n");
 
     let (mut restarted, reopened) = reopen_topic(cx, &data);
-    let earlier = format!("{LIB}, marked for an earlier change");
+    let earlier =
+        format!("{LIB}, needs another look: its final content changed since it was marked");
     restarted
         .update_window(reopened, |_, window, _| {
             assert_eq!(
                 total(window).as_deref(),
-                Some("2 of 3 files reviewed (2 by you, manually)")
+                Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look")
             );
             assert!(
                 sees(window, &earlier),
@@ -910,7 +911,11 @@ fn a_mark_never_covers_a_change_that_differs_and_is_not_deleted(cx: &mut TestApp
             );
         })
         .expect("marked again");
-    assert_eq!(stored(&data).matches("\"by\"").count(), 4);
+    assert_eq!(
+        stored(&data).matches("\"by\"").count(),
+        3,
+        "marking the new change replaces the mark of the earlier one"
+    );
 }
 
 #[gpui_kit::test]

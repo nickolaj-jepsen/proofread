@@ -437,6 +437,8 @@ pub(crate) struct SavedUpdate {
     pub(crate) changed: Vec<String>,
     /// How many files of the earlier review left it.
     pub(crate) left: usize,
+    /// How many of those had been covered by a mark.
+    pub(crate) covered_left: usize,
     /// What the update did to the reading position, in words.
     pub(crate) notes: Vec<String>,
 }
@@ -570,6 +572,10 @@ struct ReviewField {
     update: Option<UpdateField>,
 }
 
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateField {
@@ -579,6 +585,8 @@ struct UpdateField {
     changed: Vec<String>,
     #[serde(default)]
     left: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    covered_left: usize,
     #[serde(default)]
     notes: Vec<String>,
 }
@@ -741,6 +749,7 @@ impl ReviewField {
                 from_head: update.from.1.clone(),
                 changed: update.changed.clone(),
                 left: update.left,
+                covered_left: update.covered_left,
                 notes: update.notes.clone(),
             }),
         }
@@ -787,6 +796,7 @@ impl ReviewField {
             from: (update.from_base, update.from_head),
             changed: update.changed,
             left: update.left,
+            covered_left: update.covered_left,
             notes: update.notes,
         });
         Some(SavedReview::new(subject, place)?.with_update(update))
@@ -1106,6 +1116,7 @@ mod tests {
             from: ("1111".to_owned(), "2222".to_owned()),
             changed: vec!["src/a.rs".to_owned(), "b.txt".to_owned()],
             left: 1,
+            covered_left: 1,
             notes: vec![
                 "src/a.rs changed in this update, so you are at the top of the file.".to_owned(),
             ],

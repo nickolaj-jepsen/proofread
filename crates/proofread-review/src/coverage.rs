@@ -255,6 +255,81 @@ impl ChangeIdentity {
     }
 }
 
+/// How a change differs from the one a mark covers, in the order a reviewer
+/// most needs to hear it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Difference {
+    /// A side's path differs: the file was renamed or moved.
+    Path,
+    /// The file's final content differs, or it is no longer present or absent
+    /// as it was.
+    Content,
+    /// Only the baseline differs: the final file is the same as the one marked,
+    /// but it is compared against something else, so what the diff shows has
+    /// changed.
+    Baseline,
+    /// Only a file mode differs.
+    Mode,
+}
+
+impl Difference {
+    /// What differs, in words that continue "needs another look:".
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Self::Path => "the file was renamed or moved since it was marked",
+            Self::Content => "its final content changed since it was marked",
+            Self::Baseline => {
+                "only its baseline changed since it was marked; the final file is identical, \
+                 but the diff against it is not"
+            }
+            Self::Mode => "its file mode changed since it was marked",
+        }
+    }
+}
+
+impl ChangeIdentity {
+    /// How `self`, the change a mark covers, differs from `now`, the change a
+    /// comparison shows. `None` when they are the same change.
+    pub fn difference_to(&self, now: &Self) -> Option<Difference> {
+        if self == now {
+            return None;
+        }
+        let side_path = |side: &Option<SideIdentity>| side.as_ref().map(|side| side.path.clone());
+        let both_present =
+            |a: &Option<SideIdentity>, b: &Option<SideIdentity>| a.is_some() && b.is_some();
+        if (both_present(&self.before, &now.before)
+            && side_path(&self.before) != side_path(&now.before))
+            || (both_present(&self.after, &now.after)
+                && side_path(&self.after) != side_path(&now.after))
+        {
+            return Some(Difference::Path);
+        }
+        let content = |side: &Option<SideIdentity>| side.as_ref().map(|side| side.content.clone());
+        if content(&self.after) != content(&now.after) {
+            return Some(Difference::Content);
+        }
+        if content(&self.before) != content(&now.before) {
+            return Some(Difference::Baseline);
+        }
+        Some(Difference::Mode)
+    }
+
+    /// Whether the two changes name a path in common, on either side: the same
+    /// file as far as a reviewer can tell, even when it was renamed since.
+    pub fn shares_path_with(&self, other: &Self) -> bool {
+        let paths = |change: &Self| -> Vec<String> {
+            [&change.before, &change.after]
+                .into_iter()
+                .flatten()
+                .map(|side| side.path.clone())
+                .collect()
+        };
+        let theirs = paths(other);
+        paths(self).iter().any(|path| theirs.contains(path))
+    }
+}
+
 /// Why a record refused a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -381,15 +456,50 @@ impl ReviewCoverage {
     }
 
     /// What the record says about `file` as it changes now.
+    ///
+    /// A file with no mark of its own may still be the same file as far as a
+    /// reviewer can tell: a renamed file has another identity but a path in
+    /// common with the change that was marked. Such a mark is an earlier one.
     pub fn coverage_of(&self, file: &FileId, change: &ChangeIdentity) -> FileCoverage<'_> {
-        let mut earlier = None;
-        for mark in self.marks.iter().filter(|mark| &mark.file == file) {
-            if &mark.change == change {
-                return FileCoverage::Reviewed(mark);
-            }
-            earlier = Some(mark);
+        if let Some(mark) = self
+            .marks
+            .iter()
+            .find(|mark| &mark.file == file && &mark.change == change)
+        {
+            return FileCoverage::Reviewed(mark);
         }
-        earlier.map_or(FileCoverage::Unreviewed, FileCoverage::Earlier)
+        self.earlier_marks(file, change)
+            .into_iter()
+            .map(|at| &self.marks[at])
+            .max_by_key(|mark| mark.at)
+            .map_or(FileCoverage::Unreviewed, FileCoverage::Earlier)
+    }
+
+    /// The positions of the marks that cover another change of this file.
+    fn earlier_marks(&self, file: &FileId, change: &ChangeIdentity) -> Vec<usize> {
+        let own: Vec<usize> = (0..self.marks.len())
+            .filter(|at| &self.marks[*at].file == file)
+            .collect();
+        if !own.is_empty() {
+            return own;
+        }
+        (0..self.marks.len())
+            .filter(|at| self.marks[*at].change.shares_path_with(change))
+            .collect()
+    }
+
+    /// How many of `files` have only an earlier mark: covered once, for a
+    /// change they no longer show.
+    pub fn needing_another_look<'a>(
+        &self,
+        files: impl IntoIterator<Item = (&'a FileId, &'a ChangeIdentity)>,
+    ) -> usize {
+        files
+            .into_iter()
+            .filter(|(file, change)| {
+                matches!(self.coverage_of(file, change), FileCoverage::Earlier(_))
+            })
+            .count()
     }
 
     /// Marks `file`'s `change` reviewed by `source` at `at`.
@@ -411,6 +521,16 @@ impl ReviewCoverage {
         if matches!(self.coverage_of(&file, &change), FileCoverage::Reviewed(_)) {
             return Ok(false);
         }
+        // A new mark replaces the one for the change this file had before: the
+        // reviewer has now covered the file as it is.
+        let earlier = self.earlier_marks(&file, &change);
+        if !earlier.is_empty() {
+            let mut at = 0;
+            self.marks.retain(|_| {
+                at += 1;
+                !earlier.contains(&(at - 1))
+            });
+        }
         if self.marks.len() >= MAX_MARKS {
             return Err(CoverageError::Full);
         }
@@ -423,8 +543,9 @@ impl ReviewCoverage {
         Ok(true)
     }
 
-    /// Removes the mark that covers `file`'s `change`, returning it. A mark for
-    /// another change of the file is left alone. Refused while `mode` collects
+    /// Removes the mark that covers `file`'s `change`, returning it. When the
+    /// file has only a mark for an earlier change, that one is removed instead,
+    /// so the file reads as not reviewed. Refused while `mode` collects
     /// nothing, so Off changes nothing at all.
     pub fn unmark(
         &mut self,
@@ -439,7 +560,22 @@ impl ReviewCoverage {
             .marks
             .iter()
             .position(|mark| &mark.file == file && &mark.change == change);
-        Ok(position.map(|index| self.marks.remove(index)))
+        if let Some(index) = position {
+            return Ok(Some(self.marks.remove(index)));
+        }
+        let earlier = self.earlier_marks(file, change);
+        let mut removed = None;
+        let mut at = 0;
+        self.marks.retain(|mark| {
+            at += 1;
+            if earlier.contains(&(at - 1)) {
+                removed.get_or_insert_with(|| mark.clone());
+                false
+            } else {
+                true
+            }
+        });
+        Ok(removed)
     }
 
     /// How many of `files` are covered, and by whom, counting each file once.
@@ -632,7 +768,9 @@ mod tests {
                 2,
             )
             .unwrap();
-        assert_eq!(coverage.marks().len(), 2);
+        // Marking the changed file replaces the mark of the earlier change.
+        assert_eq!(coverage.marks().len(), 1);
+        assert_eq!(coverage.marks()[0].at(), 2);
     }
 
     #[test]
@@ -745,6 +883,119 @@ mod tests {
             coverage.unmark(CoverageMode::Manual, a.id(), &change),
             Ok(None)
         );
+    }
+
+    fn with_facts(before: (&str, &str, &str), after: (&str, &str, &str)) -> ChangedFile {
+        let side = |(path, identity, mode): (&str, &str, &str)| {
+            FileSide::present_with(
+                path,
+                Content::text("x"),
+                SideFacts::new().with_identity(identity).with_mode(mode),
+            )
+        };
+        ChangedFile::new(FileId::new(after.0), side(before), side(after))
+    }
+
+    #[test]
+    fn a_difference_says_what_changed_and_a_baseline_alone_is_named_plainly() {
+        let marked = ChangeIdentity::of(&with_facts(
+            ("a.rs", "b1", "100644"),
+            ("a.rs", "f1", "100644"),
+        ));
+        let of = |before, after| ChangeIdentity::of(&with_facts(before, after));
+        assert_eq!(marked.difference_to(&marked.clone()), None);
+        assert_eq!(
+            marked.difference_to(&of(("a.rs", "b1", "100644"), ("a.rs", "f2", "100644"))),
+            Some(Difference::Content)
+        );
+        assert_eq!(
+            marked.difference_to(&of(("a.rs", "b2", "100644"), ("a.rs", "f1", "100644"))),
+            Some(Difference::Baseline)
+        );
+        assert_eq!(
+            marked.difference_to(&of(("a.rs", "b1", "100644"), ("a.rs", "f1", "100755"))),
+            Some(Difference::Mode)
+        );
+        assert_eq!(
+            marked.difference_to(&of(("old.rs", "b1", "100644"), ("a.rs", "f1", "100644"))),
+            Some(Difference::Path)
+        );
+        assert!(
+            Difference::Baseline
+                .phrase()
+                .contains("final file is identical")
+        );
+    }
+
+    #[test]
+    fn a_renamed_file_has_another_identity_but_its_earlier_mark_still_finds_it() {
+        let before = with_facts(("a.rs", "b1", "100644"), ("a.rs", "f1", "100644"));
+        let renamed = with_facts(("a.rs", "b1", "100644"), ("b.rs", "f1", "100644"));
+        let renamed = ChangedFile::new(
+            FileId::new("renamed"),
+            renamed.original().clone(),
+            renamed.modified().clone(),
+        );
+        let mut coverage = record();
+        coverage
+            .mark(
+                CoverageMode::Manual,
+                before.id().clone(),
+                ChangeIdentity::of(&before),
+                CoverageSource::Reviewer,
+                1,
+            )
+            .unwrap();
+        let now = ChangeIdentity::of(&renamed);
+        assert!(matches!(
+            coverage.coverage_of(renamed.id(), &now),
+            FileCoverage::Earlier(_)
+        ));
+        let files = [(renamed.id().clone(), now.clone())];
+        assert_eq!(
+            coverage.needing_another_look(files.iter().map(|(id, change)| (id, change))),
+            1
+        );
+        let (covered, _) = coverage.total(files.iter().map(|(id, change)| (id, change)));
+        assert_eq!(covered, 0, "the old mark is not counted in the total");
+    }
+
+    #[test]
+    fn marking_replaces_the_earlier_mark_unmarking_removes_it_and_a_return_restores_it() {
+        let one = file("a.txt", "1\n", "2\n");
+        let two = file("a.txt", "1\n", "3\n");
+        let (a, b) = (ChangeIdentity::of(&one), ChangeIdentity::of(&two));
+        let mark = |coverage: &mut ReviewCoverage, change: &ChangeIdentity, at| {
+            coverage
+                .mark(
+                    CoverageMode::Manual,
+                    one.id().clone(),
+                    change.clone(),
+                    CoverageSource::Reviewer,
+                    at,
+                )
+                .unwrap()
+        };
+        let mut coverage = record();
+        mark(&mut coverage, &a, 1);
+        // The change moved on and came back: the first mark counts again.
+        assert!(matches!(
+            coverage.coverage_of(one.id(), &b),
+            FileCoverage::Earlier(_)
+        ));
+        assert!(matches!(
+            coverage.coverage_of(one.id(), &a),
+            FileCoverage::Reviewed(_)
+        ));
+        // Unmarking a file with only an earlier mark removes that mark.
+        let removed = coverage.unmark(CoverageMode::Manual, one.id(), &b).unwrap();
+        assert_eq!(removed.map(|mark| mark.at()), Some(1));
+        assert_eq!(coverage.coverage_of(one.id(), &b), FileCoverage::Unreviewed);
+        // Marking the new change replaces the earlier one.
+        mark(&mut coverage, &a, 2);
+        mark(&mut coverage, &b, 3);
+        assert_eq!(coverage.marks().len(), 1);
+        assert_eq!(coverage.marks()[0].change(), &b);
     }
 
     #[test]

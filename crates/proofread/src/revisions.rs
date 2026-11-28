@@ -176,11 +176,36 @@ pub(crate) struct Applied {
     pub(crate) changed: BTreeSet<String>,
     /// How many files of the earlier review are no longer in it.
     pub(crate) left: usize,
+    /// How many of those the reviewer (or the automatic rule) had covered. Their
+    /// marks are kept but count in no total.
+    pub(crate) covered_left: usize,
     /// What the update did to where the reviewer was reading.
     pub(crate) notes: Vec<String>,
 }
 
 impl Applied {
+    /// What the update means for the reviewer's coverage, in words, when
+    /// coverage is shown: how many files they had covered need another look
+    /// (`attention`, as the marks stand now) and how many are gone.
+    pub(crate) fn coverage_phrases(&self, attention: usize) -> Vec<String> {
+        let mut phrases = Vec::new();
+        match attention {
+            0 => {}
+            1 => phrases.push("1 file you had reviewed changed and needs another look".to_owned()),
+            count => phrases.push(format!(
+                "{count} files you had reviewed changed and need another look"
+            )),
+        }
+        match self.covered_left {
+            0 => {}
+            1 => phrases.push("1 file you had reviewed is no longer in the review".to_owned()),
+            count => phrases.push(format!(
+                "{count} files you had reviewed are no longer in the review"
+            )),
+        }
+        phrases
+    }
+
     /// The line the header carries after an update: what the review moved from
     /// and to, and how many files differ from before.
     pub(crate) fn summary(&self) -> String {

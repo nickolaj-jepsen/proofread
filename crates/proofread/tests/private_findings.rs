@@ -1776,7 +1776,9 @@ fn an_update_neither_rewrites_nor_falsely_shows_the_reviewers_marks(cx: &mut Tes
             rows.iter()
                 .any(|row| row.starts_with("Modified: src/lib.rs")
                     && row.contains("changed since your last read")
-                    && row.ends_with("marked for an earlier change")),
+                    && row.ends_with(
+                        "needs another look: its final content changed since it was marked"
+                    )),
             "the file that changed shows the existing earlier-change state, not Reviewed: {rows:#?}"
         );
     })

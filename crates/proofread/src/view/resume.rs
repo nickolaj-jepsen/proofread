@@ -181,6 +181,7 @@ impl Proofread {
             from: applied.from.clone(),
             changed: applied.changed.iter().cloned().collect(),
             left: applied.left,
+            covered_left: applied.covered_left,
             notes: applied.notes.clone(),
         })
     }
@@ -210,6 +211,7 @@ impl Proofread {
             to,
             changed: changed.clone(),
             left: update.left,
+            covered_left: update.covered_left,
             notes: update.notes.clone(),
         });
         self.detail

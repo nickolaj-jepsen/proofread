@@ -20,8 +20,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use proofread_review::{
-    ChangeIdentity, ComparisonId, CoverageError, CoverageMode, CoverageSource, FileCoverage,
-    FileId, ReviewCoverage, ReviewId, ReviewSourceId, Reviewed, SideIdentity, SourceCount,
+    ChangeIdentity, ComparisonId, CoverageError, CoverageMode, CoverageSource, Difference,
+    FileCoverage, FileId, ReviewCoverage, ReviewId, ReviewSourceId, Reviewed, SideIdentity,
+    SourceCount,
 };
 use serde::{Deserialize, Serialize};
 
@@ -289,8 +290,13 @@ pub(crate) enum FileMark {
         when: String,
         automatic: bool,
     },
-    /// A mark exists for an earlier change of this file; it covers nothing here.
-    Earlier { who: String, when: String },
+    /// A mark exists for an earlier change of this file; it covers nothing here,
+    /// and the file needs another look. `why` is what differs.
+    Earlier {
+        who: String,
+        when: String,
+        why: Difference,
+    },
 }
 
 impl FileMark {
@@ -305,9 +311,10 @@ impl FileMark {
                 ..
             } => format!("Reviewed automatically, after its end was shown · {when}"),
             Self::Reviewed { who, when, .. } => format!("Reviewed by {who} · {when}"),
-            Self::Earlier { who, when } => {
-                format!("Not reviewed: this change differs from the one marked by {who} · {when}")
-            }
+            Self::Earlier { who, when, why } => format!(
+                "Needs another look: {}. Earlier mark by {who} · {when}",
+                why.phrase()
+            ),
         }
     }
 
@@ -323,6 +330,8 @@ pub(crate) struct Progress {
     pub(crate) reviewed: usize,
     pub(crate) files: usize,
     pub(crate) by: Vec<SourceCount>,
+    /// How many files were covered once and now show a different change.
+    pub(crate) needs_look: usize,
 }
 
 impl Progress {
@@ -333,6 +342,11 @@ impl Progress {
         if !self.by.is_empty() {
             let parts: Vec<String> = self.by.iter().map(|count| count.tally.clone()).collect();
             text.push_str(&format!(" ({})", parts.join(" · ")));
+        }
+        match self.needs_look {
+            0 => {}
+            1 => text.push_str(" · 1 needs another look"),
+            count => text.push_str(&format!(" · {count} need another look")),
         }
         text
     }
@@ -562,7 +576,14 @@ impl Coverage {
             }
             FileCoverage::Earlier(mark) => {
                 let (who, when) = describe(mark);
-                FileMark::Earlier { who, when }
+                FileMark::Earlier {
+                    who,
+                    when,
+                    why: mark
+                        .change()
+                        .difference_to(change)
+                        .unwrap_or(Difference::Mode),
+                }
             }
         })
     }
@@ -581,7 +602,38 @@ impl Coverage {
             reviewed,
             files: self.changes.len(),
             by,
+            needs_look: record
+                .needing_another_look(self.changes.iter().map(|(file, change)| (file, change))),
         })
+    }
+
+    /// How many covered files of the review on screen changed since they were
+    /// marked; `None` while coverage is not shown.
+    pub(crate) fn needing_another_look(&self) -> Option<usize> {
+        self.progress().map(|progress| progress.needs_look)
+    }
+
+    /// How many files covered in the comparison on screen are not in `next`,
+    /// neither under the same identity or path nor renamed from a covered path.
+    ///
+    /// Asked of the review as it was, before an update replaces it. A fact
+    /// about the marks, so it counts whatever the mode.
+    pub(crate) fn covered_files_leaving(&self, next: &proofread_review::Comparison) -> usize {
+        let Some(record) = &self.record else {
+            return 0;
+        };
+        let next_changes: Vec<ChangeIdentity> =
+            next.files().iter().map(ChangeIdentity::of).collect();
+        self.changes
+            .iter()
+            .filter(|(file, change)| {
+                matches!(record.coverage_of(file, change), FileCoverage::Reviewed(_))
+            })
+            .filter(|(file, change)| {
+                next.file(file).is_none()
+                    && !next_changes.iter().any(|now| now.shares_path_with(change))
+            })
+            .count()
     }
 
     /// Mark one file reviewed by the reviewer. Returns whether a mark was made;

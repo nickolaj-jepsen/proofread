@@ -40,8 +40,8 @@ pub use comparison::{
     SideFacts, Snapshot, UnloadedContent,
 };
 pub use coverage::{
-    ChangeIdentity, CoverageError, CoverageMode, CoverageSource, FileCoverage, MAX_MARKS,
-    ReviewCoverage, Reviewed, SideIdentity, SourceCount,
+    ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage,
+    MAX_MARKS, ReviewCoverage, Reviewed, SideIdentity, SourceCount,
 };
 pub use draft::{
     ComparisonContext, DraftError, FileContext, Finding, FindingTarget, LineContext,

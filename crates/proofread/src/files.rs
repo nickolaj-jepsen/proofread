@@ -423,11 +423,13 @@ pub(crate) fn file_row(
                 label = format!("{label}, changed since your last read");
             }
             match mark {
+                Some(FileMark::Earlier { why, .. }) => {
+                    format!("{label}, needs another look: {}", why.phrase())
+                }
                 Some(FileMark::Reviewed {
                     automatic: true, ..
                 }) => format!("{label}, reviewed automatically"),
                 Some(FileMark::Reviewed { .. }) => format!("{label}, reviewed"),
-                Some(FileMark::Earlier { .. }) => format!("{label}, marked for an earlier change"),
                 _ => label,
             }
         })
@@ -554,6 +556,19 @@ pub(crate) fn file_row(
         // A file with GitHub threads says so in text too. Those are other
         // people's words, so the mark differs from the private pencil.
         .when(updated, |this| {
+            // A file the reviewer had covered says so in the same chip, so one
+            // row reads as one statement rather than two.
+            let (text, name) = match mark {
+                Some(FileMark::Earlier { why, .. }) => (
+                    "Δ look again",
+                    format!(
+                        "Changed since your last read; you had reviewed it and it needs another \
+                         look: {}",
+                        why.phrase()
+                    ),
+                ),
+                _ => ("Δ updated", "Changed since your last read".to_owned()),
+            };
             this.child(
                 div()
                     .id(SharedString::from(format!(
@@ -562,13 +577,38 @@ pub(crate) fn file_row(
                     )))
                     .role(Role::Label)
                     .test_support()
-                    .aria_label("Changed since your last read")
+                    .aria_label(name)
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.primary)
-                    .child("Δ updated"),
+                    .child(text),
             )
         })
+        .when(
+            !updated && matches!(mark, Some(FileMark::Earlier { .. })),
+            |this| {
+                let why = match mark {
+                    Some(FileMark::Earlier { why, .. }) => why.phrase(),
+                    _ => "",
+                };
+                this.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "proofread-file-attention/{}",
+                            entry.id.as_str()
+                        )))
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(format!(
+                            "You had reviewed it and it needs another look: {why}"
+                        ))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.primary)
+                        .child("Look again"),
+                )
+            },
+        )
         .when(threads > 0, |this| {
             this.child(
                 div()
