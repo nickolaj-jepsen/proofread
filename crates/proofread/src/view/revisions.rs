@@ -365,6 +365,10 @@ impl Proofread {
         let covered_left = self.covered_files_leaving(&comparison, cx);
         let against = ComparisonContext::new(&comparison, request.base().id(), request.head().id());
         self.findings.carry_forward(&comparison, &against);
+        let mut notes = plan.notes.clone();
+        notes.extend(crate::findings::released_words(
+            self.findings.released_by_update(),
+        ));
 
         let mut next = BranchReview::preparing(request.clone());
         if let Some(earlier) = self.branch.as_ref() {
@@ -384,7 +388,7 @@ impl Proofread {
             changed: plan.changed.clone(),
             left: plan.left,
             covered_left,
-            notes: plan.notes.clone(),
+            notes,
         });
         let landing = plan
             .landing
@@ -877,6 +881,10 @@ impl Proofread {
         let covered_left = self.covered_files_leaving(&comparison, cx);
         let against = ComparisonContext::new(&comparison, base.clone(), head.clone());
         self.findings.carry_forward(&comparison, &against);
+        let mut notes = plan.notes.clone();
+        notes.extend(crate::findings::released_words(
+            self.findings.released_by_update(),
+        ));
         self.extensions.update(cx, |host, cx| {
             host.apply_forge_update(cx);
         });
@@ -891,7 +899,7 @@ impl Proofread {
             changed: plan.changed.clone(),
             left: plan.left,
             covered_left,
-            notes: plan.notes.clone(),
+            notes,
         });
         let landing = plan
             .landing

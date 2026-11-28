@@ -2708,3 +2708,51 @@ fn the_selection_hint_describes_the_lines_that_are_selected_now(cx: &mut TestApp
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewer_decides(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer { github, handle, .. } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    github.advance(rewritten_pull_request());
+    update_review(cx, handle);
+
+    // In the summary of the update.
+    cx.update_window(handle, |_, window, _| {
+        let summary = label_of(window, "proofread-update-summary").expect("the update summary");
+        assert!(
+            summary.contains(
+                "1 finding selected before the update is no longer placed and was not carried \
+                 into this review"
+            ) && summary.contains("FIRST: why are there two readers"),
+            "{summary}"
+        );
+    })
+    .unwrap();
+
+    // And in the submission dialog, until it has been seen.
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let narrowed = label_of(window, "proofread-submission-narrowed")
+            .expect("the dialog says the selection was narrowed");
+        assert!(
+            narrowed.contains("no longer placed and was not carried into this review")
+                && narrowed.contains("FIRST: why are there two readers"),
+            "{narrowed}"
+        );
+    })
+    .unwrap();
+    close_dialog(cx, handle);
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-submission-narrowed").is_none(),
+            "said once the reviewer has seen it"
+        );
+    })
+    .unwrap();
+}

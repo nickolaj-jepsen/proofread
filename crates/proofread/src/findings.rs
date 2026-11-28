@@ -233,6 +233,10 @@ pub(crate) struct Findings {
     notice: Option<String>,
     /// What this device sent from the open review, apart from the originals.
     ledger: Ledger,
+    /// The words of findings an update took out of the forge selection because
+    /// their line was not found in the new review, until the reviewer has seen
+    /// or changed the selection.
+    released_by_update: Vec<String>,
 }
 
 impl Findings {
@@ -242,6 +246,17 @@ impl Findings {
             ledger: Ledger::new(journal),
             ..Self::default()
         }
+    }
+
+    /// What an update took out of the forge selection, in the findings' own
+    /// words, until the reviewer has seen or changed the selection.
+    pub(crate) fn released_by_update(&self) -> &[String] {
+        &self.released_by_update
+    }
+
+    /// The reviewer has seen what the update took out of the selection.
+    pub(crate) fn acknowledge_released(&mut self) {
+        self.released_by_update.clear();
     }
 
     /// What was sent from the open review.
@@ -292,6 +307,7 @@ impl Findings {
             return false;
         }
         self.notice = None;
+        self.released_by_update.clear();
         self.draft = scope.as_ref().map(|scope| match &self.store {
             Some(store) => store.load(&scope.source, &scope.review),
             None => ReviewDraft::new(scope.source.clone(), scope.review.clone()),
@@ -370,6 +386,7 @@ impl Findings {
     pub(crate) fn select(&mut self, id: &FindingId, chosen: bool) -> Result<(), DraftError> {
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
         draft.select(Destination::Forge, id, chosen)?;
+        self.released_by_update.clear();
         self.keep();
         Ok(())
     }
@@ -723,7 +740,19 @@ impl Findings {
         comparison: &Comparison,
         against: &ComparisonContext,
     ) -> Option<CarryReport> {
-        let report = self.draft.as_mut()?.carry_forward(comparison, against);
+        let draft = self.draft.as_mut()?;
+        let before: Vec<FindingId> = draft
+            .selected(Destination::Forge)
+            .iter()
+            .map(|finding| finding.id().clone())
+            .collect();
+        let report = draft.carry_forward(comparison, against);
+        self.released_by_update = before
+            .iter()
+            .filter(|id| !draft.is_selected(Destination::Forge, id))
+            .filter_map(|id| draft.finding(id))
+            .map(|finding| finding.text().to_owned())
+            .collect();
         self.keep();
         Some(report)
     }
@@ -1139,6 +1168,28 @@ pub(crate) fn count_in_file(findings: &[Finding], file: &FileId) -> usize {
                 .is_some_and(|context| context.file() == file)
         })
         .count()
+}
+
+/// What an update did to the forge selection, said where the reviewer decides:
+/// which selected findings are no longer placed, and so were not carried.
+pub(crate) fn released_words(released: &[String]) -> Option<String> {
+    if released.is_empty() {
+        return None;
+    }
+    let quoted: Vec<String> = released
+        .iter()
+        .map(|text| format!("“{}”", crate::discussion::first_words(text, 40)))
+        .collect();
+    let (count, verb) = match released.len() {
+        1 => ("1 finding".to_owned(), "is no longer placed and was"),
+        count => (format!("{count} findings"), "are no longer placed and were"),
+    };
+    Some(format!(
+        "{count} selected before the update {verb} not carried into this review: {}. Select \
+         again after placing {}.",
+        quoted.join(", "),
+        if released.len() == 1 { "it" } else { "them" }
+    ))
 }
 
 #[cfg(test)]

@@ -354,6 +354,9 @@ impl Proofread {
     /// Close the dialog. The summary, the verdict and the selection stay;
     /// nothing is sent.
     pub(super) fn close_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Opened and closed: the reviewer has seen what the update took out of
+        // the selection.
+        self.findings.acknowledge_released();
         self.submission.dialog = None;
         window.close_dialog(cx);
         self.extensions
@@ -825,6 +828,7 @@ impl Proofread {
                         .as_ref()
                         .is_some_and(|open| open.summary.entity_id() == owner)
                     {
+                        view.findings.acknowledge_released();
                         view.submission.dialog = None;
                         view.extensions
                             .update(cx, |host, cx| host.cancel_forge_submission(cx));
@@ -1072,6 +1076,21 @@ impl Proofread {
                 plural(selected.len(), "finding", "findings")
             )
         };
+        if let Some(narrowed) = crate::findings::released_words(self.findings.released_by_update())
+        {
+            content = content.child(
+                div()
+                    .id("proofread-submission-narrowed")
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(narrowed.clone())
+                    .text_sm()
+                    .text_color(theme.warning)
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(narrowed),
+            );
+        }
         content = content.child(
             div()
                 .id("proofread-submission-selected")
