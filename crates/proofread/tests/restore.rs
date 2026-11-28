@@ -731,7 +731,7 @@ fn unusable_documents() -> Vec<(&'static str, Vec<u8>)> {
         ("malformed", b"{ this is not a document".to_vec()),
         (
             "incompatible version",
-            br#"{"version":2,"recent_repositories":[],"active":null,"layout":{"history_width_rem":30}}"#
+            br#"{"version":3,"recent_repositories":[],"active":null,"layout":{"history_width_rem":30}}"#
                 .to_vec(),
         ),
         (
@@ -786,7 +786,7 @@ fn unusable_saved_state_still_starts_and_can_be_replaced(cx: &mut TestAppContext
         cx.run_until_parked();
         let replaced = std::fs::read_to_string(root.state_file()).expect("the state was replaced");
         assert!(
-            replaced.starts_with("{\n  \"version\": 1"),
+            replaced.starts_with("{\n  \"version\": 2"),
             "{kind} state was replaced by a readable document: {replaced}"
         );
         assert!(
@@ -2268,6 +2268,9 @@ fn reading() -> Reading {
         "Propose changes",
         &[("src/lib.rs", LIB_AFTER), ("src/extra.rs", "pub fn extra() {}\n")],
     );
+    // Another feature of the same target: another review.
+    branch_at(&reading.fixture, "extra", main_tip);
+    reading.commit_on("extra", "Propose something else", &[("notes.md", "two\n")]);
     reading
 }
 
@@ -2331,8 +2334,17 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
 
 /// Open the repository by hand and wait until the branch picker can be used.
 fn open_reading_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &Path) {
-    cx.update_window(handle, |_, window, cx| open_repository(window, cx, path))
-        .expect("open the repository");
+    // The keyboard command: a branch review's own layout keeps the history
+    // pane, and its Open button, out of the window.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-o", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(path.to_string_lossy().as_ref(), cx);
+        window.click("proofread-repository-open", cx);
+    })
+    .expect("open the repository");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-compare-branches").is_some()
     });
@@ -2373,6 +2385,18 @@ fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, 
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("the editor closes");
+}
+
+/// Show the draft panel, unless it is already open.
+fn open_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    let open = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("proofread-draft-panel").is_some()
+        })
+        .expect("look for the draft");
+    if !open {
+        press(cx, handle, "ctrl-alt-d");
+    }
 }
 
 fn change_position(window: &gpui_kit::Window) -> String {
@@ -2448,4 +2472,698 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
             );
         })
         .expect("the resumed review");
+}
+
+/// A review of `main` and `topic` with a finding on its first file and the
+/// reader on the second change, left without a close path.
+fn read_topic(cx: &mut TestAppContext, root: &Root, reading: &Reading) -> AnyWindowHandle {
+    let handle = open_app(cx, root);
+    open_reading_repository(cx, handle, reading.path());
+    compare(cx, handle, "main", "topic");
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "enter");
+    press(cx, handle, "n");
+    write_with_keys(cx, handle, "ctrl-alt-f", "Check the second edit");
+    cx.update_window(handle, |_, window, _| {
+        assert!(change_position(window).starts_with("Change 2 of 3"));
+    })
+    .expect("the reviewer is on the second change");
+    cx.run_until_parked();
+    handle
+}
+
+/// Wait for the resumed review to be on screen at the second change.
+fn settle_on_second_change(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && change_position(window).starts_with("Change 2 of 3")
+    });
+}
+
+#[gpui_kit::test]
+fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revisions(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    read_topic(cx, &root, &reading);
+
+    // While the application is not running the feature gains a commit, and the
+    // target moves too.
+    let moved = reading.commit_on(
+        "topic",
+        "Rewrite the library",
+        &[("src/lib.rs", "fn rewritten() {}\n"), ("src/new.rs", "pub fn n() {}\n")],
+    );
+    reading.commit_on("main", "Move the target", &[("notes.md", "three\n")]);
+
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_on_second_change(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-branch-feature").as_deref(),
+                Some(format!("Feature topic · {}", short(&reading.topic_tip)).as_str()),
+                "the feature is read at the revision that was pinned"
+            );
+            assert_ne!(short(&moved), short(&reading.topic_tip));
+            assert_eq!(
+                label_of(window, "proofread-branch-target").as_deref(),
+                Some(format!("Target main · {}", short(&reading.main_tip)).as_str()),
+                "the target too"
+            );
+            assert_eq!(
+                label_of(window, "proofread-file-indicator").as_deref(),
+                Some("File 2 of 2"),
+                "the files are the ones that were read, not the rewritten ones"
+            );
+            assert!(!sees(window, "Added: src/new.rs"));
+            assert!(sees(window, "Private draft, 1 private finding"));
+        })
+        .expect("the resumed review");
+}
+
+#[gpui_kit::test]
+fn a_clean_close_resumes_the_same_place_in_a_smaller_window(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = read_topic(cx, &root, &reading);
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    assert!(
+        visual.simulate_close(),
+        "a saved draft and a settled state never hold a close back"
+    );
+    // The platform goes on to remove the window the guard let go.
+    visual.update(|window, _| window.remove_window());
+    wait_until_closed(&mut visual, handle);
+
+    let (mut restarted, handle) = restart(cx, &root);
+    // A different window size from the one the review was left in.
+    restarted.simulate_window_resize(handle, gpui_kit::size(px(820.), px(640.)));
+    settle_on_second_change(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(label_of(window, "proofread-file-indicator").as_deref(), Some("File 2 of 2"));
+            assert!(
+                window
+                    .find_all_by_label("Current change")
+                    .iter()
+                    .any(|marker| marker.visible()),
+                "the second change is marked and in view at this size"
+            );
+        })
+        .expect("the resumed review");
+}
+
+/// Every draft file the application kept, with its bytes.
+fn drafts_of(root: &Root) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut drafts: Vec<(PathBuf, Vec<u8>)> =
+        std::fs::read_dir(root.dir.path().join("state").join("drafts"))
+            .map(|entries| {
+                entries
+                    .map(|entry| {
+                        let path = entry.expect("a draft entry").path();
+                        let bytes = std::fs::read(&path).expect("a draft file");
+                        (path, bytes)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    drafts.sort();
+    drafts
+}
+
+/// What a reviewer sees of a review that cannot be reopened: the alert, the
+/// words in it, and the saved finding in the draft, which stays reachable.
+fn assert_cannot_reopen(window: &gpui_kit::Window, reason: &str) {
+    let alert = label_of(window, "proofread-resume-problem")
+        .expect("the review that cannot be reopened is named");
+    assert!(
+        alert.starts_with("Could not reopen the review you were reading: main..topic"),
+        "what was being reviewed comes first: {alert}"
+    );
+    assert!(alert.contains(reason), "why it cannot be shown: {alert}");
+    assert!(
+        alert.contains("Your private findings for it are still saved on this device."),
+        "the draft is said to be safe: {alert}"
+    );
+    assert!(window.try_find("proofread-resume-retry").is_some(), "a retry");
+    assert!(
+        sees(window, "Private draft, 1 private finding"),
+        "the draft is one control away"
+    );
+    assert!(
+        sees_part(window, "file src/lib.rs: Check the second edit"),
+        "the saved finding is readable without the diff"
+    );
+    assert!(
+        sees_part(window, "Written against"),
+        "with the context it was written against"
+    );
+}
+
+#[gpui_kit::test]
+fn a_repository_that_is_gone_is_said_and_the_draft_stays_readable_and_untouched(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let (other, _) = history_fixture();
+    let root = Root::new();
+    read_topic(cx, &root, &reading);
+    let draft = drafts_of(&root);
+    assert_eq!(draft.len(), 1);
+    let location = reading.path().to_path_buf();
+    drop(reading);
+    assert!(!location.exists(), "the repository is gone");
+
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-resume-problem").is_some()
+            && sees(window, "Private draft, 1 private finding")
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_cannot_reopen(window, "could not be opened as a Git repository");
+        })
+        .expect("the notice");
+
+    // The workspace is usable: another repository opens, and the old review is
+    // no longer being brought back.
+    restarted
+        .update_window(handle, |_, window, cx| {
+            open_repository(window, cx, other.path());
+        })
+        .expect("open another repository");
+    settle_until(&mut restarted, handle, |window| {
+        row_count(window) == 3 && window.try_find("proofread-resume-problem").is_none()
+    });
+    assert_eq!(drafts_of(&root), draft, "the draft was never touched");
+}
+
+#[gpui_kit::test]
+fn a_revision_that_no_longer_exists_is_said_and_trying_again_reads_it_once_it_is_back(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    read_topic(cx, &root, &reading);
+    let draft = drafts_of(&root);
+
+    // The feature's pinned tip is gone from the object database, as after a
+    // force-push and a garbage collection.
+    let id = reading.topic_tip.to_string();
+    let object = reading
+        .path()
+        .join(".git/objects")
+        .join(&id[..2])
+        .join(&id[2..]);
+    let aside = root.dir.path().join("topic-tip.object");
+    std::fs::rename(&object, &aside).expect("remove the loose commit");
+
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-resume-problem").is_some()
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_cannot_reopen(window, &format!("({}) could not be read", short(&reading.topic_tip)));
+            assert!(
+                label_of(window, "proofread-resume-problem")
+                    .unwrap_or_default()
+                    .contains(&short(&reading.topic_tip)),
+                "the revision that cannot be read is named"
+            );
+        })
+        .expect("the notice");
+    assert_eq!(drafts_of(&root), draft, "the draft is intact");
+
+    // The revision is back; trying again reads the same review at the same place.
+    std::fs::rename(&aside, &object).expect("restore the commit");
+    restarted
+        .update_window(handle, |_, window, cx| window.click("proofread-resume-retry", cx))
+        .expect("try again");
+    settle_on_second_change(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-resume-problem").is_none());
+            assert!(sees(window, "Private draft, 1 private finding"));
+        })
+        .expect("the review is back");
+}
+
+#[gpui_kit::test]
+fn a_torn_write_or_stray_partial_file_never_costs_the_state_that_was_saved(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    read_topic(cx, &root, &reading);
+
+    // A write that died half way leaves a partial sibling; the file that was
+    // renamed into place earlier is untouched.
+    let torn = root.state_file().with_file_name(".workspace.json.4242.0.tmp");
+    std::fs::write(&torn, b"{\"version\":2,\"review\":{\"bra").expect("a torn temporary file");
+    let drafts = root.dir.path().join("state/drafts/.stray.4242.1.tmp");
+    std::fs::write(&drafts, b"{\"version\":1,\"fi").expect("a torn draft temporary file");
+
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_on_second_change(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(sees(window, "Private draft, 1 private finding"));
+        })
+        .expect("the resumed review");
+}
+
+#[gpui_kit::test]
+fn a_damaged_state_file_starts_empty_and_the_draft_is_still_found_again(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    read_topic(cx, &root, &reading);
+    std::fs::write(root.state_file(), b"{ not the state").expect("damage the state");
+
+    // Nothing is resumed, and the reviewer opens the review by hand: the draft
+    // that was saved beside the state is still there.
+    let (mut restarted, handle) = restart(cx, &root);
+    open_reading_repository(&mut restarted, handle, reading.path());
+    compare(&mut restarted, handle, "main", "topic");
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(sees(window, "Private draft, 1 private finding"));
+        })
+        .expect("the draft");
+}
+
+#[gpui_kit::test]
+fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppContext) {
+    let first = reading();
+    let second = reading();
+    let root = Root::new();
+
+    // Review A: main..topic of the first repository, with a finding.
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, first.path());
+    compare(cx, handle, "main", "topic");
+    write_with_keys(cx, handle, "ctrl-alt-c", "About A");
+    // Review B: another feature of the same repository.
+    compare(cx, handle, "main", "extra");
+    write_with_keys(cx, handle, "ctrl-alt-c", "About B");
+    // Review C: the same branch names in another repository.
+    open_reading_repository(cx, handle, second.path());
+    compare(cx, handle, "main", "topic");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            sees(window, "Private draft, 0 private findings"),
+            "the same names in another repository start a draft of their own"
+        );
+    })
+    .expect("a fresh draft");
+    write_with_keys(cx, handle, "ctrl-alt-c", "About C");
+    cx.run_until_parked();
+    assert_eq!(drafts_of(&root).len(), 3, "one draft file per review");
+
+    // The next run resumes C, and shows only C's finding.
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && sees(window, "Private draft, 1 private finding")
+    });
+    open_draft(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(sees_part(window, "About C"));
+            assert!(!sees_part(window, "About A") && !sees_part(window, "About B"));
+        })
+        .expect("review C");
+
+    // Opening B shows B's, and A's is A's again after the next restart.
+    open_reading_repository(&mut restarted, handle, first.path());
+    compare(&mut restarted, handle, "main", "extra");
+    open_draft(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(sees_part(window, "About B"));
+            assert!(!sees_part(window, "About A") && !sees_part(window, "About C"));
+        })
+        .expect("review B");
+    compare(&mut restarted, handle, "main", "topic");
+    restarted.run_until_parked();
+
+    let (mut again, handle) = restart(&mut restarted, &root);
+    settle_until(&mut again, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && sees(window, "Private draft, 1 private finding")
+    });
+    open_draft(&mut again, handle);
+    again
+        .update_window(handle, |_, window, _| {
+            assert!(sees_part(window, "About A"));
+            assert!(!sees_part(window, "About B") && !sees_part(window, "About C"));
+        })
+        .expect("review A");
+}
+
+#[gpui_kit::test]
+fn closing_with_words_still_being_typed_waits_for_them_and_never_loses_them(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = read_topic(cx, &root, &reading);
+    // A second finding is being typed and has not been saved.
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-alt-c", cx))
+        .expect("open the editor");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Half a thought", cx);
+    })
+    .expect("type");
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    assert!(
+        !visual.simulate_close(),
+        "words that no write has saved hold the close back"
+    );
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            label_of(window, "proofread-finding-problem")
+                .unwrap_or_default()
+                .contains("not saved yet"),
+            "the editor says why the window stays"
+        );
+        assert!(
+            !sees_part(window, "Publish") && !sees_part(window, "Discard"),
+            "no publish-or-discard question is asked"
+        );
+        window.press("ctrl-enter", cx);
+    });
+    // Saving completes the close the reviewer asked for, and nothing was lost.
+    wait_until_closed(&mut visual, handle);
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_on_second_change(&mut restarted, handle);
+    open_draft(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(sees(window, "Private draft, 2 private findings"));
+            assert!(sees_part(window, "Half a thought"));
+        })
+        .expect("both findings");
+}
+
+// ---------------------------------------------------------------------------
+// A pull request opened by address is resumed through the provider, at the
+// revisions that were read.
+// ---------------------------------------------------------------------------
+
+use support::github::{GitHub, PrFile, PullRequest};
+
+const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
+const BASE_SHA: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";
+const HEAD_SHA: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766";
+const MERGE_BASE_SHA: &str = "5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7";
+const MOVED_HEAD_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn pull_request_at(head_sha: &'static str, new: &'static str) -> PullRequest {
+    PullRequest {
+        owner: "octo",
+        repo: "proofread",
+        number: 12,
+        title: "Add the pull request reader",
+        body: None,
+        base_ref: "main",
+        base_sha: BASE_SHA,
+        head_ref: "pr-reader",
+        head_sha,
+        merge_base_sha: MERGE_BASE_SHA,
+        files: vec![PrFile {
+            path: "src/lib.rs",
+            previous: None,
+            status: "modified",
+            old: Some(LIB_BEFORE),
+            new: Some(new),
+        }],
+    }
+}
+
+fn pull_request() -> PullRequest {
+    pull_request_at(HEAD_SHA, LIB_AFTER)
+}
+
+impl Root {
+    /// Sources with the bundled GitHub provider pointed at `api`.
+    fn github_sources(&self, api: &str) -> ExtensionSources {
+        self.sources()
+            .with_bundled_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"))
+            .with_forge_api_base("github", api.to_owned())
+    }
+}
+
+fn open_app_with(
+    cx: &mut TestAppContext,
+    root: &Root,
+    sources: ExtensionSources,
+) -> AnyWindowHandle {
+    cx.update(proofread::init);
+    let (handle, _view) = cx
+        .update(|cx| proofread::open_with_state(sources, Some(root.store()), cx))
+        .expect("open the production Proofread window");
+    handle
+}
+
+/// Open the pull request by its address and wait for its files.
+fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("the first frame");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-p", cx);
+        window.render_frame(cx);
+        window.input(PR_URL, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the pull request");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-file-indicator").is_some()
+    });
+}
+
+/// Read the pull request to its second change and write a finding.
+fn read_pull_request(
+    cx: &mut TestAppContext,
+    root: &Root,
+    github: &GitHub,
+) -> AnyWindowHandle {
+    let handle = open_app_with(cx, root, root.github_sources(&github.url()));
+    open_pull_request(cx, handle);
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "enter");
+    press(cx, handle, "n");
+    write_with_keys(cx, handle, "ctrl-alt-f", "Check the second edit");
+    cx.update_window(handle, |_, window, _| {
+        assert!(change_position(window).starts_with("Change 2 of 3"));
+    })
+    .expect("the reviewer is on the second change");
+    cx.run_until_parked();
+    handle
+}
+
+fn restart_pull_request(
+    cx: &mut TestAppContext,
+    root: &Root,
+    api: &str,
+) -> (TestAppContext, AnyWindowHandle) {
+    let mut restarted = cx.new_app();
+    let handle = open_app_with(&mut restarted, root, root.github_sources(api));
+    (restarted, handle)
+}
+
+#[gpui_kit::test]
+fn a_restart_resumes_a_pull_request_at_its_pinned_revisions_with_get_requests_only(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let root = Root::new();
+    read_pull_request(cx, &root, &github);
+    github.clear_received();
+
+    let (mut restarted, handle) = restart_pull_request(cx, &root, &github.url());
+    settle_until(&mut restarted, handle, |window| {
+        change_position(window).starts_with("Change 2 of 3")
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(
+                window
+                    .find_all_by_label("Modified: src/lib.rs, 1 private finding")
+                    .iter()
+                    .any(|row| row.selected() == Some(true)),
+                "the file that was being read"
+            );
+            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(window.try_find("proofread-resume-problem").is_none());
+        })
+        .expect("the resumed pull request");
+    let received = github.received();
+    assert!(
+        received.iter().all(|request| request.method == "GET"),
+        "resuming only reads: {received:?}"
+    );
+    assert!(
+        received
+            .iter()
+            .any(|request| request.target.contains(&format!("{BASE_SHA}...{HEAD_SHA}"))),
+        "the comparison of the pinned revisions was requested: {received:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_pull_request_that_moved_while_closed_is_still_read_at_the_pinned_revisions(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let root = Root::new();
+    read_pull_request(cx, &root, &github);
+
+    // The head moves on and its files change while the application is closed.
+    github.advance(pull_request_at(MOVED_HEAD_SHA, "fn rewritten() {}\n"));
+    github.clear_received();
+
+    let (mut restarted, handle) = restart_pull_request(cx, &root, &github.url());
+    settle_until(&mut restarted, handle, |window| {
+        change_position(window).starts_with("Change 2 of 3")
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(!visible_text(window, "fn rewritten() {}"), "the moved head is not shown");
+        })
+        .expect("the resumed pull request");
+    let received = github.received();
+    let asked = |part: &str| received.iter().any(|request| request.target.contains(part));
+    assert!(asked(&format!("{BASE_SHA}...{HEAD_SHA}")), "{received:?}");
+    assert!(asked(&format!("ref={HEAD_SHA}")), "{received:?}");
+    assert!(
+        !received
+            .iter()
+            .filter(|request| !request.target.contains("/pulls/"))
+            .any(|request| request.target.contains(MOVED_HEAD_SHA)),
+        "no comparison or file was read at the moved head: {received:?}"
+    );
+    assert!(received.iter().all(|request| request.method == "GET"));
+}
+
+/// Whether some visible element shows `text` somewhere in its label.
+fn visible_text(window: &gpui_kit::Window, text: &str) -> bool {
+    sees_part(window, text)
+}
+
+#[gpui_kit::test]
+fn a_pull_request_that_cannot_be_fetched_is_said_and_the_draft_stays_readable(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let root = Root::new();
+    read_pull_request(cx, &root, &github);
+    let draft = drafts_of(&root);
+    drop(github);
+
+    // Offline: nothing answers at the address the provider is pointed at.
+    let offline = format!("http://{}", support::github::refused_address());
+    let (mut restarted, handle) = restart_pull_request(cx, &root, &offline);
+    settle_until(&mut restarted, handle, |window| {
+        label_of(window, "proofread-resume-problem")
+            .is_some_and(|alert| alert.contains("Couldn't reach GitHub"))
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            let alert = label_of(window, "proofread-resume-problem").unwrap_or_default();
+            assert!(
+                alert.starts_with(
+                    "Could not reopen the review you were reading: Add the pull request reader \
+                     (https://github.com/octo/proofread/pull/12), pinned at b0a1c2d → 9f8e7d6."
+                ),
+                "what was being reviewed: {alert}"
+            );
+            assert!(alert.contains("Check your connection and try again."), "{alert}");
+            assert!(window.try_find("proofread-resume-retry").is_some());
+            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(
+                sees_part(window, "file src/lib.rs: Check the second edit"),
+                "the saved finding is readable without the diff"
+            );
+        })
+        .expect("the notice");
+    assert_eq!(drafts_of(&root), draft, "the draft is untouched");
+
+    // The service is back at the same address: trying again reads the pinned
+    // revisions and returns to the same place.
+    let address = offline.trim_start_matches("http://").to_owned();
+    let back = GitHub::serving_at(&address, [pull_request()]);
+    restarted
+        .update_window(handle, |_, window, cx| window.click("proofread-resume-retry", cx))
+        .expect("try again");
+    settle_until(&mut restarted, handle, |window| {
+        change_position(window).starts_with("Change 2 of 3")
+            && window.try_find("proofread-resume-problem").is_none()
+    });
+    assert!(back.received().iter().all(|request| request.method == "GET"));
+}
+
+#[gpui_kit::test]
+fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_connected(
+    cx: &mut TestAppContext,
+) {
+    let token = "ghp_resume_token";
+    let github = GitHub::serving([pull_request()])
+        .require_token(token, support::github::Hidden::AsUnauthorized);
+    let root = Root::new();
+    // The first run had the account connected, as the reviewer's own does.
+    let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("the first frame");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-p", cx);
+        window.render_frame(cx);
+        window.input(PR_URL, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the pull request");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-forge-connect").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-forge-connect", cx);
+        window.render_frame(cx);
+        window.input(token, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("connect the account");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-file-indicator").is_some()
+    });
+    open_file(cx, handle, "Modified: src/lib.rs");
+    write_with_keys(cx, handle, "ctrl-alt-f", "Check the second edit");
+    cx.run_until_parked();
+
+    // The account is rejected later (the token was revoked): resuming says so.
+    let revoked = GitHub::serving([pull_request()])
+        .require_token("another", support::github::Hidden::AsUnauthorized);
+    let (mut restarted, handle) = restart_pull_request(cx, &root, &revoked.url());
+    settle_until(&mut restarted, handle, |window| {
+        label_of(window, "proofread-resume-problem")
+            .is_some_and(|alert| alert.contains("refused the connected account"))
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-resume-connect").is_some());
+            assert!(sees(window, "Private draft, 1 private finding"));
+        })
+        .expect("the notice");
 }

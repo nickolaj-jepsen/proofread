@@ -66,6 +66,9 @@ struct Inner {
     required_token: Option<String>,
     hidden: Hidden,
     received: Vec<Received>,
+    /// What a pull request used to be before it moved on: its old revisions
+    /// still answer comparisons and file reads, as a real forge's do.
+    superseded: Vec<PullRequest>,
 }
 
 /// The running endpoint. Dropping it stops the server.
@@ -91,6 +94,7 @@ impl GitHub {
             required_token: None,
             hidden: Hidden::AsNotFound,
             received: Vec::new(),
+            superseded: Vec::new(),
         }));
         let listener = TcpListener::bind(address).expect("bind the local endpoint");
         let address = listener.local_addr().expect("endpoint address");
@@ -128,6 +132,16 @@ impl GitHub {
             inner.hidden = hidden;
         }
         self
+    }
+
+    /// Move a pull request on to new revisions: it is now `pull`, and what it
+    /// was before still answers requests that name its old revisions.
+    pub fn advance(&self, pull: PullRequest) {
+        let mut inner = self.inner.lock().unwrap();
+        let key = (pull.owner.to_owned(), pull.repo.to_owned(), pull.number);
+        if let Some(old) = inner.pulls.insert(key, pull) {
+            inner.superseded.push(old);
+        }
     }
 
     /// The base URL the plugin's API requests are sent to.
@@ -272,6 +286,18 @@ fn route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>) {
             br#"{"message":"Not Found"}"#.to_vec(),
         );
     }
+    // Comparisons and file reads answer the revisions a pull request has now and
+    // the ones it had before it moved.
+    let revisions: Vec<&PullRequest> = pulls
+        .iter()
+        .copied()
+        .chain(
+            inner
+                .superseded
+                .iter()
+                .filter(|pr| pr.owner == *owner && pr.repo == *repo),
+        )
+        .collect();
     match (*kind, rest) {
         ("pulls", [number]) => {
             let Some(pr) = number
@@ -297,7 +323,7 @@ fn route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>) {
             }))
         }
         ("compare", [range]) => {
-            let Some(pr) = pulls
+            let Some(pr) = revisions
                 .iter()
                 .find(|pr| *range == format!("{}...{}", pr.base_sha, pr.head_sha))
             else {
@@ -333,7 +359,7 @@ fn route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>) {
                 .split_once("?ref=")
                 .map(|(_, reference)| reference.split('&').next().unwrap_or_default())
                 .unwrap_or_default();
-            for pr in pulls {
+            for pr in revisions {
                 for file in &pr.files {
                     if reference == pr.head_sha
                         && file.path == path
