@@ -26,6 +26,7 @@ use proofread_review::{
 use serde::{Deserialize, Serialize};
 
 use crate::findings::ReviewScope;
+use crate::review_files::ReviewFiles;
 use crate::state::{StateStore, replace_atomically};
 
 /// The only coverage document version this build writes and understands.
@@ -43,7 +44,7 @@ const MAX_FIELD: usize = 4096;
 /// Where this device keeps the reviewer's marks and coverage preference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CoverageStore {
-    directory: PathBuf,
+    files: ReviewFiles,
     preferences: PathBuf,
 }
 
@@ -54,16 +55,13 @@ impl CoverageStore {
         let parent = state.path().parent();
         let sibling = |name: &str| parent.map_or_else(|| PathBuf::from(name), |p| p.join(name));
         Self {
-            directory: sibling("coverage"),
+            files: ReviewFiles::beside(state, "coverage"),
             preferences: sibling("preferences.json"),
         }
     }
 
     fn file(&self, key: &ReviewKey) -> PathBuf {
-        let name = format!("{}\u{1f}{}", key.source().as_str(), key.review().as_str());
-        let high = digest(name.as_bytes(), 0xcbf2_9ce4_8422_2325);
-        let low = digest(name.as_bytes(), 0x8422_2325_cbf2_9ce4);
-        self.directory.join(format!("{high:016x}{low:016x}.json"))
+        self.files.path(key, "json")
     }
 
     /// The marks saved for a review, or an empty record.
@@ -158,12 +156,6 @@ fn read_bounded(path: &std::path::Path) -> Option<String> {
     let mut bounded = file.take(MAX_BYTES as u64 + 1);
     bounded.read_to_string(&mut text).ok()?;
     (text.len() <= MAX_BYTES).then_some(text)
-}
-
-fn digest(bytes: &[u8], seed: u64) -> u64 {
-    bytes.iter().fold(seed, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use proofread_review::{FindingId, ReviewKey, Side, Verdict};
 use serde::{Deserialize, Serialize};
 
+use crate::review_files::ReviewFiles;
 use crate::state::{StateStore, replace_atomically};
 
 /// The only document version this build writes and understands.
@@ -367,7 +368,7 @@ pub(crate) fn state_words(record: &SubmissionAttempt) -> String {
 /// Where this device keeps its publication records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PublicationStore {
-    directory: PathBuf,
+    files: ReviewFiles,
 }
 
 /// What a review's file held.
@@ -382,18 +383,13 @@ pub(crate) struct Loaded {
 impl PublicationStore {
     /// The publications directory that belongs to the state at `state`.
     pub(crate) fn beside(state: &StateStore) -> Self {
-        let directory = state.path().parent().map_or_else(
-            || PathBuf::from("publications"),
-            |parent| parent.join("publications"),
-        );
-        Self { directory }
+        Self {
+            files: ReviewFiles::beside(state, "publications"),
+        }
     }
 
     fn file(&self, key: &ReviewKey) -> PathBuf {
-        let name = format!("{}\u{1f}{}", key.source().as_str(), key.review().as_str());
-        let high = digest(name.as_bytes(), 0xcbf2_9ce4_8422_2325);
-        let low = digest(name.as_bytes(), 0x8422_2325_cbf2_9ce4);
-        self.directory.join(format!("{high:016x}{low:016x}.json"))
+        self.files.path(key, "json")
     }
 
     /// The records a review has, or why the file cannot be trusted.
@@ -851,13 +847,6 @@ impl Ledger {
     }
 }
 
-/// FNV-1a over `bytes` from `seed`.
-fn digest(bytes: &[u8], seed: u64) -> u64 {
-    bytes.iter().fold(seed, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 // ---------------------------------------------------------------------------
 // The wire shape: private; `SubmissionAttempt` is the model.
 
@@ -1081,7 +1070,7 @@ mod tests {
 
     fn store(directory: &std::path::Path) -> PublicationStore {
         PublicationStore {
-            directory: directory.to_path_buf(),
+            files: ReviewFiles::in_directory(directory),
         }
     }
 

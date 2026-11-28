@@ -23,6 +23,7 @@ pub mod identity;
 mod local_git;
 mod presentation;
 mod publications;
+mod review_files;
 mod review_source;
 mod revisions;
 mod runs;

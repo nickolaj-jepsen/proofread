@@ -28,6 +28,7 @@ use proofread_review::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::review_files::ReviewFiles;
 use crate::state::{StateStore, replace_atomically};
 
 /// The only document version this build writes and understands.
@@ -42,7 +43,7 @@ const MAX_FIELD: usize = 4096;
 /// Where this device keeps its private review drafts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DraftStore {
-    directory: PathBuf,
+    files: ReviewFiles,
 }
 
 impl DraftStore {
@@ -51,21 +52,14 @@ impl DraftStore {
     /// It is a sibling of the workspace file, so one state directory holds
     /// both and a host that supplies no state keeps no drafts either.
     pub(crate) fn beside(state: &StateStore) -> Self {
-        let directory = state
-            .path()
-            .parent()
-            .map_or_else(|| PathBuf::from("drafts"), |parent| parent.join("drafts"));
-        Self { directory }
+        Self {
+            files: ReviewFiles::beside(state, "drafts"),
+        }
     }
 
-    /// The file a review's draft lives in: a digest of its identity, so the
-    /// name is always a safe, bounded file name. The identity itself is stored
-    /// inside and checked on reading.
+    /// The file a review's draft lives in.
     fn file(&self, key: &ReviewKey) -> PathBuf {
-        let name = format!("{}\u{1f}{}", key.source().as_str(), key.review().as_str());
-        let high = digest(name.as_bytes(), 0xcbf2_9ce4_8422_2325);
-        let low = digest(name.as_bytes(), 0x8422_2325_cbf2_9ce4);
-        self.directory.join(format!("{high:016x}{low:016x}.json"))
+        self.files.path(key, "json")
     }
 
     /// The draft saved for a review, or an empty one.
@@ -75,7 +69,7 @@ impl DraftStore {
     }
 
     fn read(&self, key: &ReviewKey) -> Option<ReviewDraft> {
-        let file = std::fs::File::open(self.file(key)).ok()?;
+        let file = std::fs::File::open(self.files.path(key, "json")).ok()?;
         // Bound the read before allocating: a file that grew past the cap is
         // refused even if it looked small a moment ago.
         let mut text = String::new();
@@ -193,7 +187,7 @@ impl DraftStore {
     /// file so the findings' own document, and every draft already on disk,
     /// stays exactly as it was.
     fn replies_file(&self, key: &ReviewKey) -> PathBuf {
-        self.file(key).with_extension("replies.json")
+        self.files.path(key, "json").with_extension("replies.json")
     }
 
     /// The replies saved for a review, by thread identity: the unsent text and
@@ -321,13 +315,6 @@ struct RepliesDocument {
     /// Absent unless a send was attempted and not confirmed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     unconfirmed: BTreeMap<String, ReplyAttempt>,
-}
-
-/// FNV-1a over `bytes` from `seed`.
-fn digest(bytes: &[u8], seed: u64) -> u64 {
-    bytes.iter().fold(seed, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
 }
 
 /// The on-disk shape: a private wire format; `ReviewDraft` is the model.
