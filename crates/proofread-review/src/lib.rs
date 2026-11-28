@@ -18,6 +18,7 @@
 
 mod artifact;
 mod branch;
+mod carry;
 mod comparison;
 mod coverage;
 mod draft;
@@ -33,6 +34,7 @@ pub use artifact::{
     MAX_ARTIFACT_SIDE_BYTES,
 };
 pub use branch::{BranchCommit, BranchComparison, BranchComparisonMode, PinnedRevision};
+pub use carry::{Carried, CarriedPlace, CarryReport, Shown, UnmatchedReason, carry};
 pub use comparison::{
     ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,
     SideFacts, Snapshot, UnloadedContent,

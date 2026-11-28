@@ -19,6 +19,7 @@
 //! A finding's own words are the only part an edit changes, so copies of it
 //! shared elsewhere stay snapshots kept apart from the editable original.
 
+use crate::carry::Carried;
 use crate::comparison::{ChangedFile, Comparison, Content, FileSide};
 use crate::id::{ComparisonId, DraftId, FileId, FindingId, ReviewId, ReviewSourceId, SnapshotId};
 
@@ -29,10 +30,10 @@ pub const MAX_FINDING_CHARS: usize = 8_000;
 pub const MAX_FINDINGS: usize = 200;
 
 /// How many lines of context are kept on each side of an anchored line.
-const CONTEXT_LINES: usize = 2;
+pub(crate) const CONTEXT_LINES: usize = 2;
 
 /// The most characters kept of an anchored line or one of its context lines.
-const MAX_LINE_CHARS: usize = 240;
+pub(crate) const MAX_LINE_CHARS: usize = 240;
 
 /// Why a draft refused a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,7 +165,7 @@ impl FileContext {
         }
     }
 
-    fn of(file: &ChangedFile) -> Self {
+    pub(crate) fn of(file: &ChangedFile) -> Self {
         let old_path = match (file.original().version(), file.modified().version()) {
             (Some(original), Some(modified)) if original.path() != modified.path() => {
                 Some(original.path().to_owned())
@@ -302,7 +303,7 @@ impl FindingTarget {
 }
 
 /// The lines of one side's text, when the side has text.
-fn text_lines(side: &FileSide) -> Option<Vec<&str>> {
+pub(crate) fn text_lines(side: &FileSide) -> Option<Vec<&str>> {
     match side.version()?.content() {
         Content::Text(text) => Some(text.lines().collect()),
         _ => None,
@@ -316,6 +317,10 @@ pub struct Finding {
     text: String,
     written_against: ComparisonContext,
     target: FindingTarget,
+    /// Where the finding stands after a review update, when it has been
+    /// carried to a later comparison. `written_against` and `target` are the
+    /// original context and never change.
+    pub(crate) carried: Option<Carried>,
 }
 
 impl Finding {
@@ -332,6 +337,7 @@ impl Finding {
             text: checked_text(text.into())?,
             written_against,
             target,
+            carried: None,
         })
     }
 
@@ -374,7 +380,7 @@ pub struct ReviewDraft {
     id: DraftId,
     source: ReviewSourceId,
     review: ReviewId,
-    findings: Vec<Finding>,
+    pub(crate) findings: Vec<Finding>,
     next: u64,
 }
 
@@ -466,6 +472,7 @@ impl ReviewDraft {
             text,
             written_against,
             target,
+            carried: None,
         });
         Ok(id)
     }

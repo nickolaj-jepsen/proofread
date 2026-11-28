@@ -22,8 +22,9 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 use proofread_review::{
-    ComparisonContext, ComparisonId, FileContext, FileId, Finding, FindingId, FindingTarget,
-    LineContext, ReviewDraft, ReviewId, ReviewSourceId, Side, SnapshotId,
+    Carried, CarriedPlace, ComparisonContext, ComparisonId, FileContext, FileId, Finding,
+    FindingId, FindingTarget, LineContext, ReviewDraft, ReviewId, ReviewSourceId, Side, SnapshotId,
+    UnmatchedReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -92,11 +93,19 @@ impl DraftStore {
         }
         let mut next = document.next;
         let mut findings: Vec<Finding> = Vec::new();
+        let mut carried: Vec<(FindingId, Carried)> = Vec::new();
         for value in document.findings {
-            let Some(finding) = serde_json::from_value::<FindingField>(value)
-                .ok()
-                .and_then(FindingField::into_finding)
-            else {
+            let Some(field) = serde_json::from_value::<FindingField>(value).ok() else {
+                continue;
+            };
+            // Where an update carried the finding is optional: a finding with
+            // a placement this build cannot read is still kept, as written.
+            let placement = field
+                .carried
+                .clone()
+                .and_then(|value| serde_json::from_value::<CarriedField>(value).ok())
+                .and_then(|field| field.to_carried());
+            let Some(finding) = field.into_finding() else {
                 continue;
             };
             if findings.iter().any(|kept| kept.id() == finding.id()) {
@@ -110,14 +119,16 @@ impl DraftStore {
             {
                 next = next.max(number.saturating_add(1));
             }
+            if let Some(placement) = placement {
+                carried.push((finding.id().clone(), placement));
+            }
             findings.push(finding);
         }
-        Some(ReviewDraft::restore(
-            source.clone(),
-            review.clone(),
-            next,
-            findings,
-        ))
+        let mut draft = ReviewDraft::restore(source.clone(), review.clone(), next, findings);
+        for (id, placement) in carried {
+            let _ = draft.restore_carried(&id, placement);
+        }
+        Some(draft)
     }
 
     /// Replace the saved draft of its review.
@@ -273,6 +284,179 @@ struct FindingField {
     text: String,
     against: AgainstField,
     target: TargetField,
+    /// Where the last review update left the finding. Absent in a draft no
+    /// update has touched, which is how every older draft reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carried: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CarriedField {
+    against: AgainstField,
+    place: CarriedPlaceField,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum CarriedPlaceField {
+    Comparison,
+    File {
+        file: FileField,
+    },
+    Line {
+        file: FileField,
+        line: LineField,
+        moved_from: Option<usize>,
+        placed: bool,
+    },
+    Unmatched {
+        file: Option<FileField>,
+        reason: String,
+        kept: bool,
+    },
+}
+
+fn file_field(context: &FileContext) -> FileField {
+    FileField {
+        file: context.file().as_str().to_owned(),
+        path: context.path().to_owned(),
+        old_path: context.old_path().map(str::to_owned),
+    }
+}
+
+fn line_field(line: &LineContext) -> LineField {
+    LineField {
+        side: line.side().token().to_owned(),
+        line: line.line(),
+        text: line.text().to_owned(),
+        before: line.before().to_vec(),
+        after: line.after().to_vec(),
+    }
+}
+
+fn against_field(against: &ComparisonContext) -> AgainstField {
+    AgainstField {
+        comparison: against.comparison().as_str().to_owned(),
+        original: against.original().as_str().to_owned(),
+        modified: against.modified().as_str().to_owned(),
+        base: against.base_revision().to_owned(),
+        head: against.head_revision().to_owned(),
+    }
+}
+
+fn bounded_field(value: &str) -> bool {
+    !value.is_empty() && value.len() <= MAX_FIELD
+}
+
+fn read_file(field: &FileField) -> Option<FileContext> {
+    (bounded_field(&field.file) && field.path.len() <= MAX_FIELD).then(|| {
+        FileContext::new(
+            FileId::new(field.file.clone()),
+            field.path.clone(),
+            field.old_path.clone(),
+        )
+    })
+}
+
+fn read_line(field: &LineField) -> Option<LineContext> {
+    let side = Side::from_token(&field.side)?;
+    (field.line > 0
+        && field.text.len() <= MAX_FIELD
+        && field
+            .before
+            .iter()
+            .chain(&field.after)
+            .all(|text| text.len() <= MAX_FIELD))
+    .then(|| {
+        LineContext::new(
+            side,
+            field.line,
+            field.text.clone(),
+            field.before.clone(),
+            field.after.clone(),
+        )
+    })
+}
+
+fn read_against(field: &AgainstField) -> Option<ComparisonContext> {
+    [
+        &field.comparison,
+        &field.original,
+        &field.modified,
+        &field.base,
+        &field.head,
+    ]
+    .into_iter()
+    .all(|value| bounded_field(value))
+    .then(|| {
+        ComparisonContext::restore(
+            ComparisonId::new(field.comparison.clone()),
+            SnapshotId::new(field.original.clone()),
+            SnapshotId::new(field.modified.clone()),
+            field.base.clone(),
+            field.head.clone(),
+        )
+    })
+}
+
+impl CarriedField {
+    fn of(carried: &Carried) -> Self {
+        let place = match carried.place() {
+            CarriedPlace::Comparison => CarriedPlaceField::Comparison,
+            CarriedPlace::File(file) => CarriedPlaceField::File {
+                file: file_field(file),
+            },
+            CarriedPlace::Line {
+                file,
+                line,
+                moved_from,
+                placed,
+            } => CarriedPlaceField::Line {
+                file: file_field(file),
+                line: line_field(line),
+                moved_from: *moved_from,
+                placed: *placed,
+            },
+            CarriedPlace::Unmatched { file, reason, kept } => CarriedPlaceField::Unmatched {
+                file: file.as_ref().map(file_field),
+                reason: reason.token().to_owned(),
+                kept: *kept,
+            },
+        };
+        Self {
+            against: against_field(carried.against()),
+            place,
+        }
+    }
+
+    fn to_carried(&self) -> Option<Carried> {
+        let against = read_against(&self.against)?;
+        let place = match &self.place {
+            CarriedPlaceField::Comparison => CarriedPlace::Comparison,
+            CarriedPlaceField::File { file } => CarriedPlace::File(read_file(file)?),
+            CarriedPlaceField::Line {
+                file,
+                line,
+                moved_from,
+                placed,
+            } => CarriedPlace::Line {
+                file: read_file(file)?,
+                line: read_line(line)?,
+                moved_from: *moved_from,
+                placed: *placed,
+            },
+            CarriedPlaceField::Unmatched { file, reason, kept } => CarriedPlace::Unmatched {
+                file: match file {
+                    Some(file) => Some(read_file(file)?),
+                    None => None,
+                },
+                reason: UnmatchedReason::from_token(reason)?,
+                kept: *kept,
+            },
+        };
+        Some(Carried::new(against, place))
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -329,6 +513,9 @@ impl FindingField {
                 base: against.base_revision().to_owned(),
                 head: against.head_revision().to_owned(),
             },
+            carried: finding
+                .carried()
+                .and_then(|carried| serde_json::to_value(CarriedField::of(carried)).ok()),
             target: match finding.target() {
                 FindingTarget::File(context) => TargetField::File {
                     file: file(context),
@@ -526,6 +713,83 @@ mod tests {
         store(&dir).save(&saved).expect("saved");
         let loaded = store(&dir).load(saved.source(), saved.review());
         assert_eq!(loaded, saved);
+    }
+
+    #[test]
+    fn where_an_update_left_each_finding_is_kept_beside_what_it_was_written_on() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = draft("main..topic");
+        let moved = Comparison::new(
+            ComparisonId::new("c2"),
+            Snapshot::new(SnapshotId::new("aaa2"), "main"),
+            Snapshot::new(SnapshotId::new("bbb2"), "topic"),
+            [ChangedFile::new(
+                FileId::new("new.txt"),
+                FileSide::present("old.txt", Content::text("a\nB\nc\n")),
+                FileSide::present("new.txt", Content::text("z\na\nX\nc\n")),
+            )],
+        );
+        saved.carry_forward(&moved, &ComparisonContext::new(&moved, "aaa222", "bbb333"));
+        assert!(
+            saved
+                .findings()
+                .iter()
+                .any(|finding| finding.is_unmatched())
+        );
+        store(&dir).save(&saved).unwrap();
+        let loaded = store(&dir).load(saved.source(), saved.review());
+        assert_eq!(loaded, saved);
+        let line = &loaded.findings()[2];
+        assert!(matches!(line.target(), FindingTarget::Line(_, anchor) if anchor.text() == "B"));
+        assert!(line.carried().is_some());
+    }
+
+    #[test]
+    fn a_draft_written_before_updates_existed_still_loads_with_nothing_carried() {
+        let dir = TempDir::new().unwrap();
+        let saved = draft("main..topic");
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let file = std::fs::read_dir(dir.path().join("drafts"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        // Saved with no `carried` key at all, as every older draft is.
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("carried"), "{text}");
+        let loaded = store.load(saved.source(), saved.review());
+        assert_eq!(loaded.findings().len(), 3);
+        assert!(
+            loaded
+                .findings()
+                .iter()
+                .all(|finding| finding.carried().is_none())
+        );
+    }
+
+    #[test]
+    fn a_placement_this_build_cannot_read_costs_only_the_placement() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = draft("main..topic");
+        let same = comparison();
+        saved.carry_forward(&same, &ComparisonContext::new(&same, "a", "b"));
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let file = std::fs::read_dir(dir.path().join("drafts"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let text = std::fs::read_to_string(&file).unwrap().replace(
+            "\"state\": \"comparison\"",
+            "\"state\": \"from-the-future\"",
+        );
+        std::fs::write(&file, text).unwrap();
+        let loaded = store.load(saved.source(), saved.review());
+        assert_eq!(loaded.findings().len(), 3, "no finding is lost");
     }
 
     #[test]
