@@ -1425,6 +1425,23 @@ fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestA
         assert!(window.try_find("proofread-submission").is_none());
     })
     .unwrap();
+
+    // Connecting the account leads back to the submission, with the verdict and
+    // the summary the reviewer had, not to the review.
+    type_text(cx, handle, TOKEN);
+    click(cx, handle, "proofread-account-connect");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            Some("Verdict: Comment")
+        );
+        assert_eq!(summary_of(window), "Anonymous so far.");
+        assert!(window.try_find("proofread-account-connect").is_none());
+    })
+    .unwrap();
     assert!(github.writes().is_empty());
 }
 

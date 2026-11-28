@@ -69,6 +69,9 @@ pub(super) struct SubmissionState {
     pub(super) history_open: bool,
     /// Why the accepted review could not be written down, when it could not.
     record_problem: Option<String>,
+    /// The reviewer left the dialog to connect an account, and is taken back to
+    /// it, with the verdict and summary they had, once one is connected.
+    pub(super) returning_after_account: bool,
 }
 
 /// Where the preview says a finding on a file goes.
@@ -374,6 +377,7 @@ impl Proofread {
             .map(|(provider, _)| provider);
         self.close_submission(window, cx);
         if let Some(provider) = provider {
+            self.submission.returning_after_account = true;
             self.open_account_dialog(provider, window, cx);
         }
     }

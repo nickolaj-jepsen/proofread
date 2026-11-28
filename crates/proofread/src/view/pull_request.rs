@@ -301,6 +301,7 @@ impl Proofread {
                 this.update(cx, |view, _| {
                     view.account = None;
                     view.discussion.after_account = None;
+                    view.submission.returning_after_account = false;
                 });
             }
         };
@@ -345,6 +346,7 @@ impl Proofread {
                     {
                         view.account = None;
                         view.discussion.after_account = None;
+                        view.submission.returning_after_account = false;
                     }
                 });
             })
@@ -369,6 +371,12 @@ impl Proofread {
                 // itself is not opened again.
                 match self.discussion.after_account.take() {
                     Some(thread) => self.reply_to_thread(Some(thread), window, cx),
+                    // An account connected from the submission dialog leads
+                    // back to it, with the verdict and summary that were
+                    // there; the pull request is already open.
+                    None if std::mem::take(&mut self.submission.returning_after_account) => {
+                        self.open_submission(window, cx)
+                    }
                     None => self
                         .extensions
                         .update(cx, |host, cx| host.retry_forge_open(cx)),
