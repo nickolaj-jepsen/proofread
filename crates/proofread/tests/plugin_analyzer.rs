@@ -2681,13 +2681,20 @@ fn undo_run_reverses_what_is_still_the_runs_and_keeps_what_the_reviewer_touched_
             "{steps:#?}"
         );
         let kept = lines(window, "proofread-undo-kept");
-        assert_eq!(kept.len(), 2, "{kept:#?}");
+        assert_eq!(kept.len(), 1, "{kept:#?}");
         assert!(
             kept.iter().any(|k| k.contains("you edited it")),
             "{kept:#?}"
         );
+        let gone = lines(window, "proofread-undo-nothing-to-undo");
+        assert_eq!(gone.len(), 1, "{gone:#?}");
         assert!(
-            kept.iter().any(|k| k.contains("unreviewed by you")),
+            gone[0].contains("Nothing to undo: mark on src/clean.rs")
+                && gone[0].contains("already removed by you"),
+            "{gone:#?}"
+        );
+        assert!(
+            !kept.iter().any(|k| k.contains("src/clean.rs")),
             "{kept:#?}"
         );
         assert!(
@@ -2714,6 +2721,16 @@ fn undo_run_reverses_what_is_still_the_runs_and_keeps_what_the_reviewer_touched_
             undone
                 .iter()
                 .any(|l| l.contains("Kept: ") && l.contains("you edited it"))
+        );
+        assert!(
+            undone
+                .iter()
+                .any(|l| l.contains("Nothing to undo: mark on src/clean.rs")),
+            "{undone:#?}"
+        );
+        assert!(
+            !undone.iter().any(|l| l.starts_with("Kept: mark on")),
+            "{undone:#?}"
         );
         assert!(
             label_of(window, "proofread-runs-undo").is_none()

@@ -216,6 +216,25 @@ impl MarkNow {
     }
 }
 
+/// Ends the line about an effect whose thing is already gone, so that it is
+/// told as "Nothing to undo" and not as something that was kept.
+const NOTHING_TO_UNDO: &str = ", so there is nothing to undo";
+
+/// Whether an undo line says there was nothing to undo, not that something was
+/// kept.
+pub(crate) fn is_nothing_to_undo(line: &str) -> bool {
+    line.ends_with(NOTHING_TO_UNDO)
+}
+
+/// An undo line with the word that is true of it.
+pub(crate) fn kept_words(line: &str) -> String {
+    if is_nothing_to_undo(line) {
+        format!("Nothing to undo: {line}")
+    } else {
+        format!("Kept: {line}")
+    }
+}
+
 fn clip(text: &str, most: usize) -> String {
     let mut clipped: String = text.chars().take(most).collect();
     if text.chars().count() > most {
@@ -513,7 +532,7 @@ pub(crate) fn inspect(run: &RunRecord, world: &World) -> Inspection {
                 describe_time(undone.at)
             )];
             lines.extend(undone.done.iter().map(|line| format!("Undone: {line}")));
-            lines.extend(undone.kept.iter().map(|line| format!("Kept: {line}")));
+            lines.extend(undone.kept.iter().map(|line| kept_words(line)));
             lines.extend(
                 undone
                     .not_done
@@ -823,6 +842,12 @@ pub(crate) fn plan_undo(run: &RunRecord, world: &World) -> Plan {
                         Step::RemoveMark(file.clone()),
                         format!("remove the {label}"),
                     )),
+                    MarkNow::Unreviewed => plan.kept.push(format!(
+                        "{label}: already removed by you (you unreviewed the file){NOTHING_TO_UNDO}"
+                    )),
+                    MarkNow::Gone => plan
+                        .kept
+                        .push(format!("{label}: already removed{NOTHING_TO_UNDO}")),
                     other => plan
                         .kept
                         .push(format!("{label}: kept, it is {}", other.state(&run.title))),
@@ -1195,10 +1220,13 @@ mod tests {
             plan.kept
         );
         assert!(
-            plan.kept[1].contains("unreviewed by you"),
+            plan.kept[1].contains("already removed by you") && is_nothing_to_undo(&plan.kept[1]),
             "{:?}",
             plan.kept
         );
+        assert!(!is_nothing_to_undo(&plan.kept[0]));
+        assert!(kept_words(&plan.kept[1]).starts_with("Nothing to undo: "));
+        assert!(kept_words(&plan.kept[0]).starts_with("Kept: "));
         // The review moved to another change of a.txt: still the run's mark,
         // for an earlier change, and still undone.
         let other = |_: &FileId| Some(change("b.txt"));

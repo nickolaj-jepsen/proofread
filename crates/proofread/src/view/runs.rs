@@ -293,10 +293,22 @@ impl Proofread {
                 ));
             }
             let mut text = format!("Undid run {number} of {title}: {}", parts.join(", "));
-            if !plan.kept.is_empty() {
+            let kept = plan
+                .kept
+                .iter()
+                .filter(|line| !crate::runs::is_nothing_to_undo(line))
+                .count();
+            if kept > 0 {
                 text.push_str(&format!(
                     " \u{b7} kept {} (Inspect says why)",
-                    plural(plan.kept.len(), "effect", "effects")
+                    plural(kept, "effect", "effects")
+                ));
+            }
+            let gone = plan.kept.len() - kept;
+            if gone > 0 {
+                text.push_str(&format!(
+                    " \u{b7} {} already gone (Inspect says which)",
+                    plural(gone, "effect was", "effects were")
                 ));
             }
             text.push_str(&format!(
@@ -520,13 +532,19 @@ impl Proofread {
                             cx,
                         ));
                     }
-                    content = content.child(Self::text_line(
-                        "proofread-undo-keep-heading".to_owned(),
-                        format!("Will be kept ({})", plan.kept.len()),
-                        false,
-                        cx,
-                    ));
-                    if plan.kept.is_empty() {
+                    let (gone, kept): (Vec<&String>, Vec<&String>) = plan
+                        .kept
+                        .iter()
+                        .partition(|line| crate::runs::is_nothing_to_undo(line));
+                    if !kept.is_empty() || gone.is_empty() {
+                        content = content.child(Self::text_line(
+                            "proofread-undo-keep-heading".to_owned(),
+                            format!("Will be kept ({})", kept.len()),
+                            false,
+                            cx,
+                        ));
+                    }
+                    if kept.is_empty() && gone.is_empty() {
                         content = content.child(Self::text_line(
                             "proofread-undo-keep-none".to_owned(),
                             "Nothing: everything this run did is still its own.".to_owned(),
@@ -534,10 +552,18 @@ impl Proofread {
                             cx,
                         ));
                     }
-                    for (index, line) in plan.kept.iter().enumerate() {
+                    for (index, line) in kept.iter().enumerate() {
                         content = content.child(Self::text_line(
                             format!("proofread-undo-kept/{index}"),
                             format!("\u{2298} Kept: {line}"),
+                            false,
+                            cx,
+                        ));
+                    }
+                    for (index, line) in gone.iter().enumerate() {
+                        content = content.child(Self::text_line(
+                            format!("proofread-undo-nothing-to-undo/{index}"),
+                            format!("\u{2298} Nothing to undo: {line}"),
                             false,
                             cx,
                         ));
