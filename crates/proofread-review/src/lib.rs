@@ -19,6 +19,7 @@
 mod artifact;
 mod branch;
 mod comparison;
+mod coverage;
 mod draft;
 mod group;
 mod id;
@@ -34,6 +35,10 @@ pub use branch::{BranchCommit, BranchComparison, BranchComparisonMode, PinnedRev
 pub use comparison::{
     ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,
     SideFacts, Snapshot, UnloadedContent,
+};
+pub use coverage::{
+    ChangeIdentity, CoverageError, CoverageMode, CoverageSource, FileCoverage, MAX_MARKS,
+    ReviewCoverage, Reviewed, SideIdentity, SourceCount,
 };
 pub use draft::{
     ComparisonContext, DraftError, FileContext, Finding, FindingTarget, LineContext,
