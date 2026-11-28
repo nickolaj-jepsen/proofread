@@ -239,6 +239,9 @@ pub struct ReviewDetail {
     crossed: Option<Crossing>,
     /// Whether the keys are shown in a window too narrow to keep them there.
     keys_open: bool,
+    /// Whether the workspace's file list or file picker already tells which
+    /// files have no text diff, so no comparison-wide band need.
+    files_listed: bool,
     _diff_subscription: Subscription,
 }
 
@@ -293,6 +296,7 @@ impl ReviewDetail {
             picked: None,
             crossed: None,
             keys_open: false,
+            files_listed: false,
             _diff_subscription: diff_subscription,
         }
     }
@@ -353,6 +357,15 @@ impl ReviewDetail {
             .iter()
             .find(|file| file.path == path)
             .map(|file| file.file.clone())
+    }
+
+    /// Say whether the workspace lists the changed files itself (the file list
+    /// or the file picker is the navigator). Then each file's own row says it
+    /// has no text diff, and no comparison-wide band repeats that above the
+    /// selected file's diff. Takes effect on the next frame; it is the
+    /// workspace's own observation, so it does not ask for one.
+    pub(crate) fn set_files_listed(&mut self, listed: bool) {
+        self.files_listed = listed;
     }
 
     /// Show or hide the keys for reading, in a window too narrow to keep them
@@ -1214,6 +1227,12 @@ impl Render for ReviewDetail {
         // away, so they never cost the diff its height.
         let roomy = window.viewport_size().width
             >= crate::FILES_PANE_MIN_VIEWPORT.to_pixels(window.rem_size());
+        // What the comparison as a whole could not show is said above the file
+        // being read, never between its summary and its diff, where it would
+        // read as being about that file.
+        if !self.unsupported.is_empty() && !self.files_listed {
+            root = root.child(self.render_unsupported(cx));
+        }
         root = root.child(self.render_nav(nav, !roomy, cx));
         root = root.children((roomy || self.keys_open).then(|| {
             div()
@@ -1243,9 +1262,6 @@ impl Render for ReviewDetail {
         root = root.when_some(selected, |this, entry| {
             this.child(Self::render_file_banner(&entry, cx))
         });
-        if !self.unsupported.is_empty() {
-            root = root.child(self.render_unsupported(cx));
-        }
         let file_findings = self.render_file_findings(cx);
         root = root.children(file_findings);
         // The diff stays in the tree, so its scrolling and focus survive; a file
@@ -1681,7 +1697,7 @@ impl ReviewDetail {
                     .test_support()
                     .aria_label(unsupported.summary.clone())
                     .cursor_pointer()
-                    .truncate()
+                    .whitespace_normal()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_file(&file, cx);
                     }))

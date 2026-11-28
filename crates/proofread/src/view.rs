@@ -4676,6 +4676,11 @@ impl Render for Proofread {
         {
             self.detail_focus.focus(window, cx);
         }
+        // Where the file list or the picker is the navigator, each file says
+        // for itself that it has no text diff.
+        let listed = self.files_navigator(cx);
+        self.detail
+            .update(cx, |detail, _| detail.set_files_listed(listed));
         // The draft follows the review on screen. Whatever changed the review —
         // a read finishing, a source arriving, a mode — the next frame opens the
         // right draft, so no path that shows a review can forget to.

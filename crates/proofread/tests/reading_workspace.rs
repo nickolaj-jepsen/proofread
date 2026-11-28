@@ -265,6 +265,18 @@ fn review_topic(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
 
 /// Open the fixture's repository from the dialog and wait for its history.
 fn open_repository(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
+    open_repository_until(cx, fixture, |window| {
+        window.find_all_by_role(Role::ListItem).len() >= 2
+    })
+}
+
+/// Open the repository and wait until `ready` holds as well as the compare
+/// command being offered.
+fn open_repository_until(
+    cx: &mut TestAppContext,
+    fixture: &Kinds,
+    ready: impl Fn(&Window) -> bool,
+) -> AnyWindowHandle {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -276,8 +288,7 @@ fn open_repository(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle 
     })
     .expect("open the repository");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-compare-branches").is_some()
-            && window.find_all_by_role(Role::ListItem).len() >= 2
+        window.try_find("proofread-compare-branches").is_some() && ready(window)
     });
     handle
 }
@@ -1640,14 +1651,19 @@ fn a_notice_about_a_file_with_no_text_diff_is_about_that_file_and_not_the_others
     let fixture = reader_repo();
     let handle = review_reader_repo(cx, &fixture);
     cx.update_window(handle, |_, window, _| {
-        // Reading a text file: the other file's notice is a summary, with a
-        // count and the name, and no statement stands beside the diff as if it
-        // were about this file.
-        let summary = label_of(window, "proofread-unsupported-heading")
-            .expect("the files without a text diff are summarised");
+        // Reading a text file in a branch review: the list rows and the file
+        // picker already say which files have no text diff, so no band about
+        // another file stands above this file's diff as though it were its own.
         assert!(
-            summary.contains("1 file") && summary.contains("assets/logo.bin"),
-            "the summary counts and names them: {summary}"
+            window.try_find("proofread-unsupported-artifacts").is_none(),
+            "no comparison-wide 'without a text diff' band in a branch review"
+        );
+        assert!(
+            file_rows(window)
+                .iter()
+                .any(|row| row.contains("assets/logo.bin") && row.contains("no text diff")),
+            "the list says which file has none: {:?}",
+            file_rows(window)
         );
         assert!(
             window.try_find("proofread-selected-no-text").is_none(),
@@ -2307,4 +2323,91 @@ fn a_dialog_that_has_the_keyboard_is_outlined_and_the_outline_goes_when_it_close
         );
     })
     .expect("after the picker");
+}
+
+/// One commit adding a text file and a binary file with a long name.
+fn binary_commit_repo() -> Kinds {
+    let dir = TempDir::new().expect("a temporary directory");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .expect("a signature");
+    let files: Vec<(&str, Vec<u8>, u32)> = vec![
+        ("notes.txt", b"one\ntwo\n".to_vec(), 0o100_644),
+        (
+            "drawings/ground-floor/evacuation-routes-and-assembly-points.png",
+            vec![0, 1, 2, 3, 255],
+            0o100_644,
+        ),
+    ];
+    let files = tree(&repository, &files);
+    let tip = repository
+        .commit(
+            Some("refs/heads/main"),
+            &signature,
+            &signature,
+            "Add the notes and a drawing",
+            &files,
+            &[],
+        )
+        .expect("the commit");
+    drop(files);
+    Kinds {
+        dir,
+        topic_tip: tip,
+    }
+}
+
+#[gpui_kit::test]
+fn where_a_band_about_files_without_text_remains_it_sits_above_the_file_being_read_and_wraps(
+    cx: &mut TestAppContext,
+) {
+    let fixture = binary_commit_repo();
+    let handle = open_repository_until(cx, &fixture, |window| {
+        window.try_find("proofread-unsupported-artifacts").is_some()
+            && window.try_find("proofread-detail-caption").is_some()
+    });
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    cx.simulate_window_resize(handle, minimum);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let band = window.find("proofread-unsupported-artifacts").bounds();
+        let caption = window.find("proofread-detail-caption").bounds();
+        assert!(
+            band.bottom() <= caption.top(),
+            "the band is above the file header, not between a file's summary and its diff: \
+             {band:?} vs {caption:?}"
+        );
+        let viewport = window.viewport_size();
+        assert!(band.right() <= viewport.width);
+        let row = window
+            .find_all_by_role(Role::Status)
+            .into_iter()
+            .find(|row| {
+                row.label()
+                    .is_some_and(|label| label.contains("evacuation-routes"))
+            })
+            .expect("the row for the drawing");
+        let line = window.find("proofread-file-indicator").bounds().size.height;
+        assert!(
+            row.bounds().size.height > line * 1.5 && row.bounds().right() <= viewport.width,
+            "the sentence wraps instead of being cut: {:?}",
+            row.bounds()
+        );
+        let label = row.label().unwrap_or_default().to_owned();
+        assert!(
+            !label.contains("git/blob") && !label.contains("does not present this artifact"),
+            "plain words: {label}"
+        );
+        assert!(
+            label.contains("cannot be shown as text"),
+            "it says what the matter is: {label}"
+        );
+    })
+    .expect("the band at the minimum window");
 }
