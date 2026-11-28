@@ -221,9 +221,10 @@ fn approving_mounts_the_script_view_in_the_bounded_slot(cx: &mut TestAppContext)
         assert_eq!(slot.role(), Some(Role::Region));
         assert_eq!(slot.label(), Some("Plugin view: Fixture comparison"));
         assert!(slot.visible());
-        assert_eq!(
-            slot.bounds().size.height,
-            PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size()),
+        assert!(
+            slot.bounds().size.height <= PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size())
+                && slot.bounds().size.height
+                    <= window.viewport_size().height * 0.2 + gpui_kit::px(1.),
             "the plugin view draws in a bounded band, not the whole workspace"
         );
 
@@ -532,9 +533,10 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
         assert!(comparison.visible());
         let slot = window.find("proofread-plugin-slot");
         assert!(slot.visible());
-        assert_eq!(
-            slot.bounds().size.height,
-            PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size()),
+        assert!(
+            slot.bounds().size.height <= PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size())
+                && slot.bounds().size.height
+                    <= window.viewport_size().height * 0.2 + gpui_kit::px(1.),
             "the plugin region stays bounded beside a real comparison"
         );
         assert!(
@@ -686,7 +688,6 @@ fn assert_minimum_coexistence(
         let slot = window.find("proofread-plugin-slot");
         let detail = window.find("proofread-detail-pane");
         let comparison = window.find("proofread-comparison-region");
-        let expected_slot_min = gpui_kit::rems(6.).to_pixels(rem);
         let expected_comparison_min = gpui_kit::rems(8.).to_pixels(rem);
 
         assert_eq!(window.viewport_size(), minimum);
@@ -727,11 +728,16 @@ fn assert_minimum_coexistence(
             slot.bounds().size.height <= gpui_kit::rems(18.).to_pixels(rem) + gpui_kit::px(1.),
             "the plugin region stays bounded"
         );
+        // The comparison is the primary surface: it keeps at least half the
+        // pane, and the plugin region takes what is left.
         assert!(
-            slot.bounds().size.height >= expected_slot_min - gpui_kit::px(1.),
-            "the plugin region keeps a usable minimum: {:?} < {:?}",
-            slot.bounds().size.height,
-            expected_slot_min
+            comparison.bounds().size.height * 2.
+                >= detail.bounds().size.height
+                    - window.find("proofread-detail-header").bounds().size.height
+                    - gpui_kit::px(4.),
+            "the comparison keeps half the pane's body: {:?} of {:?}",
+            comparison.bounds().size.height,
+            detail.bounds().size.height
         );
     })
     .expect("render the minimum-size Proofread window");

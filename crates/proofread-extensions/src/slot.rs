@@ -41,9 +41,21 @@ impl PluginSlot {
     }
 }
 
+/// The height the plugin views may take together: a fifth of the window, so
+/// the comparison region keeps at least half of the detail pane however many views are
+/// loaded, never more than [`PLUGIN_SLOT_HEIGHT`] and never less than
+/// [`PLUGIN_SLOT_MIN_HEIGHT`].
+fn slot_height(window: &Window) -> gpui_kit::Pixels {
+    let rem = window.rem_size();
+    let most = PLUGIN_SLOT_HEIGHT.to_pixels(rem);
+    let least = PLUGIN_SLOT_MIN_HEIGHT.to_pixels(rem);
+    (window.viewport_size().height * 0.2).clamp(least, most)
+}
+
 impl Render for PluginSlot {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let bound = slot_height(window);
 
         let all: Vec<(String, String, Entity<ScriptView>, bool)> = self
             .host
@@ -100,7 +112,9 @@ impl Render for PluginSlot {
             // Every loaded plugin keeps its own bounded column in one band:
             // loading another never replaces or resizes the first's contents
             // beyond sharing the width.
-            let mut columns = h_flex().size_full().min_h_0().min_w_0();
+            // Stretched, not centred: a column taller than the band would otherwise
+            // spill above it and put its header over what sits above the slot.
+            let mut columns = h_flex().size_full().min_h_0().min_w_0().items_stretch();
             for (id, name, view) in loaded {
                 let host = self.host.clone();
                 let unload_id = id.clone();
@@ -161,7 +175,8 @@ impl Render for PluginSlot {
                                 .min_h_0()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .child(view),
+                                // Each view scrolls within its own bound.
+                                .child(div().size_full().overflow_y_scrollbar().child(view)),
                         ),
                 );
             }
@@ -171,10 +186,11 @@ impl Render for PluginSlot {
                     .role(Role::Region)
                     .test_support()
                     .aria_label(label)
-                    // Preferred height, but subordinate: it shrinks to its own
-                    // minimum before the comparison loses its content.
-                    .h(PLUGIN_SLOT_HEIGHT)
+                    // Preferred height, but subordinate: it shrinks, down to its
+                    // heading, before the comparison loses its share.
+                    .h(bound)
                     .min_h(PLUGIN_SLOT_MIN_HEIGHT)
+                    .max_h(bound)
                     .flex_shrink_1()
                     .overflow_hidden()
                     .border_t_1()
@@ -193,7 +209,7 @@ impl Render for PluginSlot {
                     .role(Role::Alert)
                     .test_support()
                     .aria_label(format!("{heading}: {message}"))
-                    .max_h(PLUGIN_SLOT_HEIGHT)
+                    .max_h(bound)
                     .flex_shrink_1()
                     .overflow_hidden()
                     .gap_1()

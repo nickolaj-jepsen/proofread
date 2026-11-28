@@ -3167,3 +3167,91 @@ fn the_runs_dialog_fits_at_1366_by_768(cx: &mut TestAppContext) {
 fn the_runs_dialog_fits_at_the_minimum_window(cx: &mut TestAppContext) {
     runs_dialog_fits_at(cx, |cx| cx.update(|cx| proofread::min_window_size(cx)));
 }
+
+// ---------------------------------------------------------------------------
+// Plugin views leave the diff its room
+// ---------------------------------------------------------------------------
+
+/// The analyzer and the text viewer, each drawing a view, loaded together.
+fn world_with_two_plugin_views() -> World {
+    let world = World::new(&[Package::example()], &[]);
+    copy_directory(
+        &workspace_dir("fixtures/text-viewer-plugin"),
+        &world.dir.path().join("bundled/text-viewer-plugin"),
+    );
+    world
+}
+
+fn plugin_views_leave_the_diff_its_room_at(
+    cx: &mut TestAppContext,
+    size: impl FnOnce(&mut TestAppContext) -> gpui_kit::Size<gpui_kit::Pixels>,
+) {
+    let world = world_with_two_plugin_views();
+    let repository = Repository::new();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    let size = size(cx);
+    cx.simulate_window_resize(handle, size);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let pane = window.find("proofread-detail-pane").bounds();
+        let slot = window.find("proofread-plugin-slot").bounds();
+        let strip = window.find("proofread-coverage-strip").bounds();
+        let diff = window.find("proofread-comparison-region").bounds();
+        let body = pane.size.height - window.find("proofread-detail-header").bounds().size.height;
+        assert!(
+            diff.size.height * 2. >= body - gpui_kit::px(4.),
+            "the comparison region keeps half the pane's body at {size:?}: {:?} of {:?}",
+            diff.size.height,
+            body
+        );
+        assert!(
+            strip.bottom() <= slot.top() && strip.bottom() <= pane.bottom(),
+            "nothing overlaps the coverage strip at {size:?}: strip {strip:?}, slot {slot:?}"
+        );
+        assert!(
+            slot.top() >= diff.bottom() - gpui_kit::px(1.),
+            "the plugin views sit below the diff at {size:?}: {slot:?} {diff:?}"
+        );
+        assert!(
+            slot.bottom() <= pane.bottom() + gpui_kit::px(1.),
+            "{slot:?} {pane:?}"
+        );
+        assert!(
+            slot.size.height * 3. <= pane.size.height,
+            "the plugin views together keep to a bounded share at {size:?}: {slot:?} of {pane:?}"
+        );
+        for (id, name) in [
+            (ANALYZER_PLUGIN, "Example analyzer"),
+            ("dev.proofread.example.text-viewer", "Example text viewer"),
+        ] {
+            let header = window
+                .find(format!("proofread-plugin-view-header/{id}"))
+                .bounds();
+            assert!(
+                header.top() >= slot.top() - gpui_kit::px(1.)
+                    && header.bottom() <= slot.bottom() + gpui_kit::px(1.)
+                    && header.top() >= strip.bottom(),
+                "{name}'s header is inside its slot and clear of the coverage strip: \
+                 {header:?} {slot:?} {strip:?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn two_plugin_views_leave_the_diff_half_the_pane_at_1366_by_768(cx: &mut TestAppContext) {
+    plugin_views_leave_the_diff_its_room_at(cx, |_| {
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.))
+    });
+}
+
+#[gpui_kit::test]
+fn two_plugin_views_leave_the_diff_half_the_pane_at_the_minimum_window(cx: &mut TestAppContext) {
+    plugin_views_leave_the_diff_its_room_at(cx, |cx| {
+        cx.update(|cx| proofread::min_window_size(cx))
+    });
+}

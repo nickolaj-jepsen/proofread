@@ -959,6 +959,9 @@ impl Proofread {
                 let id = id.clone();
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.place_unmatched(&id, cx))
             };
+            // The row clips a long finding to one line; the whole of it, and
+            // what is said beside it, is one hover away and is the row's name.
+            let full = described.clone();
             rows = rows.child(
                 div()
                     .id(ElementId::Name(
@@ -967,6 +970,9 @@ impl Proofread {
                     .role(Role::ListItem)
                     .test_support()
                     .aria_label(described)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                    })
                     .flex()
                     .items_center()
                     .gap_2()

@@ -80,16 +80,16 @@ mod runs;
 mod submission;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, CloseDraft, CompareBranches,
-    DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT,
-    FILES_PANE_MIN_VIEWPORT, FollowFile, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
-    HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory, MarkReviewedAndNext, OpenPullRequest,
-    OpenRepository, ReturnToReview, SelectFirstCommit, SelectFirstGroup, SelectLastCommit,
-    SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip,
-    SelectPreviousCommit, SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip,
-    ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile,
-    ShowPreviousGroupMember, TITLEBAR_COMPACT_BELOW, ToggleBranchMode, ToggleCoverage, ToggleDraft,
-    ToggleReviewContext, UnmarkReviewed, WORKSPACE_KEY_CONTEXT, WriteComparisonFinding,
-    WriteFileFinding, WriteLineFinding,
+    DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH,
+    FILES_KEY_CONTEXT, FILES_PANE_MIN_VIEWPORT, FollowFile, HISTORY_INITIAL_WIDTH,
+    HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory, MarkReviewedAndNext,
+    OpenPullRequest, OpenRepository, ReturnToReview, SelectFirstCommit, SelectFirstGroup,
+    SelectLastCommit, SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextParent,
+    SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup, SelectPreviousParent,
+    SelectPreviousRefTip, ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange,
+    ShowPreviousFile, ShowPreviousGroupMember, TITLEBAR_COMPACT_BELOW, ToggleBranchMode,
+    ToggleCoverage, ToggleDraft, ToggleReviewContext, UnmarkReviewed, WORKSPACE_KEY_CONTEXT,
+    WriteComparisonFinding, WriteFileFinding, WriteLineFinding,
 };
 use crate::{CheckForNewRevisions, UpdateReview};
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, ToggleKeys};
@@ -4935,7 +4935,10 @@ impl Proofread {
             .flex_grow_1()
             .flex_shrink_0()
             .flex_basis(DETAIL_COMPARISON_MIN_HEIGHT)
-            .min_h_0()
+            // The comparison is the primary surface: it keeps at least half of
+            // the pane body whatever the plugin views below it ask for; they
+            // give way first.
+            .min_h(gpui_kit::relative(DETAIL_COMPARISON_SHARE))
             .overflow_hidden()
             .child(self.detail.clone())
     }

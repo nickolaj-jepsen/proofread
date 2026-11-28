@@ -210,6 +210,10 @@ pub const DETAIL_MIN_WIDTH: Rems = rems(22.);
 /// the commit's source, not just its metadata, on screen at the minimum window.
 pub const DETAIL_COMPARISON_MIN_HEIGHT: Rems = rems(8.);
 
+/// The share of the detail pane's body the comparison region keeps at least:
+/// half of what is below the pane's heading.
+pub const DETAIL_COMPARISON_SHARE: f32 = 0.5;
+
 /// The key context in which history navigation is bound.
 const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
 

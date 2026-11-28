@@ -6,7 +6,7 @@
 //! line, bounded. The stack stays out of every sentence.
 
 /// The longest message told to the reviewer, in characters.
-const MAX_MESSAGE_CHARS: usize = 200;
+const MAX_MESSAGE_CHARS: usize = 600;
 
 /// The first line of a plugin's error, without the stack, bounded.
 pub(crate) fn message_of(error: &anyhow::Error) -> String {
