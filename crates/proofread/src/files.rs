@@ -427,6 +427,10 @@ pub(crate) fn file_row(
                     format!("{label}, needs another look: {}", why.phrase())
                 }
                 Some(FileMark::Reviewed {
+                    plugin: Some(title),
+                    ..
+                }) => format!("{label}, reviewed by the plugin {title}"),
+                Some(FileMark::Reviewed {
                     automatic: true, ..
                 }) => format!("{label}, reviewed automatically"),
                 Some(FileMark::Reviewed { .. }) => format!("{label}, reviewed"),
@@ -639,6 +643,16 @@ fn coverage_lane(mark: &FileMark) -> Lane {
             symbol: "○",
             name: mark.describe(),
             reviewed: false,
+        },
+        FileMark::Reviewed {
+            plugin: Some(_), ..
+        } => Lane {
+            // A named plugin's mark: neither the reviewer's tick nor the
+            // automatic rule's, so it has a symbol of its own, and its name in
+            // words.
+            symbol: "◆",
+            name: mark.describe(),
+            reviewed: true,
         },
         FileMark::Reviewed {
             automatic: true, ..

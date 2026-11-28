@@ -289,6 +289,8 @@ pub(crate) enum FileMark {
         who: String,
         when: String,
         automatic: bool,
+        /// The plugin's name when a named plugin's run made the mark.
+        plugin: Option<String>,
     },
     /// A mark exists for an earlier change of this file; it covers nothing here,
     /// and the file needs another look. `why` is what differs.
@@ -310,6 +312,12 @@ impl FileMark {
                 when,
                 ..
             } => format!("Reviewed automatically, after its end was shown · {when}"),
+            Self::Reviewed {
+                plugin: Some(_),
+                who,
+                when,
+                ..
+            } => format!("Reviewed by plugin {who} · {when}"),
             Self::Reviewed { who, when, .. } => format!("Reviewed by {who} · {when}"),
             Self::Earlier { who, when, why } => format!(
                 "Needs another look: {}. Earlier mark by {who} · {when}",
@@ -369,6 +377,23 @@ impl CoverageView {
     pub(crate) fn offers_marks(&self) -> bool {
         self.mode.is_shown() && self.progress.is_some()
     }
+}
+
+/// What a plugin's marks became: each requested file is counted once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MarkTally {
+    /// Marks that were recorded.
+    pub(crate) recorded: usize,
+    /// Files the review already showed as covered, by any source.
+    pub(crate) present: usize,
+    /// Marks not recorded because coverage is Off.
+    pub(crate) off: usize,
+    /// Marks not recorded because the review holds as many as it can.
+    pub(crate) full: usize,
+    /// Files the comparison on screen does not have.
+    pub(crate) unknown: usize,
+    /// Marks that could not be written to this device, so were not kept.
+    pub(crate) not_saved: usize,
 }
 
 /// The marks of the review on screen, the mode, and what the reviewer last
@@ -572,6 +597,10 @@ impl Coverage {
                     who,
                     when,
                     automatic: *mark.source() == CoverageSource::Automatic,
+                    plugin: match mark.source() {
+                        CoverageSource::Plugin { title, .. } => Some(title.clone()),
+                        _ => None,
+                    },
                 }
             }
             FileCoverage::Earlier(mark) => {
@@ -648,6 +677,47 @@ impl Coverage {
             return Ok(false);
         };
         self.mark_change(file, change, source)
+    }
+
+    /// Mark many files of the comparison on screen at once for `source`, the
+    /// way a plugin's run does: each by the change the comparison shows now,
+    /// under the same rule as any one mark, and written to this device once.
+    ///
+    /// While coverage is Off nothing is recorded and nothing is written, so the
+    /// store is left exactly as it was.
+    pub(crate) fn mark_many(&mut self, files: &[FileId], source: &CoverageSource) -> MarkTally {
+        let mut tally = MarkTally::default();
+        if !self.mode.collects() {
+            tally.off = files.len();
+            return tally;
+        }
+        let Some(record) = self.record.as_ref() else {
+            tally.unknown = files.len();
+            return tally;
+        };
+        let mut next = record.clone();
+        for file in files {
+            let Some(change) = self.change_of(file).cloned() else {
+                tally.unknown += 1;
+                continue;
+            };
+            match next.mark(self.mode, file.clone(), change, source.clone(), now()) {
+                Ok(true) => tally.recorded += 1,
+                Ok(false) => tally.present += 1,
+                Err(CoverageError::Off) => tally.off += 1,
+                Err(_) => tally.full += 1,
+            }
+        }
+        if tally.recorded > 0 {
+            if self.keep(&next) {
+                self.record = Some(next);
+            } else {
+                // Not kept is not shown as marked: the notice says why.
+                tally.not_saved = tally.recorded;
+                tally.recorded = 0;
+            }
+        }
+        tally
     }
 
     /// Mark `change` of `file` reviewed in the review `review`, which need not

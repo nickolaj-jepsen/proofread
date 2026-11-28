@@ -1,0 +1,2008 @@
+//! UI integration tests: a trusted analyzer contributes to a review in the
+//! background.
+//!
+//! Every test drives the production Proofread window as a reviewer does, with
+//! the real example analyzer package (`fixtures/analyzer-plugin`) loaded by the
+//! real host, a real temporary repository for local review, and a controlled
+//! local endpoint in place of GitHub. What is asserted is what the reviewer
+//! sees and presses, what is persisted after a restart, and what the endpoint
+//! received. Nothing here reaches github.com.
+//!
+//! The example analyzer answers at once unless its own "Hold answers" button
+//! was pressed: that is how a test makes a result late, with only what a real
+//! plugin could do (wait for its own work), and then moves the review before
+//! pressing "Answer now".
+
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, Window};
+use proofread::{ExtensionSources, StateStore};
+use support::github::{GitHub, PrFile, PullRequest};
+use tempfile::TempDir;
+
+const ANALYZER_PLUGIN: &str = "dev.proofread.fixture.analyzer";
+const ANALYZER: &str = "example-analyzer";
+const TITLE: &str = "Example analyzer";
+
+const LIB_BEFORE: &str = "fn one() {}\nfn two() {}\n";
+const LIB_AFTER: &str = "fn one() {}\n// TODO: handle errors\nfn two() {}\n";
+const GUIDE: &str = "# Guide\nFIXME: write this\n";
+
+const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
+const TOKEN: &str = "ghp_exampleAccessToken0123456789";
+
+// ---------------------------------------------------------------------------
+// The repository, the packages and the window
+// ---------------------------------------------------------------------------
+
+fn entry(path: &str, id: git2::Oid) -> git2::IndexEntry {
+    git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: 0o100_644,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id,
+        flags: 0,
+        flags_extended: 0,
+        path: path.as_bytes().to_vec(),
+    }
+}
+
+fn tree<'repo>(repository: &'repo git2::Repository, files: &[(&str, &[u8])]) -> git2::Tree<'repo> {
+    let mut index = git2::Index::new().expect("an in-memory index");
+    for (path, bytes) in files {
+        let id = repository.blob(bytes).expect("a blob");
+        index.add(&entry(path, id)).expect("an entry");
+    }
+    let id = index.write_tree_to(repository).expect("a tree");
+    repository.find_tree(id).expect("the tree")
+}
+
+/// What `topic` holds; `lib` and `util` vary between commits.
+fn topic_files<'a>(lib: &'a str, util: &'a str) -> Vec<(&'a str, &'a [u8])> {
+    vec![
+        ("src/lib.rs", lib.as_bytes()),
+        ("src/util.rs", util.as_bytes()),
+        ("src/clean.rs", b"fn clean() {}\n"),
+        ("docs/guide.md", GUIDE.as_bytes()),
+        ("assets/logo.bin", &[0, 1, 2, 3, 4, 255]),
+    ]
+}
+
+/// ```text
+/// root --- main
+///      \-- topic (a TODO in src/lib.rs, a FIXME in docs/guide.md, two clean
+///                 files, and a binary file)
+/// ```
+struct Repository {
+    dir: TempDir,
+}
+
+impl Repository {
+    fn new() -> Self {
+        let dir = TempDir::new().expect("a temporary directory");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+        let signature = signature(1_709_543_520);
+        let root_tree = tree(
+            &repository,
+            &[
+                ("src/lib.rs", LIB_BEFORE.as_bytes()),
+                ("src/util.rs", b"fn util() {}\n"),
+                ("assets/logo.bin", &[0, 1, 2, 3, 255]),
+            ],
+        );
+        let root = repository
+            .commit(
+                Some("refs/heads/main"),
+                &signature,
+                &signature,
+                "Open the workspace",
+                &root_tree,
+                &[],
+            )
+            .expect("the root commit");
+        let root_commit = repository.find_commit(root).expect("the root");
+        let topic_tree = tree(&repository, &topic_files(LIB_AFTER, "fn util() { 1 }\n"));
+        repository
+            .commit(
+                Some("refs/heads/topic"),
+                &signature,
+                &signature,
+                "Propose changes",
+                &topic_tree,
+                &[&root_commit],
+            )
+            .expect("the topic commit");
+        repository
+            .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .expect("populate the working tree");
+        // Another feature from the same root: another review of the same target.
+        let extra_tree = tree(
+            &repository,
+            &[
+                ("src/lib.rs", LIB_BEFORE.as_bytes()),
+                ("src/util.rs", b"fn util() {}\n"),
+                ("src/extra.rs", b"fn extra() {}\n"),
+                ("assets/logo.bin", &[0, 1, 2, 3, 255]),
+            ],
+        );
+        repository
+            .commit(
+                Some("refs/heads/extra"),
+                &signature,
+                &signature,
+                "Propose something else",
+                &extra_tree,
+                &[&root_commit],
+            )
+            .expect("the extra commit");
+        drop((root_commit, root_tree, topic_tree, extra_tree));
+        Self { dir }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Commit on `topic`, on top of what it has, as an author pushing.
+    fn advance(&self, message: &str, lib: &str, util: &str) {
+        let repository = git2::Repository::open(self.path()).expect("the repository");
+        let parent = repository
+            .find_reference("refs/heads/topic")
+            .and_then(|reference| reference.peel_to_commit())
+            .expect("the topic tip");
+        let tree = tree(&repository, &topic_files(lib, util));
+        let signature = signature(1_709_543_999);
+        repository
+            .commit(
+                Some("refs/heads/topic"),
+                &signature,
+                &signature,
+                message,
+                &tree,
+                &[&parent],
+            )
+            .expect("a commit on topic");
+    }
+}
+
+fn signature(seconds: i64) -> git2::Signature<'static> {
+    git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(seconds, 60),
+    )
+    .expect("a signature")
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("create a directory");
+    for entry in std::fs::read_dir(from).expect("read a directory") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("an entry type").is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy a file");
+        }
+    }
+}
+
+fn workspace_dir(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join(name)
+}
+
+/// One copy of the example analyzer package, changed to be another plugin or to
+/// behave another way.
+#[derive(Clone)]
+struct Package {
+    /// The directory the package is installed in.
+    directory: &'static str,
+    plugin: &'static str,
+    analyzer: &'static str,
+    title: &'static str,
+    mode: &'static str,
+}
+
+impl Package {
+    /// The example as it is shipped.
+    fn example() -> Self {
+        Self {
+            directory: "analyzer-plugin",
+            plugin: ANALYZER_PLUGIN,
+            analyzer: ANALYZER,
+            title: TITLE,
+            mode: "normal",
+        }
+    }
+
+    fn mode(mut self, mode: &'static str) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Another plugin with another analyzer, from the same source.
+    fn second(mode: &'static str) -> Self {
+        Self {
+            directory: "second-analyzer",
+            plugin: "dev.proofread.fixture.second-analyzer",
+            analyzer: "second-analyzer",
+            title: "Second analyzer",
+            mode,
+        }
+    }
+
+    /// A third plugin, from the same source.
+    fn renamed(mut self) -> Self {
+        self.directory = "third-analyzer";
+        self.plugin = "dev.proofread.fixture.third-analyzer";
+        self.analyzer = "third-analyzer";
+        self.title = "Third analyzer";
+        self
+    }
+
+    fn install(&self, into: &Path) {
+        let target = into.join(self.directory);
+        copy_directory(&workspace_dir("fixtures/analyzer-plugin"), &target);
+        let manifest = std::fs::read_to_string(target.join("gpui-shell.json")).unwrap();
+        let manifest = manifest
+            .replace(ANALYZER_PLUGIN, self.plugin)
+            .replace("\"Example analyzer\"", &format!("\"{}\"", self.title));
+        std::fs::write(target.join("gpui-shell.json"), manifest).unwrap();
+        let main = std::fs::read_to_string(target.join("main.js")).unwrap();
+        let main = main
+            .replace(
+                &format!("const ANALYZER = \"{ANALYZER}\";"),
+                &format!("const ANALYZER = \"{}\";", self.analyzer),
+            )
+            .replace(
+                &format!("const TITLE = \"{TITLE}\";"),
+                &format!("const TITLE = \"{}\";", self.title),
+            )
+            .replace(
+                "const MODE = \"normal\";",
+                &format!("const MODE = \"{}\";", self.mode),
+            );
+        assert!(main.contains(self.analyzer) && main.contains(self.mode));
+        std::fs::write(target.join("main.js"), main).unwrap();
+    }
+}
+
+/// The application's own directories, which outlive a window: its state, the
+/// bundled plugins (the real ones, and any analyzer packages shipped with it)
+/// and the directory a reviewer installs plugins into.
+struct World {
+    dir: TempDir,
+    api: Option<String>,
+}
+
+impl World {
+    fn new(bundled: &[Package], installed: &[Package]) -> Self {
+        let dir = TempDir::new().expect("a temporary directory");
+        copy_directory(&workspace_dir("plugins"), &dir.path().join("bundled"));
+        for package in bundled {
+            package.install(&dir.path().join("bundled"));
+        }
+        std::fs::create_dir_all(dir.path().join("plugins")).unwrap();
+        for package in installed {
+            package.install(&dir.path().join("plugins"));
+        }
+        Self { dir, api: None }
+    }
+
+    /// The example analyzer, shipped with the application.
+    fn bundled() -> Self {
+        Self::new(&[Package::example()], &[])
+    }
+
+    fn serving(mut self, github: &GitHub) -> Self {
+        self.api = Some(github.url());
+        self
+    }
+
+    fn sources(&self) -> ExtensionSources {
+        let root = self.dir.path();
+        let sources = ExtensionSources::at(root.join("plugins"), root.join("data"))
+            .with_bundled_dir(root.join("bundled"));
+        match &self.api {
+            Some(api) => sources.with_forge_api_base("github", api.clone()),
+            None => sources,
+        }
+    }
+
+    fn open(&self, cx: &mut TestAppContext) -> AnyWindowHandle {
+        self.open_view(cx).0
+    }
+
+    fn open_view(
+        &self,
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, gpui_kit::Entity<proofread::Proofread>) {
+        cx.update(proofread::init);
+        let store = StateStore::at(self.dir.path().join("state/workspace.json"));
+        let (handle, view) = cx
+            .update(|cx| proofread::open_with_state(self.sources(), Some(store), cx))
+            .expect("open the production Proofread window");
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        (handle, view)
+    }
+
+    fn files_in(&self, directory: &str) -> Vec<PathBuf> {
+        std::fs::read_dir(self.dir.path().join("state").join(directory))
+            .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+            .unwrap_or_default()
+    }
+
+    fn coverage_bytes(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files: Vec<_> = self
+            .files_in("coverage")
+            .into_iter()
+            .map(|path| {
+                let bytes = std::fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn draft_text(&self) -> String {
+        self.files_in("drafts")
+            .into_iter()
+            .filter(|path| !path.to_string_lossy().ends_with(".replies.json"))
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .collect()
+    }
+}
+
+fn settle_until(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    mut done: impl FnMut(&mut Window) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        let reached = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window)
+            })
+            .expect("render the Proofread window");
+        if reached {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let seen = cx
+        .update_window(handle, |_, window, _| visible_labels(window))
+        .unwrap_or_default();
+    panic!("the workspace did not reach the expected state within 30 s; it shows {seen:#?}");
+}
+
+/// Let queued work run and a few frames draw, with nothing expected to change.
+fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    for _ in 0..6 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render");
+    }
+}
+
+fn label_of(window: &Window, id: &str) -> Option<String> {
+    window
+        .try_find(id.to_owned())
+        .and_then(|element| element.label().map(str::to_owned))
+}
+
+fn visible_labels(window: &Window) -> Vec<String> {
+    let mut labels = Vec::new();
+    for role in [
+        Role::Group,
+        Role::ListItem,
+        Role::Button,
+        Role::Status,
+        Role::Alert,
+        Role::Label,
+    ] {
+        for element in window.find_all_by_role(role) {
+            if element.visible()
+                && let Some(label) = element.label()
+            {
+                labels.push(label.to_owned());
+            }
+        }
+    }
+    labels
+}
+
+fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
+    cx.update_window(handle, |_, window, cx| window.press(key, cx))
+        .expect("press");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+fn type_text(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.input(text, cx);
+        window.render_frame(cx);
+    })
+    .expect("type");
+    cx.run_until_parked();
+}
+
+fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id.to_owned(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap_or_else(|error| panic!("click {id}: {error}"));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+fn tab_to(window: &mut Window, cx: &mut gpui_kit::App, id: &str) {
+    for _ in 0..160 {
+        window.render_frame(cx);
+        if window.try_find(id.to_owned()).and_then(|e| e.focused()) == Some(true) {
+            return;
+        }
+        window.press("tab", cx);
+    }
+    panic!("{id} is not reachable with Tab");
+}
+
+fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, repository: &Repository) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-open-repository", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(repository.path().to_string_lossy().as_ref(), cx);
+        window.click("proofread-repository-open", cx);
+    })
+    .expect("open the repository");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-compare-branches").is_some()
+    });
+}
+
+/// Choose `target` and `feature` and wait for the comparison's files.
+fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
+    click(cx, handle, "proofread-compare-branches");
+    for row in [
+        format!("proofread-branch-target/refs/heads/{target}"),
+        format!("proofread-branch-feature/refs/heads/{feature}"),
+    ] {
+        settle_until(cx, handle, |window| window.try_find(row.clone()).is_some());
+        click(cx, handle, &row);
+    }
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-file-indicator").is_some()
+            && window.try_find("proofread-branch-review").is_some()
+    });
+}
+
+/// Open the repository and review `topic` against `main`.
+fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, repository: &Repository) {
+    open_repository(cx, handle, repository);
+    compare(cx, handle, "main", "topic");
+}
+
+fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-p", cx);
+        window.render_frame(cx);
+        window.input(PR_URL, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+            && window.try_find("proofread-draft-toggle").is_some()
+    });
+}
+
+fn connect_account(cx: &mut TestAppContext, view: &gpui_kit::Entity<proofread::Proofread>) {
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().clone();
+        host.update(cx, |host, _| host.connect_forge_account("github", TOKEN))
+    })
+    .expect("keep the account");
+}
+
+/// Open the analyzers from the keyboard.
+fn open_analyzers(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    press(cx, handle, "ctrl-alt-a");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-analyzers").is_some()
+    });
+}
+
+/// Run `analyzer` as a reviewer does: open the chooser and press its Run.
+fn run(cx: &mut TestAppContext, handle: AnyWindowHandle, analyzer: &str) {
+    open_analyzers(cx, handle);
+    click(cx, handle, &format!("proofread-analyzer-run/{analyzer}"));
+}
+
+fn status(window: &Window) -> Option<String> {
+    label_of(window, "proofread-analyzer-status")
+}
+
+fn wait_for_status(cx: &mut TestAppContext, handle: AnyWindowHandle, part: &'static str) {
+    settle_until(cx, handle, |window| {
+        status(window).is_some_and(|text| text.contains(part))
+    });
+}
+
+fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    let shown = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("proofread-draft-panel").is_some()
+        })
+        .unwrap();
+    if !shown {
+        press(cx, handle, "ctrl-alt-d");
+    }
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-draft-panel").is_some()
+    });
+}
+
+fn draft_rows(window: &Window) -> Vec<String> {
+    window
+        .find_all_by_role(Role::ListItem)
+        .into_iter()
+        .filter(|element| element.visible())
+        .filter_map(|element| element.label().map(str::to_owned))
+        .filter(|label| label.contains("Written against"))
+        .collect()
+}
+
+/// The visible list row of the changed file `path`, as a screen reader names
+/// it: "Modified: src/lib.rs", with its coverage after a comma.
+fn row_of(window: &Window, path: &str) -> Option<ElementSnapshot> {
+    window
+        .find_all_by_role(Role::ListItem)
+        .into_iter()
+        .filter(|element| element.visible())
+        .find(|element| {
+            element.label().is_some_and(|label| {
+                label.contains(&format!(": {path}"))
+                    && !label.contains("Written against")
+                    && !label.starts_with("From ")
+            })
+        })
+}
+
+fn file_row(window: &Window, path: &str) -> String {
+    row_of(window, path)
+        .unwrap_or_else(|| panic!("a visible row for {path}: {:#?}", visible_labels(window)))
+        .label()
+        .unwrap()
+        .to_owned()
+}
+
+/// The coverage lane of a file's row: its symbol's name in words.
+fn lane_of(window: &Window, path: &str) -> String {
+    let row = row_of(window, path).unwrap_or_else(|| panic!("a row for {path}"));
+    let lanes = window.find_all_by_role(Role::Label);
+    lanes
+        .into_iter()
+        .find(|lane| {
+            lane.visible()
+                && row.bounds().contains(&lane.bounds().center())
+                && lane.label().is_some_and(|label| {
+                    label.starts_with("Reviewed")
+                        || label == "Not reviewed"
+                        || label.starts_with("Needs another look")
+                })
+        })
+        .and_then(|lane| lane.label().map(str::to_owned))
+        .unwrap_or_else(|| panic!("a coverage lane on the row of {path}"))
+}
+
+fn click_element(window: &mut Window, element: &ElementSnapshot, cx: &mut gpui_kit::App) {
+    let center = element.bounds().center();
+    window.pointer_down(center, MouseButton::Left, cx);
+    window.pointer_up(center, MouseButton::Left, cx);
+}
+
+/// Select the file `path` as a reviewer clicks its row.
+fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row = row_of(window, path)
+            .unwrap_or_else(|| panic!("a row for {path}: {:#?}", visible_labels(window)));
+        click_element(window, &row, cx);
+        window.render_frame(cx);
+    })
+    .unwrap_or_else(|error| panic!("open {path}: {error}"));
+    settle_until(cx, handle, |window| {
+        row_of(window, path).is_some_and(|row| row.selected() == Some(true))
+    });
+}
+
+fn total(window: &Window) -> Option<String> {
+    label_of(window, "proofread-coverage-total")
+}
+
+// ---------------------------------------------------------------------------
+// A run on a local branch review
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn a_run_adds_attributed_private_findings_and_named_coverage_in_the_background(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 3 findings, marked 2 files reviewed");
+
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let status = status(window).unwrap();
+        assert_eq!(
+            status,
+            "Example analyzer: added 3 findings, marked 2 files reviewed"
+        );
+        let rows = draft_rows(window);
+        assert_eq!(rows.len(), 3, "{rows:#?}");
+        for row in &rows {
+            assert!(
+                row.contains("From Example analyzer (plugin) · run 1"),
+                "attributed to the analyzer, not the reviewer: {row}"
+            );
+            assert!(row.contains("Not selected for the handoff"), "{row}");
+        }
+        assert!(
+            total(window).is_some_and(|text| text.contains("2 by Example analyzer")),
+            "{:?}",
+            total(window)
+        );
+    })
+    .unwrap();
+}
+
+/// Press the example analyzer's own control, which toggles whether it holds
+/// its answers back: a click anywhere in its view.
+fn toggle_hold(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    toggle_hold_of(cx, handle, ANALYZER_PLUGIN);
+}
+
+/// The same, for the package installed as `plugin`: a click in the body of its
+/// view, below the host's header band.
+fn toggle_hold_of(cx: &mut TestAppContext, handle: AnyWindowHandle, plugin: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click_at(
+            format!("proofread-plugin-view/{plugin}"),
+            gpui_kit::point(gpui_kit::px(60.), gpui_kit::px(64.)),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap_or_else(|error| panic!("hold {plugin}: {error}"));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+/// Make the example analyzer wait for its own work, as a real one might.
+fn hold(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    toggle_hold(cx, handle);
+}
+
+#[gpui_kit::test]
+fn the_reviewer_keeps_reading_and_writing_while_a_run_is_in_the_background(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    hold(cx, handle);
+
+    run(cx, handle, ANALYZER);
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let text = status(window).expect("a quiet status");
+        assert!(
+            text.starts_with("Example analyzer: running in the background"),
+            "{text}"
+        );
+        assert!(
+            window.try_find("proofread-analyzers").is_none(),
+            "the run is not modal: the chooser closed"
+        );
+    })
+    .unwrap();
+
+    // Still reading and writing: step to the next file and write a finding.
+    press(cx, handle, "]");
+    press(cx, handle, "ctrl-alt-c");
+    type_text(cx, handle, "My own note while it runs.");
+    press(cx, handle, "ctrl-enter");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            status(window)
+                .unwrap()
+                .contains("running in the background")
+        );
+    })
+    .unwrap();
+
+    toggle_hold(cx, handle);
+    wait_for_status(cx, handle, "added 3 findings, marked 2 files reviewed");
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let rows = draft_rows(window);
+        assert_eq!(rows.len(), 4, "{rows:#?}");
+        let own: Vec<_> = rows
+            .iter()
+            .filter(|row| row.contains("My own note while it runs."))
+            .collect();
+        assert_eq!(own.len(), 1);
+        assert!(
+            !own[0].contains("From Example analyzer"),
+            "the reviewer's own finding is not attributed to the analyzer: {}",
+            own[0]
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.contains("From Example analyzer (plugin) · run 1"))
+                .count(),
+            3
+        );
+    })
+    .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Manual, Automatic and Off
+// ---------------------------------------------------------------------------
+
+const BINARY: &str = "assets/logo.bin";
+const CLEAN: &str = "src/clean.rs";
+const UTIL: &str = "src/util.rs";
+const LIB: &str = "src/lib.rs";
+
+#[gpui_kit::test]
+fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    // The reviewer has a mark of their own, so there is a coverage file whose
+    // bytes can be compared.
+    open_file(cx, handle, BINARY);
+    press(cx, handle, "r");
+    let before = world.coverage_bytes();
+    assert_eq!(before.len(), 1);
+
+    press(cx, handle, "ctrl-alt-m");
+    cx.update_window(handle, |_, window, _| {
+        assert!(total(window).is_none(), "Off hides the counters");
+    })
+    .unwrap();
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 3 findings");
+    cx.update_window(handle, |_, window, _| {
+        let text = status(window).unwrap();
+        assert_eq!(
+            text,
+            "Example analyzer: added 3 findings · 2 coverage marks were not recorded because \
+             coverage is off"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        world.coverage_bytes(),
+        before,
+        "nothing was recorded and nothing was erased: the store is byte for byte as it was"
+    );
+
+    // Turning coverage back on shows the reviewer's mark and none of the
+    // analyzer's.
+    press(cx, handle, "ctrl-alt-m");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("1 of 5 files reviewed (1 by you, manually)")
+        );
+        assert!(
+            !file_row(window, CLEAN).contains("reviewed"),
+            "{}",
+            file_row(window, CLEAN)
+        );
+    })
+    .unwrap();
+
+    // A later run, with coverage on, marks them; its findings are not added
+    // twice.
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "marked 2 files reviewed");
+    cx.update_window(handle, |_, window, _| {
+        let text = status(window).unwrap();
+        assert!(
+            text.contains("3 it contributed earlier were left as they are"),
+            "{text}"
+        );
+        assert_eq!(
+            total(window).as_deref(),
+            Some("3 of 5 files reviewed (1 by you, manually · 2 by Example analyzer)")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn automatic_coverage_leaves_the_plugin_marks_in_the_same_total(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    click(cx, handle, "proofread-coverage-automatic");
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "marked 2 files reviewed");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 5 files reviewed (2 by Example analyzer)")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_plugin_mark_is_named_in_the_row_the_strip_and_the_total_and_never_replaces_another_mark(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    // The reviewer read this file first.
+    open_file(cx, handle, UTIL);
+    press(cx, handle, "r");
+
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "marked 1 file reviewed");
+    cx.update_window(handle, |_, window, _| {
+        let text = status(window).unwrap();
+        assert!(text.contains("1 file was already covered"), "{text}");
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 5 files reviewed (1 by you, manually · 1 by Example analyzer)")
+        );
+        assert_eq!(
+            file_row(window, UTIL),
+            "Modified: src/util.rs, reviewed",
+            "the reviewer's mark is still the reviewer's"
+        );
+        assert!(
+            file_row(window, CLEAN).ends_with(", reviewed by the plugin Example analyzer"),
+            "{}",
+            file_row(window, CLEAN)
+        );
+        let lane = lane_of(window, CLEAN);
+        assert!(
+            lane.starts_with("Reviewed by plugin Example analyzer (plugin, run 1) · "),
+            "{lane}"
+        );
+    })
+    .unwrap();
+
+    // The strip's line for the selected file says who and when.
+    open_file(cx, handle, CLEAN);
+    cx.update_window(handle, |_, window, _| {
+        let line = label_of(window, "proofread-coverage-file").unwrap();
+        assert!(
+            line.starts_with("Reviewed by plugin Example analyzer (plugin, run 1) · 20"),
+            "{line}"
+        );
+    })
+    .unwrap();
+
+    // `u` reverses an analyzer's mark like any other.
+    press(cx, handle, "u");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("1 of 5 files reviewed (1 by you, manually)")
+        );
+        assert_eq!(file_row(window, CLEAN), "Added: src/clean.rs");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_reviewer_reading_a_file_the_analyzer_marked_makes_the_mark_theirs(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "marked 2 files reviewed");
+
+    open_file(cx, handle, UTIL);
+    press(cx, handle, "r");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 5 files reviewed (1 by you, manually · 1 by Example analyzer)")
+        );
+        assert_eq!(file_row(window, UTIL), "Modified: src/util.rs, reviewed");
+    })
+    .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Late results
+// ---------------------------------------------------------------------------
+
+/// The slow clock the window runs while it is open.
+fn tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+/// The author pushes, the window notices, and the reviewer presses Update.
+fn update_review(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    repository: &Repository,
+    lib: &str,
+    util: &str,
+) {
+    repository.advance("Push again", lib, util);
+    tick(cx, handle);
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-revision-notice").is_some()
+    });
+    click(cx, handle, "proofread-revision-update");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-update-summary").is_some()
+    });
+}
+
+fn draft_count(window: &Window) -> String {
+    label_of(window, "proofread-draft-toggle").unwrap_or_default()
+}
+
+fn assert_nothing_written(world: &World, window: &Window) {
+    let text = world.draft_text();
+    assert!(
+        !text.contains("\"origin\""),
+        "no finding was written by the run: {text}"
+    );
+    assert!(
+        !world
+            .coverage_bytes()
+            .iter()
+            .any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("plugin")),
+        "no mark was written by the run"
+    );
+    assert!(
+        total(window).is_none_or(|text| !text.contains("Example analyzer")),
+        "{:?}",
+        total(window)
+    );
+}
+
+#[gpui_kit::test]
+fn a_result_that_arrives_after_update_review_writes_nothing_and_says_so(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    hold(cx, handle);
+    run(cx, handle, ANALYZER);
+    settle_frames(cx, handle);
+
+    update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
+    toggle_hold(cx, handle);
+    wait_for_status(cx, handle, "result discarded");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            status(window).as_deref(),
+            Some(
+                "Example analyzer: result discarded: the review moved to a newer comparison. \
+                 Nothing was written."
+            )
+        );
+        assert_eq!(draft_count(window), "Private draft, 0 private findings");
+        assert_nothing_written(&world, window);
+    })
+    .unwrap();
+    assert!(
+        world.draft_text().contains("\"outcome\": \"discarded\""),
+        "the run is on record as discarded: {}",
+        world.draft_text()
+    );
+
+    // A run started on the comparison now on screen applies.
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 3 findings");
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let rows = draft_rows(window);
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter().all(|row| row.contains("run 2")),
+            "the discarded run kept its number: {rows:#?}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_result_that_arrives_after_the_comparison_mode_changed_writes_nothing(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    hold(cx, handle);
+    run(cx, handle, ANALYZER);
+    settle_frames(cx, handle);
+
+    click(cx, handle, "proofread-branch-mode/tip-to-tip");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-file-indicator").is_some()
+    });
+    toggle_hold(cx, handle);
+    wait_for_status(cx, handle, "result discarded");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            status(window)
+                .unwrap()
+                .contains("the review moved to a newer comparison"),
+            "{:?}",
+            status(window)
+        );
+        assert_nothing_written(&world, window);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_result_that_arrives_after_another_review_was_opened_writes_nothing_into_it(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    hold(cx, handle);
+    run(cx, handle, ANALYZER);
+    settle_frames(cx, handle);
+
+    compare(cx, handle, "main", "extra");
+    toggle_hold(cx, handle);
+    wait_for_status(cx, handle, "result discarded");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            status(window).as_deref(),
+            Some("Example analyzer: result discarded: another review was opened. Nothing was written.")
+        );
+        assert_eq!(draft_count(window), "Private draft, 0 private findings", "the other review's draft");
+        assert_nothing_written(&world, window);
+    })
+    .unwrap();
+    assert!(
+        world.draft_text().contains("\"outcome\": \"discarded\""),
+        "the run is recorded in the review it ran for: {}",
+        world.draft_text()
+    );
+}
+
+#[gpui_kit::test]
+fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    press(cx, handle, "ctrl-alt-c");
+    type_text(cx, handle, "Mine, written before.");
+    press(cx, handle, "ctrl-enter");
+    hold(cx, handle);
+    run(cx, handle, ANALYZER);
+    settle_frames(cx, handle);
+
+    click(
+        cx,
+        handle,
+        &format!("proofread-plugin-unload/{ANALYZER_PLUGIN}"),
+    );
+    wait_for_status(cx, handle, "result discarded");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            status(window).as_deref(),
+            Some(
+                "Example analyzer: result discarded: the plugin was disabled or unloaded before \
+                 it answered. Nothing was written."
+            )
+        );
+        assert_eq!(
+            draft_count(window),
+            "Private draft, 1 private finding",
+            "the reviewer's finding stays"
+        );
+    })
+    .unwrap();
+    open_analyzers(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-analyzers-none").is_some());
+        assert!(
+            window
+                .try_find(format!("proofread-analyzer-run/{ANALYZER}"))
+                .is_none(),
+            "a disabled plugin's analyzer is not offered"
+        );
+    })
+    .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Failures, invalid results and several analyzers
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn an_analyzer_that_fails_says_so_and_costs_the_review_nothing(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::new(&[Package::example().mode("throw")], &[]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    press(cx, handle, "ctrl-alt-c");
+    type_text(cx, handle, "Mine.");
+    press(cx, handle, "ctrl-enter");
+
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "failed");
+    cx.update_window(handle, |_, window, _| {
+        let element = window.find("proofread-analyzer-status");
+        assert_eq!(element.role(), Some(Role::Alert), "a failure is an alert");
+        let text = element.label().unwrap().to_owned();
+        assert!(
+            text.starts_with("Example analyzer: failed: ")
+                && text.contains("the example analyzer was told to fail")
+                && text.ends_with("Your draft and the other plugins are untouched."),
+            "{text}"
+        );
+        assert_eq!(draft_count(window), "Private draft, 1 private finding");
+        assert!(total(window).is_some_and(|text| text.starts_with("0 of 5")));
+    })
+    .unwrap();
+    assert!(world.draft_text().contains("\"outcome\": \"failed\""));
+}
+
+#[gpui_kit::test]
+fn an_answer_that_breaks_the_contract_as_a_whole_is_refused_and_says_why(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::new(&[Package::example().mode("schema")], &[]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "failed");
+    cx.update_window(handle, |_, window, _| {
+        let text = status(window).unwrap();
+        assert!(
+            text.contains(
+                "its result was refused: the result's schema is `proofread.analyzer-result/9`, \
+                 expected `proofread.analyzer-result/1`"
+            ),
+            "{text}"
+        );
+        assert_eq!(draft_count(window), "Private draft, 0 private findings");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn items_that_break_the_contract_are_refused_one_by_one_and_the_rest_is_kept(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::new(&[Package::example().mode("items")], &[]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 1 finding");
+    cx.update_window(handle, |_, window, _| {
+        let text = status(window).unwrap();
+        assert!(
+            text.starts_with("Example analyzer: added 1 finding, marked 1 file reviewed · "),
+            "{text}"
+        );
+        assert!(
+            text.contains("4 items were refused for breaking the analyzer contract ("),
+            "{text}"
+        );
+        assert!(
+            text.contains("finding 2: `file` \"no/such/file\" is not in this comparison"),
+            "{text}"
+        );
+        assert!(
+            text.contains("finding 3: line 100000 is not a line of the modified side of"),
+            "{text}"
+        );
+        assert!(
+            text.contains("finding 4: `key` \"good\" was already used"),
+            "{text}"
+        );
+        assert!(text.contains("coverage entry 2:"), "{text}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn one_analyzer_failing_leaves_another_analyzers_work_and_the_draft(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::new(&[Package::example(), Package::second("throw")], &[]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    hold(cx, handle);
+    run(cx, handle, ANALYZER);
+    settle_frames(cx, handle);
+
+    // The second analyzer is listed beside the first and fails while the first
+    // is still working.
+    open_analyzers(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window
+                .try_find("proofread-analyzer-run/example-analyzer")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("proofread-analyzer-run/second-analyzer")
+                .is_some()
+        );
+        assert_eq!(
+            window
+                .find("proofread-analyzer-run/example-analyzer")
+                .disabled(),
+            Some(true),
+            "a run is not started twice"
+        );
+    })
+    .unwrap();
+    click(cx, handle, "proofread-analyzer-run/second-analyzer");
+    wait_for_status(cx, handle, "Second analyzer: failed");
+
+    toggle_hold(cx, handle);
+    wait_for_status(cx, handle, "Example analyzer: added 3 findings");
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(draft_rows(window).len(), 3);
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 5 files reviewed (2 by Example analyzer)")
+        );
+    })
+    .unwrap();
+    let text = world.draft_text();
+    assert!(text.contains("\"outcome\": \"failed\"") && text.contains("\"outcome\": \"applied\""));
+}
+
+#[gpui_kit::test]
+fn two_analyzers_each_name_their_own_findings_and_marks(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::new(&[Package::example(), Package::second("normal")], &[]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(
+        cx,
+        handle,
+        "Example analyzer: added 3 findings, marked 2 files reviewed",
+    );
+    run(cx, handle, "second-analyzer");
+    wait_for_status(
+        cx,
+        handle,
+        "Second analyzer: added 3 findings · 2 files were already covered",
+    );
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let heading = label_of(window, "proofread-draft-heading").unwrap();
+        assert!(heading.contains("6 private findings"), "{heading}");
+        // The panel scrolls; the rows on screen name their own plugin.
+        let rows = draft_rows(window);
+        for title in ["Example analyzer", "Second analyzer"] {
+            assert!(
+                rows.iter()
+                    .any(|row| row.contains(&format!("From {title} (plugin) · run "))),
+                "{rows:#?}"
+            );
+        }
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 5 files reviewed (2 by Example analyzer)"),
+            "a mark another source made is not replaced or doubled"
+        );
+    })
+    .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Who may run, reruns, edits and restarts
+// ---------------------------------------------------------------------------
+
+/// Approve the plugin `id` through the production plugin sheet.
+fn approve(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    click(cx, handle, "proofread-plugins");
+    // The sheet's list scrolls: turn the wheel until the control is on screen.
+    let button = format!("plugin-approve-{id}");
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..60 {
+            if reachable(window, &button) {
+                break;
+            }
+            window.scroll(
+                "plugins-list",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-80.),
+                )),
+                cx,
+            );
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    click(cx, handle, &button);
+    click(cx, handle, "plugins-close");
+    settle_frames(cx, handle);
+}
+
+#[gpui_kit::test]
+fn an_unapproved_analyzer_cannot_run_and_an_approved_one_can(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::new(&[], &[Package::example()]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+
+    open_analyzers(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-analyzers-none").is_some());
+        assert!(
+            window
+                .try_find(format!("proofread-analyzer-run/{ANALYZER}"))
+                .is_none(),
+            "no code of the plugin has run, so it offers nothing to run"
+        );
+    })
+    .unwrap();
+    click(cx, handle, "proofread-analyzers-close");
+
+    approve(cx, handle, ANALYZER_PLUGIN);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 3 findings, marked 2 files reviewed");
+    open_analyzers(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = label_of(window, &format!("proofread-analyzer/{ANALYZER}")).unwrap();
+        assert!(row.contains("installed by you and approved"), "{row}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_chooser_names_where_a_bundled_analyzer_comes_from(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    open_analyzers(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = label_of(window, &format!("proofread-analyzer/{ANALYZER}")).unwrap();
+        assert_eq!(
+            row,
+            format!("{TITLE}, ships with Proofread (plugin {ANALYZER_PLUGIN})")
+        );
+        assert!(
+            window
+                .find(format!("proofread-analyzer-run/{ANALYZER}"))
+                .label()
+                .is_some_and(
+                    |label| label.starts_with("Run Example analyzer: start it in the background")
+                ),
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn nothing_can_run_without_a_review_and_the_chooser_says_so(cx: &mut TestAppContext) {
+    let world = World::bundled();
+    let handle = world.open(cx);
+    open_analyzers(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            label_of(window, "proofread-analyzers-blocked")
+                .unwrap()
+                .starts_with("Analyzers run on a branch review or a pull request.")
+        );
+        assert_eq!(
+            window
+                .find(format!("proofread-analyzer-run/{ANALYZER}"))
+                .disabled(),
+            Some(true)
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_rerun_does_not_duplicate_what_the_analyzer_already_contributed(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 3 findings");
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "nothing to add");
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            status(window).as_deref(),
+            Some(
+                "Example analyzer: nothing to add · 3 it contributed earlier were left as they \
+                 are · 2 files were already covered"
+            )
+        );
+        let heading = label_of(window, "proofread-draft-heading").unwrap();
+        assert!(heading.contains("3 private findings"), "{heading}");
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 5 files reviewed (2 by Example analyzer)")
+        );
+    })
+    .unwrap();
+    // A finding the reviewer removed is not brought back by the next run.
+    click(cx, handle, "proofread-draft-remove/finding-1");
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "nothing to add");
+    cx.update_window(handle, |_, window, _| {
+        let heading = label_of(window, "proofread-draft-heading").unwrap();
+        assert!(heading.contains("2 private findings"), "{heading}");
+    })
+    .unwrap();
+}
+
+/// The id of the draft finding whose row holds `words`.
+fn finding_with(window: &Window, words: &str) -> String {
+    let row = window
+        .find_all_by_role(Role::ListItem)
+        .into_iter()
+        .find(|row| {
+            row.visible()
+                && row
+                    .label()
+                    .is_some_and(|label| label.contains("Written against") && label.contains(words))
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "a draft row holding {words:?}: {:#?}",
+                visible_labels(window)
+            )
+        });
+    row.path()
+        .last()
+        .map(ToString::to_string)
+        .and_then(|id| id.strip_prefix("proofread-draft-row/").map(str::to_owned))
+        .expect("a draft row's identity")
+}
+
+#[gpui_kit::test]
+fn editing_an_analyzers_finding_keeps_its_attribution_and_says_the_reviewer_edited_it(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 3 findings");
+    show_draft(cx, handle);
+    let id = cx
+        .update_window(handle, |_, window, _| {
+            finding_with(window, "still has a FIXME")
+        })
+        .unwrap();
+    click(cx, handle, &format!("proofread-draft-edit/{id}"));
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("I will write this guide myself.", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    settle_until(cx, handle, |window| {
+        draft_rows(window)
+            .iter()
+            .any(|row| row.contains("I will write this guide myself."))
+    });
+    cx.update_window(handle, |_, window, _| {
+        let row = draft_rows(window)
+            .into_iter()
+            .find(|row| row.contains("I will write this guide myself."))
+            .unwrap();
+        assert!(
+            row.starts_with("From Example analyzer (plugin) · run 1:"),
+            "the original attribution stays: {row}"
+        );
+        assert!(
+            row.contains(
+                "Edited by you since Example analyzer's run 1; the words are now yours, and it \
+                 is still attributed to that run."
+            ),
+            "{row}"
+        );
+    })
+    .unwrap();
+    // An analyzer finding the reviewer did not touch says nothing of the kind.
+    cx.update_window(handle, |_, window, _| {
+        let untouched = draft_rows(window)
+            .into_iter()
+            .find(|row| row.contains("A TODO was added"))
+            .unwrap();
+        assert!(!untouched.contains("Edited by you"), "{untouched}");
+    })
+    .unwrap();
+    // A rerun leaves the reviewer's version alone.
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "nothing to add");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            draft_rows(window)
+                .iter()
+                .any(|row| row.contains("I will write this guide myself.")),
+        );
+        assert!(
+            !draft_rows(window)
+                .iter()
+                .any(|row| row.contains("still has a FIXME")),
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn findings_attribution_marks_and_the_run_record_survive_a_restart(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 3 findings, marked 2 files reviewed");
+    let text = world.draft_text();
+    for wanted in [
+        "\"plugin\": \"dev.proofread.fixture.analyzer\"",
+        "\"title\": \"Example analyzer\"",
+        "\"run\": 1",
+        "\"key\": \"summary\"",
+        "\"outcome\": \"applied\"",
+        "\"analyzer\": \"example-analyzer\"",
+        "\"added\": 3",
+        "\"marked\": 2",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+
+    let mut restarted = cx.new_app();
+    let reopened = world.open(&mut restarted);
+    settle_until(&mut restarted, reopened, |window| {
+        window.try_find("proofread-compare-branches").is_some()
+    });
+    compare(&mut restarted, reopened, "main", "topic");
+    show_draft(&mut restarted, reopened);
+    restarted
+        .update_window(reopened, |_, window, _| {
+            let rows = draft_rows(window);
+            assert_eq!(rows.len(), 3);
+            assert!(
+                rows.iter()
+                    .all(|row| row.starts_with("From Example analyzer (plugin) · run 1:")),
+                "{rows:#?}"
+            );
+            assert_eq!(
+                total(window).as_deref(),
+                Some("2 of 5 files reviewed (2 by Example analyzer)")
+            );
+            assert!(file_row(window, CLEAN).ends_with(", reviewed by the plugin Example analyzer"));
+        })
+        .unwrap();
+    // The next run is the next number, and nothing is added twice.
+    run(&mut restarted, reopened, ANALYZER);
+    wait_for_status(&mut restarted, reopened, "nothing to add");
+    assert!(world.draft_text().contains("\"number\": 2"));
+}
+
+#[gpui_kit::test]
+fn marks_follow_the_update_rules_an_identical_change_stays_and_a_changed_one_needs_another_look(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "marked 2 files reviewed");
+
+    // The author changes util.rs and leaves clean.rs as it was.
+    update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            file_row(window, CLEAN).ends_with(", reviewed by the plugin Example analyzer"),
+            "{}",
+            file_row(window, CLEAN)
+        );
+        assert!(
+            file_row(window, UTIL).contains(", needs another look: "),
+            "{}",
+            file_row(window, UTIL)
+        );
+        assert_eq!(
+            total(window).as_deref(),
+            Some("1 of 5 files reviewed (1 by Example analyzer) · 1 needs another look")
+        );
+    })
+    .unwrap();
+    // The analyzer, run again, covers the changed file for the change on screen.
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "marked 1 file reviewed");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 5 files reviewed (2 by Example analyzer)")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_keyboard_alone_runs_an_analyzer_and_reaches_its_findings(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+
+    open_analyzers(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window
+                .find(format!("proofread-analyzer-run/{ANALYZER}"))
+                .focused(),
+            Some(true),
+            "the keyboard lands on Run"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "enter");
+    wait_for_status(cx, handle, "added 3 findings, marked 2 files reviewed");
+
+    press(cx, handle, "ctrl-alt-d");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-draft-panel").is_some()
+    });
+    let id = cx
+        .update_window(handle, |_, window, _| {
+            finding_with(window, "A TODO was added")
+        })
+        .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        tab_to(window, cx, &format!("proofread-draft-go/{id}"));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        row_of(window, LIB).is_some_and(|row| row.selected() == Some(true))
+    });
+}
+
+// ---------------------------------------------------------------------------
+// The plugin sheet lists every plugin and scrolls
+// ---------------------------------------------------------------------------
+
+/// Whether `id` is on screen: drawn, and inside the window.
+fn reachable(window: &Window, id: &str) -> bool {
+    let viewport = window.viewport_size();
+    window.try_find(id.to_owned()).is_some_and(|element| {
+        let bounds = element.bounds();
+        element.visible()
+            && bounds.bottom() <= viewport.height
+            && bounds.right() <= viewport.width
+            && bounds.origin.y >= gpui_kit::px(0.)
+    })
+}
+
+fn plugin_sheet_is_reachable_at(
+    cx: &mut TestAppContext,
+    size: impl FnOnce(&mut TestAppContext) -> gpui_kit::Size<gpui_kit::Pixels>,
+) {
+    let world = World::new(
+        &[Package::example()],
+        &[
+            Package::second("normal"),
+            Package::second("normal").renamed(),
+        ],
+    );
+    let repository = Repository::new();
+    let handle = world.open(cx);
+    // In a review, which is where a reviewer reaches for plugins, and then in
+    // the window the sheet must fit.
+    review_topic(cx, handle, &repository);
+    let size = size(cx);
+    cx.simulate_window_resize(handle, size);
+    settle_frames(cx, handle);
+    click(cx, handle, "proofread-plugins");
+
+    let manual = [
+        "dev.proofread.fixture.second-analyzer",
+        "dev.proofread.fixture.third-analyzer",
+    ];
+    let bundled = [
+        "dev.proofread.github",
+        "dev.proofread.markdown-handoff",
+        ANALYZER_PLUGIN,
+    ];
+
+    // By keyboard: Tab reaches every control, and brings it on screen.
+    for id in manual
+        .iter()
+        .map(|id| format!("plugin-approve-{id}"))
+        .chain(manual.iter().map(|id| format!("plugin-deny-{id}")))
+        .chain(bundled.iter().map(|id| format!("plugin-unload-{id}")))
+    {
+        cx.update_window(handle, |_, window, cx| {
+            tab_to(window, cx, &id);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                reachable(window, &id),
+                "{id} has the keyboard and is on screen at {size:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    // By pointer: turn the wheel until the last plugin's control is on screen,
+    // and press it.
+    let last = format!("plugin-approve-{}", manual[1]);
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..60 {
+            if reachable(window, &last) {
+                break;
+            }
+            window.scroll(
+                "plugins-list",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-80.),
+                )),
+                cx,
+            );
+            window.render_frame(cx);
+        }
+        assert!(
+            reachable(window, &last),
+            "{last} is reachable by wheel and pointer"
+        );
+        window.click(last.clone(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window
+            .try_find(format!("plugin-unload-{}", manual[1]))
+            .is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn every_plugins_controls_are_reachable_in_the_sheet_at_1366_by_768(cx: &mut TestAppContext) {
+    plugin_sheet_is_reachable_at(cx, |_| {
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.))
+    });
+}
+
+#[gpui_kit::test]
+fn every_plugins_controls_are_reachable_in_the_sheet_at_the_minimum_window(
+    cx: &mut TestAppContext,
+) {
+    // 40rem wide, at the application's rem and in the shortest window.
+    plugin_sheet_is_reachable_at(cx, |cx| cx.update(|cx| proofread::min_window_size(cx)));
+}
+
+// ---------------------------------------------------------------------------
+// A pull request: no verdict, no selection, nothing sent
+// ---------------------------------------------------------------------------
+
+fn pull_request() -> PullRequest {
+    PullRequest {
+        owner: "octo",
+        repo: "proofread",
+        number: 12,
+        title: "Add the pull request reader",
+        body: None,
+        base_ref: "main",
+        base_sha: "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233",
+        head_ref: "pr-reader",
+        head_sha: "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766",
+        merge_base_sha: "5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7",
+        files: vec![
+            PrFile {
+                path: "src/lib.rs",
+                previous: None,
+                status: "modified",
+                old: Some("fn one() {}\n"),
+                new: Some("fn one() {}\n// TODO: read twice\n"),
+            },
+            PrFile {
+                path: "docs/notes.md",
+                previous: None,
+                status: "added",
+                old: None,
+                new: Some("# Reader notes\n"),
+            },
+        ],
+    }
+}
+
+#[gpui_kit::test]
+fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let world = World::bundled().serving(&github);
+    let (handle, view) = world.open_view(cx);
+    connect_account(cx, &view);
+    open_pull_request(cx, handle);
+
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 2 findings, marked 1 file reviewed");
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let rows = draft_rows(window);
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        for row in &rows {
+            assert!(
+                row.contains("From Example analyzer (plugin) · run 1"),
+                "{row}"
+            );
+            assert!(
+                row.contains("Not selected for GitHub")
+                    && row.contains("Not selected for the handoff"),
+                "{row}"
+            );
+        }
+        let heading = label_of(window, "proofread-draft-heading").unwrap();
+        assert!(
+            heading.contains("0 selected for GitHub")
+                && heading.contains("0 selected for the handoff"),
+            "{heading}"
+        );
+        assert_eq!(
+            total(window).as_deref(),
+            Some("1 of 2 files reviewed (1 by Example analyzer)")
+        );
+    })
+    .unwrap();
+
+    // The submission dialog has no verdict chosen and nothing selected.
+    press(cx, handle, "ctrl-alt-s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            Some("Verdict: none chosen yet")
+        );
+        assert_eq!(
+            label_of(window, "proofread-submission-selected").as_deref(),
+            Some("No findings selected. A verdict can be submitted on its own.")
+        );
+        assert_eq!(
+            label_of(window, "proofread-submission-blocked").as_deref(),
+            Some("Choose a verdict first.")
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+
+    // The handoff has nothing selected either.
+    press(cx, handle, "ctrl-alt-e");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-handoff").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            label_of(window, "proofread-handoff-selected")
+                .unwrap()
+                .starts_with("No findings are selected for the handoff"),
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+
+    assert!(github.writes().is_empty(), "the endpoint received no write");
+    assert!(
+        github
+            .received()
+            .iter()
+            .all(|request| request.method == "GET"),
+        "{:?}",
+        github.received()
+    );
+}
+
+#[gpui_kit::test]
+fn findings_from_an_analyzer_are_selected_and_sent_like_any_other_when_the_reviewer_says_so(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let world = World::bundled().serving(&github);
+    let (handle, view) = world.open_view(cx);
+    connect_account(cx, &view);
+    open_pull_request(cx, handle);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 2 findings");
+    show_draft(cx, handle);
+    let id = cx
+        .update_window(handle, |_, window, _| {
+            finding_with(window, "A TODO was added")
+        })
+        .unwrap();
+    click(cx, handle, &format!("proofread-draft-select/{id}"));
+    cx.update_window(handle, |_, window, _| {
+        let row = draft_rows(window)
+            .into_iter()
+            .find(|row| row.contains("A TODO was added"))
+            .unwrap();
+        assert!(row.contains("Selected for GitHub"), "{row}");
+        assert!(
+            label_of(window, "proofread-draft-heading")
+                .unwrap()
+                .contains("1 selected for GitHub")
+        );
+    })
+    .unwrap();
+    assert!(github.writes().is_empty(), "selecting is not sending");
+}

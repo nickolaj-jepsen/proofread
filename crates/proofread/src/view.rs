@@ -61,6 +61,7 @@ use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::state::{SavedRepository, SavedReview, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
 
+mod analyzers;
 mod coverage;
 mod discussion;
 mod findings;
@@ -86,6 +87,7 @@ use crate::{
 };
 use crate::{CheckForNewRevisions, UpdateReview};
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, ToggleKeys};
+use analyzers::AnalyzerUi;
 use discussion::DiscussionState;
 use findings::FindingEditor;
 use handoff::HandoffUi;
@@ -314,6 +316,10 @@ pub struct Proofread {
     handoff: HandoffUi,
     /// Takes what the format learned about the handoff in preparation.
     _handoff_observer: Subscription,
+    /// The trusted analyzers running on the review, and what the last said.
+    analyzers: AnalyzerUi,
+    /// Takes the runs the host learned have ended.
+    _analyzer_observer: Subscription,
     /// What the detail region asks for about findings.
     _detail_subscription: Subscription,
     /// Where the reviewer is reading is written as it moves.
@@ -593,6 +599,9 @@ impl Proofread {
         let handoff_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
             this.advance_handoff(window, cx);
         });
+        let analyzer_observer = cx.observe(&extensions, |this, _, cx| {
+            this.advance_analyses(cx);
+        });
         let local_subscription = cx.subscribe(&local, |this, _, event, cx| {
             this.on_local_event(event.clone(), cx);
             this.note_review(cx);
@@ -659,6 +668,8 @@ impl Proofread {
             _submit_observer: submit_observer,
             handoff: HandoffUi::default(),
             _handoff_observer: handoff_observer,
+            analyzers: AnalyzerUi::new(),
+            _analyzer_observer: analyzer_observer,
             _detail_subscription: detail_subscription,
             _detail_observer: detail_observer,
             sample: None,
@@ -4326,6 +4337,7 @@ impl Proofread {
                 .child(self.render_metadata(&entry, cx))
                 .children(self.render_revision_notices(cx))
                 .children(self.render_finding_notice(cx))
+                .children(self.render_analyzer_status(cx))
                 .children(self.render_draft_panel(window, cx))
                 .children(self.render_discussion_notice(cx))
                 .child(self.comparison_region(window))
@@ -4953,6 +4965,9 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &crate::SubmitReview, window, cx| {
                 this.open_submission(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::OpenAnalyzers, window, cx| {
+                this.open_analyzers(window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::OpenHandoff, window, cx| {
                 this.open_handoff(window, cx);

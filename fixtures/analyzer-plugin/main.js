@@ -45,10 +45,11 @@
 //   * MODE changes what the analyzer does. `normal` is described above;
 //     `throw` fails; `schema` answers with the wrong schema; `items` mixes
 //     good items with ones the host refuses item by item.
-//   * The "Hold answers" button below makes the analyzer answer `null`, so the
-//     run stays pending, until you press it again. A real analyzer would be
-//     waiting for its own work (a process, a request); a button is the same
-//     thing a plugin can do to be late, on purpose, by itself.
+//   * Clicking anywhere in this plugin's view toggles "hold answers": while it
+//     is held the analyzer answers `null`, so a run stays pending, until you
+//     click again. A real analyzer would be waiting for its own work (a
+//     process, a request); a click is the same thing a plugin can do to be
+//     late, on purpose, by itself.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { AnalyzerRunner } from "proofread-native";
@@ -174,11 +175,17 @@ export default class ExampleAnalyzer extends View {
   render(cx) {
     const colors = cx.theme().colors;
     return v_flex()
+      .id("example-analyzer-view")
       .size_full()
       .p_2()
       .gap_1()
       .bg(colors.background)
       .text_color(colors.foreground)
+      // The whole view is the control: a click anywhere toggles the hold.
+      .on_click((_event, cx) => {
+        this.hold = !this.hold;
+        cx.notify();
+      })
       .child(
         h_flex()
           .gap_2()
@@ -186,17 +193,12 @@ export default class ExampleAnalyzer extends View {
           .child(div().text_sm().child(`${TITLE} · ${MODE}`))
           .child(
             div()
-              .id("example-analyzer-hold")
               .px_2()
               .py_1()
               .border_1()
               .border_color(colors.border)
               .text_xs()
-              .child(this.hold ? "Answer now" : "Hold answers")
-              .on_click((_event, cx) => {
-                this.hold = !this.hold;
-                cx.notify();
-              }),
+              .child(this.hold ? "Answers held: click to answer" : "Click to hold answers"),
           ),
       )
       .child(

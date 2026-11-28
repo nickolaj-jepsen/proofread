@@ -815,9 +815,13 @@ impl Proofread {
                 let id = id.clone();
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_finding(&id, cx))
             };
-            let label = format!("{}: {}", findings::place(finding), finding.text());
+            let label = match findings::attribution(finding) {
+                Some(from) => format!("{from}: {}: {}", findings::place(finding), finding.text()),
+                None => format!("{}: {}", findings::place(finding), finding.text()),
+            };
             let mut provenance = findings::written_against(finding);
             for note in [
+                findings::edited_note(finding),
                 findings::update_note(finding),
                 findings::written_on_note(finding),
             ]
@@ -1090,6 +1094,7 @@ impl Proofread {
                                     this.write_on_comparison(window, cx)
                                 })),
                         )
+                        .child(self.analyzers_button(cx))
                         .child(
                             Button::new("proofread-draft-handoff-open")
                                 .xsmall()

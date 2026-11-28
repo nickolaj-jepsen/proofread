@@ -4,6 +4,7 @@
 //! desktop binary. Tests and future hosts compose the same window through
 //! [`init`] and [`open`], so the exercised view is the one Proofread ships.
 
+mod analyzers;
 mod branch;
 mod close_guard;
 mod coverage;
@@ -144,6 +145,8 @@ gpui_kit::actions!(
         CheckForNewRevisions,
         /// Submit the findings selected for GitHub, with a verdict, as a review.
         SubmitReview,
+        /// Choose a trusted analyzer to run on the review in the background.
+        OpenAnalyzers,
         /// Prepare the findings selected for an agent as a Markdown handoff to
         /// preview, copy or save.
         OpenHandoff,
@@ -370,6 +373,9 @@ pub fn init(cx: &mut App) {
         // keeps Tab for itself, so copying and saving have chords that work
         // from inside it.
         KeyBinding::new("ctrl-alt-e", OpenHandoff, Some(WORKSPACE_KEY_CONTEXT)),
+        // Running a trusted analyzer is its own command: it starts background
+        // work the reviewer chose, and never publishes anything.
+        KeyBinding::new("ctrl-alt-a", OpenAnalyzers, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-enter", CopyHandoff, Some(HANDOFF_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-s", SaveHandoff, Some(HANDOFF_KEY_CONTEXT)),
         KeyBinding::new(

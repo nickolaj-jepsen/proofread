@@ -21,7 +21,8 @@ use gpui_kit::{
 };
 use proofread_review::{
     Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, Destination, DraftError,
-    FileId, Finding, FindingId, FindingTarget, ReviewDraft, ReviewId, ReviewSourceId, Shown, Side,
+    FileId, Finding, FindingId, FindingOrigin, FindingTarget, ReviewDraft, ReviewId,
+    ReviewSourceId, RunRecord, Shown, Side,
 };
 
 use crate::drafts::DraftStore;
@@ -45,6 +46,27 @@ pub(crate) struct Mark {
 
 /// The marks of every finding of the open draft.
 pub(crate) type Marks = Rc<std::collections::BTreeMap<FindingId, Mark>>;
+
+/// Which plugin run is contributing findings, and when.
+pub(crate) struct Contributor {
+    pub(crate) plugin: String,
+    pub(crate) title: String,
+    pub(crate) run: u64,
+    pub(crate) at: u64,
+}
+
+/// What a plugin's findings became in the draft.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Contributed {
+    /// Findings written to the draft.
+    pub(crate) added: usize,
+    /// Findings the plugin had already contributed here, left as they are.
+    pub(crate) kept: usize,
+    /// Findings not written because the draft holds as many as it can.
+    pub(crate) full: usize,
+    /// Findings the draft refused for another reason.
+    pub(crate) refused: usize,
+}
 
 /// The review a draft belongs to, and the revisions it was pinned to.
 ///
@@ -275,6 +297,78 @@ impl Findings {
         Ok(())
     }
 
+    /// The number of the next plugin run of the open review, kept so it is never
+    /// handed out twice.
+    pub(crate) fn take_run_number(&mut self) -> Option<u64> {
+        let number = self.draft.as_mut()?.take_run_number();
+        self.keep();
+        Some(number)
+    }
+
+    /// Add the findings a plugin's run contributed, each attributed to it and
+    /// selected for nothing, and keep the draft once.
+    ///
+    /// A finding whose key the plugin has already contributed to this review is
+    /// left as it is, even if the reviewer has since changed or removed it.
+    pub(crate) fn contribute(
+        &mut self,
+        items: &[proofread_extensions::ContributedFinding],
+        against: &ComparisonContext,
+        who: &Contributor,
+    ) -> Contributed {
+        let mut tally = Contributed::default();
+        let Some(draft) = self.draft.as_mut() else {
+            return tally;
+        };
+        for item in items {
+            if draft.has_contribution(&who.plugin, &item.key) {
+                tally.kept += 1;
+                continue;
+            }
+            let origin = FindingOrigin::new(
+                who.plugin.clone(),
+                who.title.clone(),
+                who.run,
+                item.key.clone(),
+                who.at,
+            );
+            match draft.add_contributed(
+                item.text.clone(),
+                against.clone(),
+                item.target.clone(),
+                origin,
+            ) {
+                Ok(_) => tally.added += 1,
+                Err(DraftError::Full) => tally.full += 1,
+                Err(_) => tally.refused += 1,
+            }
+        }
+        if tally.added > 0 {
+            self.keep();
+        }
+        tally
+    }
+
+    /// Keep what a run did in the draft of the review `scope` names, which need
+    /// not be the one open: a run that ended after the reviewer moved on is
+    /// still recorded in the review it ran for.
+    pub(crate) fn record_run_in(&mut self, scope: &ReviewScope, record: RunRecord) {
+        let open = self
+            .scope
+            .as_ref()
+            .is_some_and(|open| open.same_review(scope));
+        if open && let Some(draft) = self.draft.as_mut() {
+            draft.record_run(record);
+            self.keep();
+            return;
+        }
+        if let Some(store) = &self.store {
+            let mut draft = store.load(&scope.source, &scope.review);
+            draft.record_run(record);
+            let _ = store.save(&draft);
+        }
+    }
+
     /// Carry every finding to the comparison an update moved the review to, and
     /// keep the draft. No finding is removed or reworded.
     pub(crate) fn carry_forward(
@@ -433,6 +527,32 @@ pub(crate) fn count_phrase(count: usize) -> String {
     }
 }
 
+/// Who contributed a finding, when a plugin did: its name as it was then and
+/// the run, in words. Never the reviewer's own finding, so the two cannot be
+/// mistaken for each other by colour or position.
+pub(crate) fn attribution(finding: &Finding) -> Option<String> {
+    let origin = finding.origin()?;
+    Some(format!(
+        "From {} (plugin) · run {}",
+        origin.title(),
+        origin.run()
+    ))
+}
+
+/// What the reviewer did to a contributed finding since it arrived, when they
+/// changed its words. Its attribution is kept.
+pub(crate) fn edited_note(finding: &Finding) -> Option<String> {
+    let origin = finding.origin()?;
+    finding.edited_by_reviewer().then(|| {
+        format!(
+            "Edited by you since {}'s run {}; the words are now yours, and it is still \
+             attributed to that run.",
+            origin.title(),
+            origin.run()
+        )
+    })
+}
+
 /// What a card's buttons ask for, by finding.
 pub(crate) type FindingHandler = Rc<dyn Fn(&FindingId, &mut Window, &mut App)>;
 
@@ -461,7 +581,16 @@ pub(crate) fn card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let mut label = format!("Private finding on {}: {}", place(finding), finding.text());
+    let mut label = match finding.origin() {
+        Some(origin) => format!(
+            "Finding from {} (plugin, run {}) on {}: {}",
+            origin.title(),
+            origin.run(),
+            place(finding),
+            finding.text()
+        ),
+        None => format!("Private finding on {}: {}", place(finding), finding.text()),
+    };
     let mark = handlers
         .marks
         .get(finding.id())
@@ -470,11 +599,15 @@ pub(crate) fn card(
             phrase: "never sent".to_owned(),
             notes: Vec::new(),
         });
-    let notes: Vec<String> = [update_note(finding), written_on_note(finding)]
-        .into_iter()
-        .flatten()
-        .chain(mark.notes.iter().cloned())
-        .collect();
+    let notes: Vec<String> = [
+        edited_note(finding),
+        update_note(finding),
+        written_on_note(finding),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(mark.notes.iter().cloned())
+    .collect();
     for note in &notes {
         label.push_str(&format!(". {note}"));
     }
@@ -529,16 +662,16 @@ pub(crate) fn card(
         .bg(theme.muted)
         .text_color(theme.foreground)
         .text_sm()
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!(
-                    "{PRIVATE_BASE} · {} · {}",
+        .child(div().text_xs().text_color(theme.muted_foreground).child(
+            match attribution(finding) {
+                Some(from) => format!(
+                    "{from} · private · on this device only · {} · {}",
                     mark.phrase,
                     place(finding)
-                )),
-        )
+                ),
+                None => format!("{PRIVATE_BASE} · {} · {}", mark.phrase, place(finding)),
+            },
+        ))
         .children(notes.into_iter().enumerate().map(|(index, note)| {
             div()
                 .id(ElementId::Name(

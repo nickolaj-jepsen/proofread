@@ -154,7 +154,10 @@ impl Proofread {
 
     /// The identity and revisions of the review on screen, as a handoff states
     /// them, or why it cannot be stated yet.
-    fn handoff_subject(&self, cx: &App) -> Result<(HandoffRepository, HandoffRevisions), String> {
+    pub(super) fn handoff_subject(
+        &self,
+        cx: &App,
+    ) -> Result<(HandoffRepository, HandoffRevisions), String> {
         if let Some(branch) = &self.branch {
             let Some(ready) = branch.ready_comparison() else {
                 return Err(
