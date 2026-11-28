@@ -1188,7 +1188,9 @@ fn narrowing_the_window_does_not_strand_the_keyboard_on_the_list_that_left(
         window.render_frame(cx);
     })
     .expect("the narrowed window");
-    settle_until(cx, handle, |window, _| support::picker_input(window).is_none());
+    settle_until(cx, handle, |window, _| {
+        support::picker_input(window).is_none()
+    });
 
     // A picker that was opened and dismissed leaves the workspace usable by
     // pointer and keyboard alike.
