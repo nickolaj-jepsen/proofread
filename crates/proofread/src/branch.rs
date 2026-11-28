@@ -270,6 +270,20 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
         BranchState::Ready(ready) => ready.merge_base().map(str::to_owned),
         _ => None,
     };
+    // The full ids behind the short ones of the comparison's own line.
+    let target_ids = match (&review.state, mode) {
+        (BranchState::Ready(_), BranchComparisonMode::MergeBase) => Some(format!(
+            "From the merge base {} to the feature tip {}",
+            full_merge_base.as_deref().unwrap_or("none"),
+            request.head().id()
+        )),
+        (BranchState::Ready(_), BranchComparisonMode::TipToTip) => Some(format!(
+            "From the target tip {} to the feature tip {}",
+            request.base().id(),
+            request.head().id()
+        )),
+        _ => None,
+    };
     let copyable_ids = format!(
         "Target {}: {}\nFeature {}: {}\nMerge base: {}",
         request.base().name(),
@@ -422,6 +436,12 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                         .flex_shrink(1.)
                         .min_w_0()
                         .aria_label(target_line.clone())
+                        .when_some(target_ids, |this, ids| {
+                            this.tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(ids.clone())
+                                    .build(window, cx)
+                            })
+                        })
                         .truncate()
                         .text_xs()
                         .text_color(theme.muted_foreground)
