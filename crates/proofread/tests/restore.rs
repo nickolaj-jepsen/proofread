@@ -2572,10 +2572,22 @@ fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revi
             ("src/new.rs", "pub fn n() {}\n"),
         ],
     );
-    reading.commit_on("main", "Move the target", &[("notes.md", "three\n")]);
+    let landed = reading.commit_on("main", "Move the target", &[("notes.md", "three\n")]);
 
     let (mut restarted, handle) = restart(cx, &root);
     settle_on_second_change(&mut restarted, handle);
+    // Resumed at the pinned revisions, the review still tells the reviewer what
+    // moved while it was closed, and changes nothing on screen to say so.
+    let expected = format!(
+        "The feature branch moved: {} → {} (1 new commit) · The target branch moved: {} → {} (1 new commit)",
+        short(&reading.topic_tip),
+        short(&moved),
+        short(&reading.main_tip),
+        short(&landed)
+    );
+    settle_until(&mut restarted, handle, |window| {
+        label_of(window, "proofread-revision-notice").as_deref() == Some(expected.as_str())
+    });
     restarted
         .update_window(handle, |_, window, _| {
             assert_eq!(

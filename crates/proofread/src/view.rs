@@ -558,6 +558,8 @@ impl Proofread {
             this.group_problem = None;
             this.advance_forge_resume(cx);
             this.show_opened_review(cx);
+            this.advance_forge_revisions(cx);
+            this.advance_forge_update(cx);
             this.note_review(cx);
             this.sync_review_groups(cx);
             cx.notify();
@@ -4973,6 +4975,7 @@ fn render_forge_metadata(
     description_open: bool,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
+    let check = check_button(cx);
     let theme = cx.theme();
     let target = format!(
         "{} → {}",
@@ -4992,7 +4995,7 @@ fn render_forge_metadata(
         .flex_col()
         .gap_1()
         .px_3()
-        .py_2()
+        .py_1()
         .border_b_1()
         .border_color(theme.border)
         .child(
@@ -5009,12 +5012,36 @@ fn render_forge_metadata(
                         .aria_label(review.title().to_owned())
                         .min_w_0()
                         .flex_1()
+                        .flex_basis(px(0.))
                         .line_clamp(2)
                         .text_sm()
                         .font_medium()
                         .text_color(theme.foreground)
                         .child(review.title().to_owned()),
                 )
+                .child(
+                    div()
+                        .id("proofread-review-id")
+                        .test_support()
+                        .flex_shrink_0()
+                        .aria_label(review.id().as_str().to_owned())
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(review.id().as_str().to_owned()),
+                )
+                .child(
+                    div()
+                        .id("proofread-review-context")
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(review.context().to_owned())
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(review.context().to_owned()),
+                )
+                .child(check)
                 .when(has_description, |this| {
                     this.child(
                         Button::new("proofread-review-description-toggle")
@@ -5041,75 +5068,69 @@ fn render_forge_metadata(
                 }),
         )
         .child(
+            // The revisions and the comparison they make share one line: the
+            // diff below is the work, and this is only what it is about. Each
+            // revision shows its short id; the whole identity is its accessible
+            // name and its tooltip, so what is read is exactly what it names.
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_x_3()
                 .min_w_0()
-                .text_xs()
-                .text_color(theme.muted_foreground)
+                .when(!review.revisions().is_empty(), |this| {
+                    this.child(
+                        div()
+                            .id("proofread-review-revisions")
+                            .role(Role::Group)
+                            .test_support()
+                            .aria_label("Revisions")
+                            .flex()
+                            .flex_shrink_0()
+                            .gap_x_3()
+                            .children(review.revisions().iter().map(|revision| {
+                                let slug = revision.role().to_ascii_lowercase().replace(' ', "-");
+                                let full = format!(
+                                    "{} {} · {}",
+                                    revision.role(),
+                                    revision.revision().name(),
+                                    revision.revision().id()
+                                );
+                                let shown = format!(
+                                    "{} {} · {}",
+                                    revision.role(),
+                                    revision.revision().name(),
+                                    revision.revision().short_id()
+                                );
+                                let tip = full.clone();
+                                div()
+                                    .id(format!("proofread-review-revision/{slug}"))
+                                    .role(Role::Label)
+                                    .test_support()
+                                    .aria_label(full)
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    })
+                                    .child(shown)
+                            })),
+                    )
+                })
                 .child(
                     div()
-                        .id("proofread-review-id")
-                        .test_support()
-                        .flex_shrink_0()
-                        .aria_label(review.id().as_str().to_owned())
-                        .child(review.id().as_str().to_owned()),
-                )
-                .child(
-                    div()
-                        .id("proofread-review-context")
+                        .id("proofread-comparison-target")
                         .role(Role::Label)
                         .test_support()
-                        .aria_label(review.context().to_owned())
+                        .aria_label(target.clone())
                         .min_w_0()
                         .truncate()
-                        .child(review.context().to_owned()),
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(target),
                 ),
-        )
-        .when(!review.revisions().is_empty(), |this| {
-            this.child(
-                div()
-                    .id("proofread-review-revisions")
-                    .role(Role::Group)
-                    .test_support()
-                    .aria_label("Revisions")
-                    .flex()
-                    .flex_wrap()
-                    .gap_x_3()
-                    .children(review.revisions().iter().map(|revision| {
-                        let slug = revision.role().to_ascii_lowercase().replace(' ', "-");
-                        // The full identity is shown, never an abbreviation:
-                        // what is read is exactly what this names.
-                        let text = format!(
-                            "{} {} · {}",
-                            revision.role(),
-                            revision.revision().name(),
-                            revision.revision().id()
-                        );
-                        div()
-                            .id(format!("proofread-review-revision/{slug}"))
-                            .role(Role::Label)
-                            .test_support()
-                            .aria_label(text.clone())
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(text)
-                    })),
-            )
-        })
-        .child(
-            div()
-                .id("proofread-comparison-target")
-                .role(Role::Label)
-                .test_support()
-                .aria_label(target.clone())
-                .truncate()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(target),
         )
         .when(has_description && description_open, |this| {
             // The author's own words, kept whole and readable: long text
@@ -5134,6 +5155,22 @@ fn render_forge_metadata(
             )
         })
         .into_any_element()
+}
+
+/// The header's command to look for a newer revision of the review on screen.
+pub(crate) fn check_button(cx: &mut Context<Proofread>) -> Button {
+    Button::new("proofread-revision-check")
+        .xsmall()
+        .ghost()
+        .flex_shrink_0()
+        .label("Check")
+        .accessibility_label("Check for new revisions")
+        .tooltip_with_action(
+            "Look for a newer revision of this review. Nothing on screen changes.",
+            &crate::CheckForNewRevisions,
+            Some(WORKSPACE_KEY_CONTEXT),
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_for_revisions(true, cx)))
 }
 
 /// One history-pane message: loading, empty, a failure, or recovery.

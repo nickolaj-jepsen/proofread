@@ -97,7 +97,7 @@ impl Environment {
         copy_directory(&bundled_plugins(), &bundled);
         let main = bundled.join("github/main.js");
         let source = std::fs::read_to_string(&main).expect("the plugin source");
-        let declared = "operations: [\"open\", \"threads\", \"reply\"],";
+        let declared = "operations: [\"open\", \"threads\", \"reply\", \"revisions\"],";
         assert!(
             source.contains(declared),
             "the plugin declares its operations"
@@ -1909,4 +1909,429 @@ fn a_provider_that_reads_but_does_not_reply_offers_no_reply(cx: &mut TestAppCont
         );
     })
     .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// A pull request that moves while it is open
+// ---------------------------------------------------------------------------
+
+const NEWER_HEAD_SHA: &str = "1234567890abcdef1234567890abcdef12345678";
+const NEWER_BASE_SHA: &str = "fedcba0987654321fedcba0987654321fedcba09";
+
+/// The pull request after someone pushed to it: another head, and the library
+/// grew a line above the one that was read.
+fn pushed_pull_request(head_sha: &'static str, base_sha: &'static str) -> PullRequest {
+    let mut pull = pull_request();
+    pull.head_sha = head_sha;
+    pull.base_sha = base_sha;
+    pull.files[0].new = Some("fn zero() {}\nfn one() {}\nfn two_reader() {}\n");
+    pull
+}
+
+/// The window's slow clock, run long enough that a pull request is looked at.
+fn look_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    for _ in 0..12 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(6));
+        cx.run_until_parked();
+    }
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+fn revision_notice(window: &gpui_kit::Window) -> Option<String> {
+    label_of(window, "proofread-revision-notice")
+}
+
+#[gpui_kit::test]
+fn a_push_to_a_pull_request_is_announced_by_one_read_and_changes_nothing_on_screen(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    // A finding is being written when the push happens.
+    press(cx, handle, "ctrl-alt-f");
+    type_text(cx, handle, "half a thought");
+    let before = cx
+        .update_window(handle, |_, window, _| {
+            (
+                label_of(window, "proofread-review-revision/head"),
+                label_of(window, "proofread-file-indicator"),
+                visible_label(window, "fn two_reader() {}"),
+            )
+        })
+        .unwrap();
+    github.clear_received();
+
+    github.advance(pushed_pull_request(NEWER_HEAD_SHA, BASE_SHA));
+    look_again(cx, handle);
+    let expected = format!(
+        "GitHub has a newer head: {} → {}",
+        &HEAD_SHA[..7],
+        &NEWER_HEAD_SHA[..7]
+    );
+    settle_until(cx, handle, |window| {
+        revision_notice(window).as_deref() == Some(expected.as_str())
+    });
+    cx.update_window(handle, |_, window, _| {
+        let input = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Finding text"))
+            .expect("the finding editor is still open");
+        assert_eq!(input.value(), Some("half a thought"));
+        assert_eq!(input.focused(), Some(true), "the editor keeps the keyboard");
+        assert_eq!(
+            (
+                label_of(window, "proofread-review-revision/head"),
+                label_of(window, "proofread-file-indicator"),
+                visible_label(window, "fn two_reader() {}"),
+            ),
+            before,
+            "the review on screen is exactly what it was"
+        );
+        assert!(
+            !visible_label(window, "fn zero() {}"),
+            "the pushed text is not shown"
+        );
+    })
+    .unwrap();
+
+    let received = github.received();
+    assert!(
+        received.iter().all(|request| request.method == "GET"),
+        "{received:?}"
+    );
+    assert_eq!(
+        received
+            .iter()
+            .map(|request| request.target.as_str())
+            .collect::<Vec<_>>(),
+        ["/repos/octo/proofread/pulls/12"],
+        "one read of the pull request itself and nothing else"
+    );
+
+    // When the base moved too, the notice says both.
+    github.advance(pushed_pull_request(NEWER_HEAD_SHA, NEWER_BASE_SHA));
+    look_again(cx, handle);
+    let expected = format!(
+        "GitHub has a newer base and head: base {} → {}, head {} → {}",
+        &BASE_SHA[..7],
+        &NEWER_BASE_SHA[..7],
+        &HEAD_SHA[..7],
+        &NEWER_HEAD_SHA[..7]
+    );
+    settle_until(cx, handle, |window| {
+        revision_notice(window).as_deref() == Some(expected.as_str())
+    });
+}
+
+#[gpui_kit::test]
+fn a_pull_request_is_checked_on_command_and_a_failed_check_is_a_state_not_an_error(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    // Asking when nothing moved says so.
+    press(cx, handle, "ctrl-alt-u");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-revision-checked").as_deref()
+            == Some("Checked just now: the pull request is where this review is pinned.")
+    });
+
+    // The service goes away: the check says it could not be made, and the
+    // review is still readable.
+    github.stop();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-revision-check", cx)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-revision-check-failed")
+            .is_some_and(|text| text.starts_with("Could not check for new revisions"))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(visible_label(window, "fn two_reader() {}"));
+        assert!(window.try_find("proofread-detail-error").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies(
+    cx: &mut TestAppContext,
+) {
+    let (github, _environment, handle, _view) = reviewer_with_account(cx);
+    // An unsent reply, and a private finding on the library's second line.
+    confirmation_for(cx, handle, REPLY);
+    press(cx, handle, "escape");
+    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "ctrl-alt-l");
+    type_text(cx, handle, "Why two readers?");
+    press(cx, handle, "ctrl-enter");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            label_of(window, "proofread-thread/github/1001")
+                .unwrap()
+                .contains("Unsent reply, private to this device"),
+        );
+    })
+    .unwrap();
+    github.clear_received();
+
+    github.advance(pushed_pull_request(NEWER_HEAD_SHA, BASE_SHA));
+    look_again(cx, handle);
+    settle_until(cx, handle, |window| revision_notice(window).is_some());
+    press(cx, handle, "ctrl-shift-u");
+
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-update-summary").is_some()
+            && window.try_find("proofread-revision-notice").is_none()
+    });
+    // The thread was written on the old head, so the newer one lists it as
+    // outdated, in the discussion; its unsent reply is still with it.
+    press(cx, handle, "ctrl-alt-t");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-outdated-thread/github/1001")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, "proofread-review-revision/head"),
+            Some(format!("Head pr-reader · {NEWER_HEAD_SHA}")),
+            "the newer head is named in full"
+        );
+        assert!(
+            visible_label(window, "fn zero() {}"),
+            "the newer text is shown"
+        );
+        let summary = label_of(window, "proofread-update-summary").unwrap();
+        assert!(
+            summary.starts_with(&format!(
+                "Updated · head {} → {} · 1 file changed since your last read",
+                &HEAD_SHA[..7],
+                &NEWER_HEAD_SHA[..7]
+            )),
+            "{summary}"
+        );
+        let rows = labels_of(window, Role::ListItem);
+        assert!(
+            rows.iter().any(|row| row.contains("src/lib.rs")
+                && row.contains("1 private finding")
+                && row.ends_with("changed since your last read")),
+            "the file that differs is marked: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .all(|row| !row.contains("docs/notes.md") || !row.contains("changed since")),
+            "a file whose change is the same is not marked: {rows:?}"
+        );
+        assert!(
+            label_of(window, "proofread-outdated-thread/github/1001")
+                .unwrap()
+                .contains("Unsent reply, private to this device"),
+            "the unsent reply was kept"
+        );
+    })
+    .unwrap();
+    let received = github.received();
+    assert!(
+        received.iter().all(|request| request.method == "GET"),
+        "an update only reads: {received:?}"
+    );
+    assert!(
+        received
+            .iter()
+            .any(|request| request.target.contains("/compare/")
+                && request.target.contains(NEWER_HEAD_SHA)),
+        "the newer revisions were read: {received:?}"
+    );
+    assert!(
+        received
+            .iter()
+            .any(|request| request.target.contains("/comments")),
+        "the discussion was read again for the newer head: {received:?}"
+    );
+    assert!(github.writes().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_diff_keeps_half_the_window_for_a_pull_request_with_the_announcement_showing(
+    cx: &mut TestAppContext,
+) {
+    let (github, _environment, handle, _view) = reviewer_with_account(cx);
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.)),
+    );
+    github.advance(pushed_pull_request(NEWER_HEAD_SHA, NEWER_BASE_SHA));
+    look_again(cx, handle);
+    settle_until(cx, handle, |window| revision_notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let half = window.viewport_size().height / 2.;
+        let body = window.find("diff-body").bounds().size.height;
+        assert!(
+            body >= half,
+            "the diff body keeps half the window with the announcement showing: {body:?} of {:?}",
+            window.viewport_size().height
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_update_that_cannot_be_read_leaves_the_pull_request_as_it_was(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    github.advance(pushed_pull_request(NEWER_HEAD_SHA, BASE_SHA));
+    look_again(cx, handle);
+    settle_until(cx, handle, |window| revision_notice(window).is_some());
+    let before = cx
+        .update_window(handle, |_, window, _| {
+            (
+                label_of(window, "proofread-review-revision/head"),
+                label_of(window, "proofread-file-indicator"),
+                visible_label(window, "fn two_reader() {}"),
+            )
+        })
+        .unwrap();
+
+    // The service goes away between the announcement and the update.
+    github.stop();
+    press(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window| {
+        revision_notice(window).is_some_and(|text| {
+            text.starts_with("The review could not be updated:")
+                && text.ends_with("It is still at the revisions you were reading.")
+        })
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            (
+                label_of(window, "proofread-review-revision/head"),
+                label_of(window, "proofread-file-indicator"),
+                visible_label(window, "fn two_reader() {}"),
+            ),
+            before,
+            "the pull request on screen is untouched"
+        );
+        assert!(window.try_find("proofread-update-summary").is_none());
+        assert!(
+            window.try_find("proofread-revision-update").is_some(),
+            "trying again is offered"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved_while_closed_is_announced(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url());
+    let (handle, view) = open_persistent(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    github.advance(pushed_pull_request(NEWER_HEAD_SHA, BASE_SHA));
+    look_again(cx, handle);
+    settle_until(cx, handle, |window| revision_notice(window).is_some());
+    press(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-update-summary").is_some()
+    });
+    let summary = cx
+        .update_window(handle, |_, window, _| {
+            label_of(window, "proofread-update-summary")
+        })
+        .unwrap()
+        .expect("an update summary");
+    drop(view);
+
+    // Killed right after the update: the reopened window reads the updated
+    // revisions, with the same notes, and says nothing about a revision it is
+    // already at.
+    let mut restarted = cx.new_app();
+    let (reopened, view) = open_persistent(&mut restarted, &environment);
+    settle_until(&mut restarted, reopened, |window| {
+        window.try_find("proofread-review-title").is_some()
+            && window.try_find("proofread-update-summary").is_some()
+    });
+    restarted
+        .update_window(reopened, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-review-revision/head"),
+                Some(format!("Head pr-reader · {NEWER_HEAD_SHA}")),
+            );
+            assert_eq!(
+                label_of(window, "proofread-update-summary").as_deref(),
+                Some(summary.as_str())
+            );
+            assert!(revision_notice(window).is_none());
+        })
+        .unwrap();
+    drop(view);
+
+    // It moves while the application is closed: reopened, it is read at the
+    // revisions it was left at, and the newer head is announced.
+    github.advance(pushed_pull_request(
+        "abcdef0123456789abcdef0123456789abcdef01",
+        BASE_SHA,
+    ));
+    let mut again = restarted.new_app();
+    let (reopened, _view) = open_persistent(&mut again, &environment);
+    settle_until(&mut again, reopened, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    settle_until(&mut again, reopened, |window| {
+        revision_notice(window).is_some()
+    });
+    again
+        .update_window(reopened, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-review-revision/head"),
+                Some(format!("Head pr-reader · {NEWER_HEAD_SHA}")),
+                "still read at the revisions it was left at"
+            );
+            assert_eq!(
+                revision_notice(window),
+                Some(format!(
+                    "GitHub has a newer head: {} → abcdef0",
+                    &NEWER_HEAD_SHA[..7]
+                ))
+            );
+        })
+        .unwrap();
 }

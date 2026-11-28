@@ -47,6 +47,14 @@ In a branch review or a pull request you can write findings that stay on this de
 | Ctrl-Alt-C | Write on the whole comparison |
 | Ctrl-Alt-D | Show or hide the private draft, which lists every finding with the revisions and line text it was written against, and leads to each; Esc closes it |
 | Ctrl-Enter / Esc | Save / cancel in the finding editor |
+| Ctrl-Shift-U | Update the review to the newer revision that was announced (see below) |
+| Ctrl-Alt-U | Check for a newer revision now |
+
+### When the branch or pull request moves
+
+A review is pinned to the revisions you opened it at, and stays there. Proofread looks at the branches of a local review every few seconds, when the window is activated and when you ask (Ctrl-Alt-U, or Check in the header); those are reference lookups and never touch the working tree, index or refs. A pull request is looked at when you ask, when it is resumed, when the window is activated and about once a minute while it is on screen, with one GET of the pull request itself through the host (no account is needed for a public one). A newer revision is announced in the review header (`The feature branch moved: abc1234 → def5678 (2 new commits)`, `…was rewritten…`, `GitHub has a newer head…`, or that a branch was deleted); nothing else on screen moves, no open editor is disturbed, and Not now puts the notice aside until the revision moves again. A check that could not be made says so in the header.
+
+Update review (Ctrl-Shift-U, or the button) reads the newer revisions first and replaces the review in one step; if they cannot be read the review stays as it was, with a retry. It waits while a finding or reply editor is open, so no typed words are ever taken away. Every private finding is kept with what it was written on. A line finding is placed on its new line only when its text and its two lines of context are found at exactly one place in the same side of the same file (a file is followed through a rename only when the new comparison records it); otherwise it is marked unmatched, listed in the draft and at its file's header, and you keep it, place it on the line selected in the diff, or remove it. You stay on the same file, at the same change when that file's change is identical, otherwise at its top, with a note saying why; files whose change differs are marked "changed since your last read" until you clear the markers. The updated pins, findings and notes are what a restart reopens. Reviewed marks are neither rewritten nor shown for a changed file.
 
 ## Verify
 

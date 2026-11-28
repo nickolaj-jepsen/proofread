@@ -1713,3 +1713,84 @@ fn a_restart_after_an_update_shows_the_updated_review_with_the_same_findings_and
         })
         .expect("the draft");
 }
+
+#[gpui_kit::test]
+fn an_update_neither_rewrites_nor_falsely_shows_the_reviewers_marks(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    // The reviewer marks the library and the rename reviewed.
+    open_file(
+        cx,
+        handle,
+        "Renamed from moved-from.txt, no content change: moved.txt",
+    );
+    press(cx, handle, "r");
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "r");
+    let coverage_dir = data.dir.path().join("state").join("coverage");
+    let marks_before: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(&coverage_dir)
+        .expect("the marks were saved")
+        .map(|entry| {
+            let path = entry.expect("an entry").path();
+            let bytes = std::fs::read(&path).expect("a marks file");
+            (path, bytes)
+        })
+        .collect();
+    assert_eq!(marks_before.len(), 1);
+
+    // The push edits the library only; the rename stays exactly as it was.
+    push_to_topic(
+        &fixture,
+        &[
+            ("src/lib.rs", LIB_PUSHED.as_bytes()),
+            ("moved.txt", b"same words\n"),
+            ("assets/logo.bin", &[0, 1, 2, 3, 4, 255]),
+        ],
+        "Edit the library",
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice_of(window).is_some());
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            sees(window, "Modified: src/lib.rs, reviewed"),
+            "before the update the file is shown as reviewed"
+        );
+    })
+    .expect("before");
+    press_key(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-update-summary").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let rows = visible_labels(window);
+        assert!(
+            rows.iter()
+                .any(|row| row.starts_with("Renamed from moved-from.txt")
+                    && row.ends_with("reviewed")
+                    && !row.contains("changed since")),
+            "the file whose change is identical still shows its mark: {rows:#?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.starts_with("Modified: src/lib.rs")
+                    && row.contains("changed since your last read")
+                    && row.ends_with("marked for an earlier change")),
+            "the file that changed shows the existing earlier-change state, not Reviewed: {rows:#?}"
+        );
+    })
+    .expect("after");
+    let marks_after: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(&coverage_dir)
+        .expect("the marks are still there")
+        .map(|entry| {
+            let path = entry.expect("an entry").path();
+            let bytes = std::fs::read(&path).expect("a marks file");
+            (path, bytes)
+        })
+        .collect();
+    assert_eq!(
+        marks_after, marks_before,
+        "the update did not delete or rewrite a mark"
+    );
+}

@@ -34,7 +34,6 @@ pub(crate) enum MoveKind {
     /// The pinned commit is not behind the new tip: history was rewritten.
     Rewritten,
     /// Only the forge's word that it moved: it says nothing about how.
-    #[allow(dead_code)] // until pull requests are checked
     Newer,
     /// The branch no longer exists.
     Deleted,
@@ -50,7 +49,6 @@ pub(crate) enum Origin {
     /// Branches of a local repository.
     Local,
     /// A pull request on a forge, named by the provider's title.
-    #[allow(dead_code)] // until pull requests are checked
     Forge,
 }
 

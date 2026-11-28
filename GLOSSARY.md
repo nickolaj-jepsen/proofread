@@ -13,6 +13,12 @@ One reviewer’s private working collection of findings about a review. Sharing 
 **Finding**:
 An observation about the change under review. It need not identify a defect or refer to a specific line.
 
+**Review update**:
+The reviewer's explicit move of a review from the revisions it is pinned to, to the newer ones its branch or pull request has. A review never moves by itself: a newer revision is announced, and the review on screen stays what it was until the reviewer updates. Every finding survives an update.
+
+**Unmatched finding**:
+A line finding whose line could not be found with certainty in the updated review. It stays a line finding, labelled, with the revisions, path, line and text it was written on; the reviewer keeps it, places it on a line they choose, or removes it. It is never turned into a file or comparison finding on its own.
+
 **Reviewed**:
 A file-level coverage mark for the particular change shown to the reviewer. Its source is the reviewer, Proofread’s automatic navigation rule, or a named plugin; the total includes all three and implies neither personal inspection nor approval.
 

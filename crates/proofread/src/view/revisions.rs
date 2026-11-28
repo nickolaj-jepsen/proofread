@@ -13,16 +13,15 @@ use std::time::Duration;
 
 use gpui_kit::SharedString;
 
+use proofread_extensions::{ForgeUpdate, RevisionCheck};
 use proofread_git::{BranchRequest, TipMove};
-use proofread_review::{
-    BranchComparison, ComparisonContext, FileId, PinnedRevision, Review, ReviewSet,
-};
+use proofread_review::{BranchComparison, ComparisonContext, PinnedRevision};
 
 use super::*;
 use crate::detail::DetailPosition;
 use crate::local_git::LocalGitEvent;
 use crate::presentation::ComparisonPresentation;
-use crate::revisions::{Applied, Behind, Move, MoveKind, Origin, Progress, Revisions, plan_update};
+use crate::revisions::{Applied, Behind, Move, MoveKind, Origin, Progress, plan_update};
 
 /// How often the workspace looks at the branches of the review on screen.
 ///
@@ -36,6 +35,9 @@ pub(crate) const LOCAL_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// GET per minute while it is on screen.
 pub(crate) const FORGE_CHECK_EVERY: u32 = 12;
 
+/// A revision's name and full id.
+type NamedId = (String, String);
+
 /// An update that has been asked for and has not been read yet.
 pub(crate) enum PendingUpdate {
     /// A local branch review at its new pins.
@@ -44,7 +46,6 @@ pub(crate) enum PendingUpdate {
         from: (String, String),
     },
     /// A pull request at the revisions the forge now has.
-    #[allow(dead_code)] // until pull requests are updated
     Forge,
 }
 
@@ -176,6 +177,11 @@ impl Proofread {
     pub(super) fn dismiss_revision_notice(&mut self, cx: &mut Context<Self>) {
         self.revisions.dismiss();
         self.revisions.checked = None;
+        // A failure the reviewer put aside is not shown again until the next
+        // attempt.
+        if matches!(self.revisions.update, Progress::Failed(_)) {
+            self.revisions.update = Progress::Idle;
+        }
         cx.notify();
     }
 
@@ -425,7 +431,7 @@ impl Proofread {
             .items_center()
             .gap_2()
             .px_3()
-            .py_1()
+            .py_0p5()
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.muted)
@@ -618,11 +624,239 @@ impl Proofread {
             }))
     }
 
-    /// The pull request check, which the forge host answers.
-    pub(super) fn check_forge_revisions(&mut self, _explicit: bool, _cx: &mut Context<Self>) {}
+    /// The pull request's own pins: the base and head it is read at.
+    fn forge_pins(&self, cx: &App) -> Option<(String, String)> {
+        let scope = self.shown_scope(cx)?;
+        Some((scope.base_revision, scope.head_revision))
+    }
 
-    fn start_forge_update(&mut self, _behind: &Behind, _cx: &mut Context<Self>) {}
+    /// Look where the pull request is now: one read-only request through the
+    /// host, answered beside the review on screen.
+    pub(super) fn check_forge_revisions(&mut self, explicit: bool, cx: &mut Context<Self>) {
+        if explicit {
+            self.revisions.check = Progress::Working;
+        }
+        self.extensions
+            .update(cx, |host, cx| host.check_forge_revisions(cx));
+    }
+
+    /// What the host knows about the pull request moving: the revisions it
+    /// stated beside the pinned ones when it was opened, and the answer of the
+    /// last look.
+    pub(super) fn advance_forge_revisions(&mut self, cx: &mut Context<Self>) {
+        if self.resume.is_some()
+            || !matches!(self.active, Some(ActiveSource::Forge { .. }))
+            || self.pending_update.is_some()
+        {
+            return;
+        }
+        let Some((base, head)) = self.forge_pins(cx) else {
+            return;
+        };
+        let (reviews, check) = {
+            let host = self.extensions.read(cx);
+            (host.forge_reviews(), host.forge_revision_check())
+        };
+        let Some(reviews) = reviews else {
+            return;
+        };
+        let stated = |role: &str| {
+            reviews
+                .reviews()
+                .first()?
+                .metadata()
+                .revisions()
+                .iter()
+                .find(|revision| revision.role().eq_ignore_ascii_case(role))
+                .map(|revision| {
+                    (
+                        revision.revision().name().to_owned(),
+                        revision.revision().id().to_owned(),
+                    )
+                })
+        };
+        // The review's own words about where the pull request is now.
+        let mut now: (Option<NamedId>, Option<NamedId>) =
+            (stated("Current base"), stated("Current head"));
+        let mut failed = None;
+        match check {
+            Some(RevisionCheck::Latest(latest)) => {
+                now = (
+                    Some((latest.base().0.to_owned(), latest.base().1.to_owned())),
+                    Some((latest.head().0.to_owned(), latest.head().1.to_owned())),
+                );
+            }
+            Some(RevisionCheck::Failed(failure)) => failed = Some(failure),
+            Some(RevisionCheck::Unsupported) => {
+                if std::mem::take(&mut self.revisions.explicit) {
+                    self.revisions.check = Progress::Idle;
+                    self.revisions.checked =
+                        Some("This provider cannot say whether the pull request moved.".to_owned());
+                    cx.notify();
+                }
+            }
+            Some(RevisionCheck::Checking) | None => {}
+        }
+        if let Some(failure) = failed {
+            let message = format!("Could not check for new revisions: {}", failure.message());
+            if self.revisions.check != Progress::Failed(message.clone()) {
+                self.revisions.explicit = false;
+                self.revisions.check = Progress::Failed(message);
+                cx.notify();
+            }
+            return;
+        }
+        let mut moves = Vec::new();
+        for (role, pinned, now) in [("base", &base, now.0), ("head", &head, now.1)] {
+            if let Some((name, id)) = now
+                && &id != pinned
+            {
+                moves.push(Move {
+                    role,
+                    name,
+                    from: pinned.clone(),
+                    to: Some(id),
+                    kind: MoveKind::Newer,
+                });
+            }
+        }
+        let latest_known = matches!(
+            self.extensions.read(cx).forge_revision_check(),
+            Some(RevisionCheck::Latest(_))
+        );
+        let behind = (!moves.is_empty()).then_some(Behind {
+            origin: Origin::Forge,
+            moves,
+        });
+        if behind.as_ref() != self.revisions.behind() {
+            self.revisions.found(behind);
+            cx.notify();
+        }
+        if latest_known {
+            let explicit = std::mem::take(&mut self.revisions.explicit);
+            if self.revisions.behind().is_none() && explicit {
+                self.revisions.checked = Some(
+                    "Checked just now: the pull request is where this review is pinned.".to_owned(),
+                );
+            }
+            if self.revisions.check != Progress::Idle {
+                self.revisions.check = Progress::Idle;
+            }
+            cx.notify();
+        }
+    }
+
+    fn start_forge_update(&mut self, behind: &Behind, cx: &mut Context<Self>) {
+        let Some((base, head)) = self.forge_pins(cx) else {
+            return;
+        };
+        let moved = |role: &str, pinned: String| {
+            behind
+                .moves
+                .iter()
+                .find(|moved| moved.role == role)
+                .and_then(|moved| moved.to.clone())
+                .unwrap_or(pinned)
+        };
+        let (base, head) = (moved("base", base), moved("head", head));
+        self.pending_update = Some(PendingUpdate::Forge);
+        self.revisions.update = Progress::Working;
+        let started = self
+            .extensions
+            .update(cx, |host, cx| host.update_forge_review(&base, &head, cx));
+        if let Err(problem) = started {
+            self.fail_update(format!("The review could not be updated: {problem}"));
+        }
+    }
+
+    /// The host answered an update: apply the newer pull request, or say why
+    /// it cannot be read.
+    pub(super) fn advance_forge_update(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.pending_update, Some(PendingUpdate::Forge)) {
+            return;
+        }
+        match self.extensions.read(cx).forge_update() {
+            Some(ForgeUpdate::Ready) => self.apply_forge_update(cx),
+            Some(ForgeUpdate::Failed(failure)) => {
+                self.fail_update(format!(
+                    "The review could not be updated: {} It is still at the revisions you were reading.",
+                    failure.message()
+                ));
+                cx.notify();
+            }
+            Some(ForgeUpdate::Reading) | None => {}
+        }
+    }
+
+    /// Replace the pull request on screen with the newer one, in one step.
+    fn apply_forge_update(&mut self, cx: &mut Context<Self>) {
+        let Some(staged) = self.extensions.read(cx).forge_staged_reviews() else {
+            return;
+        };
+        let Some(review) = staged.reviews().first() else {
+            return;
+        };
+        let Some(comparison) = review.comparisons().first().cloned() else {
+            return;
+        };
+        let revision = |role: &str| {
+            review
+                .metadata()
+                .revisions()
+                .iter()
+                .find(|revision| revision.role().eq_ignore_ascii_case(role))
+                .map(|revision| revision.revision().id().to_owned())
+        };
+        let (Some(base), Some(head)) = (revision("Base"), revision("Head")) else {
+            self.fail_update(
+                "The review could not be updated: the newer pull request names no base and head."
+                    .to_owned(),
+            );
+            return;
+        };
+        let Some(from) = self.forge_pins(cx) else {
+            return;
+        };
+        let (old, place) = {
+            let detail = self.detail.read(cx);
+            (detail.comparison().cloned(), detail.position())
+        };
+        let plan = {
+            let place = place
+                .as_ref()
+                .and_then(|place| Some((place.file()?, place.path()?, place.change())));
+            plan_update(old.as_ref(), place, &comparison)
+        };
+        let against = ComparisonContext::new(&comparison, base.clone(), head.clone());
+        self.findings.carry_forward(&comparison, &against);
+        self.extensions.update(cx, |host, cx| {
+            host.apply_forge_update(cx);
+        });
+        self.selected = Some(comparison.id().clone());
+        self.selected_group = None;
+        self.group_member = 0;
+        self.pending_update = None;
+        self.revisions.updated(Applied {
+            roles: ("base", "head"),
+            from,
+            to: (base, head),
+            changed: plan.changed.clone(),
+            left: plan.left,
+            notes: plan.notes.clone(),
+        });
+        let landing = plan
+            .landing
+            .map(|(file, path, change)| DetailPosition::restored(Some(file), Some(path), change));
+        let changed = plan.changed;
+        self.detail.update(cx, |detail, cx| {
+            if let Some(landing) = landing {
+                detail.land_next_on(landing);
+            }
+            detail.show(&comparison, cx);
+            detail.set_updated_paths(changed, cx);
+        });
+        self.push_findings(cx);
+        self.note_review(cx);
+        cx.notify();
+    }
 }
-
-#[allow(dead_code)]
-fn unused(_: &Review, _: &ReviewSet, _: &FileId, _: &Revisions) {}

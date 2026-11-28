@@ -234,6 +234,7 @@ fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>) -> AnyElem
 /// the work. The feature's commits are one disclosure away.
 pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofread>) -> AnyElement {
     let request = review.request();
+    let check = crate::view::check_button(cx);
     let theme = cx.theme();
     let mode = request.mode();
     let title = format!("{} into {}", request.head().name(), request.base().name());
@@ -302,7 +303,7 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
         .flex_col()
         .gap_1()
         .px_3()
-        .py_2()
+        .py_1()
         .border_b_1()
         .border_color(theme.border)
         .child(
@@ -325,6 +326,7 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                         .text_color(theme.foreground)
                         .child(title),
                 )
+                .child(check)
                 .when_some(commit_count, |this, count| {
                     this.child(
                         Button::new("proofread-branch-commits-toggle")

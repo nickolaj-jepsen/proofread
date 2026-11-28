@@ -1096,3 +1096,161 @@ fn an_update_still_being_read_never_lands_on_a_review_the_reviewer_moved_on_from
     })
     .expect("the old update did not land");
 }
+
+#[gpui_kit::test]
+fn the_diff_keeps_half_the_window_for_a_local_review_with_the_announcement_showing(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.)),
+    );
+    commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[fixture.topic_tip],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "v2\n"),
+        ],
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let half = window.viewport_size().height / 2.;
+        let body = window.find("diff-body").bounds().size.height;
+        assert!(
+            body >= half,
+            "the diff body keeps half the window with the announcement showing: {body:?} of {:?}",
+            window.viewport_size().height
+        );
+    })
+    .expect("measured");
+}
+
+#[gpui_kit::test]
+fn a_check_asked_for_says_when_nothing_moved_and_a_further_move_replaces_the_announcement(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-alt-u", cx))
+        .expect("ask for a check");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-revision-checked").as_deref()
+            == Some("Checked just now: the branches are where this review is pinned.")
+    });
+
+    let first = commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[fixture.topic_tip],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "v2\n"),
+        ],
+    );
+    tick(cx, handle);
+    let one = format!(
+        "The feature branch moved: {} → {} (1 new commit)",
+        short(&fixture.topic_tip),
+        short(&first)
+    );
+    settle_until(cx, handle, |window, _| {
+        notice(window).as_deref() == Some(one.as_str())
+    });
+    // Still announced, never put aside: the newest revision replaces the text.
+    let second = commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[first],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "v3\n"),
+        ],
+    );
+    tick(cx, handle);
+    let two = format!(
+        "The feature branch moved: {} → {} (2 new commits)",
+        short(&fixture.topic_tip),
+        short(&second)
+    );
+    settle_until(cx, handle, |window, _| {
+        notice(window).as_deref() == Some(two.as_str())
+    });
+}
+
+#[gpui_kit::test]
+fn an_update_in_tip_to_tip_mode_moves_both_sides_and_recomputes_what_it_compares(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-branch-mode/tip-to-tip", cx)
+    })
+    .expect("tip to tip");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
+    });
+    let topic = commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[fixture.topic_tip],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "v2\n"),
+        ],
+    );
+    let main = commit_to(
+        &fixture,
+        "refs/heads/main",
+        &[fixture.main_tip],
+        &[
+            ("shared.txt", "one\ntwo\n"),
+            ("base.txt", "base\n"),
+            ("target-only.txt", "landed on main\n"),
+            ("more.txt", "x\n"),
+        ],
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-revision-update", cx)
+    })
+    .expect("update");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-update-summary").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-comparison-target").as_deref(),
+            Some(format!("main · {} → topic · {}", short(&main), short(&topic)).as_str()),
+            "both sides are the newer tips"
+        );
+        assert_eq!(
+            window.find("proofread-branch-mode/tip-to-tip").checked(),
+            Some(true),
+            "the mode is kept"
+        );
+        let summary = label_of(window, "proofread-update-summary").unwrap();
+        assert!(
+            summary.starts_with(&format!(
+                "Updated · target {} → {}, feature {} → {}",
+                short(&fixture.main_tip),
+                short(&main),
+                short(&fixture.topic_tip),
+                short(&topic)
+            )),
+            "{summary}"
+        );
+    })
+    .expect("updated");
+}
