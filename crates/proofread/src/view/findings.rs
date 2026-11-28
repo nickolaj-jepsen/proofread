@@ -28,8 +28,8 @@ use crate::findings::{self, FindingHandler, PRIVATE_NOTE, ReviewScope};
 enum EditorPurpose {
     /// A new finding about `target`, written against `against`.
     Write {
-        target: FindingTarget,
-        against: ComparisonContext,
+        target: Box<FindingTarget>,
+        against: Box<ComparisonContext>,
         place: String,
         quoted: Option<String>,
     },
@@ -156,8 +156,8 @@ impl Proofread {
         };
         self.open_finding_editor(
             EditorPurpose::Write {
-                target: FindingTarget::Comparison,
-                against,
+                target: Box::new(FindingTarget::Comparison),
+                against: Box::new(against),
                 place: "the whole comparison".to_owned(),
                 quoted: None,
             },
@@ -190,8 +190,8 @@ impl Proofread {
             .map_or_else(String::new, |file| format!("file {}", file.path()));
         self.open_finding_editor(
             EditorPurpose::Write {
-                target,
-                against,
+                target: Box::new(target),
+                against: Box::new(against),
                 place,
                 quoted: None,
             },
@@ -264,8 +264,8 @@ impl Proofread {
         };
         self.open_finding_editor(
             EditorPurpose::Write {
-                target,
-                against,
+                target: Box::new(target),
+                against: Box::new(against),
                 place,
                 quoted,
             },
@@ -498,7 +498,7 @@ impl Proofread {
                 target, against, ..
             } => self
                 .findings
-                .add(&text, against.clone(), target.clone())
+                .add(&text, (**against).clone(), (**target).clone())
                 .map(|_| ()),
             EditorPurpose::Rewrite { id, .. } => self.findings.edit(id, &text),
         };
