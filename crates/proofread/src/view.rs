@@ -4405,6 +4405,15 @@ impl Proofread {
 
 impl Render for Proofread {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The file list gives its column to the diff in a narrow window. The
+        // keyboard must not stay with a pane that is no longer drawn: with no
+        // focused element in the window, no workspace command could be reached.
+        if self.files_navigator(cx)
+            && !self.files_pane_fits(window)
+            && self.history_focus.is_focused(window)
+        {
+            self.detail_focus.focus(window, cx);
+        }
         let theme = cx.theme();
         div()
             .id("proofread-window")

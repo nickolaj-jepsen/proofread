@@ -1152,3 +1152,53 @@ fn a_checkout_finishing_during_a_branch_review_leaves_the_review_where_it_was(
         "the checkout really happened"
     );
 }
+
+#[gpui_kit::test]
+fn narrowing_the_window_does_not_strand_the_keyboard_on_the_list_that_left(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-history-header", cx);
+        assert_eq!(window.find("proofread-history-pane").focused(), Some(true));
+    })
+    .expect("focus the list");
+
+    // The window narrows: the list gives its column to the diff.
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    cx.simulate_window_resize(handle, minimum);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-history-pane").is_none());
+        assert_eq!(
+            window.find("proofread-detail-pane").focused(),
+            Some(true),
+            "the keyboard moved to the diff with the list's column"
+        );
+        // Commands still reach the workspace from the keyboard.
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        assert!(
+            support::picker_input(window).is_some(),
+            "Go to file opens from the keyboard in the narrowed window"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .expect("the narrowed window");
+    settle_until(cx, handle, |window, _| support::picker_input(window).is_none());
+
+    // A picker that was opened and dismissed leaves the workspace usable by
+    // pointer and keyboard alike.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-compare-branches", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-picker").is_some(),
+            "Compare… opens after another picker was dismissed"
+        );
+    })
+    .expect("reopen a picker");
+}
