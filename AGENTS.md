@@ -6,6 +6,7 @@ Use the pinned development shell. [README.md](README.md) is the source for setup
 | --- | --- |
 | Desktop bootstrap or packaging (`proofread-app`, `flake.nix`) | Launch the app; build the Nix package for wrapper/library changes. |
 | Windows, navigation, or persisted UI state (`proofread`) | `proofread` integration targets such as `navigation`, `workspace_layout`, and `restore`. |
+| Reading a branch review: file list, change labels, narrow windows (`proofread`) | `proofread` target `reading_workspace`, then `branch_review` and `github_pull_request`. |
 | Local repository reads or history (`proofread-git`) | `proofread-git` tests, then `proofread` target `local_git` for UI integration. |
 | Review contracts, sample data, or text diffs | Test the owning crate (`proofread-review`, `proofread-sample`, or `proofread-text-diff`) and `proofread` target `sample_review`. |
 | Extension hosting or plugin fixtures | `proofread-extensions` tests and the relevant `plugin_*` integration target in `crates/proofread/tests/`. |
