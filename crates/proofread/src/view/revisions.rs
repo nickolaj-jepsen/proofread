@@ -231,7 +231,7 @@ impl Proofread {
             cx.notify();
             return;
         };
-        if !behind.can_update() {
+        if !behind.is_updatable() {
             self.revisions.refused = Some(
                 "A branch of this review was deleted, so there is nothing to update to.".to_owned(),
             );
@@ -549,7 +549,7 @@ impl Proofread {
                 false,
                 cx,
             );
-            let row = if behind.can_update() {
+            let row = if behind.is_updatable() {
                 row.child(self.update_button("Update review", cx))
             } else {
                 row

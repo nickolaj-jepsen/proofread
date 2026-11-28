@@ -63,7 +63,7 @@ pub(crate) struct Behind {
 impl Behind {
     /// Whether there is anything to update to: a deleted branch has no newer
     /// revision, so the review can only stay where it is.
-    pub(crate) fn can_update(&self) -> bool {
+    pub(crate) fn is_updatable(&self) -> bool {
         !self.moves.iter().any(|m| m.kind == MoveKind::Deleted)
     }
 
@@ -535,7 +535,7 @@ mod tests {
         let text = behind.text("GitHub");
         assert_eq!(text, "The feature branch was rewritten: abc1234 → def5678");
         assert!(!text.contains("new commit"));
-        assert!(behind.can_update());
+        assert!(behind.is_updatable());
     }
 
     #[test]
@@ -546,7 +546,7 @@ mod tests {
             origin: Origin::Local,
             moves: vec![gone],
         };
-        assert!(!behind.can_update());
+        assert!(!behind.is_updatable());
         assert!(behind.text("GitHub").contains("was deleted"));
         assert!(behind.text("GitHub").contains("nothing to update to"));
     }
