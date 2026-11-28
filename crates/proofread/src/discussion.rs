@@ -26,7 +26,7 @@ use proofread_review::{
     ThreadLocation,
 };
 
-use crate::drafts::DraftStore;
+use crate::drafts::{DraftStore, ReplyAttempt, SavedReplies};
 use crate::findings::ReviewScope;
 
 /// The words that say, wherever a thread is read, that it is shared and where
@@ -95,6 +95,65 @@ pub(crate) struct ShownThread {
     pub(crate) reply_unsupported: Option<String>,
     /// The title of the provider the thread comes from.
     pub(crate) provider: String,
+    /// A send that was started in this thread and never confirmed.
+    pub(crate) unconfirmed: Option<UnconfirmedReply>,
+}
+
+/// A reply that may already be on the forge, as the thread says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnconfirmedReply {
+    pub(crate) attempt: ReplyAttempt,
+    /// Whether the thread, as read now, holds a comment by the same account
+    /// with exactly the words that were sent. A hint, never a settlement.
+    pub(crate) looks_posted: bool,
+}
+
+impl UnconfirmedReply {
+    /// The sentence that says what is not known.
+    pub(crate) fn words(&self, provider: &str) -> String {
+        let account = self
+            .attempt
+            .account
+            .as_deref()
+            .map_or_else(String::new, |login| format!(" as {login}"));
+        format!(
+            "Sent, not confirmed: it may already be on {provider}. The send was started on \
+             {}{account}: {}",
+            crate::coverage::describe_time(self.attempt.at),
+            first_words(&self.attempt.text, 80)
+        )
+    }
+
+    /// What the reviewer sees when about to send in a thread that holds one.
+    pub(crate) fn warning(&self, provider: &str) -> String {
+        format!(
+            "An earlier send in this thread on {} was not confirmed, so that reply may already \
+             be on {provider}. Sending again may post a second copy. Check the thread first.",
+            crate::coverage::describe_time(self.attempt.at)
+        )
+    }
+
+    /// The hint, when the thread already holds what was sent.
+    pub(crate) fn hint(&self) -> Option<String> {
+        let account = self.attempt.account.as_deref()?;
+        self.looks_posted.then(|| {
+            format!(
+                "This thread now shows a comment from {account} with exactly this text; that may \
+                 be it. Check, then say what you found."
+            )
+        })
+    }
+}
+
+/// What the reviewer decides about a reply whose send was not confirmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReplySettle {
+    /// It is on the forge: release the private text; nothing is sent.
+    OnForge,
+    /// It is not on the forge: an ordinary unsent reply again.
+    NotOnForge,
+    /// Throw it away.
+    Discard,
 }
 
 impl ShownThread {
@@ -200,7 +259,14 @@ pub(crate) fn thread_label(shown: &ShownThread) -> String {
     if shown.selected {
         label.push_str(" | Selected thread: Ctrl+Alt+R replies in it");
     }
-    if let Some(unsent) = &shown.unsent {
+    if let Some(unconfirmed) = &shown.unconfirmed {
+        label.push_str(" | ");
+        label.push_str(&unconfirmed.words(&shown.provider));
+        if let Some(hint) = unconfirmed.hint() {
+            label.push_str(" | ");
+            label.push_str(&hint);
+        }
+    } else if let Some(unsent) = &shown.unsent {
         label.push_str(&format!(
             " | Unsent reply, private to this device: {}",
             first_words(unsent, 80)
@@ -211,6 +277,9 @@ pub(crate) fn thread_label(shown: &ShownThread) -> String {
 
 /// What a card's buttons ask for, by thread.
 pub(crate) type ThreadHandler = Rc<dyn Fn(&ThreadId, &mut Window, &mut App)>;
+
+/// What a card's way out of a not-confirmed reply asks for, by thread.
+pub(crate) type SettleHandler = Rc<dyn Fn(&ThreadId, ReplySettle, &mut Window, &mut App)>;
 
 /// One thread as a card: that it is a GitHub thread and where, every comment
 /// with its author and time, what became of the last reply, and the one action
@@ -224,6 +293,7 @@ pub(crate) fn card(
     shown: &ShownThread,
     on_reply: ThreadHandler,
     on_select: ThreadHandler,
+    on_settle: SettleHandler,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -290,22 +360,90 @@ pub(crate) fn card(
             })
             .child(words)
     });
-    let unsent = shown.unsent.as_ref().map(|unsent| {
-        let said = format!(
-            "Unsent reply · private to this device, not on {}: {}",
-            shown.provider,
-            first_words(unsent, 80)
-        );
-        div()
-            .id(ElementId::Name(
-                format!("proofread-{scope}-unsent/{}", id.as_str()).into(),
+    let unsent = shown
+        .unsent
+        .as_ref()
+        .filter(|_| shown.unconfirmed.is_none())
+        .map(|unsent| {
+            let said = format!(
+                "Unsent reply · private to this device, not on {}: {}",
+                shown.provider,
+                first_words(unsent, 80)
+            );
+            div()
+                .id(ElementId::Name(
+                    format!("proofread-{scope}-unsent/{}", id.as_str()).into(),
+                ))
+                .role(Role::Label)
+                .test_support()
+                .aria_label(said.clone())
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(said)
+        });
+    let unconfirmed = shown.unconfirmed.as_ref().map(|unconfirmed| {
+        let settle = |name: &'static str, label: String, how: ReplySettle| {
+            let (on_settle, thread) = (on_settle.clone(), id.clone());
+            Button::new(ElementId::Name(
+                format!("proofread-{scope}-{name}/{}", id.as_str()).into(),
             ))
-            .role(Role::Label)
-            .test_support()
-            .aria_label(said.clone())
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(said)
+            .xsmall()
+            .outline()
+            .accessibility_label(label.clone())
+            .label(label)
+            .on_click(move |_: &ClickEvent, window, cx| on_settle(&thread, how, window, cx))
+        };
+        let said = unconfirmed.words(&shown.provider);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .id(ElementId::Name(
+                        format!("proofread-{scope}-unconfirmed/{}", id.as_str()).into(),
+                    ))
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(said.clone())
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(said),
+            )
+            .children(unconfirmed.hint().map(|hint| {
+                div()
+                    .id(ElementId::Name(
+                        format!("proofread-{scope}-unconfirmed-hint/{}", id.as_str()).into(),
+                    ))
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(hint.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(hint)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(settle(
+                        "settle-on",
+                        format!("It is on {}", shown.provider),
+                        ReplySettle::OnForge,
+                    ))
+                    .child(settle(
+                        "settle-off",
+                        format!("It is not on {}", shown.provider),
+                        ReplySettle::NotOnForge,
+                    ))
+                    .child(settle(
+                        "discard",
+                        "Discard".to_owned(),
+                        ReplySettle::Discard,
+                    )),
+            )
     });
     let heading = format!(
         "{} · {} · {}{}",
@@ -352,6 +490,7 @@ pub(crate) fn card(
         .child(body)
         .children(outcome)
         .children(unsent)
+        .children(unconfirmed)
         .children(
             shown
                 .reply_unsupported
@@ -455,6 +594,8 @@ pub(crate) struct Replies {
     store: Option<DraftStore>,
     scope: Option<ReviewScope>,
     texts: BTreeMap<String, String>,
+    /// The threads where a send was started and never confirmed.
+    attempts: BTreeMap<String, ReplyAttempt>,
 }
 
 impl Replies {
@@ -479,10 +620,12 @@ impl Replies {
             self.scope = scope;
             return false;
         }
-        self.texts = match (&self.store, &scope) {
+        let saved = match (&self.store, &scope) {
             (Some(store), Some(scope)) => store.load_replies(&scope.source, &scope.review),
-            _ => BTreeMap::new(),
+            _ => SavedReplies::default(),
         };
+        self.texts = saved.texts;
+        self.attempts = saved.attempts;
         self.scope = scope;
         true
     }
@@ -509,16 +652,74 @@ impl Replies {
         self.keep()
     }
 
-    /// Forget the unsent reply to a thread, as the reply it held was posted.
+    /// Forget the reply to a thread, as the reply it held was posted: the text
+    /// and any attempt that was never confirmed.
     pub(crate) fn clear(&mut self, thread: &ThreadId) -> bool {
         self.texts.remove(thread.as_str());
+        self.attempts.remove(thread.as_str());
         self.keep()
+    }
+
+    /// The attempt to send a reply in this thread that was never confirmed.
+    pub(crate) fn attempt(&self, thread: &ThreadId) -> Option<&ReplyAttempt> {
+        self.attempts.get(thread.as_str())
+    }
+
+    /// Record, before the request leaves, that a send of `attempt` was started.
+    /// Returns whether it reached this device: a send that cannot be recorded
+    /// must not be made.
+    pub(crate) fn begin_attempt(&mut self, thread: &ThreadId, attempt: ReplyAttempt) -> bool {
+        let before = self.attempts.insert(thread.as_str().to_owned(), attempt);
+        if self.keep() {
+            return true;
+        }
+        match before {
+            Some(before) => self.attempts.insert(thread.as_str().to_owned(), before),
+            None => self.attempts.remove(thread.as_str()),
+        };
+        false
+    }
+
+    /// The forge refused it, so the attempt never was one: the text stays an
+    /// ordinary unsent reply.
+    pub(crate) fn forget_attempt(&mut self, thread: &ThreadId) -> bool {
+        self.attempts.remove(thread.as_str()).is_none() || self.keep()
+    }
+
+    /// The reviewer checked and the reply is on the forge: the private text is
+    /// released, and nothing is sent.
+    pub(crate) fn settle_on_forge(&mut self, thread: &ThreadId) -> bool {
+        self.clear(thread)
+    }
+
+    /// The reviewer checked and the reply is not on the forge: it is an
+    /// ordinary unsent reply again, in the words that were sent unless the
+    /// reviewer has since written others.
+    pub(crate) fn settle_not_on_forge(&mut self, thread: &ThreadId) -> bool {
+        if let Some(attempt) = self.attempts.remove(thread.as_str()) {
+            self.texts
+                .entry(thread.as_str().to_owned())
+                .or_insert(attempt.text);
+        }
+        self.keep()
+    }
+
+    /// Throw the reply away: the text and any attempt.
+    pub(crate) fn discard(&mut self, thread: &ThreadId) -> bool {
+        self.clear(thread)
     }
 
     fn keep(&self) -> bool {
         match (&self.store, &self.scope) {
             (Some(store), Some(scope)) => store
-                .save_replies(&scope.source, &scope.review, &self.texts)
+                .save_replies(
+                    &scope.source,
+                    &scope.review,
+                    &SavedReplies {
+                        texts: self.texts.clone(),
+                        attempts: self.attempts.clone(),
+                    },
+                )
                 .is_ok(),
             _ => true,
         }

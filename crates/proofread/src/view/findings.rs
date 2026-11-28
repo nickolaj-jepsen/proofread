@@ -137,7 +137,9 @@ impl Proofread {
             DetailEvent::RunAction(id, key) => self.run_finding_action(id, key, cx),
             DetailEvent::PlaceUnmatched(id) => self.place_unmatched(id, cx),
             DetailEvent::KeepUnmatched(id) => self.keep_unmatched(id, cx),
-            DetailEvent::ReplyTo(_) | DetailEvent::SelectThread(_) => {
+            DetailEvent::ReplyTo(_)
+            | DetailEvent::SelectThread(_)
+            | DetailEvent::SettleReply(..) => {
                 self.on_thread_event(event, window, cx);
             }
             DetailEvent::SetCoverageMode(mode) => self.set_coverage_mode(*mode, cx),

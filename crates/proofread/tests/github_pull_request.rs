@@ -1658,8 +1658,9 @@ fn a_reply_the_forge_refuses_is_never_shown_as_posted_and_can_be_tried_again(
         let card = label_of(window, "proofread-thread/github/1001").unwrap();
         assert!(card.contains("Reply NOT confirmed."), "{card}");
         assert!(
-            card.contains("Unsent reply, private to this device"),
-            "{card}"
+            card.contains("Sent, not confirmed: it may already be on GitHub")
+                && !card.contains("Unsent reply"),
+            "a reply that got no answer is not plainly unsent: {card}"
         );
         assert!(
             !card.contains("Reply sent")
@@ -2540,6 +2541,222 @@ fn a_pull_request_file_the_new_head_renames_needs_another_look_on_its_new_row(
         assert_eq!(
             label_of(window, "proofread-coverage-total").as_deref(),
             Some("1 of 2 files reviewed (1 by you, manually) · 1 needs another look")
+        );
+    })
+    .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// A reply that got no answer is never shown as plainly unsent
+// ---------------------------------------------------------------------------
+
+/// A reviewer who posted a reply whose answer was lost, with the editor closed
+/// and the window still open.
+fn lost_reply(
+    cx: &mut TestAppContext,
+    behavior: ReplyBehavior,
+) -> (GitHub, Environment, AnyWindowHandle) {
+    let github =
+        GitHub::serving([pull_request()]).with_discussion("octo", "proofread", 12, discussion());
+    let environment = Environment::new(github.url());
+    let (handle, view) = open_persistent(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-thread/github/1001").is_some()
+    });
+    start_reply(cx, handle, REPLY);
+    github.on_reply(behavior);
+    let problem = post_and_wait_for_problem(cx, handle);
+    assert!(problem.starts_with("Reply NOT confirmed."), "{problem}");
+    press(cx, handle, "escape");
+    drop(view);
+    (github, environment, handle)
+}
+
+/// The same review in a new process over the same state directory.
+fn restarted_on_the_thread(
+    cx: &mut TestAppContext,
+    environment: &Environment,
+) -> (TestAppContext, AnyWindowHandle) {
+    let mut restarted = cx.new_app();
+    let (reopened, _view) = open_persistent(&mut restarted, environment);
+    settle_until(&mut restarted, reopened, |window| {
+        window.try_find("proofread-thread/github/1001").is_some()
+    });
+    (restarted, reopened)
+}
+
+/// Click a control on a thread's card, turning the diff's wheel until the
+/// card's lower edge, where its buttons are, is on screen.
+fn click_on_card(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
+    for _ in 0..20 {
+        window.render_frame(cx);
+        if window
+            .try_find(id.to_owned())
+            .is_some_and(|button| button.visible())
+        {
+            break;
+        }
+        window.scroll(
+            "diff-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-120.))),
+            cx,
+        );
+    }
+    window.click(id.to_owned(), cx);
+    window.render_frame(cx);
+}
+
+fn thread_card(window: &gpui_kit::Window) -> String {
+    label_of(window, "proofread-thread/github/1001").expect("the thread's card")
+}
+
+#[gpui_kit::test]
+fn a_reply_that_got_no_answer_stays_not_confirmed_after_a_restart_and_can_be_settled(
+    cx: &mut TestAppContext,
+) {
+    // The forge took the reply, and the answer never came.
+    let (github, environment, handle) = lost_reply(cx, ReplyBehavior::AcceptThenDrop);
+
+    // In the same session: never plainly unsent, never sent.
+    cx.update_window(handle, |_, window, _| {
+        let card = thread_card(window);
+        assert!(card.contains("Sent, not confirmed"), "{card}");
+        assert!(card.contains("it may already be on GitHub"), "{card}");
+        assert!(!card.contains("Unsent reply"), "{card}");
+        assert!(!card.contains("Reply sent to GitHub"), "{card}");
+    })
+    .unwrap();
+
+    // After a restart the thread says the same, and nothing is sent by it.
+    let (mut app, reopened) = restarted_on_the_thread(cx, &environment);
+    app.update_window(reopened, |_, window, _| {
+        let card = thread_card(window);
+        assert!(card.contains("Sent, not confirmed"), "{card}");
+        assert!(card.contains("it may already be on GitHub"), "{card}");
+        assert!(!card.contains("Unsent reply"), "{card}");
+        assert!(
+            card.contains("This thread now shows a comment from grace with exactly this text"),
+            "the hint: {card}"
+        );
+    })
+    .unwrap();
+    assert_eq!(github.writes().len(), 1, "the restart sent nothing");
+
+    // Sending it again shows the warning where the reviewer confirms.
+    press(&mut app, reopened, "ctrl-alt-n");
+    press(&mut app, reopened, "ctrl-alt-r");
+    press(&mut app, reopened, "ctrl-enter");
+    settle_until(&mut app, reopened, |window| {
+        window.try_find("proofread-reply-confirmation").is_some()
+    });
+    app.update_window(reopened, |_, window, _| {
+        let warning = label_of(window, "proofread-reply-confirm-unconfirmed")
+            .expect("the confirmation carries the warning");
+        assert!(
+            warning.contains("not confirmed") && warning.contains("second copy"),
+            "{warning}"
+        );
+    })
+    .unwrap();
+    press(&mut app, reopened, "escape");
+    assert_eq!(
+        github.writes().len(),
+        1,
+        "cancelling the confirmation sends nothing"
+    );
+
+    // "It is on GitHub": the private text is released, nothing is sent.
+    app.update_window(reopened, |_, window, cx| {
+        click_on_card(window, cx, "proofread-thread-settle-on/github/1001");
+    })
+    .unwrap();
+    app.run_until_parked();
+    app.update_window(reopened, |_, window, cx| {
+        window.render_frame(cx);
+        let card = thread_card(window);
+        assert!(
+            !card.contains("Sent, not confirmed") && !card.contains("Unsent reply"),
+            "{card}"
+        );
+    })
+    .unwrap();
+    assert_eq!(github.writes().len(), 1, "settling sent nothing");
+    let (mut again, again_handle) = restarted_on_the_thread(&mut app, &environment);
+    again
+        .update_window(again_handle, |_, window, _| {
+            let card = thread_card(window);
+            assert!(
+                !card.contains("Sent, not confirmed") && !card.contains("Unsent reply"),
+                "it stays settled: {card}"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_not_confirmed_reply_that_is_not_there_becomes_an_ordinary_unsent_reply_again(
+    cx: &mut TestAppContext,
+) {
+    let (github, environment, handle) = lost_reply(cx, ReplyBehavior::Drop);
+    cx.update_window(handle, |_, window, _| {
+        assert!(thread_card(window).contains("Sent, not confirmed"));
+    })
+    .unwrap();
+    let (mut app, reopened) = restarted_on_the_thread(cx, &environment);
+    app.update_window(reopened, |_, window, cx| {
+        assert!(thread_card(window).contains("Sent, not confirmed"));
+        click_on_card(window, cx, "proofread-thread-settle-off/github/1001");
+    })
+    .unwrap();
+    app.run_until_parked();
+    app.update_window(reopened, |_, window, cx| {
+        window.render_frame(cx);
+        let card = thread_card(window);
+        assert!(
+            card.contains("Unsent reply, private to this device")
+                && !card.contains("Sent, not confirmed"),
+            "{card}"
+        );
+    })
+    .unwrap();
+    // Posting it now needs no duplicate warning. Pressing the card's button
+    // chose its thread.
+    press(&mut app, reopened, "ctrl-alt-r");
+    press(&mut app, reopened, "ctrl-enter");
+    settle_until(&mut app, reopened, |window| {
+        window.try_find("proofread-reply-confirmation").is_some()
+    });
+    app.update_window(reopened, |_, window, _| {
+        assert!(
+            window
+                .try_find("proofread-reply-confirm-unconfirmed")
+                .is_none()
+        );
+    })
+    .unwrap();
+    assert_eq!(github.writes().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_not_confirmed_reply_can_be_discarded(cx: &mut TestAppContext) {
+    let (_github, environment, _handle) = lost_reply(cx, ReplyBehavior::Drop);
+    let (mut app, reopened) = restarted_on_the_thread(cx, &environment);
+    app.update_window(reopened, |_, window, cx| {
+        click_on_card(window, cx, "proofread-thread-discard/github/1001");
+    })
+    .unwrap();
+    app.run_until_parked();
+    app.update_window(reopened, |_, window, cx| {
+        window.render_frame(cx);
+        let card = thread_card(window);
+        assert!(
+            !card.contains("Sent, not confirmed") && !card.contains("Unsent reply"),
+            "{card}"
         );
     })
     .unwrap();

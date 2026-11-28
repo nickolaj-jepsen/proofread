@@ -91,6 +91,8 @@ pub(crate) enum DetailEvent {
     ReplyTo(ThreadId),
     /// The reviewer chose a GitHub thread, which the thread commands act on.
     SelectThread(ThreadId),
+    /// The reviewer settled a reply whose send was never confirmed.
+    SettleReply(ThreadId, discussion::ReplySettle),
     /// The reviewer chose how coverage is collected.
     SetCoverageMode(CoverageMode),
     /// The reviewer allows analyzers to mark this file again.
@@ -1995,6 +1997,14 @@ fn reply_handler(detail: &Entity<ReviewDetail>) -> ThreadHandler {
     })
 }
 
+fn settle_handler(detail: &Entity<ReviewDetail>) -> discussion::SettleHandler {
+    let detail = detail.clone();
+    std::rc::Rc::new(move |id, how, _, cx| {
+        let id = id.clone();
+        detail.update(cx, |_, cx| cx.emit(DetailEvent::SettleReply(id, how)));
+    })
+}
+
 fn select_handler(detail: &Entity<ReviewDetail>) -> ThreadHandler {
     let detail = detail.clone();
     std::rc::Rc::new(move |id, _, cx| {
@@ -2118,6 +2128,7 @@ impl ReviewDetail {
         let thread_cards = std::rc::Rc::new(shown_threads);
         let reply = reply_handler(&detail);
         let choose = select_handler(&detail);
+        let settle = settle_handler(&detail);
         let handlers = card_handlers(&detail, self.marks.clone(), self.actions.clone());
         let diff = diff
             .annotations(annotations)
@@ -2129,7 +2140,14 @@ impl ReviewDetail {
                     .iter()
                     .find(|shown| &thread_card_id(shown.thread.id()) == annotation.id())
                 {
-                    return discussion::card("thread", shown, reply.clone(), choose.clone(), cx);
+                    return discussion::card(
+                        "thread",
+                        shown,
+                        reply.clone(),
+                        choose.clone(),
+                        settle.clone(),
+                        cx,
+                    );
                 }
                 let found = cards
                     .iter()
@@ -2559,6 +2577,7 @@ impl ReviewDetail {
                 shown,
                 reply_handler(&detail),
                 select_handler(&detail),
+                settle_handler(&detail),
                 cx,
             ));
         }

@@ -196,13 +196,10 @@ impl DraftStore {
         self.file(source, review).with_extension("replies.json")
     }
 
-    /// The unsent replies saved for a review, by thread identity.
-    pub(crate) fn load_replies(
-        &self,
-        source: &ReviewSourceId,
-        review: &ReviewId,
-    ) -> BTreeMap<String, String> {
-        let read = || -> Option<BTreeMap<String, String>> {
+    /// The replies saved for a review, by thread identity: the unsent text and
+    /// the attempts to send that were never confirmed.
+    pub(crate) fn load_replies(&self, source: &ReviewSourceId, review: &ReviewId) -> SavedReplies {
+        let read = || -> Option<RepliesDocument> {
             let file = std::fs::File::open(self.replies_file(source, review)).ok()?;
             let mut text = String::new();
             file.take(MAX_DRAFT_BYTES as u64 + 1)
@@ -212,44 +209,66 @@ impl DraftStore {
                 return None;
             }
             let document: RepliesDocument = serde_json::from_str(&text).ok()?;
-            (document.version == REPLIES_VERSION
+            ((OLDEST_REPLIES_VERSION..=REPLIES_VERSION).contains(&document.version)
                 && document.source == source.as_str()
                 && document.review == review.as_str())
-            .then_some(document.replies)
+            .then_some(document)
         };
-        read()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(thread, text)| {
-                !thread.is_empty()
-                    && thread.len() <= MAX_FIELD
-                    && !text.trim().is_empty()
-                    && text.chars().count() <= MAX_REPLY_CHARS
-            })
-            .take(MAX_REPLIES)
-            .collect()
+        let Some(document) = read() else {
+            return SavedReplies::default();
+        };
+        let kept = |thread: &String| !thread.is_empty() && thread.len() <= MAX_FIELD;
+        SavedReplies {
+            texts: document
+                .replies
+                .into_iter()
+                .filter(|(thread, text)| {
+                    kept(thread)
+                        && !text.trim().is_empty()
+                        && text.chars().count() <= MAX_REPLY_CHARS
+                })
+                .take(MAX_REPLIES)
+                .collect(),
+            attempts: document
+                .unconfirmed
+                .into_iter()
+                .filter(|(thread, attempt)| {
+                    kept(thread)
+                        && !attempt.text.trim().is_empty()
+                        && attempt.text.chars().count() <= MAX_REPLY_CHARS
+                })
+                .take(MAX_REPLIES)
+                .collect(),
+        }
     }
 
-    /// Replace the unsent replies saved for a review. Having none removes the
-    /// file.
+    /// Replace the replies saved for a review. Having none removes the file.
     pub(crate) fn save_replies(
         &self,
         source: &ReviewSourceId,
         review: &ReviewId,
-        replies: &BTreeMap<String, String>,
+        saved: &SavedReplies,
     ) -> std::io::Result<()> {
         let file = self.replies_file(source, review);
-        if replies.is_empty() {
+        if saved.texts.is_empty() && saved.attempts.is_empty() {
             return match std::fs::remove_file(&file) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
             };
         }
         let text = serde_json::to_string_pretty(&RepliesDocument {
-            version: REPLIES_VERSION,
+            // Only a document that carries an attempt needs the newer version,
+            // so every other replies file stays exactly as an older build wrote
+            // and reads it.
+            version: if saved.attempts.is_empty() {
+                OLDEST_REPLIES_VERSION
+            } else {
+                REPLIES_VERSION
+            },
             source: source.as_str().to_owned(),
             review: review.as_str().to_owned(),
-            replies: replies.clone(),
+            replies: saved.texts.clone(),
+            unconfirmed: saved.attempts.clone(),
         })
         .map_err(std::io::Error::other)?;
         if text.len() > MAX_DRAFT_BYTES {
@@ -261,8 +280,36 @@ impl DraftStore {
     }
 }
 
-/// The only replies-document version this build writes and understands.
-const REPLIES_VERSION: u32 = 1;
+/// What this device keeps about the replies to one review's threads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SavedReplies {
+    /// The private text of each unsent reply, by thread.
+    pub(crate) texts: BTreeMap<String, String>,
+    /// The threads where a send was attempted and never confirmed.
+    pub(crate) attempts: BTreeMap<String, ReplyAttempt>,
+}
+
+/// A reply the reviewer confirmed sending whose outcome was never learned: it
+/// may be on the forge. Kept with the reply's text so it survives a restart.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReplyAttempt {
+    /// When the send was started, in seconds since the Unix epoch.
+    pub(crate) at: u64,
+    /// The account it was sent as, when the provider said which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account: Option<String>,
+    /// Exactly the text that was sent.
+    pub(crate) text: String,
+}
+
+/// The oldest replies-document version, which has no attempts.
+const OLDEST_REPLIES_VERSION: u32 = 1;
+
+/// The replies-document version that may carry attempts that were never
+/// confirmed. A build that predates it refuses such a file as newer than it
+/// understands, rather than reading around a field it does not know.
+const REPLIES_VERSION: u32 = 2;
 
 /// The on-disk shape of a review's unsent replies.
 #[derive(Debug, Deserialize, Serialize)]
@@ -272,6 +319,9 @@ struct RepliesDocument {
     source: String,
     review: String,
     replies: BTreeMap<String, String>,
+    /// Absent unless a send was attempted and not confirmed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unconfirmed: BTreeMap<String, ReplyAttempt>,
 }
 
 /// FNV-1a over `bytes` from `seed`.
@@ -1076,7 +1126,10 @@ mod tests {
             .map(|path| (path.clone(), std::fs::read(&path).unwrap()))
             .collect::<Vec<_>>();
 
-        let replies = BTreeMap::from([("github/1001".to_owned(), "I will fix it.".to_owned())]);
+        let replies = SavedReplies {
+            texts: BTreeMap::from([("github/1001".to_owned(), "I will fix it.".to_owned())]),
+            attempts: BTreeMap::new(),
+        };
         store
             .save_replies(saved.source(), saved.review(), &replies)
             .unwrap();
@@ -1089,15 +1142,17 @@ mod tests {
 
         // Another review has its own.
         let other = ReviewId::new("another");
-        assert!(store.load_replies(saved.source(), &other).is_empty());
+        assert_eq!(
+            store.load_replies(saved.source(), &other),
+            SavedReplies::default()
+        );
         // Clearing the last reply removes the file.
         store
-            .save_replies(saved.source(), saved.review(), &BTreeMap::new())
+            .save_replies(saved.source(), saved.review(), &SavedReplies::default())
             .unwrap();
-        assert!(
-            store
-                .load_replies(saved.source(), saved.review())
-                .is_empty()
+        assert_eq!(
+            store.load_replies(saved.source(), saved.review()),
+            SavedReplies::default()
         );
     }
 
@@ -1106,19 +1161,73 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let saved = draft("main..topic");
         let store = store(&dir);
-        let replies = BTreeMap::from([("github/1".to_owned(), "x".to_owned())]);
+        let replies = SavedReplies {
+            texts: BTreeMap::from([("github/1".to_owned(), "x".to_owned())]),
+            attempts: BTreeMap::new(),
+        };
         store
             .save_replies(saved.source(), saved.review(), &replies)
             .unwrap();
         let file = store.replies_file(saved.source(), saved.review());
         for garbage in [&b"{ nope"[..], b"", b"{\"version\":99}"] {
             std::fs::write(&file, garbage).unwrap();
-            assert!(
-                store
-                    .load_replies(saved.source(), saved.review())
-                    .is_empty()
+            assert_eq!(
+                store.load_replies(saved.source(), saved.review()),
+                SavedReplies::default()
             );
         }
+    }
+
+    /// An attempt that was never confirmed survives a restart with the text it
+    /// carried, a file written before attempts existed still loads, and an
+    /// ordinary file keeps the oldest version so an older build reads it.
+    #[test]
+    fn an_unconfirmed_attempt_is_kept_and_old_files_still_load() {
+        let dir = TempDir::new().unwrap();
+        let saved = draft("main..topic");
+        let store = store(&dir);
+        let attempt = ReplyAttempt {
+            at: 1_770_000_000,
+            account: Some("grace".to_owned()),
+            text: "Sent text.".to_owned(),
+        };
+        let replies = SavedReplies {
+            texts: BTreeMap::from([("github/1001".to_owned(), "Sent text.".to_owned())]),
+            attempts: BTreeMap::from([("github/1001".to_owned(), attempt.clone())]),
+        };
+        store
+            .save_replies(saved.source(), saved.review(), &replies)
+            .unwrap();
+        assert_eq!(store.load_replies(saved.source(), saved.review()), replies);
+        let file = store.replies_file(saved.source(), saved.review());
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(written["version"], 2);
+        assert_eq!(written["unconfirmed"]["github/1001"]["account"], "grace");
+
+        // Only an attempt needs the newer version.
+        let plain = SavedReplies {
+            attempts: BTreeMap::new(),
+            ..replies
+        };
+        store
+            .save_replies(saved.source(), saved.review(), &plain)
+            .unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(written["version"], 1);
+        assert!(written.get("unconfirmed").is_none());
+
+        // A version-1 file as an older build wrote it.
+        let old = format!(
+            r#"{{"version":1,"source":"{}","review":"{}","replies":{{"github/7":"Old reply."}}}}"#,
+            saved.source().as_str(),
+            saved.review().as_str()
+        );
+        std::fs::write(&file, old).unwrap();
+        let loaded = store.load_replies(saved.source(), saved.review());
+        assert_eq!(loaded.texts["github/7"], "Old reply.");
+        assert!(loaded.attempts.is_empty());
     }
     use proofread_review::{
         ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, FileId, FileSide,

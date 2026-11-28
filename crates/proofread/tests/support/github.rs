@@ -100,6 +100,9 @@ pub enum ReplyBehavior {
     /// Read the request and hold the answer back for a long while, as a
     /// service that is slow to answer does. The request is on record at once.
     Hold,
+    /// Create the comment as `Accept` does, then close the connection without
+    /// answering: the reply is on the forge and the sender never learns it.
+    AcceptThenDrop,
 }
 
 /// One request the endpoint received.
@@ -906,7 +909,7 @@ fn route_discussion(
                         });
                         return json_answer(status, serde_json::json!({"message": message}));
                     }
-                    ReplyBehavior::Accept => {}
+                    ReplyBehavior::Accept | ReplyBehavior::AcceptThenDrop => {}
                 }
                 let sent: serde_json::Value = request
                     .body
@@ -963,8 +966,9 @@ fn route_discussion(
                         };
                         return json_answer(status, serde_json::json!({"message": message}));
                     }
-                    ReplyBehavior::Accept => {}
+                    ReplyBehavior::Accept | ReplyBehavior::AcceptThenDrop => {}
                 }
+                let hang_up = inner.reply == ReplyBehavior::AcceptThenDrop;
                 let Some(root_id) = root.parse::<u64>().ok().filter(|root| {
                     discussion
                         .review_comments
@@ -1001,7 +1005,10 @@ fn route_discussion(
                     "html_url": format!("https://github.com/{owner}/{repo}/pull/{number}#discussion_r{id}"),
                 });
                 inner.created.push(created.clone());
-                return json_answer(201, created);
+                return Answer {
+                    hang_up,
+                    ..json_answer(201, created)
+                };
             }
             _ => {}
         }

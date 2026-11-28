@@ -39,7 +39,10 @@ use proofread_review::{ConversationKind, Placement, SharedThread, ThreadId, Thre
 
 use super::*;
 use crate::detail::DetailEvent;
-use crate::discussion::{self, Replies, ReplyOutcome, ShownThread, ThreadHandler, first_words};
+use crate::discussion::{
+    self, Replies, ReplyOutcome, ReplySettle, SettleHandler, ShownThread, ThreadHandler,
+    UnconfirmedReply, first_words,
+};
 use crate::drafts::MAX_REPLY_CHARS;
 use crate::findings::ReviewScope;
 
@@ -172,6 +175,17 @@ impl Proofread {
                         placement,
                         unsent: self.discussion.replies.get(thread.id()).map(str::to_owned),
                         outcome: self.discussion.outcomes.get(thread.id()).cloned(),
+                        unconfirmed: self.discussion.replies.attempt(thread.id()).map(|attempt| {
+                            UnconfirmedReply {
+                                looks_posted: attempt.account.as_deref().is_some_and(|login| {
+                                    thread.comments().iter().any(|comment| {
+                                        comment.author() == login
+                                            && comment.body().trim() == attempt.text.trim()
+                                    })
+                                }),
+                                attempt: attempt.clone(),
+                            }
+                        }),
                         selected: self.discussion.cursor.as_ref() == Some(thread.id()),
                         replyable,
                         reply_unsupported: reply_unsupported.clone(),
@@ -393,9 +407,38 @@ impl Proofread {
         match event {
             DetailEvent::ReplyTo(id) => self.reply_to_thread(Some(id.clone()), window, cx),
             DetailEvent::SelectThread(id) => self.select_thread(id, cx),
+            DetailEvent::SettleReply(id, how) => self.settle_reply(id, *how, cx),
             _ => return false,
         }
         true
+    }
+
+    /// The reviewer checked the thread and says what became of a reply whose
+    /// send was never confirmed. Nothing is ever sent from here.
+    fn settle_reply(&mut self, id: &ThreadId, how: ReplySettle, cx: &mut Context<Self>) {
+        let provider = self.opened_provider_title(cx);
+        let kept = match how {
+            ReplySettle::OnForge => self.discussion.replies.settle_on_forge(id),
+            ReplySettle::NotOnForge => self.discussion.replies.settle_not_on_forge(id),
+            ReplySettle::Discard => self.discussion.replies.discard(id),
+        };
+        self.discussion.outcomes.remove(id);
+        let mut words = match how {
+            ReplySettle::OnForge => format!(
+                "Recorded as on {provider}, by you: Proofread could not confirm it. The private \
+                 text was released and nothing was sent."
+            ),
+            ReplySettle::NotOnForge => format!(
+                "Recorded as not on {provider}, by you. The text is an unsent reply again, \
+                 private to this device."
+            ),
+            ReplySettle::Discard => "The reply was discarded. Nothing was sent.".to_owned(),
+        };
+        if !kept {
+            words.push_str(" This could not be written to this device.");
+        }
+        self.say_discussion(words, cx);
+        self.touch_discussion(cx);
     }
 
     /// Start or continue a reply in a thread: the given one, or the selected
@@ -565,7 +608,42 @@ impl Proofread {
     }
 
     /// The reviewer confirmed: the host sends the prepared reply, once.
+    ///
+    /// Before the request leaves, the attempt is written beside the reply, so a
+    /// restart, a lost answer or a crash all leave the reply marked as possibly
+    /// sent. A send that cannot be recorded is not made.
     fn post_reply(&mut self, cx: &mut Context<Self>) {
+        let attempt = match self.extensions.read(cx).forge_write() {
+            Some(ForgeWrite::Confirm(prepared)) => Some((
+                prepared.thread().clone(),
+                crate::drafts::ReplyAttempt {
+                    at: crate::coverage::now(),
+                    account: prepared.account().map(str::to_owned),
+                    text: self
+                        .discussion
+                        .replies
+                        .get(prepared.thread())
+                        .unwrap_or_default()
+                        .to_owned(),
+                },
+            )),
+            _ => None,
+        };
+        if let Some((thread, attempt)) = attempt
+            && !self.discussion.replies.begin_attempt(&thread, attempt)
+        {
+            if let Some(editor) = &mut self.discussion.editor {
+                editor.problem = Some(
+                    "This attempt could not be recorded on this device, so nothing was sent. \
+                     Your text is kept."
+                        .to_owned(),
+                );
+            }
+            self.extensions
+                .update(cx, |host, cx| host.cancel_forge_write(cx));
+            cx.notify();
+            return;
+        }
         self.extensions
             .update(cx, |host, cx| host.confirm_forge_write(cx));
     }
@@ -625,6 +703,10 @@ impl Proofread {
         let sent = outcome == ReplyOutcome::Sent;
         if sent {
             self.discussion.replies.clear(&thread);
+        } else if !matches!(outcome, ReplyOutcome::Unknown(_)) {
+            // The forge answered and did not take it, or it never left: the
+            // attempt recorded before sending was not one.
+            self.discussion.replies.forget_attempt(&thread);
         }
         let show_in_editor = !sent
             && self
@@ -799,6 +881,24 @@ impl Proofread {
             }
             _ => {
                 content = content
+                    .children(self.discussion.replies.attempt(&thread).map(|attempt| {
+                        let warning = UnconfirmedReply {
+                            attempt: attempt.clone(),
+                            looks_posted: false,
+                        }
+                        .warning(&provider);
+                        div()
+                            .id("proofread-reply-unconfirmed")
+                            .role(Role::Alert)
+                            .test_support()
+                            .aria_label(warning.clone())
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(theme.warning)
+                            .child(warning)
+                    }))
                     .child(
                         div()
                             .id("proofread-reply-destination")
@@ -964,6 +1064,29 @@ impl Proofread {
                     self.opened_provider_title(cx)
                 ),
             ))
+            .children(
+                self.discussion
+                    .replies
+                    .attempt(prepared.thread())
+                    .map(|attempt| {
+                        let warning = UnconfirmedReply {
+                            attempt: attempt.clone(),
+                            looks_posted: false,
+                        }
+                        .warning(&self.opened_provider_title(cx));
+                        div()
+                            .id("proofread-reply-confirm-unconfirmed")
+                            .role(Role::Alert)
+                            .test_support()
+                            .aria_label(warning.clone())
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(theme.warning)
+                            .child(warning)
+                    }),
+            )
             .child(line("proofread-reply-confirm-account", account))
             .child(line(
                 "proofread-reply-confirm-request",
@@ -1317,6 +1440,13 @@ impl Proofread {
                         view.update(cx, |this, cx| this.select_thread(&id, cx));
                     })
                 };
+                let on_settle: SettleHandler = {
+                    let view = cx.entity();
+                    std::rc::Rc::new(move |id, how, _, cx| {
+                        let id = id.clone();
+                        view.update(cx, |this, cx| this.settle_reply(&id, how, cx));
+                    })
+                };
                 if !set.conversation().is_empty() {
                     rows = rows.child(
                         div()
@@ -1358,6 +1488,7 @@ impl Proofread {
                             shown,
                             on_reply.clone(),
                             on_select.clone(),
+                            on_settle.clone(),
                             cx,
                         ));
                     }
