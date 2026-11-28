@@ -1063,6 +1063,20 @@ impl ComparisonBridge {
         }
     }
 
+    /// Have the host send the review the reviewer confirmed, once.
+    ///
+    /// Deferred like [`Self::start_fetch`]: it starts a task on the host entity.
+    pub(crate) fn start_send(cx: &mut App, job: crate::forge::SendJob) {
+        let owner = cx
+            .try_global::<Self>()
+            .and_then(|bridge| bridge.owner.borrow().clone());
+        if let Some(owner) = owner {
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |host, cx| host.start_submission_send(job, cx));
+            });
+        }
+    }
+
     /// The bridge's state, if a host installed one.
     pub(crate) fn state(cx: &App) -> Option<Rc<RefCell<BridgeState>>> {
         cx.try_global::<Self>().map(|bridge| bridge.state.clone())

@@ -248,7 +248,8 @@ fn render_forge(
                     Answer::Threads(_)
                     | Answer::Prepared(_)
                     | Answer::Comment(_)
-                    | Answer::Revisions(_),
+                    | Answer::Revisions(_)
+                    | Answer::Submitted(_),
                 ) => {
                     let failure = "The forge provider answered a review request with a \
                                    discussion or a prepared write."
@@ -306,6 +307,7 @@ fn answer_side_requests(
                     .map_err(|error| format!("The forge answer was refused: {error}"))
             });
         let mut job = None;
+        let send;
         {
             let mut state = bridge.borrow_mut();
             match answer {
@@ -320,6 +322,9 @@ fn answer_side_requests(
                 }
                 Ok(Answer::Revisions(latest)) => {
                     state.store_revisions(payload.token, generation, &provider, latest);
+                }
+                Ok(Answer::Submitted(created)) => {
+                    state.store_submitted(payload.token, generation, &provider, created);
                 }
                 Ok(Answer::Fetch(requests)) => {
                     job = state.begin_side_fetch(payload.token, generation, &provider, requests);
@@ -343,9 +348,15 @@ fn answer_side_requests(
                     state.fail_side(generation, crate::forge::ForgeFailure::other(problem));
                 }
             }
+            // A confirmed review whose head was found unchanged is sent now,
+            // once, by the host.
+            send = state.take_pending_send();
         }
         if let Some(job) = job {
             crate::bridge::ComparisonBridge::start_fetch(cx, job);
+        }
+        if let Some(send) = send {
+            crate::bridge::ComparisonBridge::start_send(cx, send);
         }
         crate::bridge::ComparisonBridge::notify_owner(cx);
         cx.refresh_windows();

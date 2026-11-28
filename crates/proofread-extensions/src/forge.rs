@@ -34,17 +34,23 @@ use gpui_shell::ComponentDataValue;
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
     ReviewId, ReviewMetadata, ReviewRevision, ReviewSet, ReviewSource, ReviewSourceId, Snapshot,
-    SnapshotId, SourceProvenance,
+    SnapshotId, SourceProvenance, Submission, Verdict,
 };
 
 mod discussion;
 mod revisions;
+mod submission;
 
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
 pub use revisions::{ForgeRevisions, ForgeUpdate, RevisionCheck};
+pub use submission::{
+    ForgeSubmission, PreparedSubmission, ReviewMoved, SentFinding, SentReview, SubmitRefusal,
+    WrittenComment,
+};
 
 use crate::accounts::{AccountStore, Secret};
 use crate::exchange::{self, BodyUse, ProviderRequest, ProviderResponse};
+pub(crate) use discussion::SendJob;
 
 /// The function a plugin calls from its view's `init` to declare its forge
 /// provider. It returns the load-session token the plugin passes to
@@ -154,7 +160,7 @@ pub(crate) const FETCH_SCHEMA: &str = "proofread.forge-fetch/1";
 pub(crate) const FAILURE_SCHEMA: &str = "proofread.forge-failure/1";
 
 /// The longest failure message a provider may supply.
-const MAX_FAILURE_MESSAGE: usize = 300;
+const MAX_FAILURE_MESSAGE: usize = 600;
 
 /// What a forge provider can do. A provider declares the operations it
 /// supports; the host never asks for one it did not declare.
@@ -172,6 +178,11 @@ pub enum ForgeCapability {
     Reply,
     /// Say where an opened review is now: its base and head. Read-only.
     Revisions,
+    /// Prepare the review the reviewer submits: the selected findings, a
+    /// summary and a verdict. The host shows the prepared request to the
+    /// reviewer and sends it only once they confirm. A provider that declares
+    /// this also declares which verdicts it supports.
+    Submit,
 }
 
 impl ForgeCapability {
@@ -182,6 +193,7 @@ impl ForgeCapability {
             "threads" => Some(Self::Threads),
             "reply" => Some(Self::Reply),
             "revisions" => Some(Self::Revisions),
+            "submit" => Some(Self::Submit),
             _ => None,
         }
     }
@@ -191,6 +203,8 @@ impl ForgeCapability {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProviderOptions {
     pub(crate) operations: Option<Vec<ForgeCapability>>,
+    /// The verdicts a provider that submits reviews supports.
+    pub(crate) verdicts: Vec<Verdict>,
     pub(crate) hosts: Vec<String>,
     pub(crate) api_base: Option<String>,
 }
@@ -209,10 +223,23 @@ impl ProviderOptions {
                     let mut operations = Vec::new();
                     for name in names {
                         operations.push(ForgeCapability::parse(&name).ok_or_else(|| {
-                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads`, `reply` or `revisions`")
+                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads`, `reply`, `revisions` or `submit`")
                         })?);
                     }
                     options.operations = Some(operations);
+                }
+                "verdicts" => {
+                    for name in strings(value, "verdicts")? {
+                        let verdict = Verdict::from_token(&name).ok_or_else(|| {
+                            format!(
+                                "unknown verdict `{name}`; expected `comment`, `approve` or \
+                                 `request-changes`"
+                            )
+                        })?;
+                        if !options.verdicts.contains(&verdict) {
+                            options.verdicts.push(verdict);
+                        }
+                    }
                 }
                 "hosts" => {
                     options.hosts = strings(value, "hosts")?
@@ -257,6 +284,7 @@ pub struct ForgeProviderContribution {
     /// The load session of that plugin's load, which its surface must echo.
     session: u64,
     operations: Vec<ForgeCapability>,
+    verdicts: Vec<Verdict>,
     hosts: Vec<String>,
     api_base: Option<String>,
 }
@@ -280,6 +308,16 @@ impl ForgeProviderContribution {
     /// Whether the provider declared this operation.
     pub fn supports(&self, capability: ForgeCapability) -> bool {
         self.operations.contains(&capability)
+    }
+
+    /// The verdicts the provider supports when it submits a review; none when
+    /// it does not submit.
+    pub fn verdicts(&self) -> &[Verdict] {
+        if self.supports(ForgeCapability::Submit) {
+            &self.verdicts
+        } else {
+            &[]
+        }
     }
 
     /// The web addresses' hosts this provider opens reviews from.
@@ -314,6 +352,11 @@ pub(crate) enum ForgeOperation {
     Written { url: String, root: String },
     /// Say where the review `url` names is now.
     Revisions { url: String },
+    /// Prepare the submission of selected findings and a verdict to the review
+    /// `url` names.
+    Submit { url: String, submission: Submission },
+    /// Read the review the forge created from an accepted submission.
+    Submitted { url: String },
 }
 
 /// The base and head revision identities an opened review must be read at.
@@ -456,6 +499,8 @@ pub(crate) enum Answer {
     Comment(proofread_review::ThreadComment),
     /// Where an opened review is now.
     Revisions(ForgeRevisions),
+    /// The review the forge created from an accepted submission.
+    Submitted(submission::CreatedReview),
 }
 
 /// Everything the forge bridge owns, in one place.
@@ -496,6 +541,8 @@ pub(crate) struct ForgeState {
     update_state: Option<ForgeUpdate>,
     update_job: Option<discussion::Job>,
     staged: Option<revisions::Staged>,
+    /// The review being submitted, and the request that works on it.
+    submit: submission::SubmitState,
 }
 
 impl ForgeState {
@@ -603,6 +650,18 @@ impl ForgeState {
                  characters"
             ));
         }
+        if options
+            .operations
+            .as_ref()
+            .is_some_and(|operations| operations.contains(&ForgeCapability::Submit))
+            && options.verdicts.is_empty()
+        {
+            return Err(
+                "a provider that declares `submit` must also declare the `verdicts` it \
+                 supports"
+                    .to_owned(),
+            );
+        }
         if let Some(api) = &options.api_base
             && !(api.starts_with("https://")
                 && api.len() <= 200
@@ -651,6 +710,7 @@ impl ForgeState {
             operations: options
                 .operations
                 .unwrap_or_else(|| vec![ForgeCapability::List]),
+            verdicts: options.verdicts,
             hosts: options.hosts,
             api_base: options.api_base,
         });
@@ -822,6 +882,10 @@ impl ForgeState {
                 json!({"kind": "written", "url": url, "thread": root})
             }
             ForgeOperation::Revisions { url } => json!({"kind": "revisions", "url": url}),
+            ForgeOperation::Submit { url, submission } => {
+                submission::operation_json(url, submission)
+            }
+            ForgeOperation::Submitted { url } => json!({"kind": "submitted", "url": url}),
             ForgeOperation::List => json!({"kind": "list"}),
             ForgeOperation::Open { url, pinned: None } => json!({"kind": "open", "url": url}),
             ForgeOperation::Open {
@@ -1120,6 +1184,7 @@ pub(crate) fn translate_answer(
         discussion::WRITE_SCHEMA => discussion::translate_prepared(value, request),
         discussion::COMMENT_SCHEMA => discussion::translate_comment(value, request),
         revisions::REVISIONS_SCHEMA => revisions::translate_revisions(value, request),
+        submission::SUBMITTED_SCHEMA => submission::translate_submitted(value, request),
         FAILURE_SCHEMA => {
             only(
                 fields,
@@ -1141,11 +1206,12 @@ pub(crate) fn translate_answer(
         }
         other => Err(format!(
             "the answer schema is `{other}`, expected `{RESULT_SCHEMA}`, `{FETCH_SCHEMA}`, \
-             `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}` or `{}`",
+             `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}`, `{}` or `{}`",
             discussion::THREADS_SCHEMA,
             discussion::WRITE_SCHEMA,
             discussion::COMMENT_SCHEMA,
-            revisions::REVISIONS_SCHEMA
+            revisions::REVISIONS_SCHEMA,
+            submission::SUBMITTED_SCHEMA
         )),
     }
 }
@@ -2174,6 +2240,7 @@ mod tests {
                     operations: Some(vec![ForgeCapability::Open]),
                     hosts: vec!["github.com".to_owned()],
                     api_base: Some("https://api.github.com".to_owned()),
+                    ..ProviderOptions::default()
                 },
             )
             .expect("declared");

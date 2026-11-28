@@ -180,6 +180,9 @@ impl ForgeWrite {
 /// A write the provider described, validated.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreparedWrite {
+    /// The review request it carries, read back from the request itself, when
+    /// the operation was a submission.
+    pub(super) review: Option<super::submission::ReviewWrite>,
     pub(crate) path: String,
     pub(crate) body: serde_json::Value,
     pub(crate) accept: Option<String>,
@@ -228,6 +231,8 @@ pub(super) enum Slot {
     Revisions,
     /// A newer revision of the opened review, read to replace it.
     Update,
+    /// The review being submitted.
+    Submit,
 }
 
 // ---------------------------------------------------------------------------
@@ -469,7 +474,7 @@ pub(crate) fn translate_threads(
     )))
 }
 
-fn to_json(value: &ComponentDataValue) -> serde_json::Value {
+pub(super) fn to_json(value: &ComponentDataValue) -> serde_json::Value {
     match value {
         ComponentDataValue::Null => serde_json::Value::Null,
         ComponentDataValue::Boolean(flag) => (*flag).into(),
@@ -538,14 +543,28 @@ pub(crate) fn translate_prepared(
         }
     };
     let encoded = serde_json::to_string(&body).map_err(|error| error.to_string())?;
-    if encoded.len() > MAX_WRITE_BODY {
-        return Err(format!("write body is larger than {MAX_WRITE_BODY} bytes"));
+    let bound = match &request.operation {
+        ForgeOperation::Submit { .. } => super::submission::MAX_SUBMISSION_WRITE_BYTES,
+        _ => MAX_WRITE_BODY,
+    };
+    if encoded.len() > bound {
+        return Err(format!("write body is larger than {bound} bytes"));
     }
     if let ForgeOperation::Reply { text, .. } = &request.operation
         && !carries(&body, text)
     {
         return Err("the prepared request does not carry the reviewer's text unchanged".to_owned());
     }
+    // A submission is read back from the request itself: the host knows what the
+    // reviewer selected, and refuses a request that carries more, less or
+    // something changed.
+    let review = match &request.operation {
+        ForgeOperation::Submit { submission, .. } => Some(
+            super::submission::ReviewWrite::read(&body, submission)
+                .map_err(|problem| format!("the prepared review was refused: {problem}"))?,
+        ),
+        _ => None,
+    };
     let accept = match optional(write, "accept") {
         None => None,
         Some(value) => {
@@ -574,6 +593,7 @@ pub(crate) fn translate_prepared(
         Some(_) => Some(short_text(write, "account", "write", MAX_AUTHOR)?),
     };
     Ok(Answer::Prepared(PreparedWrite {
+        review,
         path,
         body,
         accept,
@@ -621,6 +641,7 @@ impl ForgeState {
         self.threads_job = None;
         self.write = None;
         self.write_job = None;
+        self.forget_submission();
         self.forget_revisions();
     }
 
@@ -781,7 +802,7 @@ impl ForgeState {
         }
     }
 
-    fn slot_of(&self, generation: u64) -> Option<Slot> {
+    pub(super) fn slot_of(&self, generation: u64) -> Option<Slot> {
         if self
             .threads_job
             .as_ref()
@@ -806,6 +827,13 @@ impl ForgeState {
             .is_some_and(|job| job.request.generation == generation)
         {
             Some(Slot::Update)
+        } else if self
+            .submit
+            .job
+            .as_ref()
+            .is_some_and(|job| job.request.generation == generation)
+        {
+            Some(Slot::Submit)
         } else {
             None
         }
@@ -817,6 +845,7 @@ impl ForgeState {
             Slot::Write => self.write_job.as_ref(),
             Slot::Revisions => self.revisions_job.as_ref(),
             Slot::Update => self.update_job.as_ref(),
+            Slot::Submit => self.submit.job.as_ref(),
         }
     }
 
@@ -826,6 +855,7 @@ impl ForgeState {
             Slot::Write => self.write_job.as_mut(),
             Slot::Revisions => self.revisions_job.as_mut(),
             Slot::Update => self.update_job.as_mut(),
+            Slot::Submit => self.submit.job.as_mut(),
         }
     }
 
@@ -849,12 +879,18 @@ impl ForgeState {
         {
             return Vec::new();
         }
-        [Slot::Threads, Slot::Write, Slot::Revisions, Slot::Update]
-            .into_iter()
-            .filter_map(|slot| self.job(slot))
-            .filter(|job| !job.fetching && !job.answered && job.request.provider == provider)
-            .map(|job| job.request.clone())
-            .collect()
+        [
+            Slot::Threads,
+            Slot::Write,
+            Slot::Revisions,
+            Slot::Update,
+            Slot::Submit,
+        ]
+        .into_iter()
+        .filter_map(|slot| self.job(slot))
+        .filter(|job| !job.fetching && !job.answered && job.request.provider == provider)
+        .map(|job| job.request.clone())
+        .collect()
     }
 
     /// Accepts a provider's request for host-made requests on a secondary
@@ -993,6 +1029,10 @@ impl ForgeState {
                 self.update_state = Some(ForgeUpdate::Failed(failure));
                 true
             }
+            Some(Slot::Submit) => {
+                self.fail_submission(failure);
+                true
+            }
             None => false,
         }
     }
@@ -1036,8 +1076,10 @@ impl ForgeState {
         provider: &str,
         prepared: PreparedWrite,
     ) -> bool {
-        if self.live(token, generation, provider) != Some(Slot::Write) {
-            return false;
+        match self.live(token, generation, provider) {
+            Some(Slot::Write) => {}
+            Some(Slot::Submit) => return self.store_prepared_submission(prepared),
+            _ => return false,
         }
         self.touch();
         let Some(ForgeWrite::Preparing { thread }) = self.write.clone() else {
@@ -1160,7 +1202,7 @@ impl ForgeState {
             Ok(response) => {
                 self.write = Some(ForgeWrite::NotPosted {
                     thread,
-                    why: explain_rejection(&title, &response),
+                    why: explain_rejection(&title, &response, Write::Reply),
                 });
                 self.write_job = None;
             }
@@ -1199,8 +1241,19 @@ impl ForgeState {
     }
 }
 
+/// What a write was, for the words that say why the forge did not take it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Write {
+    Reply,
+    Review,
+}
+
 /// Why the forge did not take a write, in words the reviewer acts on.
-fn explain_rejection(title: &str, response: &exchange::WriteResponse) -> String {
+pub(super) fn explain_rejection(
+    title: &str,
+    response: &exchange::WriteResponse,
+    write: Write,
+) -> String {
     let said = response
         .body
         .as_deref()
@@ -1218,11 +1271,21 @@ fn explain_rejection(title: &str, response: &exchange::WriteResponse) -> String 
         401 => {
             format!("{title} did not accept the connected account (HTTP 401). Connect it again.")
         }
+        403 if write == Write::Review => format!(
+            "{title} does not allow the connected account to submit a review here (HTTP 403)."
+        ),
         403 => format!("{title} does not allow the connected account to reply here (HTTP 403)."),
+        404 if write == Write::Review => format!(
+            "{title} says the pull request no longer exists, or the account cannot see it \
+             (HTTP 404)."
+        ),
         404 => format!(
             "{title} says the thread or the pull request no longer exists, or the account \
              cannot see it (HTTP 404)."
         ),
+        422 if write == Write::Review => {
+            format!("{title} did not accept this review (HTTP 422). Nothing was published.")
+        }
         422 => format!("{title} did not accept this reply (HTTP 422)."),
         status => format!("{title} answered with an error (HTTP {status})."),
     };
@@ -1271,6 +1334,7 @@ mod tests {
                     ]),
                     hosts: vec!["github.com".to_owned()],
                     api_base: Some("https://api.github.com".to_owned()),
+                    ..ProviderOptions::default()
                 },
             )
             .expect("declared");
@@ -1378,6 +1442,7 @@ mod tests {
             request.generation,
             "github",
             PreparedWrite {
+                review: None,
                 path: REPLY_PATH.to_owned(),
                 body: serde_json::json!({"body": "Thanks!"}),
                 accept: None,
@@ -1411,6 +1476,7 @@ mod tests {
                 request.generation,
                 "github",
                 PreparedWrite {
+                    review: None,
                     path: REPLY_PATH.to_owned(),
                     body: serde_json::json!({"body": "Thanks!"}),
                     accept: None,

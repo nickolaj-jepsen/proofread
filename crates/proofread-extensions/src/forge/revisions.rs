@@ -25,8 +25,8 @@ pub(crate) const REVISIONS_SCHEMA: &str = "proofread.forge-revisions/1";
 /// gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForgeRevisions {
-    base: (String, String),
-    head: (String, String),
+    pub(super) base: (String, String),
+    pub(super) head: (String, String),
 }
 
 impl ForgeRevisions {
@@ -216,6 +216,9 @@ impl ForgeState {
             request.operation = operation.clone();
         }
         self.last_open = Some((staged.provider, operation));
+        // What was being prepared was pinned to the revisions this update
+        // leaves: it belongs to nothing now.
+        self.forget_submission();
         self.reviews = Some(staged.reviews);
         self.failure = None;
         self.update_state = None;
@@ -234,8 +237,16 @@ impl ForgeState {
         provider: &str,
         latest: ForgeRevisions,
     ) -> bool {
-        if self.live(token, generation, provider) != Some(Slot::Revisions) {
-            return false;
+        match self.live(token, generation, provider) {
+            Some(Slot::Revisions) => {}
+            Some(Slot::Submit) => {
+                // A submission reads where the review is now for itself: its
+                // answer is for the submission, not for the notice about a
+                // newer revision.
+                self.submit_checked(latest);
+                return true;
+            }
+            _ => return false,
         }
         self.touch();
         if let Some(job) = self.revisions_job.as_mut() {

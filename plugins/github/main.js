@@ -40,9 +40,18 @@
 // the host did send it, it calls this provider again (`written`) with what
 // GitHub answered, and this provider says which comment was created.
 //
-// Operations this provider does not declare (listing, verdicts) are not offered
-// by the host; they are future operations on this same contract and need no
-// change to how a request is made.
+// Submitting a review (`submit`) is the other write, and it cannot send either.
+// The host gives this provider only the findings the reviewer selected, a
+// summary, a verdict and the revisions the review is pinned to. The provider
+// reads the diff GitHub has for those revisions (a GET), checks that every
+// comment is on a line GitHub's diff contains, and answers with the one
+// `POST .../pulls/N/reviews` that would create the review. The host reads that
+// request back against what the reviewer selected, shows it, rechecks the pull
+// request's head and sends it only after the reviewer confirms.
+//
+// Operations this provider does not declare (listing) are not offered by the
+// host; they are future operations on this same contract and need no change to
+// how a request is made.
 import { View, div } from "gpui-kit";
 import { ForgeReviews } from "proofread-native";
 import { declare_headless, register_forge_provider } from "proofread";
@@ -56,6 +65,7 @@ const RESULT_SCHEMA = "proofread.forge-reviews/2";
 const THREADS_SCHEMA = "proofread.forge-threads/1";
 const WRITE_SCHEMA = "proofread.forge-write/1";
 const COMMENT_SCHEMA = "proofread.forge-comment/1";
+const SUBMITTED_SCHEMA = "proofread.forge-submitted/1";
 const REVISIONS_SCHEMA = "proofread.forge-revisions/1";
 const FETCH_SCHEMA = "proofread.forge-fetch/1";
 const FAILURE_SCHEMA = "proofread.forge-failure/1";
@@ -547,6 +557,170 @@ function describeWritten(generation, provider, responses) {
   });
 }
 
+// The lines of one file's diff that a review comment may be placed on, from the
+// `patch` GitHub gives for it: the lines of the original side a hunk shows
+// (context and removals) and the lines of the modified side (context and
+// additions). GitHub refuses a comment on any other line.
+function diffLines(patch) {
+  const left = new Set();
+  const right = new Set();
+  let before = 0;
+  let after = 0;
+  for (const line of String(patch).split("\n")) {
+    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (header) {
+      before = Number(header[1]);
+      after = Number(header[2]);
+      continue;
+    }
+    if (line.startsWith("\\")) continue; // "\ No newline at end of file"
+    if (line.startsWith("+")) {
+      right.add(after);
+      after += 1;
+    } else if (line.startsWith("-")) {
+      left.add(before);
+      before += 1;
+    } else if (line.startsWith(" ")) {
+      left.add(before);
+      right.add(after);
+      before += 1;
+      after += 1;
+    }
+  }
+  return { left, right };
+}
+
+// Which line comments GitHub's diff cannot take, each with why. A file whose
+// diff GitHub did not give (large or binary files come with no `patch`) cannot
+// be checked beforehand, so its comments are sent as they are and GitHub's own
+// answer is shown if it refuses them; nothing is moved anywhere else.
+function linesOutsideTheDiff(findings, compared) {
+  const files = new Map((compared.files ?? []).map((file) => [file.filename, file]));
+  const complete = (compared.files ?? []).length < MAX_FILES;
+  const outside = [];
+  for (const found of findings) {
+    if (found.kind !== "line") continue;
+    const file = files.get(found.path);
+    const place = `${found.path} line ${found.line} (${found.side} side)`;
+    if (!file) {
+      if (complete) outside.push(`${place}: the pull request does not change this file`);
+      continue;
+    }
+    if (typeof file.patch !== "string") continue;
+    const lines = diffLines(file.patch);
+    const known = found.side === "original" ? lines.left : lines.right;
+    if (!known.has(found.line)) {
+      outside.push(`${place}: that line is not in GitHub's diff of this pull request`);
+    }
+  }
+  return outside;
+}
+
+// Prepares a review: the one request that would create it. It sends nothing.
+function prepareSubmission(generation, provider, url, operation, responses) {
+  const fail = (kind, message) =>
+    answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
+  const match = PULL_URL.exec(url);
+  if (!match) return fail("failed", "That is not a GitHub pull request.");
+  const [, owner, repo, number] = match;
+  const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const findings = operation.findings ?? [];
+  const lines = findings.filter((found) => found.kind === "line");
+  const user = responses.get("user");
+  if (!user) {
+    // Who the review would be posted as, and GitHub's diff of the revisions the
+    // review is pinned to, which says what lines a comment can be placed on.
+    return answer(generation, provider, {
+      schema: FETCH_SCHEMA,
+      requests: [
+        { id: "user", path: "/user", accept: JSON_ACCEPT },
+        ...(lines.length > 0
+          ? [
+              {
+                id: "compare",
+                path: `${base}/compare/${operation.base}...${operation.head}?per_page=100`,
+                accept: JSON_ACCEPT,
+              },
+            ]
+          : []),
+      ],
+    });
+  }
+  const refused = refusal(generation, provider, user, "account");
+  if (refused) return refused;
+  const login = shorten(parse(user).login, 100);
+
+  const compare = responses.get("compare");
+  if (lines.length > 0 && compare && compare.status === 200) {
+    const outside = linesOutsideTheDiff(lines, parse(compare));
+    if (outside.length > 0) {
+      const shown = outside.slice(0, 3).join("; ");
+      const more = outside.length > 3 ? `; and ${outside.length - 3} more` : "";
+      return fail(
+        "failed",
+        `GitHub would refuse ${outside.length === 1 ? "a comment" : "these comments"}: ${shown}${more}. Nothing was sent. Deselect or rewrite the finding; it was not moved anywhere else.`,
+      );
+    }
+  }
+
+  // The review's body: the summary, then every finding that is not a comment on
+  // a line. GitHub reviews have no file-level comments, so a finding on a file
+  // is sent here under the file's path, never as something it was not.
+  const parts = [];
+  if (operation.summary) parts.push(operation.summary);
+  for (const found of findings) {
+    if (found.kind === "comparison") parts.push(found.text);
+  }
+  for (const found of findings) {
+    if (found.kind === "file") parts.push(`On the file \`${found.path}\`:\n${found.text}`);
+  }
+  const body = parts.join("\n\n");
+  const comments = lines.map((found) => ({
+    path: found.path,
+    line: found.line,
+    side: found.side === "original" ? "LEFT" : "RIGHT",
+    body: found.text,
+  }));
+  const events = { comment: "COMMENT", approve: "APPROVE", "request-changes": "REQUEST_CHANGES" };
+  const event = events[operation.verdict];
+  if (!event) return fail("failed", "GitHub does not take that verdict.");
+  return answer(generation, provider, {
+    schema: WRITE_SCHEMA,
+    write: {
+      method: "POST",
+      path: `${base}/pulls/${number}/reviews`,
+      body: {
+        commit_id: operation.head,
+        event,
+        ...(body ? { body } : {}),
+        ...(comments.length > 0 ? { comments } : {}),
+      },
+      accept: JSON_ACCEPT,
+      destination: `Review on ${owner}/${repo}#${number} on GitHub`,
+      account: login || "the connected account",
+    },
+  });
+}
+
+// Says which review GitHub created from an accepted submission.
+function describeSubmitted(generation, provider, responses) {
+  const fail = (message) =>
+    answer(generation, provider, { schema: FAILURE_SCHEMA, kind: "failed", message });
+  const written = responses.get("written");
+  if (!written || typeof written.text !== "string") {
+    return fail("GitHub's answer to the review could not be read.");
+  }
+  const created = parse(written);
+  if (created.id == null) return fail("GitHub's answer to the review named no review.");
+  return answer(generation, provider, {
+    schema: SUBMITTED_SCHEMA,
+    submitted: {
+      id: String(created.id),
+      ...(created.html_url ? { url: shorten(created.html_url, 300).replace(/\s/g, "") } : {}),
+    },
+  });
+}
+
 function provide(generation, provider, operationText, responsesText, _cx) {
   if (provider !== PROVIDER) throw new Error(`unknown forge provider ${provider}`);
   const operation = JSON.parse(operationText);
@@ -560,6 +734,10 @@ function provide(generation, provider, operationText, responsesText, _cx) {
       return prepareReply(generation, provider, operation.url, operation.thread, operation.text, responses);
     case "written":
       return describeWritten(generation, provider, responses);
+    case "submit":
+      return prepareSubmission(generation, provider, operation.url, operation, responses);
+    case "submitted":
+      return describeSubmitted(generation, provider, responses);
     case "revisions":
       return checkRevisions(generation, provider, operation.url, responses);
     default:
@@ -576,7 +754,8 @@ export default class GitHubProvider extends View {
     // This plugin draws nothing of its own: it only answers the host.
     declare_headless();
     this.token = register_forge_provider(PROVIDER, PROVIDER_TITLE, {
-      operations: ["open", "threads", "reply", "revisions"],
+      operations: ["open", "threads", "reply", "revisions", "submit"],
+      verdicts: ["comment", "approve", "request-changes"],
       hosts: HOSTS,
       api: API,
     });

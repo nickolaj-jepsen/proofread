@@ -97,7 +97,7 @@ impl Environment {
         copy_directory(&bundled_plugins(), &bundled);
         let main = bundled.join("github/main.js");
         let source = std::fs::read_to_string(&main).expect("the plugin source");
-        let declared = "operations: [\"open\", \"threads\", \"reply\", \"revisions\"],";
+        let declared = "operations: [\"open\", \"threads\", \"reply\", \"revisions\", \"submit\"],";
         assert!(
             source.contains(declared),
             "the plugin declares its operations"

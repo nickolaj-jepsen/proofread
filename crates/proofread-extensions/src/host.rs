@@ -33,8 +33,9 @@ use crate::catalog::PluginCatalog;
 use crate::exchange::{self, ProviderResponse};
 use crate::forge::{
     DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeFailure, ForgeProviderContribution,
-    ForgeState, ForgeThreads, ForgeUpdate, ForgeWrite, PinnedRevisions, ProviderOptions,
-    REGISTER_PROVIDER_FUNCTION, ReplyRefusal, RevisionCheck,
+    ForgeState, ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWrite, PinnedRevisions,
+    ProviderOptions, REGISTER_PROVIDER_FUNCTION, ReplyRefusal, RevisionCheck, SendJob,
+    SubmitRefusal,
 };
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
@@ -257,6 +258,8 @@ pub struct ExtensionHost {
     /// The reply being sent. Dropping it stops waiting for the answer; it does
     /// not recall a request the forge may already have received.
     sending: Option<Task<()>>,
+    /// The task sending a confirmed review.
+    submitting: Option<Task<()>>,
 }
 
 impl ExtensionHost {
@@ -399,6 +402,7 @@ impl ExtensionHost {
             fetch: None,
             side_fetches: BTreeMap::new(),
             sending: None,
+            submitting: None,
         }
     }
 
@@ -429,6 +433,7 @@ impl ExtensionHost {
             fetch: None,
             side_fetches: BTreeMap::new(),
             sending: None,
+            submitting: None,
         }
     }
 
@@ -937,6 +942,80 @@ impl ExtensionHost {
             });
         });
         self.sending = Some(task);
+        cx.notify();
+    }
+
+    /// Where the review being submitted stands.
+    pub fn forge_submission(&self) -> Option<ForgeSubmission> {
+        self.forge.borrow().submission().cloned()
+    }
+
+    /// The verdicts the opened review's provider supports, or why it takes no
+    /// review from Proofread.
+    pub fn forge_submit_support(&self) -> Result<Vec<proofread_review::Verdict>, String> {
+        self.forge.borrow().submit_support()
+    }
+
+    /// Ask the provider to prepare the review `submission` describes.
+    ///
+    /// Nothing is sent. The host first reads where the pull request is now; if
+    /// it is still where the review is pinned, the provider describes the one
+    /// request that would create the review, the host checks it carries exactly
+    /// the selected findings, and the reviewer sees it before
+    /// [`Self::confirm_forge_submission`] can send it. A review is posted as an
+    /// account, so without one this is refused.
+    pub fn prepare_forge_submission(
+        &mut self,
+        submission: proofread_review::Submission,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SubmitRefusal> {
+        self.forge.borrow_mut().prepare_submission(submission)?;
+        self.refresh_loaded_view(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Let go of the prepared review without sending it.
+    pub fn cancel_forge_submission(&mut self, cx: &mut Context<Self>) {
+        self.forge.borrow_mut().cancel_submission();
+        cx.notify();
+    }
+
+    /// The reviewer confirmed the prepared review.
+    ///
+    /// The host reads where the pull request is now once more, and sends the
+    /// review once only if it has not moved. This is the only way a review
+    /// leaves the host: a review that is not waiting for confirmation, or was
+    /// confirmed already, sends nothing.
+    pub fn confirm_forge_submission(&mut self, cx: &mut Context<Self>) {
+        if self.forge.borrow_mut().confirm_submission() {
+            self.refresh_loaded_view(cx);
+            cx.notify();
+        }
+    }
+
+    /// Send the confirmed review, on a background thread, with the account's
+    /// credential attached here and never given to a plugin.
+    pub(crate) fn start_submission_send(&mut self, job: SendJob, cx: &mut Context<Self>) {
+        let generation = job.generation;
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    exchange::perform_write(&job.base, job.token.as_ref(), &job.request)
+                })
+                .await;
+            let _ = this.update(cx, |host, cx| {
+                if host
+                    .forge
+                    .borrow_mut()
+                    .finish_submit_send(generation, outcome)
+                {
+                    host.refresh_loaded_view(cx);
+                    cx.notify();
+                }
+            });
+        });
+        self.submitting = Some(task);
         cx.notify();
     }
 
