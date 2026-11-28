@@ -112,6 +112,27 @@ impl Environment {
         self
     }
 
+    /// Bundle a copy of the repository's plugins whose GitHub provider
+    /// declares only `verdicts`.
+    fn with_github_verdicts(mut self, verdicts: &str) -> Self {
+        let bundled = self.directory.path().join("bundled");
+        copy_directory(&bundled_plugins(), &bundled);
+        let main = bundled.join("github/main.js");
+        let source = std::fs::read_to_string(&main).expect("the plugin source");
+        let declared = "verdicts: [\"comment\", \"approve\", \"request-changes\"],";
+        assert!(
+            source.contains(declared),
+            "the plugin declares its verdicts"
+        );
+        std::fs::write(
+            &main,
+            source.replace(declared, &format!("verdicts: {verdicts},")),
+        )
+        .expect("write the narrower plugin");
+        self.bundled = Some(bundled);
+        self
+    }
+
     fn sources(&self) -> ExtensionSources {
         let root: &Path = self.directory.path();
         ExtensionSources::at(root.join("plugins"), root.join("data"))
@@ -1138,7 +1159,7 @@ fn a_line_outside_githubs_diff_is_named_and_blocked_never_moved_elsewhere(cx: &m
     cx.update_window(handle, |_, window, _| {
         let outcome = label_of(window, "proofread-submission-outcome").unwrap();
         for part in [
-            "src/lib.rs line 2 (modified side)",
+            "src/lib.rs line 2 (modified side, “FIRST: why are there two readers",
             "not in GitHub's diff of this pull request",
             "Nothing was sent",
             "it was not moved anywhere else",
@@ -1618,6 +1639,55 @@ fn a_long_preview_scrolls_inside_the_dialog_at_the_smallest_window(cx: &mut Test
             "the control that submits stays on screen"
         );
         assert!(window.find("proofread-submission-back").visible());
+    })
+    .unwrap();
+    assert!(github.writes().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_verdict_the_provider_does_not_declare_is_shown_as_unavailable(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url()).with_github_verdicts("[\"comment\"]");
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, Some(environment));
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_ne!(
+            window
+                .find("proofread-submission-verdict/comment")
+                .disabled(),
+            Some(true)
+        );
+        for verdict in ["approve", "request-changes"] {
+            let button = window.find(format!("proofread-submission-verdict/{verdict}"));
+            assert_eq!(button.disabled(), Some(true), "{verdict}");
+            assert!(
+                button
+                    .label()
+                    .unwrap()
+                    .ends_with("not offered by this provider"),
+                "said in words: {:?}",
+                button.label()
+            );
+        }
+    })
+    .unwrap();
+    // Not even its chord chooses one.
+    press(cx, handle, "ctrl-alt-2");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            Some("Verdict: none chosen yet")
+        );
+        assert!(
+            label_of(window, "proofread-submission-problem")
+                .unwrap()
+                .contains("does not take the verdict Approve")
+        );
     })
     .unwrap();
     assert!(github.writes().is_empty());

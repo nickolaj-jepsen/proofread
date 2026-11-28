@@ -38,6 +38,13 @@
 //! in `body`, so a provider cannot show one thing and send another.
 //!
 //! `proofread.forge-comment/1`: `{schema, request, provider, comment}`.
+//!
+//! A third write, **`submit`**, sends a review: selected findings, a summary and
+//! a verdict. It uses the same `proofread.forge-write/1` answer with a stricter
+//! reading of `body`, answers the created review with
+//! `proofread.forge-submitted/1`, and declares the verdicts it supports beside
+//! the operation. See the `submission` module for its wire shapes, validation
+//! and bounds.
 
 use proofread_review::{
     ConversationItem, ConversationKind, LineAnchor, MAX_CONVERSATION, MAX_THREAD_COMMENTS,

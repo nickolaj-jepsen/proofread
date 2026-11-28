@@ -360,7 +360,8 @@ impl ExtensionHost {
                 "export function register_comparison_tool(id: string, title: string, \
                  mediaType: string, sourceMediaTypes?: string[]): number;\n\
                  export function register_forge_provider(id: string, title: string, \
-                 options?: { operations?: string[]; hosts?: string[]; api?: string }): number;\n\
+                 options?: { operations?: string[]; verdicts?: string[]; hosts?: string[]; \
+                 api?: string }): number;\n\
                  export function declare_headless(): void;\n\
                  export function register_grouping_provider(id: string, title: string): number;\n",
             );

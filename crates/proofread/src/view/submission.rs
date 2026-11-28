@@ -219,6 +219,19 @@ impl Proofread {
 
     /// Choose a verdict.
     fn choose_verdict(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
+        let offered = self
+            .extensions
+            .read(cx)
+            .forge_submit_support()
+            .is_ok_and(|verdicts| verdicts.contains(&verdict));
+        if !offered {
+            self.submission.problem = Some(format!(
+                "This provider does not take the verdict {}.",
+                verdict.words()
+            ));
+            cx.notify();
+            return;
+        }
         self.submission.verdict = Some(verdict);
         self.submission.problem = None;
         cx.notify();
@@ -826,24 +839,40 @@ impl Proofread {
             );
         }
 
-        // The verdict: three explicit choices, none preselected.
+        // The verdict: three explicit choices, none preselected. A verdict the
+        // provider did not declare is shown and unavailable, never hidden.
+        let supported = self
+            .extensions
+            .read(cx)
+            .forge_submit_support()
+            .unwrap_or_default();
         let choices = Verdict::ALL.map(|choice| {
             let chosen = verdict == Some(choice);
+            let available = supported.contains(&choice);
             Button::new(ElementId::Name(
                 format!("proofread-submission-verdict/{}", choice.token()).into(),
             ))
             .small()
             .outline()
             .selected(chosen)
+            .disabled(!available)
             .label(if chosen {
                 format!("{} (chosen)", choice.words())
-            } else {
+            } else if available {
                 choice.words().to_owned()
+            } else {
+                format!("{} (not offered)", choice.words())
             })
             .accessibility_label(format!(
                 "Verdict: {}, {}",
                 choice.words(),
-                if chosen { "chosen" } else { "not chosen" }
+                if chosen {
+                    "chosen"
+                } else if available {
+                    "not chosen"
+                } else {
+                    "not offered by this provider"
+                }
             ))
             .tooltip(match choice {
                 Verdict::Comment => "Comment, no decision. Ctrl+Alt+1",

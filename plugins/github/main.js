@@ -601,7 +601,7 @@ function linesOutsideTheDiff(findings, compared) {
   for (const found of findings) {
     if (found.kind !== "line") continue;
     const file = files.get(found.path);
-    const place = `${found.path} line ${found.line} (${found.side} side)`;
+    const place = `${found.path} line ${found.line} (${found.side} side, “${shorten(found.text, 40)}”)`;
     if (!file) {
       if (complete) outside.push(`${place}: the pull request does not change this file`);
       continue;
