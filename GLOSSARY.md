@@ -46,6 +46,15 @@ The reviewer’s explicit choice to comment, approve, or request changes when su
 **Plugin run**:
 One execution of a plugin’s task. Its contributions can be inspected and undone together without reversing later human edits or retracting published feedback.
 
+**Touched finding**:
+A contributed finding the reviewer has made theirs: they edited it, removed it, selected it for a destination, or it was sent (or an attempt is not confirmed). A later run never overwrites or withdraws it, and Undo run keeps it.
+
+**Unreview hold**:
+What remains after the reviewer unreviews a file: analyzers may not mark that change of the file again until the reviewer marks it, allows analyzers, or the file's change becomes a different one.
+
+**Undo run**:
+Reversing together every effect of one plugin run that is still attributable to it and untouched since, after showing what will be undone and what kept. It never changes anything already sent to GitHub.
+
 **Analyzer**:
 A trusted plugin contribution that reads the review on screen and, in the background, adds findings and coverage marks to it. The reviewer starts it; it never selects, sends or chooses a verdict. What it adds is private to the reviewer, attributed to it and its run, and selected for nothing. A result for a comparison the review has moved past is discarded.
 
