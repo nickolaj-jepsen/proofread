@@ -84,6 +84,9 @@ impl CoverageMode {
 pub enum CoverageSource {
     /// The reviewer, by an explicit action.
     Reviewer,
+    /// Proofread's automatic navigation rule: the reviewer moved on from a file
+    /// after the end of its displayed diff had been on screen.
+    Automatic,
 }
 
 impl CoverageSource {
@@ -91,6 +94,7 @@ impl CoverageSource {
     pub fn token(&self) -> String {
         match self {
             Self::Reviewer => "reviewer".to_owned(),
+            Self::Automatic => "automatic".to_owned(),
         }
     }
 
@@ -98,6 +102,7 @@ impl CoverageSource {
     pub fn from_token(token: &str) -> Option<Self> {
         match token {
             "reviewer" => Some(Self::Reviewer),
+            "automatic" => Some(Self::Automatic),
             _ => None,
         }
     }
@@ -106,6 +111,23 @@ impl CoverageSource {
     pub fn who(&self) -> String {
         match self {
             Self::Reviewer => "you, manually".to_owned(),
+            Self::Automatic => "Proofread's automatic rule".to_owned(),
+        }
+    }
+
+    /// How many files this source covered, in words for the total.
+    pub fn tally(&self, files: usize) -> String {
+        match self {
+            Self::Reviewer => format!("{files} by you, manually"),
+            Self::Automatic => format!("{files} automatically"),
+        }
+    }
+
+    /// Where the source sorts in a total: the reviewer's own marks first.
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Reviewer => 0,
+            Self::Automatic => 1,
         }
     }
 }
@@ -303,6 +325,8 @@ pub struct SourceCount {
     pub who: String,
     /// How many of the counted files they cover.
     pub files: usize,
+    /// The count said with who made the marks ("2 automatically").
+    pub tally: String,
 }
 
 /// One reviewer's private coverage of one review.
@@ -423,18 +447,34 @@ impl ReviewCoverage {
         &self,
         files: impl IntoIterator<Item = (&'a FileId, &'a ChangeIdentity)>,
     ) -> (usize, Vec<SourceCount>) {
-        let mut counts: Vec<SourceCount> = Vec::new();
+        let mut counts: Vec<(u8, CoverageSource, SourceCount)> = Vec::new();
         let mut covered = 0;
         for (file, change) in files {
             if let FileCoverage::Reviewed(mark) = self.coverage_of(file, change) {
                 covered += 1;
                 let who = mark.source.who();
-                match counts.iter_mut().find(|count| count.who == who) {
-                    Some(count) => count.files += 1,
-                    None => counts.push(SourceCount { who, files: 1 }),
+                match counts.iter_mut().find(|(_, _, count)| count.who == who) {
+                    Some((_, _, count)) => count.files += 1,
+                    None => counts.push((
+                        mark.source.rank(),
+                        mark.source.clone(),
+                        SourceCount {
+                            who,
+                            files: 1,
+                            tally: String::new(),
+                        },
+                    )),
                 }
             }
         }
+        counts.sort_by_key(|(rank, _, _)| *rank);
+        let counts = counts
+            .into_iter()
+            .map(|(_, source, mut count)| {
+                count.tally = source.tally(count.files);
+                count
+            })
+            .collect();
         (covered, counts)
     }
 }
@@ -634,9 +674,49 @@ mod tests {
             by,
             vec![SourceCount {
                 who: "you, manually".to_owned(),
-                files: 2
+                files: 2,
+                tally: "2 by you, manually".to_owned()
             }]
         );
+    }
+
+    #[test]
+    fn the_total_keeps_manual_and_automatic_marks_apart_reviewer_first() {
+        let files: Vec<ChangedFile> = ["a", "b", "c", "d"]
+            .map(|name| file(&format!("{name}.txt"), "1\n", "2\n"))
+            .into();
+        let mut coverage = record();
+        for (changed, source) in files.iter().zip([
+            CoverageSource::Automatic,
+            CoverageSource::Automatic,
+            CoverageSource::Reviewer,
+        ]) {
+            coverage
+                .mark(
+                    CoverageMode::Automatic,
+                    changed.id().clone(),
+                    ChangeIdentity::of(changed),
+                    source,
+                    1,
+                )
+                .unwrap();
+        }
+        let identities: Vec<_> = files
+            .iter()
+            .map(|changed| (changed.id().clone(), ChangeIdentity::of(changed)))
+            .collect();
+        let (covered, by) = coverage.total(identities.iter().map(|(id, change)| (id, change)));
+        assert_eq!(covered, 3);
+        let tallies: Vec<&str> = by.iter().map(|count| count.tally.as_str()).collect();
+        assert_eq!(tallies, ["1 by you, manually", "2 automatically"]);
+    }
+
+    #[test]
+    fn source_tokens_round_trip_and_a_token_from_a_newer_build_is_unknown() {
+        for source in [CoverageSource::Reviewer, CoverageSource::Automatic] {
+            assert_eq!(CoverageSource::from_token(&source.token()), Some(source));
+        }
+        assert_eq!(CoverageSource::from_token("plugin:whatever"), None);
     }
 
     #[test]

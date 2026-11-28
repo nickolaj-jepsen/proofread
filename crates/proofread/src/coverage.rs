@@ -282,10 +282,39 @@ pub(crate) fn describe_time(seconds: u64) -> String {
 pub(crate) enum FileMark {
     /// No mark covers this change.
     Unreviewed,
-    /// A mark covers this change: who made it, and when.
-    Reviewed { who: String, when: String },
+    /// A mark covers this change: who made it, and when, and whether
+    /// Proofread's automatic rule made it rather than the reviewer.
+    Reviewed {
+        who: String,
+        when: String,
+        automatic: bool,
+    },
     /// A mark exists for an earlier change of this file; it covers nothing here.
     Earlier { who: String, when: String },
+}
+
+impl FileMark {
+    /// What the mark says of who made it and when, in words that do not rest on
+    /// a symbol or a colour.
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Self::Unreviewed => "Not reviewed".to_owned(),
+            Self::Reviewed {
+                automatic: true,
+                when,
+                ..
+            } => format!("Reviewed automatically, after its end was shown · {when}"),
+            Self::Reviewed { who, when, .. } => format!("Reviewed by {who} · {when}"),
+            Self::Earlier { who, when } => format!(
+                "Not reviewed: this change differs from the one marked by {who} · {when}"
+            ),
+        }
+    }
+
+    /// Whether the mark covers the change.
+    pub(crate) fn is_reviewed(&self) -> bool {
+        matches!(self, Self::Reviewed { .. })
+    }
 }
 
 /// The progress the reviewer is shown for the files of the comparison.
@@ -305,9 +334,9 @@ impl Progress {
             let parts: Vec<String> = self
                 .by
                 .iter()
-                .map(|count| format!("{} by {}", count.files, count.who))
+                .map(|count| count.tally.clone())
                 .collect();
-            text.push_str(&format!(" ({})", parts.join(", ")));
+            text.push_str(&format!(" ({})", parts.join(" · ")));
         }
         text
     }
@@ -503,7 +532,11 @@ impl Coverage {
             FileCoverage::Unreviewed => FileMark::Unreviewed,
             FileCoverage::Reviewed(mark) => {
                 let (who, when) = describe(mark);
-                FileMark::Reviewed { who, when }
+                FileMark::Reviewed {
+                    who,
+                    when,
+                    automatic: *mark.source() == CoverageSource::Automatic,
+                }
             }
             FileCoverage::Earlier(mark) => {
                 let (who, when) = describe(mark);
@@ -613,13 +646,16 @@ mod tests {
         );
         let mut record =
             ReviewCoverage::new(ReviewSourceId::new("git/repo"), ReviewId::new(review));
-        for (changed, at) in [(file, 1_700_000_000), (gone, 1_700_000_100)] {
+        for (changed, source, at) in [
+            (file, CoverageSource::Reviewer, 1_700_000_000),
+            (gone, CoverageSource::Automatic, 1_700_000_100),
+        ] {
             record
                 .mark(
                     CoverageMode::Manual,
                     changed.id().clone(),
                     ChangeIdentity::of(&changed),
-                    CoverageSource::Reviewer,
+                    source,
                     at,
                 )
                 .unwrap();
@@ -681,7 +717,12 @@ mod tests {
                 .marks()
                 .is_empty()
         );
-        std::fs::write(&file, good.replace("\"reviewer\"", "\"somebody-new\"")).unwrap();
+        std::fs::write(
+            &file,
+            good.replace("\"reviewer\"", "\"somebody-new\"")
+                .replace("\"automatic\"", "\"somebody-new\""),
+        )
+        .unwrap();
         assert!(
             store
                 .load(saved.source(), saved.review())
@@ -690,7 +731,13 @@ mod tests {
         );
         let one_bad = good.replacen("\"reviewer\"", "\"somebody-new\"", 1);
         std::fs::write(&file, one_bad).unwrap();
-        assert_eq!(store.load(saved.source(), saved.review()).marks().len(), 1);
+        let kept = store.load(saved.source(), saved.review());
+        assert_eq!(kept.marks().len(), 1);
+        assert_eq!(
+            *kept.marks()[0].source(),
+            CoverageSource::Automatic,
+            "the mark of a source this build knows survives a neighbour it does not"
+        );
     }
 
     #[test]

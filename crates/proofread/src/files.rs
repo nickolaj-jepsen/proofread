@@ -411,6 +411,9 @@ pub(crate) fn file_row(
                 label = format!("{label}, {}", crate::findings::count_phrase(findings));
             }
             match mark {
+                Some(FileMark::Reviewed {
+                    automatic: true, ..
+                }) => format!("{label}, reviewed automatically"),
                 Some(FileMark::Reviewed { .. }) => format!("{label}, reviewed"),
                 Some(FileMark::Earlier { .. }) => format!("{label}, marked for an earlier change"),
                 _ => label,
@@ -555,19 +558,26 @@ fn coverage_lane(mark: &FileMark) -> Lane {
     match mark {
         FileMark::Unreviewed => Lane {
             symbol: "○",
-            name: "Not reviewed".to_owned(),
+            name: mark.describe(),
             reviewed: false,
         },
-        FileMark::Reviewed { who, when } => Lane {
-            symbol: "✓",
-            name: format!("Reviewed by {who} · {when}"),
+        FileMark::Reviewed {
+            automatic: true, ..
+        } => Lane {
+            // Not the reviewer's tick: an automatic mark is never read as a
+            // personal inspection.
+            symbol: "◉",
+            name: mark.describe(),
             reviewed: true,
         },
-        FileMark::Earlier { who, when } => Lane {
+        FileMark::Reviewed { .. } => Lane {
+            symbol: "✓",
+            name: mark.describe(),
+            reviewed: true,
+        },
+        FileMark::Earlier { .. } => Lane {
             symbol: "△",
-            name: format!(
-                "Not reviewed: this change differs from the one marked by {who} · {when}"
-            ),
+            name: mark.describe(),
             reviewed: false,
         },
     }

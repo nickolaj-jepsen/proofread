@@ -1799,17 +1799,7 @@ impl ReviewDetail {
             );
         }
         if let Some(state) = state {
-            let (text, reviewed) = match &state {
-                FileMark::Unreviewed => ("Not reviewed".to_owned(), false),
-                FileMark::Reviewed { who, when } => (format!("Reviewed by {who} · {when}"), true),
-                FileMark::Earlier { who, when } => (
-                    format!(
-                        "Not reviewed: this change differs from the one marked by \
-                         {who} · {when}"
-                    ),
-                    false,
-                ),
-            };
+            let (text, reviewed) = (state.describe(), state.is_reviewed());
             strip = strip.child(
                 div()
                     .id("proofread-coverage-file")
