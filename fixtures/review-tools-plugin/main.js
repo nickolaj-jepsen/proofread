@@ -7,7 +7,8 @@
 //     "All files" is always first.
 //   * FINDING ACTIONS (`proofread.finding-action/1`): "Mark as nit" and "Copy as
 //     TODO" are offered on a private finding's card and in the draft, by name
-//     and with this plugin's name.
+//     and with this plugin's name, and in the finding-action chooser
+//     (Ctrl+Alt+K).
 //
 // The workspace draws the list, the card, the control and the editor. This
 // plugin only answers questions with plain data, and the host checks every
@@ -43,11 +44,55 @@
 // file.
 //
 // ---------------------------------------------------------------------------
+// FINDING ACTIONS
+// ---------------------------------------------------------------------------
+// Declared with `register_finding_action(id, title)` (same rules as a filter).
+// Each action is answered through the host's `FindingActionHandler` element,
+// which calls the function you give it with `(request, contract, document)`:
+//
+//     document  one JSON text, `proofread.finding-action-request/1`:
+//               { schema, request, action: { id, title },
+//                 review: { repository, revisions },
+//                 finding: { text, scope, path, old_path, side, line, snippet,
+//                            standing, written_against, origin,
+//                            edited_by_reviewer } }
+//               It is about ONE finding the reviewer invoked the action on,
+//               and the review's identity and pinned revisions: not the rest of
+//               the draft, not selections, coverage or publications.
+//               `scope` is "comparison", "file" or "line"; `path`, `side`,
+//               `line` and `snippet` are there for the scopes that have them;
+//               `origin` says which plugin's run wrote the finding, if one did.
+//
+// Answer one object, `proofread.finding-action-result/1`:
+//
+//     { schema, request, effect, text }
+//
+// `effect` is one of exactly two, and the host applies it itself:
+//
+//     "suggest-text"  the finding's own editor opens with `text` (at most 8000
+//                     characters) for the reviewer to save or cancel. Nothing
+//                     changes until they save; saving is an ordinary edit of
+//                     their own finding (an analyzer's finding becomes "edited
+//                     by you", and copies already sent or exported stay as
+//                     they were).
+//     "copy-text"     `text` (at most 16 KiB) goes on the clipboard, and a
+//                     notice names this action and this plugin.
+//
+// There is no effect that selects or deselects a finding for GitHub or a
+// handoff, chooses a verdict, submits, replies, exports, saves a file, marks
+// coverage, updates the review or creates or removes a finding. Anything else
+// as `effect` is refused, and nothing changes. An answer for a finding that
+// changed or was removed since the reviewer pressed the button is dropped.
+//
+// ---------------------------------------------------------------------------
 // Controls for trying (and testing) the contracts
 // ---------------------------------------------------------------------------
 //   * FILTER_MODE changes what the filters do. `normal` is described above;
 //     `throw` fails; `schema` answers with the wrong schema; `unknown` also
 //     keeps a file that was never sent; `empty` keeps nothing.
+//   * ACTION_MODE changes what the actions do. `normal` is described above;
+//     `throw` fails; `select` answers with an effect that does not exist
+//     ("select-for-github"), which the host must refuse.
 //   * HOLD makes the answers late on purpose, as a plugin waiting for its own
 //     work would be: the view draws a control, and while the answers are held
 //     the filters answer `null`. Clicking it releases them, delivering the
@@ -55,13 +100,19 @@
 //     on since, which the host must then drop as stale.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { FileFilter } from "proofread-native";
-import { declare_headless, register_file_filter } from "proofread";
+import { FileFilter, FindingActionHandler } from "proofread-native";
+import {
+  declare_headless,
+  register_file_filter,
+  register_finding_action,
+} from "proofread";
 
 const FILTER_MODE = "normal";
+const ACTION_MODE = "normal";
 const HOLD = false;
 
 const FILTER_RESULT_SCHEMA = "proofread.file-filter-result/1";
+const ACTION_RESULT_SCHEMA = "proofread.finding-action-result/1";
 const CONTRACT = 1;
 
 // Each filter says which of the supplied files it keeps.
@@ -98,6 +149,49 @@ function filterAnswer(filter, generation, contract, document) {
   };
 }
 
+// Each action says what it answers for the one finding it was asked about.
+const ACTIONS = [
+  {
+    id: "mark-as-nit",
+    title: "Mark as nit",
+    // Suggests the finding's own words prefixed with "nit: ".
+    answer: (finding) => ({
+      effect: "suggest-text",
+      text: finding.text.startsWith("nit: ") ? finding.text : `nit: ${finding.text}`,
+    }),
+  },
+  {
+    id: "copy-as-todo",
+    title: "Copy as TODO",
+    // Copies a one-line TODO naming the finding's place.
+    answer: (finding) => {
+      const where =
+        finding.scope === "line"
+          ? `${finding.path}:${finding.line}`
+          : finding.scope === "file"
+            ? finding.path
+            : "the whole review";
+      return {
+        effect: "copy-text",
+        text: `TODO(${where}): ${finding.text.split("\n")[0]}`,
+      };
+    },
+  },
+];
+
+function actionAnswer(action, generation, contract, document) {
+  if (contract !== CONTRACT) {
+    throw new Error(`unsupported finding-action contract ${contract}`);
+  }
+  if (ACTION_MODE === "throw") throw new Error("the action broke");
+  const request = JSON.parse(document);
+  const answer =
+    ACTION_MODE === "select"
+      ? { effect: "select-for-github", text: request.finding.text }
+      : action.answer(request.finding);
+  return { schema: ACTION_RESULT_SCHEMA, request: generation, ...answer };
+}
+
 export default class ExampleReviewTools extends View {
   init(_props, _cx) {
     // Declares this load's filters and keeps the load token the host-issued
@@ -109,19 +203,34 @@ export default class ExampleReviewTools extends View {
     for (const filter of FILTERS) {
       this.token = register_file_filter(filter.id, filter.title);
     }
-    this.answers = FILTERS.map((filter) => (generation, contract, document) => {
-      const answer = filterAnswer(filter, generation, contract, document);
+    for (const action of ACTIONS) {
+      this.token = register_finding_action(action.id, action.title);
+    }
+    // While held, an answer is kept and `null` is returned; released, the first
+    // answer that was kept is delivered, however old, and then the live ones.
+    const delivered = (name, make) => (generation, contract, document) => {
+      const answer = make(generation, contract, document);
       if (this.held) {
-        if (!this.stuck.has(filter.id)) this.stuck.set(filter.id, answer);
+        if (!this.stuck.has(name)) this.stuck.set(name, answer);
         return null;
       }
-      const late = this.stuck.get(filter.id);
+      const late = this.stuck.get(name);
       if (late) {
-        this.stuck.delete(filter.id);
+        this.stuck.delete(name);
         return late;
       }
       return answer;
-    });
+    };
+    this.answers = FILTERS.map((filter) =>
+      delivered(`filter:${filter.id}`, (generation, contract, document) =>
+        filterAnswer(filter, generation, contract, document),
+      ),
+    );
+    this.actionAnswers = ACTIONS.map((action) =>
+      delivered(`action:${action.id}`, (generation, contract, document) =>
+        actionAnswer(action, generation, contract, document),
+      ),
+    );
   }
 
   render(cx) {
@@ -152,10 +261,13 @@ export default class ExampleReviewTools extends View {
               .child(this.held ? "Answers held: click to answer" : "Answering"),
           ),
       )
-      .children(
-        FILTERS.map((filter, index) =>
+      .children([
+        ...FILTERS.map((filter, index) =>
           new FileFilter(filter.id, this.token, this.answers[index]),
         ),
-      );
+        ...ACTIONS.map((action, index) =>
+          new FindingActionHandler(action.id, this.token, this.actionAnswers[index]),
+        ),
+      ]);
   }
 }

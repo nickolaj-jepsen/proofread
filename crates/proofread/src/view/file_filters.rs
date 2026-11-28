@@ -326,6 +326,7 @@ impl Proofread {
         };
         let mut bar = div()
             .id("proofread-file-filter-bar")
+            .key_context(crate::FILE_FILTER_KEY_CONTEXT)
             .role(Role::Group)
             .test_support()
             .aria_label("File filter")

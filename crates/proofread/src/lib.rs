@@ -4,6 +4,7 @@
 //! desktop binary. Tests and future hosts compose the same window through
 //! [`init`] and [`open`], so the exercised view is the one Proofread ships.
 
+mod actions;
 mod analyzers;
 mod branch;
 mod close_guard;
@@ -154,6 +155,9 @@ gpui_kit::actions!(
         /// Choose which changed files the list shows, from the filters that
         /// loaded plugins provide.
         OpenFileFilter,
+        /// Choose a finding action that loaded plugins provide, and the finding
+        /// to run it on.
+        OpenFindingActions,
         /// Prepare the findings selected for an agent as a Markdown handoff to
         /// preview, copy or save.
         OpenHandoff,
@@ -223,6 +227,9 @@ const SUBMISSION_KEY_CONTEXT: &str = "ProofreadSubmission";
 /// The key context of the handoff dialog, in which copying and saving are
 /// bound from wherever the keyboard is, including the outcome field.
 const HANDOFF_KEY_CONTEXT: &str = "ProofreadHandoff";
+
+/// The key context of the file filter's controls at the head of the file list.
+const FILE_FILTER_KEY_CONTEXT: &str = "ProofreadFileFilter";
 
 /// The key context in which the changed-file list's navigation is bound.
 const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
@@ -302,6 +309,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("]", ShowNextFile, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("p", ShowPreviousChange, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("n", ShowNextChange, Some(FILES_KEY_CONTEXT)),
+        // The file filter's own buttons sit in the file list's pane, where Enter
+        // moves into the diff; inside them Enter presses the focused button.
+        KeyBinding::new("enter", gpui_kit::NoAction, Some(FILE_FILTER_KEY_CONTEXT)),
         KeyBinding::new("r", MarkReviewedAndNext, Some(DETAIL_KEY_CONTEXT)),
         KeyBinding::new("u", UnmarkReviewed, Some(DETAIL_KEY_CONTEXT)),
         KeyBinding::new("r", MarkReviewedAndNext, Some(FILES_KEY_CONTEXT)),
@@ -388,6 +398,13 @@ pub fn init(cx: &mut App) {
         // A plugin's file filter narrows the changed-file list; it is chosen
         // here and "All files" is always the first choice.
         KeyBinding::new("ctrl-alt-j", OpenFileFilter, Some(WORKSPACE_KEY_CONTEXT)),
+        // A plugin's action on a private finding is chosen here; the same
+        // actions are buttons on every finding's card and in the draft.
+        KeyBinding::new(
+            "ctrl-alt-k",
+            OpenFindingActions,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
         // Running a trusted analyzer is its own command: it starts background
         // work the reviewer chose, and never publishes anything.
         KeyBinding::new("ctrl-alt-a", OpenAnalyzers, Some(WORKSPACE_KEY_CONTEXT)),

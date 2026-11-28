@@ -44,6 +44,7 @@ use proofread_review::{
 };
 use proofread_sample::{SampleCommit, SampleReview};
 
+use crate::actions::ActionUi;
 use crate::branch::{self, BranchReview};
 use crate::close_guard::CloseGuard;
 use crate::coverage::{Coverage, CoverageStore};
@@ -66,6 +67,7 @@ mod analyzers;
 mod coverage;
 mod discussion;
 mod file_filters;
+mod finding_actions;
 mod findings;
 mod handoff;
 mod publications;
@@ -183,6 +185,8 @@ enum PickerKind {
     /// The title bar's commands, when the window is too narrow for a button
     /// each.
     Commands,
+    /// A plugin's action on one private finding.
+    FindingAction,
 }
 
 impl PickerKind {
@@ -197,6 +201,7 @@ impl PickerKind {
             Self::File => "Go to file",
             Self::Filter => "Filter the changed files",
             Self::Commands => "Commands",
+            Self::FindingAction => "Finding actions",
         }
     }
 
@@ -211,6 +216,7 @@ impl PickerKind {
             Self::File => "Search the changed files by name or path",
             Self::Filter => "Search the file filters by name or plugin",
             Self::Commands => "Search the commands",
+            Self::FindingAction => "Search the finding actions by name, plugin or finding",
         }
     }
 }
@@ -261,6 +267,11 @@ enum PickerChoice {
     Filter(Option<String>),
     /// Run one of the title bar's commands.
     Command(TitleCommand),
+    /// Ask a plugin's action about one finding.
+    FindingAction {
+        finding: proofread_review::FindingId,
+        key: String,
+    },
 }
 
 /// One source the reviewer can switch to.
@@ -359,6 +370,9 @@ pub struct Proofread {
     /// The plugin file filter on the changed-file list, and what was said of it.
     file_filter: FilterUi,
     _filter_observer: Subscription,
+    /// The plugin finding action being asked about, if one is.
+    action: ActionUi,
+    _action_observer: Subscription,
     /// Takes what the format learned about the handoff in preparation.
     _handoff_observer: Subscription,
     /// The trusted analyzers running on the review, and what the last said.
@@ -649,6 +663,9 @@ impl Proofread {
         let handoff_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
             this.advance_handoff(window, cx);
         });
+        let action_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
+            this.advance_finding_action(window, cx);
+        });
         let filter_observer = cx.observe(&extensions, |this, _, cx| {
             this.advance_file_filter(cx);
         });
@@ -723,6 +740,8 @@ impl Proofread {
             _handoff_observer: handoff_observer,
             file_filter: FilterUi::default(),
             _filter_observer: filter_observer,
+            action: ActionUi::default(),
+            _action_observer: action_observer,
             analyzers: AnalyzerUi::new(),
             runs: RunsUi::new(),
             _analyzer_observer: analyzer_observer,
@@ -3128,6 +3147,7 @@ impl Proofread {
             PickerKind::File => self.file_rows(cx),
             PickerKind::Filter => self.filter_rows(cx),
             PickerKind::Commands => self.command_rows(cx),
+            PickerKind::FindingAction => self.finding_action_rows(cx),
             PickerKind::Repository => local
                 .repositories()
                 .iter()
@@ -3346,6 +3366,9 @@ impl Proofread {
             PickerChoice::File { id, .. } => self.choose_file(&id, window, cx),
             PickerChoice::Filter(key) => self.choose_file_filter(key, cx),
             PickerChoice::Command(command) => self.run_title_command(command, window, cx),
+            PickerChoice::FindingAction { finding, key } => {
+                self.run_finding_action(&finding, &key, cx)
+            }
         }
     }
 
@@ -3469,7 +3492,9 @@ impl Proofread {
                         format!("{} {}", tip.name(), tip.short_oid())
                     }
                     PickerChoice::File { search, .. } => search.clone(),
-                    PickerChoice::Filter(_) | PickerChoice::Command(_) => label.clone(),
+                    PickerChoice::Filter(_)
+                    | PickerChoice::Command(_)
+                    | PickerChoice::FindingAction { .. } => label.clone(),
                 };
                 CommandItem::new()
                     .label(label.clone())
@@ -3509,6 +3534,7 @@ impl Proofread {
             PickerKind::File => "No changed file matches.".to_owned(),
             PickerKind::Filter => "No file filter matches.".to_owned(),
             PickerKind::Commands => "No command matches.".to_owned(),
+            PickerKind::FindingAction => "No finding action matches.".to_owned(),
             PickerKind::Repository => {
                 "No visited repository matches. Type a path and choose Open.".to_owned()
             }
@@ -5162,6 +5188,11 @@ impl Render for Proofread {
             .on_action(cx.listener(|this, _: &crate::OpenRuns, window, cx| {
                 this.open_runs(window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::OpenFindingActions, window, cx| {
+                    this.open_finding_action_picker(window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &crate::OpenFileFilter, window, cx| {
                 this.open_file_filter_picker(window, cx);
             }))

@@ -23,7 +23,7 @@ use crate::detail::{DetailEvent, LinePick};
 use crate::findings::{self, FindingHandler, PRIVATE_NOTE, ReviewScope};
 
 /// What the editor is writing.
-enum EditorPurpose {
+pub(super) enum EditorPurpose {
     /// A new finding about `target`, written against `against`.
     Write {
         target: Box<FindingTarget>,
@@ -31,8 +31,13 @@ enum EditorPurpose {
         place: String,
         quoted: Option<String>,
     },
-    /// New words for an existing finding.
-    Rewrite { id: FindingId, place: String },
+    /// New words for an existing finding. A suggestion from a plugin's action
+    /// says so above the words, so it is never mistaken for the reviewer's own.
+    Rewrite {
+        id: FindingId,
+        place: String,
+        suggestion: Option<String>,
+    },
 }
 
 /// The editor of one finding, while it is open.
@@ -107,6 +112,7 @@ impl Proofread {
             detail.set_findings(shown, cx);
             detail.set_marks(marks, cx);
         });
+        self.sync_finding_actions(cx);
         cx.notify();
     }
 
@@ -128,6 +134,7 @@ impl Proofread {
             DetailEvent::WriteOnComparison => self.write_on_comparison(window, cx),
             DetailEvent::Edit(id) => self.edit_finding(id, window, cx),
             DetailEvent::Remove(id) => self.remove_finding(id, cx),
+            DetailEvent::RunAction(id, key) => self.run_finding_action(id, key, cx),
             DetailEvent::PlaceUnmatched(id) => self.place_unmatched(id, cx),
             DetailEvent::KeepUnmatched(id) => self.keep_unmatched(id, cx),
             DetailEvent::ReplyTo(_) | DetailEvent::SelectThread(_) => {
@@ -316,6 +323,7 @@ impl Proofread {
             EditorPurpose::Rewrite {
                 id: id.clone(),
                 place: findings::place(&finding),
+                suggestion: None,
             },
             finding.text().to_owned(),
             window,
@@ -404,7 +412,7 @@ impl Proofread {
     }
 
     /// Open the editor over the workspace, with the keyboard in its text.
-    fn open_finding_editor(
+    pub(super) fn open_finding_editor(
         &mut self,
         purpose: EditorPurpose,
         text: String,
@@ -497,6 +505,23 @@ impl Proofread {
                     .font_medium()
                     .child(about)
             });
+        if let EditorPurpose::Rewrite {
+            suggestion: Some(banner),
+            ..
+        } = &editor.purpose
+        {
+            content = content.child(
+                div()
+                    .id("proofread-finding-editor-suggestion")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(banner.clone())
+                    .text_sm()
+                    .font_medium()
+                    .text_color(theme.warning)
+                    .child(banner.clone()),
+            );
+        }
         if let Some(quoted) = quoted {
             content = content.child(
                 div()
@@ -770,6 +795,12 @@ impl Proofread {
             return None;
         }
         let draft = self.findings.draft()?;
+        let offers = self.finding_action_offers(cx);
+        let mut action_rows: Vec<Option<AnyElement>> = draft
+            .findings()
+            .iter()
+            .map(|finding| self.draft_action_buttons(finding.id(), &offers, cx))
+            .collect();
         let theme = cx.theme();
         let count = draft.findings().len();
         let forge = self.is_forge_review();
@@ -799,7 +830,7 @@ impl Proofread {
                     .child("No private findings yet."),
             );
         }
-        for finding in draft.findings() {
+        for (at, finding) in draft.findings().iter().enumerate() {
             let id = finding.id().clone();
             let go = {
                 let id = id.clone();
@@ -922,7 +953,8 @@ impl Proofread {
                                     .truncate()
                                     .text_color(theme.muted_foreground)
                                     .child(provenance),
-                            ),
+                            )
+                            .children(action_rows[at].take()),
                     )
                     .when(forge, |this| {
                         this.child(

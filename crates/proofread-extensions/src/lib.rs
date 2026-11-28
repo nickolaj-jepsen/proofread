@@ -133,12 +133,48 @@
 //! started on. The shapes and bounds are documented on the `analyzer` module and
 //! in the example package `fixtures/analyzer-plugin`.
 //!
+//! # The file-filter bridge
+//!
+//! A file filter is a sixth, separate family: its own host function
+//! (`register_file_filter(id, title)`), its own native `FileFilter` element,
+//! request, answer and state. It narrows the changed-file list of a branch review
+//! (a local branch comparison or a pull request), which the grouping family does
+//! not reach: grouping organizes the outline of a sample or a forge's several
+//! reviews and allows one owning plugin, while filters are keyed by plugin and id
+//! so several plugins may each provide some. The host gives the filter the one
+//! comparison's files (id, path, old path and status, at most 1000) and nothing
+//! else (`proofread.file-filter-request/1`), validates which files it keeps
+//! against that same request (`proofread.file-filter-result/1`: unknown files,
+//! duplicates and a stale generation are refused), and the application draws the
+//! list, the chooser (naming each filter's provider, "All files" always first) and
+//! what a filter hides. The shapes and bounds are documented on the `filter`
+//! module and in the example package `fixtures/review-tools-plugin`.
+//!
+//! # The finding-action bridge
+//!
+//! A finding action is a seventh, separate family: its own host function
+//! (`register_finding_action(id, title)`), native `FindingActionHandler` element,
+//! request, answer and state. The reviewer invokes an action on one finding; the
+//! host gives it that finding (text, place, snippet, attribution) and the review's
+//! identity and revisions, and nothing else of the draft
+//! (`proofread.finding-action-request/1`). The answer
+//! (`proofread.finding-action-result/1`) carries one effect from a closed set the
+//! host applies itself: `suggest-text` (the finding's own editor opens; nothing
+//! changes until the reviewer saves) or `copy-text` (the clipboard). The contract
+//! has no effect that selects, submits, replies, exports, saves a file, marks
+//! coverage, updates the review, or creates or removes a finding; any other effect
+//! is refused naming the closed set. The shapes and bounds are documented on the
+//! `action` module and in the example package `fixtures/review-tools-plugin`.
+//!
 //! # Several plugins at once
 //!
 //! Any number of plugins may be loaded together. Each load gets its own session
 //! token. Comparison tools and review groups each have at most one owning
 //! plugin: a second plugin that declares a family another already provides
 //! fails its own load with a message naming both, and the first keeps working.
+//! Handoff formats, file filters and finding actions are keyed (by format id, or
+//! by plugin and id) and owned by the plugin load that declared them, so any
+//! number of plugins may each provide some.
 //! Forge providers are different: each is keyed by its provider id and owned by
 //! the plugin that declared it, so the bundled GitHub provider and any other
 //! forge plugin work side by side, and only a duplicate provider id is refused.
@@ -183,6 +219,8 @@
 //! would be.
 
 mod accounts;
+mod action;
+mod action_surface;
 mod analyzer;
 mod analyzer_surface;
 mod authority;
@@ -203,6 +241,11 @@ mod sources;
 mod surface;
 mod wire;
 
+pub use action::{
+    ACTION_COMPONENT, ACTION_CONTRACT_VERSION, ACTION_EFFECTS, ACTION_HOST_FUNCTION,
+    ACTION_REQUEST_SCHEMA, ACTION_RESULT_SCHEMA, ActionEffect, ActionState, ActionSubject,
+    FindingAction, MAX_ACTION_TITLE, MAX_COPY_BYTES, MAX_SUGGESTION_CHARS,
+};
 pub use analyzer::{
     ANALYZER_COMPONENT, ANALYZER_CONTRACT_VERSION, ANALYZER_HOST_FUNCTION, ANALYZER_REQUEST_SCHEMA,
     ANALYZER_RESULT_SCHEMA, AnalysisEnd, AnalysisOutcome, AnalysisSubject, Analyzer,

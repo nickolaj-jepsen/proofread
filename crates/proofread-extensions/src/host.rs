@@ -24,6 +24,7 @@ use gpui_shell::{
 use proofread_review::{ArtifactInput, Comparison, ReviewSet};
 
 use crate::accounts::AccountStore;
+use crate::action::{self, ActionState, ActionSubject, FindingAction};
 use crate::analyzer::{self, AnalysisEnd, AnalysisSubject, Analyzer};
 use crate::authority::{RequestedAuthority, read_manifests};
 use crate::bridge::{
@@ -356,6 +357,7 @@ impl ExtensionHost {
         let module_handoff = bridge.clone();
         let module_analyzer = bridge.clone();
         let module_filter = bridge.clone();
+        let module_action = bridge.clone();
         let module = HostModule::new(HOST_MODULE)
             .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
                 register_contribution(&module_bridge, arguments)
@@ -391,6 +393,10 @@ impl ExtensionHost {
                 filter::FILTER_HOST_FUNCTION,
                 move |arguments: &HostArguments| filter::register_filter(&module_filter, arguments),
             )
+            .function(
+                action::ACTION_HOST_FUNCTION,
+                move |arguments: &HostArguments| action::register_action(&module_action, arguments),
+            )
             .declarations(
                 "export function register_comparison_tool(id: string, title: string, \
                  mediaType: string, sourceMediaTypes?: string[]): number;\n\
@@ -402,7 +408,8 @@ impl ExtensionHost {
                  export function register_handoff_format(id: string, title: string, \
                  mediaType: string): number;\n\
                  export function register_analyzer(id: string, title: string): number;\n\
-                 export function register_file_filter(id: string, title: string): number;\n",
+                 export function register_file_filter(id: string, title: string): number;\n\
+                 export function register_finding_action(id: string, title: string): number;\n",
             );
         let manager = match manager.with_host_module(module) {
             Ok(manager) => manager,
@@ -802,6 +809,52 @@ impl ExtensionHost {
     /// Forget the filter request and its answer. Nothing else is touched.
     pub fn release_file_filter(&mut self, cx: &mut Context<Self>) {
         if self.bridge.borrow_mut().forget_file_filter() {
+            cx.notify();
+        }
+    }
+
+    /// The finding actions the loaded plugins declared, in load order.
+    ///
+    /// Any number of plugins may each provide actions. A plugin is loaded only if
+    /// it is bundled or the reviewer approved it, so an unapproved plugin offers
+    /// none, and disabling a plugin removes its actions.
+    pub fn finding_actions(&self) -> Vec<FindingAction> {
+        self.bridge.borrow().finding_actions()
+    }
+
+    /// What the invoked finding action answered.
+    pub fn finding_action_state(&self) -> ActionState {
+        self.bridge.borrow().finding_action_state()
+    }
+
+    /// How many action answers were dropped because they were for a request
+    /// that was no longer the current one.
+    pub fn finding_action_dropped(&self) -> usize {
+        self.bridge.borrow().finding_action_dropped()
+    }
+
+    /// Invoke the action `key` (`plugin/id`) on the one finding `subject`
+    /// describes. `invocation` is the caller's number for it, returned with the
+    /// answer. Every invocation is a new request: an answer to an earlier one
+    /// is refused when it arrives.
+    pub fn invoke_finding_action(
+        &mut self,
+        key: &str,
+        subject: ActionSubject,
+        invocation: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.bridge
+            .borrow_mut()
+            .invoke_finding_action(key, invocation, subject)?;
+        self.refresh_loaded_view(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Forget the action request and its answer. Nothing else is touched.
+    pub fn release_finding_action(&mut self, cx: &mut Context<Self>) {
+        if self.bridge.borrow_mut().forget_finding_action() {
             cx.notify();
         }
     }

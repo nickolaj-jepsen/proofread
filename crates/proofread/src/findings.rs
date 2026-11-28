@@ -918,6 +918,20 @@ pub(crate) fn edited_note(finding: &Finding) -> Option<String> {
 /// What a card's buttons ask for, by finding.
 pub(crate) type FindingHandler = Rc<dyn Fn(&FindingId, &mut Window, &mut App)>;
 
+/// What a card's plugin action buttons ask for, by finding and action key.
+pub(crate) type ActionHandler = Rc<dyn Fn(&FindingId, &str, &mut Window, &mut App)>;
+
+/// One action a loaded plugin offers on a finding: its name, and who provides
+/// it. Core draws the button; the plugin only answers the question it asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActionOffer {
+    /// The action's key (`plugin/id`).
+    pub(crate) key: String,
+    pub(crate) title: String,
+    /// The name of the plugin that provides it.
+    pub(crate) provider: String,
+}
+
 /// What each button of a finding's card does.
 #[derive(Clone)]
 pub(crate) struct CardHandlers {
@@ -929,6 +943,10 @@ pub(crate) struct CardHandlers {
     pub(crate) keep: FindingHandler,
     /// What the history says about each finding.
     pub(crate) marks: Marks,
+    /// The actions loaded plugins offer on a finding, and what pressing one
+    /// asks for.
+    pub(crate) offers: Rc<Vec<ActionOffer>>,
+    pub(crate) run: ActionHandler,
 }
 
 /// One finding as a card: the note that it is private, where it is, the
@@ -1080,7 +1098,33 @@ pub(crate) fn card(
                         )
                         .on_click(move |_: &ClickEvent, window, cx| keep(&ids.3, window, cx)),
                     )
-                }),
+                })
+                // A plugin's actions are named with their provider, in the
+                // tooltip and the accessible name; core draws and orders them.
+                .children(handlers.offers.iter().map(|offer| {
+                    let (run, id, key) = (
+                        handlers.run.clone(),
+                        finding.id().clone(),
+                        offer.key.clone(),
+                    );
+                    Button::new(ElementId::Name(
+                        format!(
+                            "proofread-{scope}-action/{}/{}",
+                            finding.id().as_str(),
+                            offer.key
+                        )
+                        .into(),
+                    ))
+                    .xsmall()
+                    .ghost()
+                    .label(offer.title.clone())
+                    .accessibility_label(format!(
+                        "{}: a finding action from {} (plugin), on this private finding",
+                        offer.title, offer.provider
+                    ))
+                    .tooltip(crate::actions::provided(&offer.title, &offer.provider))
+                    .on_click(move |_: &ClickEvent, window, cx| run(&id, &key, window, cx))
+                })),
         )
         .into_any_element()
 }

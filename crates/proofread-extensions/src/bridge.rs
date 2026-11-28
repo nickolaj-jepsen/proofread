@@ -27,6 +27,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::action::{
+    ActionAsk, ActionEffect, ActionFamily, ActionState, ActionSubject, FindingAction,
+};
 use crate::analyzer::{AnalysisEnd, AnalysisSubject, Analyzer, AnalyzerFamily, PendingAsk};
 use crate::filter::{FileFilter, FilterAsk, FilterFamily, FilterState, FilterSubject};
 use crate::group::{GroupContext, GroupRequest, GroupState, GroupingState};
@@ -351,6 +354,10 @@ pub(crate) struct BridgeState {
     /// The file-filter family: its filters (each owned by the plugin load that
     /// declared it), the request last made and the answer to it.
     filters: FilterFamily,
+    /// The finding-action family: its actions (each owned by the plugin load
+    /// that declared it), the invocation last made and the effect that answered
+    /// it.
+    actions: ActionFamily,
 }
 
 impl BridgeState {
@@ -404,6 +411,7 @@ impl BridgeState {
         self.handoff.unload(plugin);
         self.analyzers.unload(plugin);
         self.filters.unload(plugin);
+        self.actions.unload(plugin);
     }
 
     fn clear_comparison_owner(&mut self) {
@@ -799,6 +807,95 @@ impl BridgeState {
     /// What the handoff family holds for the request last made.
     pub(crate) fn handoff_state(&self) -> HandoffState {
         self.handoff.state()
+    }
+
+    /// Declares a finding action for the plugin currently loading.
+    ///
+    /// Any number of plugins may provide actions; an action is keyed by its
+    /// plugin and its id.
+    pub(crate) fn register_finding_action(&mut self, id: &str, title: &str) -> Result<u64, String> {
+        let Some((plugin, session)) = self.loading.clone() else {
+            return Err(format!(
+                "{} is only available while a plugin is loading",
+                crate::action::ACTION_HOST_FUNCTION
+            ));
+        };
+        self.actions.register(&plugin, session, id, title)
+    }
+
+    /// The finding actions the loaded plugins declared.
+    pub(crate) fn finding_actions(&self) -> Vec<FindingAction> {
+        self.actions.actions()
+    }
+
+    /// The action a surface built with `id` and `token` answers for.
+    pub(crate) fn finding_action_for_surface(
+        &self,
+        id: &str,
+        token: u64,
+    ) -> Option<&FindingAction> {
+        self.actions.for_surface(id, token)
+    }
+
+    /// The request currently asked of an action.
+    pub(crate) fn finding_action_ask(&self) -> Option<&ActionAsk> {
+        self.actions.current()
+    }
+
+    /// Whether the current action request has its answer or its failure.
+    pub(crate) fn finding_action_settled(&self) -> bool {
+        self.actions.is_settled()
+    }
+
+    /// Invokes an action on one finding.
+    pub(crate) fn invoke_finding_action(
+        &mut self,
+        key: &str,
+        invocation: u64,
+        subject: ActionSubject,
+    ) -> Result<(), String> {
+        self.actions.invoke(key, invocation, subject)
+    }
+
+    /// Forgets the action request and whatever answered it.
+    pub(crate) fn forget_finding_action(&mut self) -> bool {
+        self.actions.forget()
+    }
+
+    /// Stores a validated effect; false when it is not for the current request
+    /// of the load that owns the action.
+    pub(crate) fn store_finding_action(
+        &mut self,
+        token: u64,
+        generation: u64,
+        effect: ActionEffect,
+    ) -> bool {
+        self.actions.store(token, generation, effect)
+    }
+
+    /// Records why the current action request has no effect.
+    pub(crate) fn fail_finding_action(
+        &mut self,
+        token: u64,
+        generation: u64,
+        message: String,
+    ) -> bool {
+        self.actions.fail(token, generation, message)
+    }
+
+    /// Counts an answer dropped for being about an older request.
+    pub(crate) fn note_finding_action_dropped(&mut self) {
+        self.actions.note_dropped();
+    }
+
+    /// How many action answers were dropped as stale.
+    pub(crate) fn finding_action_dropped(&self) -> usize {
+        self.actions.dropped()
+    }
+
+    /// What the action family holds for the invocation last made.
+    pub(crate) fn finding_action_state(&self) -> ActionState {
+        self.actions.state()
     }
 
     /// Declares a file filter for the plugin currently loading.

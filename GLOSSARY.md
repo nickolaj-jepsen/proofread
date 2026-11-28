@@ -63,3 +63,12 @@ A finding an analyzer added, as opposed to one the reviewer wrote. It says which
 
 **Agent handoff**:
 A self-contained set of selected findings and the context an agent needs to act on them. Preparing a handoff is distinct from dispatching work to an agent: copying or saving one launches nothing and records no delivery. It has its own selection and its own requested outcome, and is formatted by a handoff-format plugin from the selected findings only.
+
+**File filter**:
+A plugin contribution that narrows which changed files a branch review's file list shows. The reviewer chooses it from a control in the list's head, always named with its provider; "All files" is always first. It only chooses what is listed: the review's coverage total, findings, selections and draft are about every file, and the list says what the hidden files add up to. When its plugin goes away or fails the list returns to every file.
+
+**Finding action**:
+A plugin contribution the reviewer invokes on one finding. The plugin is told about that finding and the review's identity, and answers with one inert effect from a closed set that Proofread applies itself: suggest text (the finding's editor opens; nothing changes until the reviewer saves) or copy text (to the clipboard). It cannot select, send, export, mark coverage, update the review or create or remove a finding.
+
+**Provider**:
+The plugin that supplies a contribution, named wherever the contribution is offered ("Tests only · from Example review tools (plugin)").

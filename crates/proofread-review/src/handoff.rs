@@ -238,7 +238,7 @@ impl HandoffRequest {
         let findings: Vec<HandoffFinding> = draft
             .selected(Destination::Handoff)
             .into_iter()
-            .map(|finding| handed_off(finding, current_base, current_head))
+            .map(|finding| handoff_finding(finding, current_base, current_head))
             .collect();
         if findings.is_empty() {
             return Err(HandoffProblem::NothingSelected);
@@ -279,7 +279,13 @@ impl HandoffRequest {
     }
 }
 
-fn handed_off(finding: &Finding, current_base: &str, current_head: &str) -> HandoffFinding {
+/// One finding as a recipient (a handoff formatter, or a plugin's finding action)
+/// reads it, against the revisions the review is at now.
+pub fn handoff_finding(
+    finding: &Finding,
+    current_base: &str,
+    current_head: &str,
+) -> HandoffFinding {
     let written = finding.written_against();
     let written_against = (written.base_revision() != current_base
         || written.head_revision() != current_head)

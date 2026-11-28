@@ -487,7 +487,7 @@ pub(crate) fn revisions_json(revisions: &proofread_review::HandoffRevisions) -> 
     })
 }
 
-fn finding_json(finding: &HandoffFinding) -> Value {
+pub(crate) fn finding_json(finding: &HandoffFinding) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("text".to_owned(), json!(finding.text));
     match &finding.place {

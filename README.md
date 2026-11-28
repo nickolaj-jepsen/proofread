@@ -33,8 +33,37 @@ Proofread, not the GitHub plugin, keeps the access token you connect for a priva
 | Up, Down, PgUp, PgDn, Home, End | Scroll the diff once Enter has handed it the keyboard; Shift-Up and Shift-Down select lines. Long lines wrap, so nothing is cut off sideways |
 | `?` | Show or hide the keys on screen in a window too narrow to keep them there (they are always shown at laptop width) |
 | Ctrl-G | Go to a changed file by name |
+| Ctrl-Alt-J | Choose a plugin's file filter (see below), when a loaded plugin provides one |
+| Ctrl-Alt-K | Choose a plugin's finding action and the finding to run it on (see below) |
 | Ctrl-Shift-H | Show or hide the feature's commits, or the pull request's description |
 | Ctrl-Shift-T | Switch between the merge base and tip to tip |
+
+The title bar keeps every command reachable at every width. Below 60 rem (the 40 rem minimum window included) **Open pull request**, **Open sample review**, **Compare branches** and **Check out branch** share one **Commands…** button whose chooser names each by task and key; the breadcrumb (with **Inspect ref…** and **Stop**), the source choice and **Plugins…** stay on the bar, and nothing is clipped or drawn over another control.
+
+### Narrow the file list with a plugin's filter
+
+A loaded plugin may provide **file filters**. When one does, the head of the changed-file list has a **Filter: All files** button (Ctrl-Alt-J from anywhere; Tab reaches it and Enter presses it) that opens a chooser: **All files** is always first and always available, and every plugin filter is named with its provider, for example "Tests only · from Example review tools (plugin)". The same choices are the first rows of the **Go to file** picker (Ctrl-G), which is where the list lives in a narrow window.
+
+While a filter is on, the list says so in words: "Showing 2 of 5 files · filter: Tests only (plugin Example review tools)" with a **Show all** button, and, in the same line, what the hidden files add up to: "Hidden: 3 not reviewed · 1 needs another look · 1 with findings · 1 changed in the update". The coverage total still counts every file of the review. `r` (mark reviewed and go to the next file) stays inside the listed files and says when not reviewed files are hidden ("No listed file follows that is not reviewed. 3 not reviewed files are hidden by the filter; choose Show all to reach them."); arrows, `[` `]` and `n` `p` move among the listed files only. If the file you were on is hidden when the filter is applied, the selection moves to the first listed file and the list says so; that move marks nothing reviewed beyond what the ordinary rule gives.
+
+A filter is a reading aid of the window it was chosen in: it is not saved, so a restart lists every file. After **Update review** the filter is asked again about the new comparison, and an answer for the earlier one is dropped. If the plugin is disabled or unloaded, fails, or answers something the contract refuses, the list returns at once to every file with the same file selected and a note ("The filter Tests only went away with its plugin Example review tools; all files are listed again."); the draft, selections, coverage, reading position and anything open in an editor are untouched. Disabling the plugin never hides a file, and loading it again offers the filter again without choosing it for you. A plugin that is not approved offers nothing.
+
+**What a filter cannot do.** It chooses which files are listed. It cannot select, mark, send or hide anything from the review, rename or remove a control, or draw in the list.
+
+### Run a plugin's action on a finding
+
+A loaded plugin may provide **finding actions**. Each is a button on the finding's card in the diff and on its row in the draft, labelled with the action's name ("Mark as nit", "Copy as TODO"); its tooltip and its accessible name add where it comes from ("Mark as nit · from Example review tools (plugin)"). Tab reaches the buttons and Enter presses one. **Ctrl-Alt-K** lists every action on every finding in one chooser, each row naming the action, its provider and the finding.
+
+The plugin is told about that one finding (its words, place, snippet and attribution) and the review's identity and revisions; it is not told about the rest of the draft, your selections, coverage or what was sent. It answers with one effect from a closed set that Proofread applies itself:
+
+- **Suggest text**: the finding's own editor opens with the suggested words and says "Suggested by <action> (plugin <name>). Nothing changes until you save (Ctrl+Enter); Cancel keeps the finding as it is." Saving is an ordinary edit of your finding: on a finding an analyzer wrote it becomes "Edited by you since …", and a published copy is never changed.
+- **Copy text**: the text goes on the clipboard and a notice names the action and the plugin ("Copied the text from Copy as TODO (plugin Example review tools) to the clipboard. The finding was not changed.").
+
+An action that fails, answers with anything else, or answers after the finding changed, was removed, the review moved on or its plugin was disabled changes nothing and the notice says why.
+
+**What a plugin cannot do here, by design.** No effect selects or deselects a finding for GitHub or a handoff, chooses a verdict, submits, replies, exports, saves a file, marks coverage, dismisses or triggers an update, removes a finding or creates one (analyzers create findings). Privacy, selection, the revision notice and **Update review**, the submission's verdict, preview and confirmation, and the handoff's copy and save are Proofread's own, whatever plugins are loaded; core labels and commands are never renamed or hidden by a plugin. This is the cooperating-plugin rule of a trusted release, not a defence against hostile code.
+
+**The contracts** are `register_file_filter(id, title)` with the native `FileFilter` element (request `proofread.file-filter-request/1`, answer `proofread.file-filter-result/1`: at most 1000 files in a request, each id and path at most 1024 characters; `keep` names only files the request carried, once each) and `register_finding_action(id, title)` with the native `FindingActionHandler` element (request `proofread.finding-action-request/1`, answer `proofread.finding-action-result/1`: effect `suggest-text` up to 8000 characters or `copy-text` up to 16 KiB, printable text). Both are versioned, keyed by plugin and id so any number of plugins may each provide some, answer by generation (a late answer for an older request is dropped), and are documented on `crates/proofread-extensions/src/filter.rs` and `action.rs`. The runnable example for both is `fixtures/review-tools-plugin` (read its header; its `FILTER_MODE`, `ACTION_MODE` and `HOLD` constants make it fail, answer badly or answer late, which is how its tests exercise the contracts). Grouping (`register_grouping_provider`) is a separate family for the review outline of a sample or a forge's several reviews, with one provider per plugin; filters are the family for a branch review's file list.
 
 ## Write private findings
 

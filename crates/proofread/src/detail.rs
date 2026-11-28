@@ -80,6 +80,9 @@ pub(crate) enum DetailEvent {
     Edit(FindingId),
     /// Remove an existing finding.
     Remove(FindingId),
+    /// The reviewer pressed a plugin's finding action on a finding: the action's
+    /// key, then the finding.
+    RunAction(FindingId, String),
     /// Place an unmatched finding on the line selected in the diff.
     PlaceUnmatched(FindingId),
     /// Keep an unmatched finding as it is.
@@ -295,6 +298,8 @@ pub struct ReviewDetail {
     findings: Option<Vec<Finding>>,
     /// What the publication history says about each of those findings.
     marks: findings::Marks,
+    /// The actions loaded plugins offer on a finding, for its card.
+    actions: std::rc::Rc<Vec<findings::ActionOffer>>,
     /// The GitHub threads of the review on screen, placed on this comparison,
     /// or `None` when the review has no thread discussion to show.
     threads: Option<Vec<ShownThread>>,
@@ -408,6 +413,7 @@ impl ReviewDetail {
             files_listed: false,
             updated_paths: Default::default(),
             listed: None,
+            actions: Default::default(),
             _diff_subscription: diff_subscription,
         }
     }
@@ -440,6 +446,18 @@ impl ReviewDetail {
     }
 
     /// Show what the history says about each finding.
+    /// Offer these plugin actions on every finding's card.
+    pub(crate) fn set_finding_actions(
+        &mut self,
+        offers: Vec<findings::ActionOffer>,
+        cx: &mut Context<Self>,
+    ) {
+        if *self.actions != offers {
+            self.actions = std::rc::Rc::new(offers);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_marks(&mut self, marks: findings::Marks, cx: &mut Context<Self>) {
         if self.marks != marks {
             self.marks = marks;
@@ -1855,7 +1873,11 @@ fn remove_handler(detail: &Entity<ReviewDetail>) -> FindingHandler {
     })
 }
 
-fn card_handlers(detail: &Entity<ReviewDetail>, marks: findings::Marks) -> findings::CardHandlers {
+fn card_handlers(
+    detail: &Entity<ReviewDetail>,
+    marks: findings::Marks,
+    offers: std::rc::Rc<Vec<findings::ActionOffer>>,
+) -> findings::CardHandlers {
     let emit = |detail: &Entity<ReviewDetail>, event: fn(FindingId) -> DetailEvent| {
         let detail = detail.clone();
         let handler: FindingHandler = std::rc::Rc::new(move |id, _, cx| {
@@ -1870,6 +1892,14 @@ fn card_handlers(detail: &Entity<ReviewDetail>, marks: findings::Marks) -> findi
         place: emit(detail, DetailEvent::PlaceUnmatched),
         keep: emit(detail, DetailEvent::KeepUnmatched),
         marks,
+        offers,
+        run: {
+            let detail = detail.clone();
+            std::rc::Rc::new(move |id, key, _, cx| {
+                let (id, key) = (id.clone(), key.to_owned());
+                detail.update(cx, |_, cx| cx.emit(DetailEvent::RunAction(id, key)));
+            })
+        },
     }
 }
 
@@ -2078,7 +2108,7 @@ impl ReviewDetail {
         let thread_cards = std::rc::Rc::new(shown_threads);
         let reply = reply_handler(&detail);
         let choose = select_handler(&detail);
-        let handlers = card_handlers(&detail, self.marks.clone());
+        let handlers = card_handlers(&detail, self.marks.clone(), self.actions.clone());
         let diff = diff
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
@@ -2480,7 +2510,7 @@ impl ReviewDetail {
             .flex_col()
             .max_h(rems(14.))
             .overflow_y_scrollbar();
-        let handlers = card_handlers(&detail, self.marks.clone());
+        let handlers = card_handlers(&detail, self.marks.clone(), self.actions.clone());
         for finding in here {
             list = list.child(findings::card("file-finding", finding, &handlers, cx));
         }
