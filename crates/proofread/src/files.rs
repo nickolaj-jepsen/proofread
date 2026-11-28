@@ -320,6 +320,7 @@ pub(crate) type SelectHandler = Rc<dyn Fn(&FileId, &mut Window, &mut App)>;
 /// there, so it can appear without moving the name.
 pub(crate) fn file_row(
     entry: &FileEntry,
+    findings: usize,
     selected: bool,
     on_select: SelectHandler,
     window: &Window,
@@ -342,7 +343,14 @@ pub(crate) fn file_row(
         .id(identity::file_row(&entry.id))
         .role(Role::ListItem)
         .test_support()
-        .aria_label(entry.label())
+        .aria_label(match findings {
+            0 => entry.label(),
+            count => format!(
+                "{}, {}",
+                entry.label(),
+                crate::findings::count_phrase(count)
+            ),
+        })
         .aria_selected(selected)
         .flex_shrink_0()
         // The list gives a row the width of its viewport only if the row asks
@@ -402,6 +410,18 @@ pub(crate) fn file_row(
                         .child(second),
                 ),
         )
+        // A file with private findings says so in text, beside the lane a
+        // coverage mark will use. It says nothing about whether the file has
+        // been read.
+        .when(findings > 0, |this| {
+            this.child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("✎ {findings}")),
+            )
+        })
         .child(div().flex_shrink_0().w(rems(1.)))
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             on_select(&id, window, cx);

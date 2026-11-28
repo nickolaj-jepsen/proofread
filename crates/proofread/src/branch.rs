@@ -82,6 +82,14 @@ impl BranchReview {
         self.state = BranchState::Ready(Box::new(review));
     }
 
+    /// The comparison on screen, once it has been read.
+    pub(crate) fn ready_comparison(&self) -> Option<&BranchComparison> {
+        match &self.state {
+            BranchState::Ready(ready) => Some(ready),
+            _ => None,
+        }
+    }
+
     pub(crate) fn failed(&mut self) {
         self.state = BranchState::Failed;
     }

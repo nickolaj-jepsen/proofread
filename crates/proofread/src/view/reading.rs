@@ -126,6 +126,7 @@ impl Proofread {
                         entries.get(index).map(|entry| {
                             files::file_row(
                                 entry,
+                                detail.finding_count(entry.id()),
                                 selected == Some(index),
                                 on_select.clone(),
                                 window,

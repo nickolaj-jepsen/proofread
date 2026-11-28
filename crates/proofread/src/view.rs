@@ -44,7 +44,9 @@ use proofread_sample::{SampleCommit, SampleReview};
 use crate::branch::{self, BranchReview};
 use crate::close_guard::CloseGuard;
 use crate::detail::{DetailPosition, ReviewDetail};
+use crate::drafts::DraftStore;
 use crate::files;
+use crate::findings::Findings;
 use crate::follow::{self, FollowOrigin, FollowScope};
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::history;
@@ -54,20 +56,23 @@ use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
 
+mod findings;
 mod pull_request;
 mod reading;
 use crate::{
-    APP_NAME, CheckoutBranch, ChooseWorktree, CompareBranches, DETAIL_COMPARISON_MIN_HEIGHT,
-    DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT, FILES_PANE_MIN_VIEWPORT, FollowFile,
-    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory,
-    OpenPullRequest, OpenRepository, ReturnToReview, SelectFirstCommit, SelectFirstGroup,
-    SelectLastCommit, SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextParent,
-    SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup, SelectPreviousParent,
-    SelectPreviousRefTip, ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange,
-    ShowPreviousFile, ShowPreviousGroupMember, ToggleBranchMode, ToggleReviewContext,
-    WORKSPACE_KEY_CONTEXT,
+    APP_NAME, CheckoutBranch, ChooseWorktree, CloseDraft, CompareBranches,
+    DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT,
+    FILES_PANE_MIN_VIEWPORT, FollowFile, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
+    HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory, OpenPullRequest, OpenRepository,
+    ReturnToReview, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
+    SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip, SelectPreviousCommit,
+    SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip, ShowNextChange, ShowNextFile,
+    ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
+    ToggleBranchMode, ToggleDraft, ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
+    WriteComparisonFinding, WriteFileFinding, WriteLineFinding,
 };
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile};
+use findings::FindingEditor;
 use pull_request::{AccountDialog, PullRequestDialog};
 
 /// The workspace context shown while no review source is open.
@@ -250,6 +255,15 @@ pub struct Proofread {
     detail_focus: FocusHandle,
     /// The comparison detail region and its retained Diff state.
     detail: Entity<ReviewDetail>,
+    /// The reviewer's private draft of the review on screen, and what its last
+    /// change said. It is local to this device and never sent.
+    findings: Findings,
+    /// The finding editor, while one is open.
+    finding_editor: Option<FindingEditor>,
+    /// Keyboard ownership of the private draft panel.
+    draft_focus: FocusHandle,
+    /// What the detail region asks for about findings.
+    _detail_subscription: Subscription,
     /// The opened built-in sample, retained while another source is shown.
     sample: Option<SampleReview>,
     /// The source the workspace is showing; `None` before one is opened.
@@ -435,6 +449,10 @@ impl Proofread {
             let tools = std::sync::Arc::clone(&tools);
             cx.new(|cx| ReviewDetail::new(extensions, tools, cx))
         };
+        let detail_subscription = cx.subscribe_in(&detail, window, |this, _, event, window, cx| {
+            this.on_detail_event(event, window, cx);
+        });
+        let draft_focus = cx.focus_handle().tab_stop(true);
         let local = cx.new(|cx| LocalGit::new(tools, cx));
         // Two owners may have to finish something before this window goes away: a
         // checkout that has started writing a repository must not lose the window
@@ -500,6 +518,10 @@ impl Proofread {
             history_focus,
             detail_focus,
             detail,
+            findings: Findings::default(),
+            finding_editor: None,
+            draft_focus,
+            _detail_subscription: detail_subscription,
             sample: None,
             active: None,
             selected: None,
@@ -561,6 +583,8 @@ impl Proofread {
             return;
         };
         let saved = store.load();
+        // Private drafts live beside the workspace state, one file per review.
+        self.findings = Findings::with_store(Some(DraftStore::beside(&store)));
         self.state_store = Some(store);
         let recents: Vec<KnownRepository> = saved
             .recents()
@@ -3911,6 +3935,8 @@ impl Proofread {
                 .min_w_0()
                 .min_h_0()
                 .child(self.render_metadata(&entry, cx))
+                .children(self.render_finding_notice(cx))
+                .children(self.render_draft_panel(cx))
                 .child(self.comparison_region(window))
                 // The plugin is an independent bounded region: approving one
                 // adds it below the comparison rather than replacing it.
@@ -4032,6 +4058,7 @@ impl Proofread {
             .items_center()
             .gap_2()
             .child(scope)
+            .children(self.draft_button(cx))
             .when(showing, |this| this.child(self.render_comparison_tools(cx)))
             .into_any_element()
     }
@@ -4414,6 +4441,13 @@ impl Render for Proofread {
         {
             self.detail_focus.focus(window, cx);
         }
+        // The draft follows the review on screen. Whatever changed the review —
+        // a read finishing, a source arriving, a mode — the next frame opens the
+        // right draft, so no path that shows a review can forget to.
+        if self.findings_are_stale(cx) {
+            let this = cx.entity();
+            cx.defer(move |cx| this.update(cx, |this, cx| this.sync_findings(cx)));
+        }
         let theme = cx.theme();
         div()
             .id("proofread-window")
@@ -4453,6 +4487,21 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &GoToFile, window, cx| {
                 this.open_file_picker(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WriteLineFinding, window, cx| {
+                this.write_on_line(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WriteFileFinding, window, cx| {
+                this.write_on_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WriteComparisonFinding, window, cx| {
+                this.write_on_comparison(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDraft, window, cx| {
+                this.toggle_draft(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseDraft, window, cx| {
+                this.close_draft(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CheckoutBranch, window, cx| {
                 if this.local.read(cx).summary().is_some() {

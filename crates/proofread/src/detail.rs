@@ -12,18 +12,23 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
-    button::ButtonVariants as _, diff::Diff, diff::DiffFile, diff::DiffLinePosition,
-    diff::DiffSide, diff::DiffState, scroll::ScrollableElement as _,
+    button::ButtonVariants as _, diff::Diff, diff::DiffAnnotation, diff::DiffFile,
+    diff::DiffLinePosition, diff::DiffLineRange, diff::DiffSide, diff::DiffState,
+    scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
+    App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _, rems,
 };
 use proofread_extensions::ExtensionHost;
-use proofread_review::{Comparison, ComparisonId, ComparisonTools, FileId};
+use proofread_review::{
+    Comparison, ComparisonId, ComparisonTools, FileId, Finding, FindingId, FindingTarget, Side,
+};
 
 use crate::files::FileEntry;
+use crate::findings::{self, FindingHandler, PRIVATE_NOTE};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 use crate::{
     DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
@@ -38,6 +43,33 @@ use gpui_kit::base::StyledExt as _;
 /// of commits: past this many, the least recently left comparison is forgotten
 /// and falls back to its first file and change.
 const REMEMBERED_COMPARISONS: usize = 64;
+
+/// One line the reviewer picked in the diff, by where it is rather than by a
+/// row: the file's displayed path, the side and the one-based line number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinePick {
+    pub(crate) path: String,
+    pub(crate) side: Side,
+    pub(crate) line: usize,
+}
+
+/// What the detail region asks the workspace to do about private findings.
+///
+/// The region draws the controls and the findings it is given; the draft
+/// itself belongs to the workspace, which answers these requests.
+#[derive(Clone, Debug)]
+pub(crate) enum DetailEvent {
+    /// Write a finding on the selected line (`None`) or on a given one.
+    WriteOnLine(Option<LinePick>),
+    /// Write a finding on the selected file.
+    WriteOnFile,
+    /// Write a finding on the whole comparison.
+    WriteOnComparison,
+    /// Change the words of an existing finding.
+    Edit(FindingId),
+    /// Remove an existing finding.
+    Remove(FindingId),
+}
 
 /// The comparison currently displayed, with its selected file and change.
 #[derive(Clone, Debug)]
@@ -167,7 +199,12 @@ pub struct ReviewDetail {
     /// The comparison whose presentation is being prepared off the UI thread.
     pending: Option<ComparisonId>,
     error: Option<String>,
+    /// The private findings of the open draft, or `None` when no review draft
+    /// is open (a commit, the sample) and findings are not offered.
+    findings: Option<Vec<Finding>>,
 }
+
+impl EventEmitter<DetailEvent> for ReviewDetail {}
 
 impl ReviewDetail {
     /// Creates the detail region with an empty, split-mode Diff.
@@ -198,6 +235,7 @@ impl ReviewDetail {
             landing: None,
             pending: None,
             error: None,
+            findings: None,
         }
     }
 
@@ -218,6 +256,117 @@ impl ReviewDetail {
     /// Whether the selected comparison could not be prepared.
     pub(crate) fn has_failed(&self) -> bool {
         self.error.is_some()
+    }
+
+    /// Show the findings of the open draft, or none when no draft is open.
+    pub(crate) fn set_findings(&mut self, findings: Option<Vec<Finding>>, cx: &mut Context<Self>) {
+        if self.findings != findings {
+            self.findings = findings;
+            cx.notify();
+        }
+    }
+
+    /// How many private findings are about one file, for its row.
+    pub(crate) fn finding_count(&self, file: &FileId) -> usize {
+        self.findings
+            .as_deref()
+            .map_or(0, |findings| findings::count_in_file(findings, file))
+    }
+
+    /// The comparison on screen.
+    pub(crate) fn comparison(&self) -> Option<&Comparison> {
+        self.comparison.as_ref()
+    }
+
+    /// The identity of the selected file.
+    pub(crate) fn selected_file_id(&self) -> Option<FileId> {
+        let shown = self.shown.as_ref()?;
+        shown
+            .files
+            .get(shown.selected_file)
+            .map(|file| file.file.clone())
+    }
+
+    /// The file whose diff displays `path`.
+    pub(crate) fn file_at_path(&self, path: &str) -> Option<FileId> {
+        self.shown
+            .as_ref()?
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| file.file.clone())
+    }
+
+    /// Put the keyboard in the diff itself, where lines are selected.
+    pub(crate) fn focus_diff(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.diff.read(cx).focus_handle(cx);
+        handle.focus(window, cx);
+    }
+
+    /// Select the first line of the change the reviewer is on and put the
+    /// keyboard in the diff, so Shift+Up and Shift+Down move from there.
+    ///
+    /// This is how a keyboard-only reviewer reaches a line: `p` and `n` choose
+    /// the change, this command selects its first line, and the diff's own keys
+    /// move the selection. A file with no changed text line has none to select.
+    pub(crate) fn select_current_line(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<LinePick> {
+        let shown = self.shown.as_ref()?;
+        let file = shown.files.get(shown.selected_file)?;
+        let change = file.changes.get(shown.selected_change)?;
+        let (side, line) = if !change.modified().is_empty() {
+            (Side::Modified, change.modified().start())
+        } else if !change.original().is_empty() {
+            (Side::Original, change.original().start())
+        } else {
+            return None;
+        };
+        let pick = LinePick {
+            path: file.path.clone(),
+            side,
+            line,
+        };
+        let range = DiffLineRange::new(pick.path.clone(), diff_side(side), line, line);
+        self.diff
+            .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
+        self.focus_diff(window, cx);
+        Some(pick)
+    }
+
+    /// The line the reviewer selected in the diff, when one is.
+    ///
+    /// A selection is one line or a run of them. A finding is anchored to the
+    /// last line of the run: the diff reports a run as its first and last
+    /// lines, and the last is where a selection grown downwards ends.
+    pub(crate) fn selected_line(&self, cx: &App) -> Option<LinePick> {
+        let range = self.diff.read(cx).selected_lines()?;
+        Some(LinePick {
+            path: range.path().to_string(),
+            side: side_of(range.end_side()),
+            line: range.end(),
+        })
+    }
+
+    /// Show a finding where it belongs: its file, and its line when it has one.
+    ///
+    /// Returns whether the finding's file is part of the comparison on screen.
+    pub(crate) fn reveal_finding(&mut self, finding: &Finding, cx: &mut Context<Self>) -> bool {
+        let Some(file) = finding.target().file_context() else {
+            return true;
+        };
+        if !self.select_file(file.file(), cx) {
+            return false;
+        }
+        if let FindingTarget::Line(file, line) = finding.target() {
+            let position =
+                DiffLinePosition::new(file.path().to_owned(), diff_side(line.side()), line.line());
+            self.diff
+                .update(cx, |state, cx| state.scroll_to_line(position, cx));
+        }
+        true
     }
 
     /// Whether a comparison is currently displayed.
@@ -955,6 +1104,9 @@ impl Render for ReviewDetail {
             );
         }
         root = root.child(self.render_nav(nav, cx));
+        if self.findings.is_some() {
+            root = root.child(self.render_finding_strip(cx));
+        }
         // A change the diff's own header cannot be trusted to make plain — a
         // rename, a mode change, a file with no text — is named above it, so a
         // rename with no edits is never an empty diff and a file with no text
@@ -968,18 +1120,217 @@ impl Render for ReviewDetail {
         if !self.unsupported.is_empty() {
             root = root.child(self.render_unsupported(cx));
         }
+        let file_findings = self.render_file_findings(cx);
+        root = root.children(file_findings);
         root.child(
             div()
                 .flex()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .child(Diff::new(&self.diff)),
+                .child(self.render_diff(cx)),
         )
     }
 }
 
+fn edit_handler(detail: &Entity<ReviewDetail>) -> FindingHandler {
+    let detail = detail.clone();
+    std::rc::Rc::new(move |id, _, cx| {
+        let id = id.clone();
+        detail.update(cx, |_, cx| cx.emit(DetailEvent::Edit(id)));
+    })
+}
+
+fn remove_handler(detail: &Entity<ReviewDetail>) -> FindingHandler {
+    let detail = detail.clone();
+    std::rc::Rc::new(move |id, _, cx| {
+        let id = id.clone();
+        detail.update(cx, |_, cx| cx.emit(DetailEvent::Remove(id)));
+    })
+}
+
+/// A diff side as the review model names it.
+fn side_of(side: DiffSide) -> Side {
+    match side {
+        DiffSide::Original => Side::Original,
+        _ => Side::Modified,
+    }
+}
+
+/// A review side as the diff names it.
+fn diff_side(side: Side) -> DiffSide {
+    match side {
+        Side::Original => DiffSide::Original,
+        Side::Modified => DiffSide::Modified,
+    }
+}
+
+/// The identity of the card a line finding is drawn in beneath its line.
+fn line_card_id(id: &FindingId) -> ElementId {
+    ElementId::Name(format!("proofread-finding/{}", id.as_str()).into())
+}
+
 impl ReviewDetail {
+    /// The diff, with the private findings drawn at their lines.
+    ///
+    /// A line finding is shown beneath the line it was written on, in the
+    /// side's own numbering; the diff's own add control writes a new one.
+    fn render_diff(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let diff = Diff::new(&self.diff);
+        let Some(all) = self.findings.as_ref() else {
+            return diff;
+        };
+        let lines: Vec<Finding> = all
+            .iter()
+            .filter(|finding| matches!(finding.target(), FindingTarget::Line(..)))
+            .cloned()
+            .collect();
+        let annotations = lines.iter().filter_map(|finding| match finding.target() {
+            FindingTarget::Line(file, line) => Some(DiffAnnotation::line(
+                line_card_id(finding.id()),
+                DiffLinePosition::new(file.path().to_owned(), diff_side(line.side()), line.line()),
+            )),
+            _ => None,
+        });
+        let detail = cx.entity();
+        let adding = detail.clone();
+        let cards = std::rc::Rc::new(lines.clone());
+        diff.annotations(annotations)
+            .render_annotation(move |annotation, _, cx| {
+                let found = cards
+                    .iter()
+                    .find(|finding| &line_card_id(finding.id()) == annotation.id());
+                match found {
+                    Some(finding) => findings::card(
+                        "finding",
+                        finding,
+                        edit_handler(&detail),
+                        remove_handler(&detail),
+                        cx,
+                    ),
+                    None => div().into_any_element(),
+                }
+            })
+            .on_add_annotation(move |range, _, cx| {
+                let pick = LinePick {
+                    path: range.path().to_string(),
+                    side: side_of(range.end_side()),
+                    line: range.end(),
+                };
+                adding.update(cx, |_, cx| cx.emit(DetailEvent::WriteOnLine(Some(pick))));
+            })
+    }
+
+    /// The finding commands, with the reminder that findings are private.
+    ///
+    /// The commands are always in view when a draft is open, so writing one is
+    /// discoverable without knowing a key; each says its key in its tooltip.
+    fn render_finding_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let write = |id: &'static str,
+                     label: &'static str,
+                     name: &'static str,
+                     tip: &'static str,
+                     event: DetailEvent,
+                     cx: &mut Context<Self>| {
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .label(label)
+                .accessibility_label(name)
+                .tooltip(tip)
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(event.clone())))
+        };
+        div()
+            .id("proofread-findings-strip")
+            .role(Role::Group)
+            .test_support()
+            .aria_label("Private findings")
+            .flex_shrink_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(
+                div()
+                    .id("proofread-findings-privacy")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(PRIVATE_NOTE)
+                    .child("Write a private finding:"),
+            )
+            .child(write(
+                "proofread-finding-write-line",
+                "On a line",
+                "Write a private finding on the selected line",
+                "Select a line first: its number, or Shift+Down in the diff. Ctrl+Alt+L",
+                DetailEvent::WriteOnLine(None),
+                cx,
+            ))
+            .child(write(
+                "proofread-finding-write-file",
+                "On this file",
+                "Write a private finding on this file",
+                "Ctrl+Alt+F",
+                DetailEvent::WriteOnFile,
+                cx,
+            ))
+            .child(write(
+                "proofread-finding-write-comparison",
+                "On the comparison",
+                "Write a private finding on the whole comparison",
+                "Ctrl+Alt+C",
+                DetailEvent::WriteOnComparison,
+                cx,
+            ))
+    }
+
+    /// The findings about the selected file as a whole, above its diff.
+    ///
+    /// They are drawn here rather than in the diff because a file with no text
+    /// diff (a rename, a binary file, one too large to load) has no diff to hold
+    /// them, and a finding about a file must be visible on every kind of file.
+    fn render_file_findings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let all = self.findings.as_ref()?;
+        let file = self.selected_file_id()?;
+        let here: Vec<&Finding> = all
+            .iter()
+            .filter(|finding| {
+                matches!(finding.target(), FindingTarget::File(context) if context.file() == &file)
+            })
+            .collect();
+        if here.is_empty() {
+            return None;
+        }
+        let detail = cx.entity();
+        let mut list = div()
+            .id("proofread-file-findings")
+            .role(Role::Group)
+            .test_support()
+            .aria_label("Private findings about this file")
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .max_h(rems(14.))
+            .overflow_y_scrollbar();
+        for finding in here {
+            list = list.child(findings::card(
+                "file-finding",
+                finding,
+                edit_handler(&detail),
+                remove_handler(&detail),
+                cx,
+            ));
+        }
+        Some(list.into_any_element())
+    }
+
     /// The row of the file the region is on, as the list says it.
     fn selected_entry(&self) -> Option<FileEntry> {
         let shown = self.shown.as_ref()?;

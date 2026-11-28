@@ -9,6 +9,7 @@ mod close_guard;
 mod detail;
 mod drafts;
 mod files;
+mod findings;
 mod follow;
 mod graph;
 mod groups;
@@ -102,6 +103,16 @@ gpui_kit::actions!(
         FollowFile,
         /// Leave a followed file's history and restore the review position.
         ReturnToReview,
+        /// Write a private finding on the selected line of the diff.
+        WriteLineFinding,
+        /// Write a private finding on the file the diff shows.
+        WriteFileFinding,
+        /// Write a private finding on the whole comparison.
+        WriteComparisonFinding,
+        /// Show or hide the private draft and its findings.
+        ToggleDraft,
+        /// Close the private draft and return to the diff.
+        CloseDraft,
     ]
 );
 
@@ -139,6 +150,9 @@ const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
 
 /// The key context in which file and change navigation is bound.
 const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
+
+/// The key context of the private draft panel.
+const DRAFT_KEY_CONTEXT: &str = "ProofreadDraft";
 
 /// The key context in which the changed-file list's navigation is bound.
 const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
@@ -239,6 +253,17 @@ pub fn init(cx: &mut App) {
             Some(WORKSPACE_KEY_CONTEXT),
         ),
         KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
+        // Private findings are workspace commands: they act on what the detail
+        // pane shows, whichever pane owns focus.
+        KeyBinding::new("ctrl-alt-l", WriteLineFinding, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-alt-f", WriteFileFinding, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            "ctrl-alt-c",
+            WriteComparisonFinding,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new("ctrl-alt-d", ToggleDraft, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("escape", CloseDraft, Some(DRAFT_KEY_CONTEXT)),
         // Following a file is a workspace command because the file it acts on is
         // the one the detail pane shows, whichever pane owns focus.
         KeyBinding::new("ctrl-shift-f", FollowFile, Some(WORKSPACE_KEY_CONTEXT)),

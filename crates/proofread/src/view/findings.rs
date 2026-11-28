@@ -1,0 +1,797 @@
+//! Writing, reading and keeping private findings in the workspace.
+//!
+//! The workspace owns the open draft; the detail region draws the findings it
+//! is given and reports what the reviewer asked for. Every command here is a
+//! change to local state and nothing else: no request is made, nothing is sent,
+//! and no file is marked read.
+
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    dialog::Dialog,
+    input::{InputEvent, Textarea, TextareaState},
+};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
+};
+use proofread_review::{
+    ComparisonContext, DraftError, FindingId, FindingTarget, ReviewId, ReviewSourceId,
+};
+
+use super::*;
+use crate::detail::{DetailEvent, LinePick};
+use crate::findings::{self, FindingHandler, PRIVATE_NOTE, ReviewScope};
+
+/// What the editor is writing.
+enum EditorPurpose {
+    /// A new finding about `target`, written against `against`.
+    Write {
+        target: FindingTarget,
+        against: ComparisonContext,
+        place: String,
+        quoted: Option<String>,
+    },
+    /// New words for an existing finding.
+    Rewrite { id: FindingId, place: String },
+}
+
+/// The editor of one finding, while it is open.
+pub(super) struct FindingEditor {
+    input: Entity<TextareaState>,
+    purpose: EditorPurpose,
+    problem: Option<String>,
+    _subscription: Subscription,
+}
+
+impl Proofread {
+    /// The review the workspace shows, when it is one a draft can belong to:
+    /// a branch comparison of a local repository, or a pull request.
+    ///
+    /// A single commit, the sample and a list of several reviews have no draft:
+    /// a finding needs a review it can be a private part of.
+    pub(super) fn review_scope(&self, cx: &App) -> Option<ReviewScope> {
+        if let Some(branch) = &self.branch {
+            let ready = branch.ready_comparison()?;
+            let repository = self.local.read(cx).summary()?.id().as_str().to_owned();
+            return Some(ReviewScope {
+                source: ReviewSourceId::new(format!("git/{repository}")),
+                review: ReviewId::new(format!(
+                    "git/branch/{}..{}",
+                    ready.base().name(),
+                    ready.head().name()
+                )),
+                base_revision: ready.base().id().to_owned(),
+                head_revision: ready.head().id().to_owned(),
+            });
+        }
+        if !matches!(self.active, Some(ActiveSource::Forge { .. })) || !self.files_navigator(cx) {
+            return None;
+        }
+        let reviews = self.extensions.read(cx).forge_reviews()?;
+        let review = reviews.reviews().first()?;
+        let revision = |role: &str| {
+            review
+                .metadata()
+                .revisions()
+                .iter()
+                .find(|revision| revision.role().eq_ignore_ascii_case(role))
+                .map(|revision| revision.revision().id().to_owned())
+        };
+        Some(ReviewScope {
+            source: reviews.source().id().clone(),
+            review: review.metadata().id().clone(),
+            base_revision: revision("Base")?,
+            head_revision: revision("Head")?,
+        })
+    }
+
+    /// Open the draft of the review on screen, and hand its findings to the
+    /// detail region. Cheap when nothing changed.
+    pub(super) fn sync_findings(&mut self, cx: &mut Context<Self>) {
+        let scope = self.review_scope(cx);
+        self.findings.follow(scope);
+        self.push_findings(cx);
+    }
+
+    fn push_findings(&mut self, cx: &mut Context<Self>) {
+        let shown = self.findings.draft().map(|draft| draft.findings().to_vec());
+        self.detail
+            .update(cx, |detail, cx| detail.set_findings(shown, cx));
+        cx.notify();
+    }
+
+    /// Whether the open draft is not the one of the review on screen.
+    pub(super) fn findings_are_stale(&self, cx: &App) -> bool {
+        self.findings.scope() != self.review_scope(cx).as_ref()
+    }
+
+    /// Answer what the detail region asked about findings.
+    pub(super) fn on_detail_event(
+        &mut self,
+        event: &DetailEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DetailEvent::WriteOnLine(pick) => self.write_on_line(pick.clone(), window, cx),
+            DetailEvent::WriteOnFile => self.write_on_file(window, cx),
+            DetailEvent::WriteOnComparison => self.write_on_comparison(window, cx),
+            DetailEvent::Edit(id) => self.edit_finding(id, window, cx),
+            DetailEvent::Remove(id) => self.remove_finding(id, cx),
+        }
+    }
+
+    /// The comparison on screen as a finding records it, once there is a draft
+    /// to write in.
+    fn writing_context(&mut self, cx: &mut Context<Self>) -> Option<ComparisonContext> {
+        self.sync_findings(cx);
+        let Some(scope) = self.findings.scope().cloned() else {
+            self.findings.say(
+                "Private findings are written in a branch review or a pull request. \
+                 Open one first.",
+            );
+            cx.notify();
+            return None;
+        };
+        let comparison = self.detail.read(cx).comparison().cloned();
+        let Some(comparison) = comparison else {
+            self.findings
+                .say("The comparison is still being prepared. Write the finding once it is shown.");
+            cx.notify();
+            return None;
+        };
+        Some(ComparisonContext::new(
+            &comparison,
+            scope.base_revision,
+            scope.head_revision,
+        ))
+    }
+
+    /// Write a finding on the whole comparison.
+    pub(super) fn write_on_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(against) = self.writing_context(cx) else {
+            return;
+        };
+        self.open_finding_editor(
+            EditorPurpose::Write {
+                target: FindingTarget::Comparison,
+                against,
+                place: "the whole comparison".to_owned(),
+                quoted: None,
+            },
+            String::new(),
+            window,
+            cx,
+        );
+    }
+
+    /// Write a finding on the file the diff shows, whatever kind of change it is.
+    pub(super) fn write_on_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(against) = self.writing_context(cx) else {
+            return;
+        };
+        let target = {
+            let detail = self.detail.read(cx);
+            let (Some(comparison), Some(file)) = (detail.comparison(), detail.selected_file_id())
+            else {
+                return;
+            };
+            FindingTarget::file(comparison, &file)
+        };
+        let Some(target) = target else {
+            self.findings.say("Choose a file first.");
+            cx.notify();
+            return;
+        };
+        let place = target
+            .file_context()
+            .map_or_else(String::new, |file| format!("file {}", file.path()));
+        self.open_finding_editor(
+            EditorPurpose::Write {
+                target,
+                against,
+                place,
+                quoted: None,
+            },
+            String::new(),
+            window,
+            cx,
+        );
+    }
+
+    /// Write a finding on a line: the one given, or the one selected in the diff.
+    ///
+    /// With nothing selected the keyboard goes into the diff, where the line
+    /// is chosen, and the same command writes on it.
+    pub(super) fn write_on_line(
+        &mut self,
+        pick: Option<LinePick>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(against) = self.writing_context(cx) else {
+            return;
+        };
+        let pick = pick.or_else(|| self.detail.read(cx).selected_line(cx));
+        let Some(pick) = pick else {
+            // No line is chosen yet: take the first line of the change the
+            // reviewer is on, and leave the choice of another to the diff's
+            // own keys. The same command then writes on it.
+            let chosen = self
+                .detail
+                .update(cx, |detail, cx| detail.select_current_line(window, cx));
+            self.findings.say(match chosen {
+                Some(pick) => format!(
+                    "Selected line {} of {}. Shift+Up and Shift+Down move the selection; \
+                     press Ctrl+Alt+L again to write the finding on it.",
+                    pick.line, pick.path
+                ),
+                None => "This file has no changed line to select. Click a line number to \
+                         choose one, or write the finding on the file."
+                    .to_owned(),
+            });
+            cx.notify();
+            return;
+        };
+        let target = {
+            let detail = self.detail.read(cx);
+            detail
+                .file_at_path(&pick.path)
+                .zip(detail.comparison())
+                .and_then(|(file, comparison)| {
+                    FindingTarget::line(comparison, &file, pick.side, pick.line)
+                })
+        };
+        let Some(target) = target else {
+            self.findings
+                .say("That line has no text to write a finding on. Write one on the file instead.");
+            cx.notify();
+            return;
+        };
+        let (place, quoted) = match &target {
+            FindingTarget::Line(file, line) => (
+                format!(
+                    "line {} of {} ({} side)",
+                    line.line(),
+                    file.path(),
+                    findings::side_word(line.side())
+                ),
+                Some(line.text().to_owned()),
+            ),
+            _ => (String::new(), None),
+        };
+        self.open_finding_editor(
+            EditorPurpose::Write {
+                target,
+                against,
+                place,
+                quoted,
+            },
+            String::new(),
+            window,
+            cx,
+        );
+    }
+
+    fn edit_finding(&mut self, id: &FindingId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(finding) = self
+            .findings
+            .draft()
+            .and_then(|draft| draft.finding(id))
+            .cloned()
+        else {
+            return;
+        };
+        self.open_finding_editor(
+            EditorPurpose::Rewrite {
+                id: id.clone(),
+                place: findings::place(&finding),
+            },
+            finding.text().to_owned(),
+            window,
+            cx,
+        );
+    }
+
+    fn remove_finding(&mut self, id: &FindingId, cx: &mut Context<Self>) {
+        if self.findings.remove(id).is_some() {
+            // The notice from the save, when it failed, is the one to keep.
+            if self.findings.notice().is_none() {
+                self.findings.say("Private finding removed.");
+            }
+            self.push_findings(cx);
+        }
+    }
+
+    /// Open the editor over the workspace, with the keyboard in its text.
+    fn open_finding_editor(
+        &mut self,
+        purpose: EditorPurpose,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.findings.clear_notice();
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("What did you notice? A question, a note or a defect.")
+                .default_value(text)
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            match event {
+                // Ctrl+Enter saves; plain Enter is a new line.
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => this.save_finding(window, cx),
+                InputEvent::Change => {
+                    if let Some(editor) = &mut this.finding_editor
+                        && editor.problem.take().is_some()
+                    {
+                        window.refresh();
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+        });
+        self.finding_editor = Some(FindingEditor {
+            input: input.clone(),
+            purpose,
+            problem: None,
+            _subscription: subscription,
+        });
+        let this = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let view = this.clone();
+            this.update(cx, |this, cx| this.render_finding_editor(view, dialog, cx))
+        });
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn render_finding_editor(
+        &self,
+        this: Entity<Proofread>,
+        dialog: Dialog,
+        cx: &mut App,
+    ) -> Dialog {
+        let Some(editor) = &self.finding_editor else {
+            return dialog;
+        };
+        let owner = editor.input.entity_id();
+        let (title, place, quoted) = match &editor.purpose {
+            EditorPurpose::Write { place, quoted, .. } => {
+                ("Write a private finding", place.clone(), quoted.clone())
+            }
+            EditorPurpose::Rewrite { place, .. } => ("Edit a private finding", place.clone(), None),
+        };
+        let theme = cx.theme();
+        let mut content = div()
+            .id("proofread-finding-editor")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .child(
+                div()
+                    .id("proofread-finding-editor-note")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(PRIVATE_NOTE)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "{PRIVATE_NOTE}. It may be a question, a note or a defect; \
+                         writing it does not mark anything reviewed."
+                    )),
+            )
+            .child({
+                let about = format!("About {place}");
+                div()
+                    .id("proofread-finding-editor-place")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(about.clone())
+                    .text_sm()
+                    .font_medium()
+                    .child(about)
+            });
+        if let Some(quoted) = quoted {
+            content = content.child(
+                div()
+                    .id("proofread-finding-editor-line")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(format!("The line says: {quoted}"))
+                    .px_2()
+                    .py_1()
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .text_xs()
+                    .font_family(theme.mono_font_family.clone())
+                    .truncate()
+                    .child(quoted),
+            );
+        }
+        content = content.child(
+            Textarea::new(&editor.input)
+                .accessibility_id("proofread-finding-text")
+                .aria_label("Finding text")
+                .h(rems(9.)),
+        );
+        if let Some(problem) = &editor.problem {
+            content = content.child(
+                div()
+                    .id("proofread-finding-problem")
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(problem.clone())
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(problem.clone()),
+            );
+        }
+        content = content.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Ctrl+Enter saves · Esc cancels"),
+        );
+        let cancel = {
+            let this = this.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                window.close_dialog(cx);
+                this.update(cx, |view, _| view.finding_editor = None);
+            }
+        };
+        let save = {
+            let this = this.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                this.update(cx, |view, cx| view.save_finding(window, cx));
+            }
+        };
+        let footer = gpui_kit::base::h_flex()
+            .justify_end()
+            .gap_2()
+            .child(
+                Button::new("proofread-finding-cancel")
+                    .small()
+                    .ghost()
+                    .label("Cancel")
+                    .on_click(cancel),
+            )
+            .child(
+                Button::new("proofread-finding-save")
+                    .small()
+                    .outline()
+                    .label("Save finding")
+                    .on_click(save),
+            );
+        dialog
+            .title(title)
+            .child(content)
+            .footer(footer)
+            .on_close(move |_, _, cx| {
+                this.update(cx, |view, _| {
+                    if view
+                        .finding_editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.input.entity_id() == owner)
+                    {
+                        view.finding_editor = None;
+                    }
+                });
+            })
+    }
+
+    /// Keep what the editor holds, and close it when the draft took it.
+    fn save_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.finding_editor else {
+            return;
+        };
+        let text = editor.input.read(cx).value().to_string();
+        let outcome = match &editor.purpose {
+            EditorPurpose::Write {
+                target, against, ..
+            } => self
+                .findings
+                .add(&text, against.clone(), target.clone())
+                .map(|_| ()),
+            EditorPurpose::Rewrite { id, .. } => self.findings.edit(id, &text),
+        };
+        match outcome {
+            Ok(()) => {
+                self.finding_editor = None;
+                window.close_dialog(cx);
+                self.push_findings(cx);
+                self.detail_focus.focus(window, cx);
+            }
+            Err(error) => {
+                if let Some(editor) = &mut self.finding_editor {
+                    editor.problem = Some(
+                        match error {
+                            DraftError::Empty => "Write something first, or cancel.",
+                            DraftError::TooLong => "This finding is too long to keep.",
+                            DraftError::Full => "This draft holds as many findings as it can.",
+                            _ => "This finding could not be kept.",
+                        }
+                        .to_owned(),
+                    );
+                }
+                window.refresh();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Show or hide the draft panel.
+    pub(super) fn toggle_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_findings(cx);
+        if self.findings.draft().is_none() {
+            self.findings.say(
+                "Private findings are written in a branch review or a pull request. \
+                 Open one first.",
+            );
+            cx.notify();
+            return;
+        }
+        self.findings.toggle_panel();
+        if self.findings.panel_open() {
+            self.draft_focus.focus(window, cx);
+        } else {
+            self.detail_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Hide the draft panel and return the keyboard to the diff.
+    pub(super) fn close_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.findings.panel_open() {
+            self.findings.toggle_panel();
+            self.detail_focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Go to where a finding is written: its file, and its line.
+    fn show_finding(&mut self, id: &FindingId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(finding) = self
+            .findings
+            .draft()
+            .and_then(|draft| draft.finding(id))
+            .cloned()
+        else {
+            return;
+        };
+        let shown = self
+            .detail
+            .update(cx, |detail, cx| detail.reveal_finding(&finding, cx));
+        if shown {
+            self.findings.clear_notice();
+            self.detail_focus.focus(window, cx);
+        } else {
+            self.findings
+                .say("That file is not part of the comparison on screen.");
+        }
+        cx.notify();
+    }
+
+    /// The draft-panel button of the detail pane's heading, with its count.
+    pub(super) fn draft_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = self.findings.draft()?.findings().len();
+        let open = self.findings.panel_open();
+        Some(
+            Button::new("proofread-draft-toggle")
+                .xsmall()
+                .ghost()
+                .flex_shrink_0()
+                .label(format!("Draft · {count}"))
+                .selected(open)
+                .accessibility_label(format!("Private draft, {}", findings::count_phrase(count)))
+                .tooltip("Your private findings for this review. Ctrl+Alt+D")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.toggle_draft(window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// What the findings commands last said, where the reviewer is looking.
+    pub(super) fn render_finding_notice(&self, cx: &App) -> Option<AnyElement> {
+        let notice = self.findings.notice()?.to_owned();
+        let theme = cx.theme();
+        Some(
+            div()
+                .id("proofread-finding-notice")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(notice.clone())
+                .flex_shrink_0()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(theme.border)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(notice)
+                .into_any_element(),
+        )
+    }
+
+    /// The private draft: every finding of this review, with a way to each.
+    pub(super) fn render_draft_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.findings.panel_open() {
+            return None;
+        }
+        let draft = self.findings.draft()?;
+        let theme = cx.theme();
+        let count = draft.findings().len();
+        let on_edit: FindingHandler = {
+            let view = cx.entity();
+            std::rc::Rc::new(move |id, window, cx| {
+                let id = id.clone();
+                view.update(cx, |this, cx| this.edit_finding(&id, window, cx));
+            })
+        };
+        let mut rows = div()
+            .flex()
+            .flex_col()
+            .max_h(rems(14.))
+            .overflow_y_scrollbar();
+        if count == 0 {
+            rows = rows.child(
+                div()
+                    .id("proofread-draft-empty")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label("No private findings yet.")
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No private findings yet."),
+            );
+        }
+        for finding in draft.findings() {
+            let id = finding.id().clone();
+            let go = {
+                let id = id.clone();
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.show_finding(&id, window, cx)
+                })
+            };
+            let edit = {
+                let id = id.clone();
+                let on_edit = on_edit.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| on_edit(&id, window, cx)
+            };
+            let remove = {
+                let id = id.clone();
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_finding(&id, cx))
+            };
+            let label = format!("{}: {}", findings::place(finding), finding.text());
+            let provenance = findings::written_against(finding);
+            let described = format!("{label}. {provenance}");
+            let has_place = finding.target().file_context().is_some();
+            rows = rows.child(
+                div()
+                    .id(ElementId::Name(
+                        format!("proofread-draft-row/{}", id.as_str()).into(),
+                    ))
+                    .role(Role::ListItem)
+                    .test_support()
+                    .aria_label(described)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(div().min_w_0().truncate().child(label))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.muted_foreground)
+                                    .child(provenance),
+                            ),
+                    )
+                    .when(has_place, |this| {
+                        this.child(
+                            Button::new(ElementId::Name(
+                                format!("proofread-draft-go/{}", id.as_str()).into(),
+                            ))
+                            .xsmall()
+                            .ghost()
+                            .label("Show")
+                            .accessibility_label("Show where this private finding is")
+                            .on_click(go),
+                        )
+                    })
+                    .child(
+                        Button::new(ElementId::Name(
+                            format!("proofread-draft-edit/{}", id.as_str()).into(),
+                        ))
+                        .xsmall()
+                        .ghost()
+                        .label("Edit")
+                        .accessibility_label("Edit this private finding")
+                        .on_click(edit),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(
+                            format!("proofread-draft-remove/{}", id.as_str()).into(),
+                        ))
+                        .xsmall()
+                        .ghost()
+                        .label("Remove")
+                        .accessibility_label("Remove this private finding")
+                        .on_click(remove),
+                    ),
+            );
+        }
+        let heading = format!(
+            "Private draft · {} · on this device only, not sent · Esc closes",
+            findings::count_phrase(count)
+        );
+        Some(
+            div()
+                .id("proofread-draft-panel")
+                .role(Role::Group)
+                .test_support()
+                .aria_label("Private draft")
+                .track_focus(&self.draft_focus)
+                .tab_stop(true)
+                .key_context(crate::DRAFT_KEY_CONTEXT)
+                .focus(|style| style.bg(theme.muted))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .id("proofread-draft-heading")
+                        .role(Role::Heading)
+                        .test_support()
+                        .aria_label(heading.clone())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(div().min_w_0().flex_1().truncate().child(heading))
+                        .child(
+                            Button::new("proofread-draft-write-comparison")
+                                .xsmall()
+                                .ghost()
+                                .label("Write on the comparison")
+                                .accessibility_label(
+                                    "Write a private finding on the whole comparison",
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.write_on_comparison(window, cx)
+                                })),
+                        ),
+                )
+                .child(rows)
+                .on_action(cx.listener(|this, _: &crate::CloseDraft, window, cx| {
+                    this.close_draft(window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+}
