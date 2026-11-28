@@ -47,7 +47,7 @@ mod tests {
 
     #[test]
     fn a_long_message_is_bounded_and_an_empty_one_still_says_something() {
-        let long = "x".repeat(500);
+        let long = "x".repeat(MAX_MESSAGE_CHARS + 100);
         let told = first_line(&long);
         assert_eq!(told.chars().count(), MAX_MESSAGE_CHARS + 1);
         assert!(told.ends_with('\u{2026}'));
