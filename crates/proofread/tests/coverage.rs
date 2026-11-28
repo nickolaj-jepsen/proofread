@@ -2082,3 +2082,742 @@ fn automatic_is_reachable_with_the_keyboard_at_the_smallest_window(cx: &mut Test
     })
     .expect("chosen");
 }
+
+// ---------------------------------------------------------------------------
+// Updating a review: which covered files need another look.
+// ---------------------------------------------------------------------------
+
+type Files<'a> = Vec<(&'a str, &'a [u8], u32)>;
+
+const PLAIN: u32 = 0o100_644;
+const EXECUTABLE: u32 = 0o100_755;
+const SAME_WORDS: &[u8] = b"same words\n";
+const LOGO_BEFORE: &[u8] = &[0, 1, 2, 3, 255];
+const LOGO_AFTER: &[u8] = &[0, 1, 2, 3, 4, 255];
+const FINAL_CONTENT: &str = "its final content changed since it was marked";
+const BASELINE_ONLY: &str = "only its baseline changed since it was marked; the final file is \
+                             identical, but the diff against it is not";
+
+/// What `main` holds, with `lib` as the library file.
+fn main_files(lib: &str) -> Files<'_> {
+    vec![
+        ("src/lib.rs", lib.as_bytes(), PLAIN),
+        ("moved-from.txt", SAME_WORDS, PLAIN),
+        ("assets/logo.bin", LOGO_BEFORE, PLAIN),
+    ]
+}
+
+/// What `topic` holds, with `lib` as the library file.
+fn topic_files(lib: &str) -> Files<'_> {
+    vec![
+        ("src/lib.rs", lib.as_bytes(), PLAIN),
+        ("moved.txt", SAME_WORDS, PLAIN),
+        ("assets/logo.bin", LOGO_AFTER, PLAIN),
+    ]
+}
+
+fn tree_with_modes<'repo>(
+    repository: &'repo git2::Repository,
+    files: &Files<'_>,
+) -> git2::Tree<'repo> {
+    let mut index = git2::Index::new().expect("an in-memory index");
+    for (path, bytes, mode) in files {
+        let id = repository.blob(bytes).expect("a blob");
+        let mut item = entry(path, id);
+        item.mode = *mode;
+        index.add(&item).expect("an entry");
+    }
+    let id = index.write_tree_to(repository).expect("a tree");
+    repository.find_tree(id).expect("the tree")
+}
+
+/// Commit `files` as the whole tree of `branch`, on top of the tips of the
+/// branches named in `parents`.
+fn commit_on(
+    fixture: &Fixture,
+    branch: &str,
+    parents: &[&str],
+    files: &Files<'_>,
+    message: &str,
+) -> git2::Oid {
+    let repository = git2::Repository::open(fixture.path()).expect("the repository");
+    let signature = git2::Signature::new(
+        "Grace",
+        "grace@example.com",
+        &git2::Time::new(1_709_550_000 + i64::from(rand_offset()), 0),
+    )
+    .expect("a signature");
+    let parents: Vec<git2::Commit<'_>> = parents
+        .iter()
+        .map(|name| {
+            repository
+                .find_reference(&format!("refs/heads/{name}"))
+                .and_then(|reference| reference.peel_to_commit())
+                .expect("a parent tip")
+        })
+        .collect();
+    let tree = tree_with_modes(&repository, files);
+    let id = repository
+        .commit(
+            None,
+            &signature,
+            &signature,
+            message,
+            &tree,
+            &parents.iter().collect::<Vec<_>>(),
+        )
+        .expect("a commit");
+    repository
+        .reference(&format!("refs/heads/{branch}"), id, true, message)
+        .expect("move the branch");
+    id
+}
+
+fn rand_offset() -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Let the slow clock find the moved branch, apply the update, and wait for it.
+fn update_review(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-revision-notice").is_some()
+    });
+    press(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-revision-notice").is_none()
+            && window.try_find("proofread-update-summary").is_some()
+    });
+    settle_frames(cx, handle);
+}
+
+fn summary(window: &Window) -> String {
+    label_of(window, "proofread-update-summary").expect("the update summary")
+}
+
+/// The one visible row that starts with `row`, as the reviewer hears it.
+fn row_starting(window: &Window, row: &str) -> String {
+    let rows: Vec<String> = rows(window)
+        .into_iter()
+        .filter(|label| label.starts_with(row))
+        .collect();
+    assert_eq!(rows.len(), 1, "one row starts with {row}: {rows:#?}");
+    rows[0].clone()
+}
+
+fn stored_coverage(data: &Data) -> String {
+    let files = data.coverage_files();
+    assert_eq!(files.len(), 1);
+    std::fs::read_to_string(&files[0]).expect("the coverage file")
+}
+
+fn mark_all(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    for row in [BINARY, RENAMED, LIB] {
+        mark_row(cx, handle, row);
+    }
+}
+
+fn open_data(cx: &mut TestAppContext, fixture: &Fixture) -> (Data, AnyWindowHandle) {
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, fixture);
+    (data, handle)
+}
+
+#[gpui_kit::test]
+fn a_content_identical_rebase_onto_a_moved_target_carries_every_mark_and_flags_nothing(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let (data, handle) = open_data(cx, &fixture);
+    mark_all(cx, handle);
+    let before = stored_coverage(&data);
+
+    // The target gains an unrelated file; the feature is rebuilt on top of it
+    // with exactly the same changes.
+    let mut target = main_files(LIB_BEFORE);
+    target.push(("docs/notes.md", b"notes\n", PLAIN));
+    commit_on(&fixture, "main", &["main"], &target, "Add notes");
+    let mut rebased = topic_files(LIB_AFTER);
+    rebased.push(("docs/notes.md", b"notes\n", PLAIN));
+    commit_on(
+        &fixture,
+        "topic",
+        &["main"],
+        &rebased,
+        "Propose changes, rebased",
+    );
+    update_review(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("3 of 3 files reviewed (3 by you, manually)"),
+            "no word about files needing another look"
+        );
+        for row in [BINARY, RENAMED, LIB] {
+            assert!(sees(window, &reviewed(row)), "{row} stays reviewed");
+        }
+        let text = summary(window);
+        assert!(
+            text.contains("no file's changes differ from before"),
+            "{text}"
+        );
+        assert!(!text.contains("another look"), "{text}");
+        assert!(!sees_part(window, "Look again"));
+    })
+    .expect("everything carried");
+    assert_eq!(stored_coverage(&data), before, "the marks were not touched");
+}
+
+#[gpui_kit::test]
+fn an_unrelated_push_flags_only_the_covered_file_it_touched(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (data, handle) = open_data(cx, &fixture);
+    mark_all(cx, handle);
+
+    let mut pushed = topic_files("fn rewritten() {}\n");
+    pushed.push(("extra.txt", b"new\n", PLAIN));
+    commit_on(
+        &fixture,
+        "topic",
+        &["topic"],
+        &pushed,
+        "Edit the library, add a file",
+    );
+    update_review(cx, handle);
+
+    let flagged = format!("needs another look: {FINAL_CONTENT}");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 4 files reviewed (2 by you, manually) · 1 needs another look")
+        );
+        assert!(sees(window, &reviewed(BINARY)));
+        assert!(sees(window, &reviewed(RENAMED)));
+        let lib = row_starting(window, "Modified: src/lib.rs");
+        assert_eq!(
+            lib,
+            format!("Modified: src/lib.rs, changed since your last read, {flagged}"),
+            "one statement: updated and needing another look"
+        );
+        let new = row_starting(window, "Added: extra.txt");
+        assert!(!new.contains("another look"), "{new}");
+        let text = summary(window);
+        assert!(
+            text.contains("2 files changed since your last read"),
+            "{text}"
+        );
+        assert!(
+            text.contains("1 file you had reviewed changed and needs another look"),
+            "{text}"
+        );
+        assert!(sees_part(
+            window,
+            "Changed since your last read; you had reviewed it and it needs another look"
+        ));
+    })
+    .expect("the touched covered file is flagged");
+
+    // Clearing the update's markers does not clear a fact about coverage.
+    click_id(cx, handle, "proofread-update-clear");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-update-summary").is_none());
+        assert_eq!(
+            row_starting(window, "Modified: src/lib.rs"),
+            format!("Modified: src/lib.rs, {flagged}")
+        );
+        assert!(sees_part(
+            window,
+            "You had reviewed it and it needs another look"
+        ));
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 4 files reviewed (2 by you, manually) · 1 needs another look")
+        );
+    })
+    .expect("still flagged without the update's markers");
+
+    // The file's own state says who marked it before, when, and why it differs.
+    open_file(cx, handle, &format!("{LIB}, {flagged}"));
+    cx.update_window(handle, |_, window, _| {
+        let state = file_state(window).expect("the file's state");
+        assert!(
+            state.starts_with(&format!("Needs another look: {FINAL_CONTENT}.")),
+            "{state}"
+        );
+        assert!(
+            state.contains("Earlier mark by you, manually · "),
+            "{state}"
+        );
+    })
+    .expect("attribution of the earlier mark");
+
+    // `r` from a reviewed file stops at the flagged one rather than skipping it.
+    open_file(cx, handle, &reviewed(BINARY));
+    press(cx, handle, "r");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(selected_row(window).as_deref(), Some("Added: extra.txt"));
+    })
+    .expect("the unreviewed new file comes first");
+    press(cx, handle, "r");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            selected_row(window).as_deref(),
+            Some(format!("{LIB}, {flagged}").as_str())
+        );
+    })
+    .expect("r stops at the file that needs another look");
+
+    // `u` removes the earlier mark; marking again replaces it.
+    press(cx, handle, "u");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(row_starting(window, "Modified: src/lib.rs"), LIB);
+        assert_eq!(
+            total(window).as_deref(),
+            Some("3 of 4 files reviewed (3 by you, manually)")
+        );
+    })
+    .expect("unmarked");
+    assert_eq!(stored_coverage(&data).matches("\"by\"").count(), 3);
+    press(cx, handle, "r");
+    assert_eq!(
+        stored_coverage(&data).matches("\"by\"").count(),
+        4,
+        "the earlier mark of the library was removed, then the new one added"
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees(window, &reviewed(LIB)));
+    })
+    .expect("covered again");
+}
+
+#[gpui_kit::test]
+fn a_change_that_returns_to_what_was_marked_counts_again(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (data, handle) = open_data(cx, &fixture);
+    mark_all(cx, handle);
+    let before = stored_coverage(&data);
+
+    commit_on(
+        &fixture,
+        "topic",
+        &["topic"],
+        &topic_files("fn rewritten() {}\n"),
+        "Rewrite the library",
+    );
+    update_review(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look")
+        );
+    })
+    .expect("flagged");
+
+    commit_on(
+        &fixture,
+        "topic",
+        &["topic"],
+        &topic_files(LIB_AFTER),
+        "Put the library back",
+    );
+    update_review(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("3 of 3 files reviewed (3 by you, manually)")
+        );
+        assert!(
+            row_starting(window, "Modified: src/lib.rs").ends_with(", reviewed"),
+            "{:#?}",
+            rows(window)
+        );
+        assert!(!summary(window).contains("another look"));
+    })
+    .expect("the mark counts again");
+    assert_eq!(stored_coverage(&data), before);
+}
+
+#[gpui_kit::test]
+fn a_changed_baseline_with_an_identical_final_file_is_flagged_and_says_so(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (data, handle) = open_data(cx, &fixture);
+    mark_all(cx, handle);
+
+    // The target edits the library; the feature is rebuilt on it with the very
+    // same final library, so the visible diff changes only on its old side.
+    let edited_main =
+        "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\nfn five() {}\nfn zero() {}\n";
+    commit_on(
+        &fixture,
+        "main",
+        &["main"],
+        &main_files(edited_main),
+        "Edit the library",
+    );
+    commit_on(
+        &fixture,
+        "topic",
+        &["main"],
+        &topic_files(LIB_AFTER),
+        "Rebase",
+    );
+    update_review(cx, handle);
+
+    let flagged = format!("needs another look: {BASELINE_ONLY}");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            row_starting(window, "Modified: src/lib.rs"),
+            format!("Modified: src/lib.rs, changed since your last read, {flagged}")
+        );
+        assert!(sees(window, &reviewed(BINARY)));
+        assert!(sees(window, &reviewed(RENAMED)));
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look")
+        );
+        assert!(
+            summary(window).contains("1 file you had reviewed changed and needs another look"),
+            "{}",
+            summary(window)
+        );
+    })
+    .expect("the baseline change is flagged");
+    open_file(
+        cx,
+        handle,
+        &format!("{LIB}, changed since your last read, {flagged}"),
+    );
+    cx.update_window(handle, |_, window, _| {
+        let state = file_state(window).expect("state");
+        assert!(state.contains("the final file is identical"), "{state}");
+    })
+    .expect("said plainly");
+    assert!(stored_coverage(&data).contains("src/lib.rs"));
+}
+
+#[gpui_kit::test]
+fn tip_to_tip_flags_a_changed_target_tip_under_an_identical_final_file(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (_data, handle) = open_data(cx, &fixture);
+    click_id(cx, handle, "proofread-branch-mode/tip-to-tip");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
+    });
+    mark_all(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("3 of 3 files reviewed (3 by you, manually)")
+        );
+    })
+    .expect("marked at the tips");
+
+    // Only the target moves, and only in the library.
+    let edited_main =
+        "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\nfn five() {}\nfn zero() {}\n";
+    commit_on(
+        &fixture,
+        "main",
+        &["main"],
+        &main_files(edited_main),
+        "Edit the library",
+    );
+    update_review(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            row_starting(window, "Modified: src/lib.rs"),
+            format!(
+                "Modified: src/lib.rs, changed since your last read, needs another look: \
+                 {BASELINE_ONLY}"
+            )
+        );
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look")
+        );
+    })
+    .expect("flagged in tip-to-tip");
+}
+
+#[gpui_kit::test]
+fn a_renamed_covered_file_is_flagged_on_its_new_row_and_the_old_mark_is_not_counted(
+    cx: &mut TestAppContext,
+) {
+    // A rename of a covered file.
+    let fixture = fixture();
+    let (_data, handle) = open_data(cx, &fixture);
+    mark_all(cx, handle);
+    let mut renamed = topic_files(LIB_AFTER);
+    renamed[0].0 = "src/library.rs";
+    commit_on(
+        &fixture,
+        "topic",
+        &["topic"],
+        &renamed,
+        "Rename the library",
+    );
+    update_review(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = row_starting(window, "Renamed from src/lib.rs");
+        assert!(
+            row.ends_with("needs another look: the file was renamed or moved since it was marked"),
+            "{row}"
+        );
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look"),
+            "the old mark is not counted"
+        );
+        let text = summary(window);
+        assert!(
+            text.contains("1 file you had reviewed changed and needs another look"),
+            "{text}"
+        );
+        assert!(!text.contains("no longer in the review"), "{text}");
+    })
+    .expect("renamed file flagged on its new row");
+}
+
+#[gpui_kit::test]
+fn a_mode_change_alone_invalidates_the_mark(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (_data, handle) = open_data(cx, &fixture);
+    mark_all(cx, handle);
+    let mut executable = topic_files(LIB_AFTER);
+    executable[0].2 = EXECUTABLE;
+    commit_on(
+        &fixture,
+        "topic",
+        &["topic"],
+        &executable,
+        "Make the library executable",
+    );
+    update_review(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = row_starting(window, "Modified: src/lib.rs");
+        assert!(
+            row.ends_with("needs another look: its file mode changed since it was marked"),
+            "{row}"
+        );
+    })
+    .expect("mode-only change flagged");
+}
+
+#[gpui_kit::test]
+fn a_covered_file_that_left_the_review_is_named_not_flagged_and_its_mark_is_kept(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let (data, handle) = open_data(cx, &fixture);
+    mark_all(cx, handle);
+
+    // The feature gives the binary file its original content back: it is no
+    // longer a change of the review.
+    let mut files = topic_files(LIB_AFTER);
+    files[2].1 = LOGO_BEFORE;
+    commit_on(
+        &fixture,
+        "topic",
+        &["topic"],
+        &files,
+        "Leave the logo alone",
+    );
+    update_review(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 2 files reviewed (2 by you, manually)"),
+            "a file that left is counted in no total"
+        );
+        let text = summary(window);
+        assert!(text.contains("1 file left the review"), "{text}");
+        assert!(
+            text.contains("1 file you had reviewed is no longer in the review"),
+            "{text}"
+        );
+        assert!(!text.contains("another look"), "{text}");
+        assert!(!sees_part(window, "logo.bin"));
+    })
+    .expect("the departure is told");
+    assert!(
+        stored_coverage(&data).contains("assets/logo.bin"),
+        "the mark of the file that left is kept"
+    );
+}
+
+#[gpui_kit::test]
+fn off_during_an_update_shows_nothing_erases_nothing_and_turning_on_shows_the_truth(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let (data, handle) = open_data(cx, &fixture);
+    mark_all(cx, handle);
+    let before = stored_coverage(&data);
+    press(cx, handle, "ctrl-alt-m");
+
+    commit_on(
+        &fixture,
+        "topic",
+        &["topic"],
+        &topic_files("fn rewritten() {}\n"),
+        "Rewrite the library",
+    );
+    update_review(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(total(window).is_none());
+        let everything = visible_labels(window).join("\n");
+        for word in ["another look", "Look again", "reviewed"] {
+            assert!(
+                !everything.contains(word),
+                "coverage is off, yet {word} is said:\n{everything}"
+            );
+        }
+        assert!(
+            summary(window).contains("1 file changed since your last read"),
+            "the update's own words stay: {}",
+            summary(window)
+        );
+    })
+    .expect("silent while off");
+    assert_eq!(
+        stored_coverage(&data),
+        before,
+        "nothing was erased or added"
+    );
+
+    press(cx, handle, "ctrl-alt-m");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look")
+        );
+        assert!(
+            row_starting(window, "Modified: src/lib.rs").contains("needs another look"),
+            "{:#?}",
+            rows(window)
+        );
+        assert!(
+            summary(window).contains("1 file you had reviewed changed and needs another look"),
+            "{}",
+            summary(window)
+        );
+    })
+    .expect("the truth once coverage is back");
+    assert_eq!(stored_coverage(&data), before);
+}
+
+/// The automatic fixture's `topic`, with these long-file and short-file
+/// contents.
+fn auto_topic(b_long: &str, a_short: &'static [u8]) -> Files<'static> {
+    let c_mid: &'static str = Box::leak(numbered(400, 10, true).into_boxed_str());
+    let b_long: &'static str = Box::leak(b_long.to_owned().into_boxed_str());
+    vec![
+        ("a-short.txt", a_short, PLAIN),
+        ("a2-short.txt", b"up\nDOWN\nleft\n", PLAIN),
+        ("b-long.txt", b_long.as_bytes(), PLAIN),
+        ("c-mid.txt", c_mid.as_bytes(), PLAIN),
+        ("d.bin", &[0, 1, 2, 3, 4, 255], PLAIN),
+        ("e-moved.txt", SAME_WORDS, PLAIN),
+        ("f-short.txt", b"red\nGREEN\nblue\n", PLAIN),
+    ]
+}
+
+#[gpui_kit::test]
+fn an_end_seen_before_an_update_never_marks_what_the_update_changed(cx: &mut TestAppContext) {
+    let fixture = auto_fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_automatically(cx, handle, &fixture);
+    // Leaving the first short file marks it automatically; then the reviewer
+    // reads the long file to its end and stays on it.
+    open_file(cx, handle, LONG_B);
+    read_to_the_end(cx, handle);
+
+    // The update edits the long file and the short one the reviewer left.
+    commit_on(
+        &fixture,
+        "topic",
+        &["topic"],
+        &auto_topic(&numbered(400, 7, true), b"ONE\nTWO\nthree\n"),
+        "Edit two files",
+    );
+    update_review(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            selected_row(window)
+                .as_deref()
+                .is_some_and(|row| row.starts_with(LONG_B)),
+            "the reviewer is on the changed long file, at its top"
+        );
+        let short = row_starting(window, SHORT_A);
+        assert!(
+            short.ends_with("needs another look: its final content changed since it was marked"),
+            "an automatic mark is invalidated like a manual one: {short}"
+        );
+    })
+    .expect("the update landed at the top of the changed long file");
+
+    // Moving on from the new change, whose end was never on screen, marks nothing.
+    open_file(cx, handle, SHORT_F);
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let long = row_starting(window, LONG_B);
+        assert!(
+            !long.contains("reviewed") && !long.contains("another look"),
+            "the end painted for the old change covers nothing: {long}"
+        );
+    })
+    .expect("not marked");
+    assert!(
+        !stored_coverage(&data).contains("b-long.txt"),
+        "no mark of any kind for the file the update changed"
+    );
+}
+
+#[gpui_kit::test]
+fn an_end_seen_before_an_update_still_counts_for_a_file_the_update_left_identical(
+    cx: &mut TestAppContext,
+) {
+    let fixture = auto_fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_automatically(cx, handle, &fixture);
+    open_file(cx, handle, LONG_C);
+    read_to_the_end(cx, handle);
+
+    // Only the other long file changes.
+    commit_on(
+        &fixture,
+        "topic",
+        &["topic"],
+        &auto_topic(&numbered(400, 7, true), b"one\nTWO\nthree\n"),
+        "Edit the other long file",
+    );
+    update_review(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            selected_row(window)
+                .as_deref()
+                .is_some_and(|row| row.starts_with(LONG_C)),
+            "the reviewer is still where they were"
+        );
+    })
+    .expect("the place is kept");
+    open_file(cx, handle, SHORT_F);
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            row_starting(window, LONG_C).ends_with(", reviewed automatically"),
+            "{:#?}",
+            rows(window)
+        );
+    })
+    .expect("an identical change keeps the end that was seen");
+}
