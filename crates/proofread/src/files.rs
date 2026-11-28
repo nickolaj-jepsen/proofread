@@ -359,6 +359,8 @@ impl FileEntry {
 pub(crate) struct RowState<'a> {
     /// How many private findings are about the file.
     pub(crate) findings: usize,
+    /// How many GitHub threads are shown on the file.
+    pub(crate) threads: usize,
     /// Its coverage, while coverage is shown.
     pub(crate) mark: Option<&'a FileMark>,
     /// Whether it is the file on show.
@@ -387,6 +389,7 @@ pub(crate) fn file_row(
 ) -> AnyElement {
     let RowState {
         findings,
+        threads,
         mark,
         selected,
         keyboard,
@@ -409,6 +412,9 @@ pub(crate) fn file_row(
             let mut label = entry.label();
             if findings > 0 {
                 label = format!("{label}, {}", crate::findings::count_phrase(findings));
+            }
+            if threads > 0 {
+                label = format!("{label}, {}", crate::discussion::count_phrase(threads));
             }
             match mark {
                 Some(FileMark::Reviewed {
@@ -537,6 +543,17 @@ pub(crate) fn file_row(
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(format!("✎ {findings}")),
+            )
+        })
+        // A file with GitHub threads says so in text too. Those are other
+        // people's words, so the mark differs from the private pencil.
+        .when(threads > 0, |this| {
+            this.child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("◆ {threads}")),
             )
         })
         .child(coverage_cell(&entry.id, coverage, theme))

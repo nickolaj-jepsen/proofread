@@ -139,6 +139,7 @@ impl Proofread {
                                 entry,
                                 files::RowState {
                                     findings: detail.finding_count(entry.id()),
+                                    threads: detail.thread_count(entry.path()),
                                     mark: detail.file_mark(entry.id()),
                                     selected: selected == Some(index),
                                     keyboard,

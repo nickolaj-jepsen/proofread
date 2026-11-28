@@ -41,6 +41,64 @@ pub struct PullRequest {
     pub files: Vec<PrFile>,
 }
 
+/// One review comment (a comment on a line or a file of the diff).
+#[derive(Clone)]
+pub struct ReviewComment {
+    pub id: u64,
+    pub in_reply_to: Option<u64>,
+    pub path: &'static str,
+    /// The line on the pull request's current head, absent when outdated.
+    pub line: Option<u64>,
+    pub original_line: u64,
+    /// `RIGHT` (the head's numbering) or `LEFT` (the base's).
+    pub side: &'static str,
+    pub commit: &'static str,
+    pub original_commit: &'static str,
+    /// `line` or `file`.
+    pub subject: &'static str,
+    pub author: &'static str,
+    pub body: &'static str,
+    pub created_at: &'static str,
+}
+
+/// A comment on the pull request as a whole.
+#[derive(Clone)]
+pub struct ConversationComment {
+    pub id: u64,
+    pub author: &'static str,
+    pub body: &'static str,
+    pub created_at: &'static str,
+}
+
+/// A submitted review and its summary.
+#[derive(Clone)]
+pub struct ReviewSummary {
+    pub id: u64,
+    pub author: &'static str,
+    pub state: &'static str,
+    pub body: &'static str,
+    pub submitted_at: &'static str,
+}
+
+/// Everything said about one pull request.
+#[derive(Clone, Default)]
+pub struct Discussion {
+    pub review_comments: Vec<ReviewComment>,
+    pub conversation: Vec<ConversationComment>,
+    pub reviews: Vec<ReviewSummary>,
+}
+
+/// What the endpoint does when a reply is posted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReplyBehavior {
+    /// Create the comment and answer `201` with it.
+    Accept,
+    /// Answer with this status and a GitHub-style message.
+    Reject(u16),
+    /// Read the request, then close the connection without answering.
+    Drop,
+}
+
 /// One request the endpoint received.
 #[derive(Clone, Debug)]
 pub struct Received {
@@ -50,6 +108,16 @@ pub struct Received {
     pub authorization: Option<String>,
     pub accept: Option<String>,
     pub user_agent: Option<String>,
+    pub content_type: Option<String>,
+    /// The request body, when there was one.
+    pub body: Option<String>,
+}
+
+impl Received {
+    /// Whether this request is anything but a read.
+    pub fn writes(&self) -> bool {
+        self.method != "GET"
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,6 +137,14 @@ struct Inner {
     /// What a pull request used to be before it moved on: its old revisions
     /// still answer comparisons and file reads, as a real forge's do.
     superseded: Vec<PullRequest>,
+    discussions: BTreeMap<(String, String, u64), Discussion>,
+    /// How many items one page of a list holds.
+    page_size: usize,
+    reply: ReplyBehavior,
+    /// The login the authenticated user has.
+    login: &'static str,
+    /// Comments created by accepted replies, as `(owner, repo, comment)`.
+    created: Vec<serde_json::Value>,
 }
 
 /// The running endpoint. Dropping it stops the server.
@@ -95,6 +171,11 @@ impl GitHub {
             hidden: Hidden::AsNotFound,
             received: Vec::new(),
             superseded: Vec::new(),
+            discussions: BTreeMap::new(),
+            page_size: 100,
+            reply: ReplyBehavior::Accept,
+            login: "grace",
+            created: Vec::new(),
         }));
         let listener = TcpListener::bind(address).expect("bind the local endpoint");
         let address = listener.local_addr().expect("endpoint address");
@@ -132,6 +213,55 @@ impl GitHub {
             inner.hidden = hidden;
         }
         self
+    }
+
+    /// Serve what has been said on pull request `number` of `owner/repo`.
+    pub fn with_discussion(
+        self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        discussion: Discussion,
+    ) -> Self {
+        self.inner
+            .lock()
+            .unwrap()
+            .discussions
+            .insert((owner.to_owned(), repo.to_owned(), number), discussion);
+        self
+    }
+
+    /// Replace what has been said on a pull request, as new comments arrive.
+    pub fn set_discussion(&self, owner: &str, repo: &str, number: u64, discussion: Discussion) {
+        self.inner
+            .lock()
+            .unwrap()
+            .discussions
+            .insert((owner.to_owned(), repo.to_owned(), number), discussion);
+    }
+
+    /// Serve lists in pages of `size` items, linked with `Link: rel="next"`.
+    pub fn paginating(self, size: usize) -> Self {
+        self.inner.lock().unwrap().page_size = size;
+        self
+    }
+
+    /// Choose what a posted reply does.
+    pub fn on_reply(&self, behavior: ReplyBehavior) {
+        self.inner.lock().unwrap().reply = behavior;
+    }
+
+    /// The login `GET /user` answers with.
+    pub fn login(&self) -> &'static str {
+        self.inner.lock().unwrap().login
+    }
+
+    /// The requests that were not reads.
+    pub fn writes(&self) -> Vec<Received> {
+        self.received()
+            .into_iter()
+            .filter(Received::writes)
+            .collect()
     }
 
     /// Move a pull request on to new revisions: it is now `pull`, and what it
@@ -182,6 +312,28 @@ pub fn refused_address() -> SocketAddr {
     address
 }
 
+/// What the endpoint answers.
+struct Answer {
+    status: u16,
+    content_type: &'static str,
+    body: Vec<u8>,
+    link: Option<String>,
+    /// Close the connection without answering.
+    hang_up: bool,
+}
+
+impl From<(u16, &'static str, Vec<u8>)> for Answer {
+    fn from((status, content_type, body): (u16, &'static str, Vec<u8>)) -> Self {
+        Self {
+            status,
+            content_type,
+            body,
+            link: None,
+            hang_up: false,
+        }
+    }
+}
+
 fn serve(mut stream: TcpStream, inner: &Mutex<Inner>) {
     stream.set_nonblocking(false).ok();
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
@@ -193,7 +345,12 @@ fn serve(mut stream: TcpStream, inner: &Mutex<Inner>) {
             Ok(read) => buffer.extend_from_slice(&chunk[..read]),
         }
     }
-    let text = String::from_utf8_lossy(&buffer).into_owned();
+    let split = buffer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("the head ended")
+        + 4;
+    let text = String::from_utf8_lossy(&buffer[..split]).into_owned();
     let mut lines = text.split("\r\n");
     let request_line = lines.next().unwrap_or_default();
     let mut parts = request_line.split(' ');
@@ -205,32 +362,59 @@ fn serve(mut stream: TcpStream, inner: &Mutex<Inner>) {
             headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
         }
     }
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let mut body = buffer[split..].to_vec();
+    while body.len() < length {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => body.extend_from_slice(&chunk[..read]),
+        }
+    }
     let received = Received {
         method,
         target: target.clone(),
         authorization: headers.get("authorization").cloned(),
         accept: headers.get("accept").cloned(),
         user_agent: headers.get("user-agent").cloned(),
+        content_type: headers.get("content-type").cloned(),
+        body: (length > 0).then(|| String::from_utf8_lossy(&body).into_owned()),
     };
-    let (status, content_type, body) = {
+    let host = headers.get("host").cloned().unwrap_or_default();
+    let answer = {
         let mut inner = inner.lock().unwrap();
-        let response = route(&inner, &received);
+        let answer = route(&mut inner, &received, &host);
         inner.received.push(received);
-        response
+        answer
     };
-    let reason = match status {
+    if answer.hang_up {
+        return;
+    }
+    let reason = match answer.status {
         200 => "OK",
+        201 => "Created",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
+        422 => "Unprocessable Entity",
+        500 => "Internal Server Error",
         _ => "Status",
     };
+    let link = answer
+        .link
+        .map(|link| format!("Link: {link}\r\n"))
+        .unwrap_or_default();
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\n{link}Content-Length: {}\r\n\
          Connection: close\r\n\r\n",
-        body.len()
+        answer.status,
+        answer.content_type,
+        answer.body.len()
     );
     let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&body);
+    let _ = stream.write_all(&answer.body);
     let _ = stream.flush();
 }
 
@@ -257,7 +441,7 @@ fn hidden(inner: &Inner) -> (u16, &'static str, Vec<u8>) {
     }
 }
 
-fn route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>) {
+fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>) {
     let path = request.target.split('?').next().unwrap_or_default();
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let ["repos", owner, repo, kind, rest @ ..] = segments.as_slice() else {
@@ -387,4 +571,233 @@ fn route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>) {
             br#"{"message":"Not Found"}"#.to_vec(),
         ),
     }
+}
+
+fn not_found() -> Answer {
+    (
+        404,
+        "application/json",
+        br#"{"message":"Not Found"}"#.to_vec(),
+    )
+        .into()
+}
+
+fn json_answer(status: u16, value: serde_json::Value) -> Answer {
+    (
+        status,
+        "application/json",
+        serde_json::to_vec(&value).expect("serialize"),
+    )
+        .into()
+}
+
+fn query_number(target: &str, name: &str) -> Option<usize> {
+    target
+        .split_once('?')?
+        .1
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+        .and_then(|value| value.parse().ok())
+}
+
+/// One page of `items` as the request asks for it, with its `Link` header.
+fn page(inner: &Inner, request: &Received, host: &str, items: Vec<serde_json::Value>) -> Answer {
+    let path = request.target.split('?').next().unwrap_or_default();
+    let per_page = query_number(&request.target, "per_page")
+        .unwrap_or(30)
+        .min(inner.page_size)
+        .max(1);
+    let page = query_number(&request.target, "page").unwrap_or(1).max(1);
+    let start = (page - 1) * per_page;
+    let slice: Vec<_> = items.iter().skip(start).take(per_page).cloned().collect();
+    let mut answer = json_answer(200, serde_json::Value::Array(slice));
+    if start + per_page < items.len() {
+        answer.link = Some(format!(
+            "<http://{host}{path}?per_page={per_page}&page={}>; rel=\"next\"",
+            page + 1
+        ));
+    }
+    answer
+}
+
+fn comment_json(
+    comment: &ReviewComment,
+    owner: &str,
+    repo: &str,
+    number: u64,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "id": comment.id,
+        "path": comment.path,
+        "line": comment.line,
+        "original_line": comment.original_line,
+        "side": comment.side,
+        "commit_id": comment.commit,
+        "original_commit_id": comment.original_commit,
+        "subject_type": comment.subject,
+        "user": {"login": comment.author},
+        "body": comment.body,
+        "created_at": comment.created_at,
+        "html_url": format!(
+            "https://github.com/{owner}/{repo}/pull/{number}#discussion_r{}",
+            comment.id
+        ),
+    });
+    if let Some(parent) = comment.in_reply_to {
+        value["in_reply_to_id"] = parent.into();
+    }
+    value
+}
+
+fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
+    let path = request
+        .target
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let authorized = request
+        .authorization
+        .as_deref()
+        .is_some_and(|value| value.starts_with("Bearer "));
+    let unlocked = match &inner.required_token {
+        None => true,
+        Some(token) => request.authorization.as_deref() == Some(format!("Bearer {token}").as_str()),
+    };
+    if request.method == "GET" && segments == ["user"] {
+        return if authorized {
+            json_answer(200, serde_json::json!({"login": inner.login}))
+        } else {
+            json_answer(
+                401,
+                serde_json::json!({"message": "Requires authentication"}),
+            )
+        };
+    }
+    if let ["repos", owner, repo, kind, number, rest @ ..] = segments.as_slice()
+        && let Ok(number) = number.parse::<u64>()
+        && inner
+            .pulls
+            .contains_key(&((*owner).to_owned(), (*repo).to_owned(), number))
+        && matches!(*kind, "pulls" | "issues")
+    {
+        if !unlocked {
+            return hidden(inner).into();
+        }
+        let key = ((*owner).to_owned(), (*repo).to_owned(), number);
+        let discussion = inner.discussions.get(&key).cloned().unwrap_or_default();
+        match (request.method.as_str(), *kind, rest) {
+            ("GET", "pulls", ["comments"]) => {
+                let items = discussion
+                    .review_comments
+                    .iter()
+                    .map(|comment| comment_json(comment, owner, repo, number))
+                    .chain(inner.created.iter().cloned())
+                    .collect();
+                return page(inner, request, host, items);
+            }
+            ("GET", "issues", ["comments"]) => {
+                let items = discussion
+                    .conversation
+                    .iter()
+                    .map(|comment| {
+                        serde_json::json!({
+                            "id": comment.id,
+                            "user": {"login": comment.author},
+                            "body": comment.body,
+                            "created_at": comment.created_at,
+                            "html_url": format!("https://github.com/{owner}/{repo}/pull/{number}#issuecomment-{}", comment.id),
+                        })
+                    })
+                    .collect();
+                return page(inner, request, host, items);
+            }
+            ("GET", "pulls", ["reviews"]) => {
+                let items = discussion
+                    .reviews
+                    .iter()
+                    .map(|review| {
+                        serde_json::json!({
+                            "id": review.id,
+                            "user": {"login": review.author},
+                            "state": review.state,
+                            "body": review.body,
+                            "submitted_at": review.submitted_at,
+                            "html_url": format!("https://github.com/{owner}/{repo}/pull/{number}#pullrequestreview-{}", review.id),
+                        })
+                    })
+                    .collect();
+                return page(inner, request, host, items);
+            }
+            ("POST", "pulls", ["comments", root, "replies"]) => {
+                if !authorized {
+                    return json_answer(
+                        401,
+                        serde_json::json!({"message": "Requires authentication"}),
+                    );
+                }
+                match inner.reply {
+                    ReplyBehavior::Drop => {
+                        return Answer {
+                            hang_up: true,
+                            ..(404, "application/json", Vec::new()).into()
+                        };
+                    }
+                    ReplyBehavior::Reject(status) => {
+                        let message = match status {
+                            403 => "Resource not accessible by personal access token",
+                            404 => "Not Found",
+                            422 => "Validation Failed",
+                            _ => "Server Error",
+                        };
+                        return json_answer(status, serde_json::json!({"message": message}));
+                    }
+                    ReplyBehavior::Accept => {}
+                }
+                let Some(root_id) = root.parse::<u64>().ok().filter(|root| {
+                    discussion
+                        .review_comments
+                        .iter()
+                        .any(|comment| comment.id == *root && comment.in_reply_to.is_none())
+                }) else {
+                    return not_found();
+                };
+                let sent: serde_json::Value = request
+                    .body
+                    .as_deref()
+                    .and_then(|body| serde_json::from_str(body).ok())
+                    .unwrap_or_default();
+                let body = sent["body"].as_str().unwrap_or_default();
+                let id = 9_000 + inner.created.len() as u64;
+                let root_comment = discussion
+                    .review_comments
+                    .iter()
+                    .find(|comment| comment.id == root_id)
+                    .expect("the root exists");
+                let created = serde_json::json!({
+                    "id": id,
+                    "in_reply_to_id": root_id,
+                    "path": root_comment.path,
+                    "line": root_comment.line,
+                    "original_line": root_comment.original_line,
+                    "side": root_comment.side,
+                    "commit_id": root_comment.commit,
+                    "original_commit_id": root_comment.original_commit,
+                    "subject_type": root_comment.subject,
+                    "user": {"login": inner.login},
+                    "body": body,
+                    "created_at": "2026-02-03T04:05:06Z",
+                    "html_url": format!("https://github.com/{owner}/{repo}/pull/{number}#discussion_r{id}"),
+                });
+                inner.created.push(created.clone());
+                return json_answer(201, created);
+            }
+            _ => {}
+        }
+    }
+    if request.method != "GET" {
+        return not_found();
+    }
+    read_route(inner, request).into()
 }

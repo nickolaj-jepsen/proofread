@@ -61,6 +61,7 @@ use crate::state::{SavedRepository, SavedReview, SavedWorkspace, SavedWorktree, 
 use crate::tools;
 
 mod coverage;
+mod discussion;
 mod findings;
 mod pull_request;
 mod reading;
@@ -79,6 +80,7 @@ use crate::{
     WriteLineFinding,
 };
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, ToggleKeys};
+use discussion::DiscussionState;
 use findings::FindingEditor;
 use pull_request::{AccountDialog, PullRequestDialog};
 
@@ -286,6 +288,15 @@ pub struct Proofread {
     finding_editor: Option<FindingEditor>,
     /// Keyboard ownership of the private draft panel.
     draft_focus: FocusHandle,
+    /// The pull request's GitHub discussion, and the replies being written to
+    /// it. Shared threads are kept apart from the private draft above.
+    discussion: DiscussionState,
+    /// Keyboard ownership of the discussion panel.
+    discussion_focus: FocusHandle,
+    /// Keyboard ownership of the reply confirmation.
+    reply_focus: FocusHandle,
+    /// Takes what the host learned about a reply in flight.
+    _reply_observer: Subscription,
     /// What the detail region asks for about findings.
     _detail_subscription: Subscription,
     /// Where the reviewer is reading is written as it moves.
@@ -490,6 +501,8 @@ impl Proofread {
         });
         let detail_observer = cx.observe(&detail, |this, _, cx| this.note_review(cx));
         let draft_focus = cx.focus_handle().tab_stop(true);
+        let discussion_focus = cx.focus_handle().tab_stop(true);
+        let reply_focus = cx.focus_handle().tab_stop(true);
         let local = cx.new(|cx| LocalGit::new(tools, cx));
         // Owners may have to finish something before this window goes away: a
         // checkout that has started writing a repository must not lose the window
@@ -540,6 +553,11 @@ impl Proofread {
             this.sync_review_groups(cx);
             cx.notify();
         });
+        // What GitHub answered to a reply becomes what the thread says, and the
+        // editor that asked closes or shows why not.
+        let reply_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
+            this.advance_reply(window, cx);
+        });
         let local_subscription = cx.subscribe(&local, |this, _, event, cx| {
             this.on_local_event(event.clone(), cx);
             this.note_review(cx);
@@ -571,6 +589,10 @@ impl Proofread {
             coverage: Coverage::default(),
             finding_editor: None,
             draft_focus,
+            discussion: DiscussionState::default(),
+            discussion_focus,
+            reply_focus,
+            _reply_observer: reply_observer,
             _detail_subscription: detail_subscription,
             _detail_observer: detail_observer,
             sample: None,
@@ -639,6 +661,7 @@ impl Proofread {
         let saved = store.load();
         // Private drafts live beside the workspace state, one file per review.
         self.findings = Findings::with_store(Some(DraftStore::beside(&store)));
+        self.discussion = DiscussionState::with_store(Some(DraftStore::beside(&store)));
         self.coverage = Coverage::with_store(Some(CoverageStore::beside(&store)));
         self.state_store = Some(store);
         let recents: Vec<KnownRepository> = saved
@@ -4213,6 +4236,8 @@ impl Proofread {
                 .child(self.render_metadata(&entry, cx))
                 .children(self.render_finding_notice(cx))
                 .children(self.render_draft_panel(window, cx))
+                .children(self.render_discussion_notice(cx))
+                .children(self.render_discussion_panel(window, cx))
                 .child(self.comparison_region(window))
                 // The plugin is an independent bounded region: approving one
                 // adds it below the comparison rather than replacing it.
@@ -4348,6 +4373,7 @@ impl Proofread {
             .gap_2()
             .child(scope)
             .children(self.draft_button(cx))
+            .children(self.discussion_button(cx))
             .when(showing, |this| this.child(self.render_comparison_tools(cx)))
             .into_any_element()
     }
@@ -4750,6 +4776,10 @@ impl Render for Proofread {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, |this, cx| this.sync_findings(cx)));
         }
+        if self.discussion_is_stale(cx) {
+            let this = cx.entity();
+            cx.defer(move |cx| this.update(cx, |this, cx| this.sync_discussion(cx)));
+        }
         if self.coverage_is_stale(cx) {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, |this, cx| this.sync_coverage(cx)));
@@ -4805,6 +4835,25 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &ToggleCoverage, _, cx| {
                 this.toggle_coverage(cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::ToggleDiscussion, window, cx| {
+                    this.toggle_discussion(window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::ShowNextThread, window, cx| {
+                this.step_thread(1, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::ShowPreviousThread, window, cx| {
+                    this.step_thread(-1, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::ReplyToThread, window, cx| {
+                this.reply_to_thread(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::RefreshDiscussion, _, cx| {
+                this.refresh_discussion(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleDraft, window, cx| {
                 this.toggle_draft(window, cx);

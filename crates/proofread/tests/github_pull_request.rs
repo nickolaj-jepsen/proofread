@@ -15,7 +15,10 @@ use proofread_extensions::ExtensionSources;
 
 mod support;
 
-use support::github::{GitHub, Hidden, PrFile, PullRequest};
+use support::github::{
+    ConversationComment, Discussion, GitHub, Hidden, PrFile, PullRequest, ReviewComment,
+    ReviewSummary,
+};
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
 
@@ -691,4 +694,152 @@ fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppConte
     settle_until(cx, handle, |window| {
         window.try_find("proofread-review-title").is_some()
     });
+}
+
+const OLD_HEAD_SHA: &str = "1234567890abcdef1234567890abcdef12345678";
+
+/// What people have already said on the pull request: a line thread with a
+/// reply, a thread on a whole file, a thread on a line the head no longer has,
+/// a comment on the pull request as a whole, and two review summaries.
+fn discussion() -> Discussion {
+    Discussion {
+        review_comments: vec![
+            ReviewComment {
+                id: 1001,
+                in_reply_to: None,
+                path: "src/lib.rs",
+                line: Some(2),
+                original_line: 2,
+                side: "RIGHT",
+                commit: HEAD_SHA,
+                original_commit: HEAD_SHA,
+                subject: "line",
+                author: "grace",
+                body: "Why two readers here?\nPlease explain <b>this</b>.",
+                created_at: "2026-01-02T03:04:05Z",
+            },
+            ReviewComment {
+                id: 1002,
+                in_reply_to: Some(1001),
+                path: "src/lib.rs",
+                line: Some(2),
+                original_line: 2,
+                side: "RIGHT",
+                commit: HEAD_SHA,
+                original_commit: HEAD_SHA,
+                subject: "line",
+                author: "ada",
+                body: "Because the second reads the cache.",
+                created_at: "2026-01-02T04:00:00Z",
+            },
+            ReviewComment {
+                id: 1003,
+                in_reply_to: None,
+                path: "docs/notes.md",
+                line: None,
+                original_line: 0,
+                side: "RIGHT",
+                commit: HEAD_SHA,
+                original_commit: HEAD_SHA,
+                subject: "file",
+                author: "linus",
+                body: "Notes need an owner.",
+                created_at: "2026-01-03T00:00:00Z",
+            },
+            ReviewComment {
+                id: 1004,
+                in_reply_to: None,
+                path: "src/lib.rs",
+                line: None,
+                original_line: 7,
+                side: "RIGHT",
+                commit: OLD_HEAD_SHA,
+                original_commit: OLD_HEAD_SHA,
+                subject: "line",
+                author: "grace",
+                body: "This old helper is wrong.",
+                created_at: "2025-12-30T00:00:00Z",
+            },
+        ],
+        conversation: vec![ConversationComment {
+            id: 2001,
+            author: "ada",
+            body: "Thanks for the PR, please add tests.",
+            created_at: "2026-01-04T00:00:00Z",
+        }],
+        reviews: vec![
+            ReviewSummary {
+                id: 3001,
+                author: "linus",
+                state: "CHANGES_REQUESTED",
+                body: "Needs tests before merging.",
+                submitted_at: "2026-01-05T00:00:00Z",
+            },
+            ReviewSummary {
+                id: 3002,
+                author: "grace",
+                state: "COMMENTED",
+                body: "",
+                submitted_at: "2026-01-06T00:00:00Z",
+            },
+        ],
+    }
+}
+
+fn open_with_discussion(
+    cx: &mut TestAppContext,
+) -> (
+    GitHub,
+    Environment,
+    AnyWindowHandle,
+    Entity<proofread::Proofread>,
+) {
+    let github =
+        GitHub::serving([pull_request()]).with_discussion("octo", "proofread", 12, discussion());
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    (github, environment, handle, view)
+}
+
+#[gpui_kit::test]
+fn a_line_thread_is_shown_at_its_line_as_a_github_thread_not_a_private_finding(
+    cx: &mut TestAppContext,
+) {
+    let (github, _environment, handle, _view) = open_with_discussion(cx);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-thread/github/1001").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let card = window.find("proofread-thread/github/1001");
+        assert!(card.visible());
+        let label = card.label().unwrap_or_default().to_string();
+        assert!(
+            label.starts_with("GitHub thread on line 2 of src/lib.rs"),
+            "{label}"
+        );
+        assert!(label.contains("grace"), "{label}");
+        assert!(label.contains("2026-01-02 03:04"), "{label}");
+        assert!(
+            label.contains("Why two readers here?\nPlease explain <b>this</b>."),
+            "the body is shown exactly as written, markup and all: {label}"
+        );
+        assert!(label.contains("ada") && label.contains("Because the second reads the cache."));
+        assert!(
+            window.try_find("proofread-finding/github/1001").is_none()
+                && !label.contains("Private finding"),
+            "a thread is not a private finding"
+        );
+    })
+    .unwrap();
+    assert!(
+        github.writes().is_empty(),
+        "reading a discussion only reads"
+    );
 }

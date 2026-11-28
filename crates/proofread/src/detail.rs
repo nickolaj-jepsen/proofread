@@ -25,10 +25,11 @@ use gpui_kit::{
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
     ChangeIdentity, Comparison, ComparisonId, ComparisonTools, CoverageMode, FileId, Finding,
-    FindingId, FindingTarget, ReviewId, ReviewSourceId, Side,
+    FindingId, FindingTarget, Placement, ReviewId, ReviewSourceId, Side, ThreadId,
 };
 
 use crate::coverage::{CoverageView, FileMark};
+use crate::discussion::{self, ShownThread, ThreadHandler};
 use crate::files::FileEntry;
 use crate::findings::{self, FindingHandler, PRIVATE_NOTE};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
@@ -79,6 +80,10 @@ pub(crate) enum DetailEvent {
     Edit(FindingId),
     /// Remove an existing finding.
     Remove(FindingId),
+    /// Start or continue a reply in a GitHub thread. It is not a finding.
+    ReplyTo(ThreadId),
+    /// The reviewer chose a GitHub thread, which the thread commands act on.
+    SelectThread(ThreadId),
     /// The reviewer chose how coverage is collected.
     SetCoverageMode(CoverageMode),
     /// The reviewer moved off a file in Automatic coverage after the end of its
@@ -282,6 +287,9 @@ pub struct ReviewDetail {
     /// The private findings of the open draft, or `None` when no review draft
     /// is open (a commit, the sample) and findings are not offered.
     findings: Option<Vec<Finding>>,
+    /// The GitHub threads of the review on screen, placed on this comparison,
+    /// or `None` when the review has no thread discussion to show.
+    threads: Option<Vec<ShownThread>>,
     /// The line the reviewer last chose in the diff.
     ///
     /// Pressing a button elsewhere clears the diff's own selection, so a
@@ -375,6 +383,7 @@ impl ReviewDetail {
             pending: None,
             error: None,
             findings: None,
+            threads: None,
             picked: None,
             crossed: None,
             keys_open: false,
@@ -410,6 +419,51 @@ impl ReviewDetail {
             self.findings = findings;
             cx.notify();
         }
+    }
+
+    /// Show the GitHub threads of the review, or none where it has no thread
+    /// discussion.
+    pub(crate) fn set_threads(
+        &mut self,
+        threads: Option<Vec<ShownThread>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.threads != threads {
+            self.threads = threads;
+            cx.notify();
+        }
+    }
+
+    /// How many GitHub threads are shown on the file at `path`, for its row.
+    pub(crate) fn thread_count(&self, path: &str) -> usize {
+        self.threads.as_deref().map_or(0, |threads| {
+            threads
+                .iter()
+                .filter(|shown| shown.shown_path() == Some(path))
+                .count()
+        })
+    }
+
+    /// Show a thread where it belongs: its file, and its line when it has one.
+    /// A thread that is not on this comparison has no place to go to.
+    pub(crate) fn reveal_thread(&mut self, placement: &Placement, cx: &mut Context<Self>) -> bool {
+        let (path, line) = match placement {
+            Placement::Line { path, side, line } => (path, Some((*side, *line))),
+            Placement::File { path } => (path, None),
+            Placement::Outdated => return false,
+        };
+        let Some(file) = self.file_at_path(path) else {
+            return false;
+        };
+        if !self.select_file(&file, cx) {
+            return false;
+        }
+        if let Some((side, line)) = line {
+            let position = DiffLinePosition::new(path.clone(), diff_side(side), line);
+            self.diff
+                .update(cx, |state, cx| state.scroll_to_line(position, cx));
+        }
+        true
     }
 
     /// Show the reviewer's coverage, or none where there is no review to cover.
@@ -1554,11 +1608,14 @@ impl Render for ReviewDetail {
             root = root.child(self.render_unsupported(cx));
         }
         root = root.child(self.render_nav(nav, !roomy, cx));
-        let keys_text = if self.offers_coverage() {
+        let mut keys_text = if self.offers_coverage() {
             format!("{DIFF_KEYS}{COVERAGE_KEYS}")
         } else {
             DIFF_KEYS.to_owned()
         };
+        if self.threads.is_some() {
+            keys_text.push_str(discussion::THREAD_KEYS);
+        }
         root = root.children((roomy || self.keys_open).then(|| {
             div()
                 .id("proofread-keys-hint")
@@ -1599,6 +1656,8 @@ impl Render for ReviewDetail {
         };
         let file_findings = self.render_file_findings(cx);
         root = root.children(file_findings);
+        let file_threads = self.render_file_threads(cx);
+        root = root.children(file_threads);
         // The diff stays in the tree, so its scrolling and focus survive; a file
         // with no text diff is covered by its own notice, so no neighbouring
         // file's diff is on screen as though it were this one's.
@@ -1711,6 +1770,27 @@ fn end_marker(path: String, detail: Entity<ReviewDetail>, cx: &mut App) -> gpui_
         .into_any_element()
 }
 
+/// The identity of the card a line thread is drawn in beneath its line.
+fn thread_card_id(id: &ThreadId) -> ElementId {
+    ElementId::Name(format!("proofread-thread/{}", id.as_str()).into())
+}
+
+fn reply_handler(detail: &Entity<ReviewDetail>) -> ThreadHandler {
+    let detail = detail.clone();
+    std::rc::Rc::new(move |id, _, cx| {
+        let id = id.clone();
+        detail.update(cx, |_, cx| cx.emit(DetailEvent::ReplyTo(id)));
+    })
+}
+
+fn select_handler(detail: &Entity<ReviewDetail>) -> ThreadHandler {
+    let detail = detail.clone();
+    std::rc::Rc::new(move |id, _, cx| {
+        let id = id.clone();
+        detail.update(cx, |_, cx| cx.emit(DetailEvent::SelectThread(id)));
+    })
+}
+
 /// The identity of the card a line finding is drawn in beneath its line.
 fn line_card_id(id: &FindingId) -> ElementId {
     ElementId::Name(format!("proofread-finding/{}", id.as_str()).into())
@@ -1792,6 +1872,24 @@ impl ReviewDetail {
                 _ => None,
             })
             .collect();
+        let shown_threads: Vec<ShownThread> = self
+            .threads
+            .iter()
+            .flatten()
+            .filter(|shown| matches!(shown.placement, Placement::Line { .. }))
+            .cloned()
+            .collect();
+        annotations.extend(
+            shown_threads
+                .iter()
+                .filter_map(|shown| match &shown.placement {
+                    Placement::Line { path, side, line } => Some(DiffAnnotation::line(
+                        thread_card_id(shown.thread.id()),
+                        DiffLinePosition::new(path.clone(), diff_side(*side), *line),
+                    )),
+                    _ => None,
+                }),
+        );
         // Where the one file on screen ends, said under its last line: the
         // end of its diff is a thing a reviewer can see and, by its label, a
         // check can find.
@@ -1805,11 +1903,20 @@ impl ReviewDetail {
         let adding = detail.clone();
         let ending = detail.clone();
         let cards = std::rc::Rc::new(lines.clone());
+        let thread_cards = std::rc::Rc::new(shown_threads);
+        let reply = reply_handler(&detail);
+        let choose = select_handler(&detail);
         let diff = diff
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
                 if let Some(path) = end_path(annotation.id()) {
                     return end_marker(path, ending.clone(), cx);
+                }
+                if let Some(shown) = thread_cards
+                    .iter()
+                    .find(|shown| &thread_card_id(shown.thread.id()) == annotation.id())
+                {
+                    return discussion::card("thread", shown, reply.clone(), choose.clone(), cx);
                 }
                 let found = cards
                     .iter()
@@ -2181,6 +2288,44 @@ impl ReviewDetail {
                 finding,
                 edit_handler(&detail),
                 remove_handler(&detail),
+                cx,
+            ));
+        }
+        Some(list.into_any_element())
+    }
+
+    /// The GitHub threads about the selected file as a whole, above its diff.
+    ///
+    /// They are drawn here for the reason a file's private findings are: a
+    /// file with no text diff has no diff to hold them.
+    fn render_file_threads(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let path = self.selected_file_path()?;
+        let here: Vec<&ShownThread> = self
+            .threads
+            .iter()
+            .flatten()
+            .filter(|shown| matches!(&shown.placement, Placement::File { path: found } if found == &path))
+            .collect();
+        if here.is_empty() {
+            return None;
+        }
+        let detail = cx.entity();
+        let mut list = div()
+            .id("proofread-file-threads")
+            .role(Role::Group)
+            .test_support()
+            .aria_label("GitHub threads about this file")
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .max_h(rems(12.))
+            .overflow_y_scrollbar();
+        for shown in here {
+            list = list.child(discussion::card(
+                "file-thread",
+                shown,
+                reply_handler(&detail),
+                select_handler(&detail),
                 cx,
             ));
         }

@@ -8,6 +8,7 @@ mod branch;
 mod close_guard;
 mod coverage;
 mod detail;
+mod discussion;
 mod drafts;
 mod files;
 mod findings;
@@ -123,6 +124,20 @@ gpui_kit::actions!(
         UnmarkReviewed,
         /// Switch coverage between Manual and Off.
         ToggleCoverage,
+        /// Show or hide the pull request's GitHub discussion.
+        ToggleDiscussion,
+        /// Select the next GitHub thread and show where it is.
+        ShowNextThread,
+        /// Select the previous GitHub thread and show where it is.
+        ShowPreviousThread,
+        /// Reply in the selected GitHub thread. Not a private finding.
+        ReplyToThread,
+        /// Read the pull request's GitHub discussion again.
+        RefreshDiscussion,
+        /// Close the GitHub discussion panel and return to the diff.
+        CloseDiscussion,
+        /// Post the reply the confirmation shows, once.
+        PostReply,
     ]
 );
 
@@ -163,6 +178,8 @@ const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
 
 /// The key context of the private draft panel.
 const DRAFT_KEY_CONTEXT: &str = "ProofreadDraft";
+const DISCUSSION_KEY_CONTEXT: &str = "ProofreadDiscussion";
+const REPLY_CONFIRM_KEY_CONTEXT: &str = "ProofreadReplyConfirm";
 
 /// The key context in which the changed-file list's navigation is bound.
 const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
@@ -289,6 +306,29 @@ pub fn init(cx: &mut App) {
         ),
         KeyBinding::new("ctrl-alt-d", ToggleDraft, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("escape", CloseDraft, Some(DRAFT_KEY_CONTEXT)),
+        // GitHub threads are other people's words, a different thing from a
+        // private finding, so they have their own commands: read, step, reply.
+        KeyBinding::new("ctrl-alt-t", ToggleDiscussion, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-alt-n", ShowNextThread, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            "ctrl-alt-p",
+            ShowPreviousThread,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new("ctrl-alt-r", ReplyToThread, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            "ctrl-alt-shift-t",
+            RefreshDiscussion,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
+        KeyBinding::new("escape", CloseDiscussion, Some(DISCUSSION_KEY_CONTEXT)),
+        // Posting a reply is a different chord from reviewing it, so a second
+        // press of the one cannot become the other.
+        KeyBinding::new(
+            "ctrl-shift-enter",
+            PostReply,
+            Some(REPLY_CONFIRM_KEY_CONTEXT),
+        ),
         // Following a file is a workspace command because the file it acts on is
         // the one the detail pane shows, whichever pane owns focus.
         KeyBinding::new("ctrl-shift-f", FollowFile, Some(WORKSPACE_KEY_CONTEXT)),

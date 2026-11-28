@@ -17,6 +17,7 @@
 //! the reviewer was reading, is not stored here: that belongs to restoring the
 //! workspace, which finds its draft through the same review identity.
 
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::PathBuf;
 
@@ -133,6 +134,101 @@ impl DraftStore {
         }
         replace_atomically(&self.file(draft.source(), draft.review()), text.as_bytes())
     }
+}
+
+/// The most characters one unsent reply may hold.
+pub(crate) const MAX_REPLY_CHARS: usize = 20_000;
+
+/// The most unsent replies one review keeps.
+const MAX_REPLIES: usize = 200;
+
+impl DraftStore {
+    /// The file a review's unsent replies live in, beside its draft.
+    ///
+    /// A reply to someone else's thread is the reviewer's private text until
+    /// they confirm posting it, so it is kept with the draft; it is a sibling
+    /// file so the findings' own document, and every draft already on disk,
+    /// stays exactly as it was.
+    fn replies_file(&self, source: &ReviewSourceId, review: &ReviewId) -> PathBuf {
+        self.file(source, review).with_extension("replies.json")
+    }
+
+    /// The unsent replies saved for a review, by thread identity.
+    pub(crate) fn load_replies(
+        &self,
+        source: &ReviewSourceId,
+        review: &ReviewId,
+    ) -> BTreeMap<String, String> {
+        let read = || -> Option<BTreeMap<String, String>> {
+            let file = std::fs::File::open(self.replies_file(source, review)).ok()?;
+            let mut text = String::new();
+            file.take(MAX_DRAFT_BYTES as u64 + 1)
+                .read_to_string(&mut text)
+                .ok()?;
+            if text.len() > MAX_DRAFT_BYTES {
+                return None;
+            }
+            let document: RepliesDocument = serde_json::from_str(&text).ok()?;
+            (document.version == REPLIES_VERSION
+                && document.source == source.as_str()
+                && document.review == review.as_str())
+            .then_some(document.replies)
+        };
+        read()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(thread, text)| {
+                !thread.is_empty()
+                    && thread.len() <= MAX_FIELD
+                    && !text.trim().is_empty()
+                    && text.chars().count() <= MAX_REPLY_CHARS
+            })
+            .take(MAX_REPLIES)
+            .collect()
+    }
+
+    /// Replace the unsent replies saved for a review. Having none removes the
+    /// file.
+    pub(crate) fn save_replies(
+        &self,
+        source: &ReviewSourceId,
+        review: &ReviewId,
+        replies: &BTreeMap<String, String>,
+    ) -> std::io::Result<()> {
+        let file = self.replies_file(source, review);
+        if replies.is_empty() {
+            return match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        }
+        let text = serde_json::to_string_pretty(&RepliesDocument {
+            version: REPLIES_VERSION,
+            source: source.as_str().to_owned(),
+            review: review.as_str().to_owned(),
+            replies: replies.clone(),
+        })
+        .map_err(std::io::Error::other)?;
+        if text.len() > MAX_DRAFT_BYTES {
+            return Err(std::io::Error::other(
+                "the replies exceeded their read bound",
+            ));
+        }
+        replace_atomically(&file, text.as_bytes())
+    }
+}
+
+/// The only replies-document version this build writes and understands.
+const REPLIES_VERSION: u32 = 1;
+
+/// The on-disk shape of a review's unsent replies.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RepliesDocument {
+    version: u32,
+    source: String,
+    review: String,
+    replies: BTreeMap<String, String>,
 }
 
 /// FNV-1a over `bytes` from `seed`.
@@ -315,6 +411,63 @@ impl FindingField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsent_replies_are_kept_beside_the_draft_without_touching_its_findings() {
+        let dir = TempDir::new().unwrap();
+        let saved = draft("main..topic");
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let before = std::fs::read_dir(dir.path().join("drafts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), std::fs::read(&path).unwrap()))
+            .collect::<Vec<_>>();
+
+        let replies = BTreeMap::from([("github/1001".to_owned(), "I will fix it.".to_owned())]);
+        store
+            .save_replies(saved.source(), saved.review(), &replies)
+            .unwrap();
+        assert_eq!(store.load_replies(saved.source(), saved.review()), replies);
+        // The findings' own file is byte-for-byte what it was, and still loads.
+        for (path, bytes) in before {
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+        assert_eq!(store.load(saved.source(), saved.review()), saved);
+
+        // Another review has its own.
+        let other = ReviewId::new("another");
+        assert!(store.load_replies(saved.source(), &other).is_empty());
+        // Clearing the last reply removes the file.
+        store
+            .save_replies(saved.source(), saved.review(), &BTreeMap::new())
+            .unwrap();
+        assert!(
+            store
+                .load_replies(saved.source(), saved.review())
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_damaged_replies_file_is_no_replies_not_a_failure() {
+        let dir = TempDir::new().unwrap();
+        let saved = draft("main..topic");
+        let store = store(&dir);
+        let replies = BTreeMap::from([("github/1".to_owned(), "x".to_owned())]);
+        store
+            .save_replies(saved.source(), saved.review(), &replies)
+            .unwrap();
+        let file = store.replies_file(saved.source(), saved.review());
+        for garbage in [&b"{ nope"[..], b"", b"{\"version\":99}"] {
+            std::fs::write(&file, garbage).unwrap();
+            assert!(
+                store
+                    .load_replies(saved.source(), saved.review())
+                    .is_empty()
+            );
+        }
+    }
     use proofread_review::{
         ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, FileId, FileSide,
         FindingTarget, ReviewId, ReviewSourceId, Side, Snapshot, SnapshotId,
