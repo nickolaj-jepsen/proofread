@@ -318,6 +318,9 @@ pub struct ReviewDetail {
     /// The GitHub threads of the review on screen, placed on this comparison,
     /// or `None` when the review has no thread discussion to show.
     threads: Option<Vec<ShownThread>>,
+    /// The focus handle of each thread card in the diff, with the subscription
+    /// that brings the card into view when the keyboard moves into it.
+    card_focus: std::collections::HashMap<String, (gpui_kit::FocusHandle, Subscription)>,
     /// The title of the provider those threads come from.
     thread_provider: String,
     /// The line the reviewer last chose in the diff.
@@ -432,6 +435,7 @@ impl ReviewDetail {
             findings: None,
             marks: findings::Marks::default(),
             threads: None,
+            card_focus: std::collections::HashMap::new(),
             thread_provider: String::new(),
             picked: None,
             crossed: None,
@@ -543,6 +547,22 @@ impl ReviewDetail {
                 .update(cx, |state, cx| state.scroll_to_line(position, cx));
         }
         true
+    }
+
+    /// Scroll the diff so the card of thread `id` is where it can be read.
+    fn bring_thread_into_view(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
+        let Some(Placement::Line { path, side, line }) = self
+            .threads
+            .iter()
+            .flatten()
+            .find(|shown| shown.thread.id() == id)
+            .map(|shown| shown.placement.clone())
+        else {
+            return;
+        };
+        let position = DiffLinePosition::new(path, diff_side(side), line);
+        self.diff
+            .update(cx, |state, cx| state.scroll_to_line(position, cx));
     }
 
     /// Show the reviewer's coverage, or none where there is no review to cover.
@@ -2034,6 +2054,30 @@ fn end_marker(path: String, detail: Entity<ReviewDetail>, cx: &mut App) -> gpui_
 }
 
 /// The identity of the card a line thread is drawn in beneath its line.
+/// The focus handle of a thread's card in the diff, made on first use. When the
+/// keyboard moves into the card, the diff scrolls to the card's line, so a
+/// control on the card is never left below the fold.
+fn card_focus(
+    detail: &Entity<ReviewDetail>,
+    id: &ThreadId,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::FocusHandle {
+    detail.update(cx, |this, cx| {
+        if let Some((handle, _)) = this.card_focus.get(id.as_str()) {
+            return handle.clone();
+        }
+        let handle = cx.focus_handle();
+        let thread = id.clone();
+        let subscription = cx.on_focus_in(&handle, window, move |this, _, cx| {
+            this.bring_thread_into_view(&thread, cx);
+        });
+        this.card_focus
+            .insert(id.as_str().to_owned(), (handle.clone(), subscription));
+        handle
+    })
+}
+
 fn thread_card_id(id: &ThreadId) -> ElementId {
     ElementId::Name(format!("proofread-thread/{}", id.as_str()).into())
 }
@@ -2173,39 +2217,48 @@ impl ReviewDetail {
         let detail = cx.entity();
         let adding = detail.clone();
         let ending = detail.clone();
+        let focusing = detail.clone();
         let cards = std::rc::Rc::new(lines.clone());
         let thread_cards = std::rc::Rc::new(shown_threads);
         let reply = reply_handler(&detail);
         let choose = select_handler(&detail);
         let settle = settle_handler(&detail);
         let handlers = card_handlers(&detail, self.marks.clone(), self.actions.clone());
-        let diff = diff
-            .annotations(annotations)
-            .render_annotation(move |annotation, _, cx| {
-                if let Some(path) = end_path(annotation.id()) {
-                    return end_marker(path, ending.clone(), cx);
-                }
-                if let Some(shown) = thread_cards
-                    .iter()
-                    .find(|shown| &thread_card_id(shown.thread.id()) == annotation.id())
-                {
-                    return discussion::card(
-                        "thread",
-                        shown,
-                        reply.clone(),
-                        choose.clone(),
-                        settle.clone(),
-                        cx,
-                    );
-                }
-                let found = cards
-                    .iter()
-                    .find(|finding| &line_card_id(finding.id()) == annotation.id());
-                match found {
-                    Some(finding) => findings::card("finding", finding, &handlers, cx),
-                    None => div().into_any_element(),
-                }
-            });
+        let diff =
+            diff.annotations(annotations)
+                .render_annotation(move |annotation, window, cx| {
+                    if let Some(path) = end_path(annotation.id()) {
+                        return end_marker(path, ending.clone(), cx);
+                    }
+                    if let Some(shown) = thread_cards
+                        .iter()
+                        .find(|shown| &thread_card_id(shown.thread.id()) == annotation.id())
+                    {
+                        let focus = card_focus(&focusing, shown.thread.id(), window, cx);
+                        return div()
+                            .id(ElementId::Name(
+                                format!("proofread-thread-focus/{}", shown.thread.id().as_str())
+                                    .into(),
+                            ))
+                            .track_focus(&focus)
+                            .child(discussion::card(
+                                "thread",
+                                shown,
+                                reply.clone(),
+                                choose.clone(),
+                                settle.clone(),
+                                cx,
+                            ))
+                            .into_any_element();
+                    }
+                    let found = cards
+                        .iter()
+                        .find(|finding| &line_card_id(finding.id()) == annotation.id());
+                    match found {
+                        Some(finding) => findings::card("finding", finding, &handlers, cx),
+                        None => div().into_any_element(),
+                    }
+                });
         if self.findings.is_none() {
             return diff;
         }

@@ -3709,6 +3709,58 @@ fn thread_card(window: &gpui_kit::Window) -> String {
 }
 
 #[gpui_kit::test]
+fn the_not_confirmed_controls_are_compact_and_keyboard_focus_brings_them_into_view(
+    cx: &mut TestAppContext,
+) {
+    let (_github, _environment, handle) = lost_reply(cx, ReplyBehavior::AcceptThenDrop);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let notice = window
+            .find("proofread-thread-unconfirmed/github/1001")
+            .bounds();
+        let on = window
+            .find("proofread-thread-settle-on/github/1001")
+            .bounds();
+        let discard = window.find("proofread-thread-discard/github/1001").bounds();
+        assert!(
+            notice.size.height <= gpui_kit::px(42.),
+            "the explanation keeps to two lines: {notice:?}"
+        );
+        assert!(
+            discard.bottom() - on.top() <= gpui_kit::px(52.),
+            "the buttons are one row that wraps at most once: {on:?} {discard:?}"
+        );
+    })
+    .unwrap();
+    for id in [
+        "proofread-thread-settle-on/github/1001",
+        "proofread-thread-settle-off/github/1001",
+        "proofread-thread-discard/github/1001",
+    ] {
+        cx.update_window(handle, |_, window, cx| {
+            for _ in 0..200 {
+                window.render_frame(cx);
+                if window.try_find(id.to_owned()).and_then(|e| e.focused()) == Some(true) {
+                    break;
+                }
+                window.press("tab", cx);
+            }
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let button = window.find(id.to_owned());
+            assert_eq!(button.focused(), Some(true), "{id} has the keyboard");
+            assert!(
+                button.visible() && button.bounds().bottom() <= window.viewport_size().height,
+                "{id} is on screen once it has the keyboard: {:?} in {:?}",
+                button.bounds(),
+                window.viewport_size()
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn a_reply_that_got_no_answer_stays_not_confirmed_after_a_restart_and_can_be_settled(
     cx: &mut TestAppContext,
 ) {

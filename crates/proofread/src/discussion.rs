@@ -394,6 +394,14 @@ pub(crate) fn card(
             .on_click(move |_: &ClickEvent, window, cx| on_settle(&thread, how, window, cx))
         };
         let said = unconfirmed.words(&shown.provider);
+        // One short notice, not two: what is not known, then the hint when the
+        // thread already holds the text. It keeps to two lines, and the whole of
+        // it is the notice's name.
+        let notice = match unconfirmed.hint() {
+            Some(hint) => format!("{said} {hint}"),
+            None => said,
+        };
+        let tooltip = notice.clone();
         div()
             .flex()
             .flex_col()
@@ -405,23 +413,17 @@ pub(crate) fn card(
                     ))
                     .role(Role::Alert)
                     .test_support()
-                    .aria_label(said.clone())
+                    .aria_label(notice.clone())
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
+                            .build(window, cx)
+                    })
+                    .min_w_0()
+                    .line_clamp(2)
                     .text_xs()
                     .text_color(theme.warning)
-                    .child(said),
+                    .child(notice),
             )
-            .children(unconfirmed.hint().map(|hint| {
-                div()
-                    .id(ElementId::Name(
-                        format!("proofread-{scope}-unconfirmed-hint/{}", id.as_str()).into(),
-                    ))
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(hint.clone())
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(hint)
-            }))
             .child(
                 div()
                     .flex()
@@ -487,10 +489,13 @@ pub(crate) fn card(
                 .text_color(theme.muted_foreground)
                 .child(heading),
         )
+        // A reply that may or may not be on the forge asks for a decision, so
+        // its notice and its three ways out come first, where the card's top
+        // is, not below however many comments the thread holds.
+        .children(unconfirmed)
         .child(body)
         .children(outcome)
         .children(unsent)
-        .children(unconfirmed)
         .children(
             shown
                 .reply_unsupported
