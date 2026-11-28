@@ -616,3 +616,170 @@ fn each_kind_of_finding_is_edited_and_removed_from_the_keyboard(cx: &mut TestApp
     })
     .expect("empty");
 }
+
+/// Click the element `id` and let the click's effects land.
+fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    cx.update_window(handle, |_, window, cx| window.click(id.to_owned(), cx))
+        .expect("click");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+/// Click the first visible element named `label`, at its centre.
+fn click_label(cx: &mut TestAppContext, handle: AnyWindowHandle, label: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        let element = window
+            .find_all_by_label(label)
+            .into_iter()
+            .find(|element| element.visible())
+            .unwrap_or_else(|| panic!("a visible element named {label}"));
+        click_element(window, &element, cx);
+    })
+    .expect("click");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+/// Type into the open finding editor, then click Save.
+fn type_and_save(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str, replace: bool) {
+    cx.update_window(handle, |_, window, cx| {
+        assert!(finding_input(window).is_some(), "the editor is open");
+        if replace {
+            window.press("ctrl-a", cx);
+        }
+        window.input(words, cx);
+    })
+    .expect("type");
+    click(cx, handle, "proofread-finding-save");
+}
+
+#[gpui_kit::test]
+fn a_finding_on_a_line_is_written_edited_and_removed_with_the_pointer(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, "Modified: src/lib.rs");
+
+    click_label(cx, handle, "Select Modified line 3");
+    click(cx, handle, "proofread-finding-write-line");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finding-editor-place").as_deref(),
+            Some("About line 3 of src/lib.rs (modified side)")
+        );
+        assert_eq!(
+            label_of(window, "proofread-finding-editor-line").as_deref(),
+            Some("The line says: fn three() -> u8 { 3 }")
+        );
+    })
+    .expect("the editor names the line");
+    type_and_save(cx, handle, "Please justify the new signature.", false);
+    let card = "Private finding on line 3 of src/lib.rs (modified side): Please justify the new signature.";
+    settle_until(cx, handle, |window, _| sees(window, card));
+
+    click(cx, handle, "proofread-finding-edit/finding-1");
+    type_and_save(cx, handle, "Signature justified.", true);
+    settle_until(cx, handle, |window, _| {
+        sees(
+            window,
+            "Private finding on line 3 of src/lib.rs (modified side): Signature justified.",
+        ) && !sees(window, card)
+    });
+
+    click(cx, handle, "proofread-finding-remove/finding-1");
+    settle_until(cx, handle, |window, _| {
+        !sees_part(window, "Private finding on ")
+    });
+}
+
+#[gpui_kit::test]
+fn a_finding_can_be_written_on_the_original_side_of_a_line(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, "Modified: src/lib.rs");
+
+    // The diff's own add control sits beside each side's line; the original
+    // side is the left one.
+    cx.update_window(handle, |_, window, cx| {
+        let mut adds: Vec<ElementSnapshot> = window
+            .find_all_by_label("Add annotation to line 3")
+            .into_iter()
+            .collect();
+        adds.sort_by(|a, b| {
+            a.bounds()
+                .center()
+                .x
+                .partial_cmp(&b.bounds().center().x)
+                .expect("positions compare")
+        });
+        assert_eq!(adds.len(), 2, "one control for each side of the line");
+        click_element(window, &adds[0], cx);
+    })
+    .expect("add on the original side");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, "proofread-finding-editor-place").as_deref(),
+            Some("About line 3 of src/lib.rs (original side)")
+        );
+        assert_eq!(
+            label_of(window, "proofread-finding-editor-line").as_deref(),
+            Some("The line says: fn three() {}")
+        );
+    })
+    .expect("the editor names the original line");
+    type_and_save(cx, handle, "What was wrong with the old one?", false);
+    settle_until(cx, handle, |window, _| {
+        sees(
+            window,
+            "Private finding on line 3 of src/lib.rs (original side): What was wrong with the old one?",
+        )
+    });
+}
+
+#[gpui_kit::test]
+fn findings_on_a_file_and_the_comparison_are_written_edited_and_removed_with_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, "Modified: src/lib.rs");
+
+    click(cx, handle, "proofread-finding-write-file");
+    type_and_save(cx, handle, "File words", false);
+    settle_until(cx, handle, |window, _| {
+        sees(window, "Private finding on file src/lib.rs: File words")
+    });
+    click(cx, handle, "proofread-file-finding-edit/finding-1");
+    type_and_save(cx, handle, "File reworded", true);
+    settle_until(cx, handle, |window, _| {
+        sees(window, "Private finding on file src/lib.rs: File reworded")
+    });
+
+    click(cx, handle, "proofread-finding-write-comparison");
+    type_and_save(cx, handle, "Comparison words", false);
+    click(cx, handle, "proofread-draft-toggle");
+    settle_until(cx, handle, |window, _| {
+        sees_part(window, "the whole comparison: Comparison words")
+    });
+    click(cx, handle, "proofread-draft-edit/finding-2");
+    type_and_save(cx, handle, "Comparison reworded", true);
+    settle_until(cx, handle, |window, _| {
+        sees_part(window, "the whole comparison: Comparison reworded")
+    });
+
+    click(cx, handle, "proofread-draft-remove/finding-2");
+    click(cx, handle, "proofread-file-finding-remove/finding-1");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-draft-empty").is_some()
+            && !sees_part(window, "Private finding on ")
+    });
+}

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
-    button::ButtonVariants as _, diff::Diff, diff::DiffAnnotation, diff::DiffFile,
+    button::ButtonVariants as _, diff::Diff, diff::DiffAnnotation, diff::DiffEvent, diff::DiffFile,
     diff::DiffLinePosition, diff::DiffLineRange, diff::DiffSide, diff::DiffState,
     scroll::ScrollableElement as _,
 };
@@ -202,6 +202,13 @@ pub struct ReviewDetail {
     /// The private findings of the open draft, or `None` when no review draft
     /// is open (a commit, the sample) and findings are not offered.
     findings: Option<Vec<Finding>>,
+    /// The line the reviewer last chose in the diff.
+    ///
+    /// Pressing a button elsewhere clears the diff's own selection, so a
+    /// pointer user who chose a line and then reached for a command would
+    /// otherwise lose it. It is dropped with the comparison and with the file.
+    picked: Option<LinePick>,
+    _diff_subscription: Subscription,
 }
 
 impl EventEmitter<DetailEvent> for ReviewDetail {}
@@ -222,6 +229,15 @@ impl ReviewDetail {
                 .with_mode(gpui_kit::component::diff::DiffMode::Split)
         });
         let subscription = cx.observe(&extensions, |_, _, cx| cx.notify());
+        let diff_subscription = cx.subscribe(&diff, |this, _, event: &DiffEvent, _| {
+            if let DiffEvent::SelectionEnded(range) = event {
+                this.picked = Some(LinePick {
+                    path: range.path().to_string(),
+                    side: side_of(range.end_side()),
+                    line: range.end(),
+                });
+            }
+        });
         Self {
             diff,
             tools,
@@ -236,6 +252,8 @@ impl ReviewDetail {
             pending: None,
             error: None,
             findings: None,
+            picked: None,
+            _diff_subscription: diff_subscription,
         }
     }
 
@@ -342,12 +360,14 @@ impl ReviewDetail {
     /// last line of the run: the diff reports a run as its first and last
     /// lines, and the last is where a selection grown downwards ends.
     pub(crate) fn selected_line(&self, cx: &App) -> Option<LinePick> {
-        let range = self.diff.read(cx).selected_lines()?;
-        Some(LinePick {
-            path: range.path().to_string(),
-            side: side_of(range.end_side()),
-            line: range.end(),
-        })
+        match self.diff.read(cx).selected_lines() {
+            Some(range) => Some(LinePick {
+                path: range.path().to_string(),
+                side: side_of(range.end_side()),
+                line: range.end(),
+            }),
+            None => self.picked.clone(),
+        }
     }
 
     /// Show a finding where it belongs: its file, and its line when it has one.
@@ -468,6 +488,7 @@ impl ReviewDetail {
     /// file and change, not to the comparison's first one.
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.remember_shown();
+        self.picked = None;
         self.shown = None;
         self.comparison = None;
         self.observed_file = None;
@@ -664,6 +685,7 @@ impl ReviewDetail {
         };
         shown.selected_file = index;
         shown.selected_change = 0;
+        self.picked = None;
         self.reveal_file(cx);
         true
     }
