@@ -1275,4 +1275,49 @@ mod tests {
         assert!(state_words(&record("n", State::NotConfirmed)).starts_with("? Not confirmed"));
         assert!(state_words(&record("n", State::NotSubmitted)).starts_with("✗ Not submitted"));
     }
+
+    #[test]
+    fn an_answer_settles_the_attempt_in_the_history_it_was_written_to_and_no_other() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = Journal::default();
+        journal.set_store(Some(store(directory.path())));
+        let (source, review) = key();
+        let other = (source.clone(), ReviewId::new("octo/proofread#13"));
+        journal
+            .store()
+            .unwrap()
+            .update(&source, &review, |records| {
+                records.push(record("sent", State::Pending));
+                Ok(())
+            })
+            .unwrap();
+        journal.0.borrow_mut().in_flight =
+            Some(("sent".to_owned(), (source.clone(), review.clone())));
+
+        // The reviewer has moved to another review when the answer comes.
+        let mut ledger = Ledger::new(journal.clone());
+        ledger.follow(Some(other.clone()));
+        let (settled_key, result) = journal
+            .settle(Outcome::Confirmed {
+                review_id: Some("7".to_owned()),
+                url: None,
+                at: 9,
+            })
+            .expect("an attempt was in flight");
+        assert_eq!(settled_key, (source.clone(), review.clone()));
+        ledger.adopt(&settled_key, result.unwrap());
+        assert!(
+            ledger.records().is_empty(),
+            "the open review's history is not touched"
+        );
+        let there = journal.store().unwrap().load(&source, &review).records;
+        assert_eq!(there[0].state, State::Confirmed);
+        assert_eq!(there[0].review_id.as_deref(), Some("7"));
+        assert!(journal.in_flight().is_none(), "settled once");
+        assert!(
+            journal
+                .settle(Outcome::NotSubmitted("late".to_owned()))
+                .is_none()
+        );
+    }
 }
