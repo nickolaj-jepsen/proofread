@@ -2364,9 +2364,9 @@ fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved
 // Coverage across an update of a pull request.
 //
 // A pull request file's change is identified by its path (and the path it was
-// renamed from), a digest of the content read at the merge base, and a digest
-// of the content read at the head. The provider reads no file mode, so a
-// mode-only change is not visible here.
+// renamed from), a digest of the content read at the merge base, a digest of
+// the content read at the head, and the file's mode on each side (read from
+// GitHub's Git trees; see "File modes" below).
 // ---------------------------------------------------------------------------
 
 const NEWER_MERGE_BASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -2541,6 +2541,202 @@ fn a_pull_request_file_the_new_head_renames_needs_another_look_on_its_new_row(
         assert_eq!(
             label_of(window, "proofread-coverage-total").as_deref(),
             Some("1 of 2 files reviewed (1 by you, manually) · 1 needs another look")
+        );
+    })
+    .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// File modes. GitHub's comparison names no mode, so the provider reads the Git
+// trees of the merge base and the head; a mode-only change is then named as it
+// is in a local branch review.
+// ---------------------------------------------------------------------------
+
+const SCRIPT: &str = "#!/bin/sh\necho build\n";
+
+fn pull_request_with_a_script() -> PullRequest {
+    let mut pull = pull_request();
+    pull.files.push(PrFile {
+        path: "tools/build.sh",
+        previous: None,
+        status: "changed",
+        old: Some(SCRIPT),
+        new: Some(SCRIPT),
+    });
+    pull
+}
+
+fn open_and_wait(
+    cx: &mut TestAppContext,
+    github: &GitHub,
+) -> (Environment, AnyWindowHandle, Entity<proofread::Proofread>) {
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+            && label_of(window, "proofread-coverage-total").is_some()
+    });
+    (environment, handle, view)
+}
+
+#[gpui_kit::test]
+fn a_mode_only_change_in_a_pull_request_is_named_as_it_is_in_a_local_review(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request_with_a_script()]).with_modes(
+        "tools/build.sh",
+        "100644",
+        "100755",
+    );
+    let (_environment, handle, _view) = open_and_wait(cx, &github);
+    cx.update_window(handle, |_, window, cx| {
+        let row = file_row(window, "tools/build.sh");
+        assert!(
+            row.contains("Mode changed 100644 → 100755 (now executable), content unchanged"),
+            "{row}"
+        );
+        // The file is selected through the list, as in a local review.
+        window.press("]", cx);
+        window.press("]", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, "proofread-file-banner").as_deref(),
+            Some(
+                "Mode changed 100644 → 100755 (now executable), content unchanged: tools/build.sh"
+            )
+        );
+        assert_eq!(
+            label_of(window, "proofread-header-note/tools/build.sh").as_deref(),
+            Some("Now executable (mode 100644 → 100755)")
+        );
+        assert!(
+            window.try_find("proofread-modes-unknown").is_none(),
+            "the modes are known, so nothing says they are not"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_file_whose_content_and_mode_both_changed_is_read_as_an_edit(cx: &mut TestAppContext) {
+    let mut pull = pull_request();
+    pull.files[0].new = Some("fn one() {}\nfn two_reader() {}\n");
+    let github = GitHub::serving([pull]).with_modes("src/lib.rs", "100644", "100755");
+    let (_environment, handle, _view) = open_and_wait(cx, &github);
+    cx.update_window(handle, |_, window, _| {
+        let row = file_row(window, "src/lib.rs");
+        assert!(!row.contains("Mode changed"), "{row}");
+        assert!(visible_label(window, "fn two_reader() {}"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_mark_does_not_carry_across_an_update_that_changed_the_files_mode(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let (_environment, handle, _view) = open_and_wait(cx, &github);
+    press(cx, handle, "r");
+    press(cx, handle, "r");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("2 of 2 files reviewed (2 by you, manually)")
+        );
+    })
+    .unwrap();
+    // The same bytes at a newer head, but the library became executable.
+    let mut pushed = pull_request();
+    pushed.head_sha = NEWER_HEAD_SHA;
+    github.set_modes("src/lib.rs", "100644", "100755");
+    github.advance(pushed);
+    update_pull_request(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = file_row(window, "src/lib.rs");
+        assert!(
+            row.ends_with("needs another look: its file mode changed since it was marked"),
+            "{row}"
+        );
+        assert!(file_row(window, "docs/notes.md").ends_with("reviewed"));
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("1 of 2 files reviewed (1 by you, manually) · 1 needs another look")
+        );
+    })
+    .unwrap();
+}
+
+const MODES_UNKNOWN: &str =
+    "File modes are not known for this review, so a mode-only change cannot be identified.";
+
+fn a_review_opens_with_modes_unknown_when(
+    cx: &mut TestAppContext,
+    behavior: support::github::Trees,
+) {
+    let github = GitHub::serving([pull_request_with_a_script()]).with_modes(
+        "tools/build.sh",
+        "100644",
+        "100755",
+    );
+    github.on_trees(behavior);
+    let (_environment, handle, _view) = open_and_wait(cx, &github);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            label_of(window, "proofread-modes-unknown").as_deref(),
+            Some(MODES_UNKNOWN),
+            "said in the review's header, where the files are listed"
+        );
+        window.press("]", cx);
+        window.press("]", cx);
+        window.render_frame(cx);
+        let caption = label_of(window, "proofread-change-indicator").expect("a caption");
+        assert!(
+            caption.contains("No lines changed") && caption.contains("modes not known"),
+            "no lines changed is not offered as the whole truth: {caption}"
+        );
+        assert!(!file_row(window, "tools/build.sh").contains("Mode changed"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_tree_github_cannot_show_leaves_modes_unknown_but_the_review_opens(cx: &mut TestAppContext) {
+    a_review_opens_with_modes_unknown_when(cx, support::github::Trees::Status(404));
+}
+
+#[gpui_kit::test]
+fn a_truncated_tree_leaves_modes_unknown_but_the_review_opens(cx: &mut TestAppContext) {
+    a_review_opens_with_modes_unknown_when(cx, support::github::Trees::Truncated);
+}
+
+#[gpui_kit::test]
+fn marks_carry_on_paths_and_contents_when_modes_are_not_known_and_the_update_says_so(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    github.on_trees(support::github::Trees::Status(404));
+    let (_environment, handle, _view) = open_and_wait(cx, &github);
+    press(cx, handle, "r");
+    press(cx, handle, "r");
+    let mut pushed = pull_request();
+    pushed.head_sha = NEWER_HEAD_SHA;
+    github.advance(pushed);
+    update_pull_request(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("2 of 2 files reviewed (2 by you, manually)")
+        );
+        let summary = label_of(window, "proofread-update-summary").unwrap();
+        assert!(
+            summary.contains(
+                "File modes are not known for this review, so marks were carried on paths and \
+                 contents only"
+            ),
+            "{summary}"
         );
     })
     .unwrap();

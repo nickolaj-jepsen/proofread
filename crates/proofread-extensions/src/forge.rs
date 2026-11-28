@@ -33,8 +33,8 @@ use gpui_kit::{App, Global};
 use gpui_shell::ComponentDataValue;
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
-    ReviewId, ReviewMetadata, ReviewRevision, ReviewSet, ReviewSource, ReviewSourceId, Snapshot,
-    SnapshotId, SourceProvenance, Submission, Verdict,
+    ReviewId, ReviewMetadata, ReviewRevision, ReviewSet, ReviewSource, ReviewSourceId, SideFacts,
+    Snapshot, SnapshotId, SourceProvenance, Submission, Verdict,
 };
 
 mod discussion;
@@ -1463,7 +1463,14 @@ fn translate_file(
     let fields = as_object(value, at)?;
     only(
         fields,
-        &["path", "original_path", "original", "modified"],
+        &[
+            "path",
+            "original_path",
+            "original_mode",
+            "modified_mode",
+            "original",
+            "modified",
+        ],
         at,
     )?;
     let path = text(field(fields, "path", at)?, "path", at, MAX_PATH)?;
@@ -1491,16 +1498,52 @@ fn translate_file(
             "{at} path `{path}`: a changed file needs at least one side"
         ));
     }
-    let original = side_of(previous.as_deref().unwrap_or(&path), original);
-    let modified = side_of(&path, modified);
+    let original_mode = mode(fields, "original_mode", at, original.is_some())?;
+    let modified_mode = mode(fields, "modified_mode", at, modified.is_some())?;
+    let original = side_of(
+        previous.as_deref().unwrap_or(&path),
+        original,
+        original_mode,
+    );
+    let modified = side_of(&path, modified, modified_mode);
     Ok(ChangedFile::new(FileId::new(path), original, modified))
 }
 
+/// The most characters a file mode carries (Git writes six octal digits).
+const MAX_MODE: usize = 8;
+
+/// One side's declared mode, which only a side that exists can have.
+fn mode(
+    fields: &[(String, ComponentDataValue)],
+    name: &str,
+    at: &str,
+    present: bool,
+) -> Result<Option<String>, String> {
+    let Some(value) = optional(fields, name) else {
+        return Ok(None);
+    };
+    if !present {
+        return Err(format!(
+            "{at} declares `{name}` for a side the file does not have"
+        ));
+    }
+    let value = as_string(value, &format!("{at} {name}"))?;
+    if value.is_empty() || value.len() > MAX_MODE || !value.chars().all(|ch| ch.is_digit(8)) {
+        return Err(format!(
+            "{at} {name} must be one to {MAX_MODE} octal digits, such as `100644`; got {value:?}"
+        ));
+    }
+    Ok(Some(value.to_owned()))
+}
+
 /// One explicit file side: present content, or an explicit missing side.
-fn side_of(path: &str, content: Option<Content>) -> FileSide {
-    match content {
-        Some(content) => FileSide::present(path, content),
-        None => FileSide::Missing,
+fn side_of(path: &str, content: Option<Content>, mode: Option<String>) -> FileSide {
+    match (content, mode) {
+        (Some(content), Some(mode)) => {
+            FileSide::present_with(path, content, SideFacts::new().with_mode(mode))
+        }
+        (Some(content), None) => FileSide::present(path, content),
+        (None, _) => FileSide::Missing,
     }
 }
 
@@ -2680,5 +2723,77 @@ mod tests {
             metadata.revisions()[0].revision().id(),
             "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766"
         );
+    }
+    fn with_modes(
+        file: ComponentDataValue,
+        extra: Vec<(&str, ComponentDataValue)>,
+    ) -> ComponentDataValue {
+        let ComponentDataValue::Object(mut fields) = file else {
+            unreachable!("a file is an object")
+        };
+        fields.extend(
+            extra
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value)),
+        );
+        ComponentDataValue::Object(fields)
+    }
+
+    fn translate_one_file(file: ComponentDataValue) -> Result<Comparison, String> {
+        let (_state, request) = request();
+        let value = result(
+            &request,
+            vec![review(
+                "octo/proofread#12",
+                vec![comparison("c", vec![file])],
+            )],
+        );
+        translate_result(&value, &request).map(|set| set.reviews()[0].comparisons()[0].clone())
+    }
+
+    #[test]
+    fn modes_a_provider_declares_name_a_mode_only_change_as_a_local_review_does() {
+        let comparison = translate_one_file(with_modes(
+            file("tool.sh", text_side("echo\n"), text_side("echo\n")),
+            vec![
+                ("original_mode", string("100644")),
+                ("modified_mode", string("100755")),
+            ],
+        ))
+        .expect("modes are optional file facts");
+        let changed = &comparison.files()[0];
+        assert_eq!(changed.original().version().unwrap().mode(), Some("100644"));
+        assert_eq!(changed.modified().version().unwrap().mode(), Some("100755"));
+        assert_eq!(changed.status(), proofread_review::FileStatus::ModeChanged);
+        assert!(comparison.modes_known());
+    }
+
+    #[test]
+    fn a_provider_that_declares_no_modes_leaves_them_unknown_and_invents_no_change() {
+        let comparison =
+            translate_one_file(file("tool.sh", text_side("echo\n"), text_side("echo\n")))
+                .expect("older providers omit modes");
+        let changed = &comparison.files()[0];
+        assert_eq!(changed.original().version().unwrap().mode(), None);
+        assert_eq!(changed.status(), proofread_review::FileStatus::Modified);
+        assert!(!comparison.modes_known(), "no mode is known for this file");
+    }
+
+    #[test]
+    fn a_mode_for_a_side_the_file_does_not_have_or_that_is_not_a_mode_is_refused() {
+        let refused = translate_one_file(with_modes(
+            file("new.sh", absent(), text_side("echo\n")),
+            vec![("original_mode", string("100644"))],
+        ))
+        .expect_err("a missing side has no mode");
+        assert!(refused.contains("original_mode"), "{refused}");
+        for bad in ["", "rwx", "1007555555555555555555"] {
+            let refused = translate_one_file(with_modes(
+                file("a.sh", text_side("a\n"), text_side("a\n")),
+                vec![("modified_mode", string(bad))],
+            ))
+            .expect_err("a mode is a short run of octal digits");
+            assert!(refused.contains("modified_mode"), "{bad:?}: {refused}");
+        }
     }
 }

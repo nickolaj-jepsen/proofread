@@ -1538,9 +1538,15 @@ impl ReviewDetail {
         let change_label = if selected_unsupported {
             "Not shown as text".to_owned()
         } else if nav.change_count == 0 {
-            summary
-                .clone()
-                .unwrap_or_else(|| "No lines changed".to_owned())
+            summary.clone().unwrap_or_else(|| {
+                // Where no mode was declared a mode-only change looks exactly
+                // like no change at all, so the caption does not claim it.
+                if self.comparison.as_ref().is_some_and(|c| !c.modes_known()) {
+                    "No lines changed · file modes not known".to_owned()
+                } else {
+                    "No lines changed".to_owned()
+                }
+            })
         } else {
             format!("Change {} of {}", nav.change, nav.change_count)
         };

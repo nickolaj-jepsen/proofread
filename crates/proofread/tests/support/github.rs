@@ -25,6 +25,23 @@ pub struct PrFile {
     pub new: Option<&'static str>,
 }
 
+/// `count` modified files spread over `directories` directories, each with a
+/// distinct text on both sides: a pull request too long to list in one page.
+pub fn many_files(count: usize, directories: usize) -> Vec<PrFile> {
+    let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+    (0..count)
+        .map(|index| PrFile {
+            path: leak(format!("src/d{:02}/file{index:03}.rs", index % directories)),
+            previous: None,
+            status: "modified",
+            old: Some(leak(format!("fn old_{index}() {{}}\n"))),
+            new: Some(leak(format!(
+                "fn old_{index}() {{}}\nfn new_{index}() {{}}\n"
+            ))),
+        })
+        .collect()
+}
+
 /// One pull request the endpoint can serve.
 #[derive(Clone)]
 pub struct PullRequest {
@@ -39,6 +56,28 @@ pub struct PullRequest {
     pub head_sha: &'static str,
     pub merge_base_sha: &'static str,
     pub files: Vec<PrFile>,
+}
+
+/// One commit of a pull request, oldest first in a list.
+#[derive(Clone)]
+pub struct PrCommit {
+    pub sha: String,
+    pub parents: Vec<String>,
+    pub message: String,
+    pub author: String,
+    pub date: String,
+}
+
+/// What the Git trees endpoint does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Trees {
+    /// Answer with the entries asked for.
+    Serve,
+    /// Answer a tree with only some of its entries and `"truncated": true`, as
+    /// GitHub does for a tree too large to list.
+    Truncated,
+    /// Answer every tree request with this status.
+    Status(u16),
 }
 
 /// One review comment (a comment on a line or a file of the diff).
@@ -164,6 +203,14 @@ struct Inner {
     discussion_failure: Option<u16>,
     /// How long a pull request's discussion lists take to answer.
     delays: BTreeMap<u64, Duration>,
+    /// The mode a file has on each side, by its path; a file with no entry has
+    /// `100644` on every side it exists on.
+    modes: BTreeMap<String, (Option<String>, Option<String>)>,
+    trees: Trees,
+    /// The most files a comparison lists in all, as GitHub caps it.
+    compare_cap: usize,
+    /// The commits of the revisions with this head, oldest first.
+    commits: BTreeMap<(String, String, String), Vec<PrCommit>>,
 }
 
 /// The running endpoint. Dropping it stops the server.
@@ -201,6 +248,10 @@ impl GitHub {
             created_reviews: 0,
             discussion_failure: None,
             delays: BTreeMap::new(),
+            modes: BTreeMap::new(),
+            trees: Trees::Serve,
+            compare_cap: 300,
+            commits: BTreeMap::new(),
         }));
         let listener = TcpListener::bind(address).expect("bind the local endpoint");
         let address = listener.local_addr().expect("endpoint address");
@@ -317,6 +368,45 @@ impl GitHub {
             Some(patch) => inner.patches.insert(path.to_owned(), patch.to_owned()),
             None => inner.patches.remove(path),
         };
+    }
+
+    /// Give `path` the file modes `original` and `modified`, as GitHub's trees
+    /// show them.
+    pub fn with_modes(self, path: &str, original: &str, modified: &str) -> Self {
+        self.inner.lock().unwrap().modes.insert(
+            path.to_owned(),
+            (Some(original.to_owned()), Some(modified.to_owned())),
+        );
+        self
+    }
+
+    /// Change the file modes `path` has, as a later push would.
+    pub fn set_modes(&self, path: &str, original: &str, modified: &str) {
+        self.inner.lock().unwrap().modes.insert(
+            path.to_owned(),
+            (Some(original.to_owned()), Some(modified.to_owned())),
+        );
+    }
+
+    /// Choose what the Git trees endpoint does.
+    pub fn on_trees(&self, behavior: Trees) {
+        self.inner.lock().unwrap().trees = behavior;
+    }
+
+    /// Cap the files a comparison lists in all (GitHub's own cap is 300).
+    pub fn capping_compare_at(self, files: usize) -> Self {
+        self.inner.lock().unwrap().compare_cap = files;
+        self
+    }
+
+    /// Serve the commits that a comparison ending at `head` lists, oldest
+    /// first. A pull request that moved on keeps the commits of its old head.
+    pub fn with_commits(self, owner: &str, repo: &str, head: &str, commits: Vec<PrCommit>) -> Self {
+        self.inner.lock().unwrap().commits.insert(
+            (owner.to_owned(), repo.to_owned(), head.to_owned()),
+            commits,
+        );
+        self
     }
 
     /// The reviews that were submitted, in order.
@@ -595,6 +685,29 @@ fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>)
                 "head": {"ref": pr.head_ref, "sha": pr.head_sha},
             }))
         }
+        ("pulls", [number, "commits"]) => {
+            let Some(pr) = number
+                .parse::<u64>()
+                .ok()
+                .and_then(|number| pulls.iter().find(|pr| pr.number == number))
+            else {
+                return (
+                    404,
+                    "application/json",
+                    br#"{"message":"Not Found"}"#.to_vec(),
+                );
+            };
+            let commits: Vec<_> = inner
+                .commits
+                .get(&(
+                    (*owner).to_owned(),
+                    (*repo).to_owned(),
+                    pr.head_sha.to_owned(),
+                ))
+                .map(|commits| commits.iter().map(commit_json).collect())
+                .unwrap_or_default();
+            json(serde_json::Value::Array(commits))
+        }
         ("compare", [range]) => {
             let Some(pr) = revisions
                 .iter()
@@ -620,13 +733,31 @@ fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>)
                     if let Some(patch) = inner.patches.get(file.path) {
                         value["patch"] = patch.as_str().into();
                     }
+                    if let Some(text) = file.new.or(file.old) {
+                        value["sha"] = blob_sha(text).into();
+                    }
                     value
                 })
                 .collect();
+            let commits: Vec<_> = inner
+                .commits
+                .get(&(
+                    (*owner).to_owned(),
+                    (*repo).to_owned(),
+                    pr.head_sha.to_owned(),
+                ))
+                .map(|commits| commits.iter().map(commit_json).collect())
+                .unwrap_or_default();
             json(serde_json::json!({
                 "merge_base_commit": {"sha": pr.merge_base_sha},
+                "total_commits": commits.len(),
+                "commits": commits,
                 "files": files,
             }))
+        }
+        ("git", ["trees", spec @ ..]) => {
+            let spec = spec.join("/");
+            tree(inner, &revisions, &spec, request)
         }
         ("contents", path) => {
             let path = path.join("/");
@@ -662,6 +793,176 @@ fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>)
             "application/json",
             br#"{"message":"Not Found"}"#.to_vec(),
         ),
+    }
+}
+
+/// The blob id GitHub would give `text`: equal text has an equal id.
+fn blob_sha(text: &str) -> String {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut first = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut first);
+    let mut second = std::collections::hash_map::DefaultHasher::new();
+    (text, 7u8).hash(&mut second);
+    format!(
+        "{:016x}{:016x}{:08x}",
+        first.finish(),
+        second.finish(),
+        text.len()
+    )
+}
+
+fn commit_json(commit: &PrCommit) -> serde_json::Value {
+    serde_json::json!({
+        "sha": commit.sha,
+        "parents": commit.parents.iter().map(|parent| serde_json::json!({"sha": parent})).collect::<Vec<_>>(),
+        "commit": {
+            "message": commit.message,
+            "author": {"name": commit.author, "date": commit.date},
+        },
+        "html_url": format!("https://github.com/octo/proofread/commit/{}", commit.sha),
+    })
+}
+
+/// A Git tree, as `GET /git/trees/{sha}` or `{sha}:{directory}` answers it.
+fn tree(
+    inner: &Inner,
+    revisions: &[&PullRequest],
+    spec: &str,
+    request: &Received,
+) -> (u16, &'static str, Vec<u8>) {
+    if let Trees::Status(status) = inner.trees {
+        return (
+            status,
+            "application/json",
+            br#"{"message":"Not Found"}"#.to_vec(),
+        );
+    }
+    let (sha, directory) = spec.split_once(':').unwrap_or((spec, ""));
+    let mut entries: Vec<(String, String, String)> = Vec::new();
+    for pr in revisions {
+        for file in &pr.files {
+            let mode = |side: usize| {
+                inner
+                    .modes
+                    .get(file.path)
+                    .and_then(|modes| {
+                        if side == 0 {
+                            modes.0.clone()
+                        } else {
+                            modes.1.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| "100644".to_owned())
+            };
+            if pr.merge_base_sha == sha
+                && let Some(text) = file.old
+            {
+                entries.push((
+                    file.previous.unwrap_or(file.path).to_owned(),
+                    mode(0),
+                    blob_sha(text),
+                ));
+            }
+            if pr.head_sha == sha
+                && let Some(text) = file.new
+            {
+                entries.push((file.path.to_owned(), mode(1), blob_sha(text)));
+            }
+        }
+    }
+    entries.dedup();
+    if !revisions
+        .iter()
+        .any(|pr| pr.merge_base_sha == sha || pr.head_sha == sha)
+    {
+        return (
+            404,
+            "application/json",
+            br#"{"message":"Not Found"}"#.to_vec(),
+        );
+    }
+    let recursive = request.target.contains("recursive=1");
+    let mut listed = Vec::new();
+    if recursive {
+        for (path, mode, id) in &entries {
+            listed.push(serde_json::json!({"path": path, "mode": mode, "type": "blob", "sha": id}));
+        }
+        let truncated = inner.trees == Trees::Truncated;
+        if truncated {
+            listed.truncate(listed.len() / 2);
+        }
+        return json(serde_json::json!({"sha": sha, "tree": listed, "truncated": truncated}));
+    }
+    let prefix = if directory.is_empty() {
+        String::new()
+    } else {
+        format!("{directory}/")
+    };
+    let mut seen_directories = std::collections::BTreeSet::new();
+    let mut any = directory.is_empty();
+    for (path, mode, id) in &entries {
+        let Some(rest) = path.strip_prefix(&prefix) else {
+            continue;
+        };
+        any = true;
+        match rest.split_once('/') {
+            Some((name, _)) => {
+                if seen_directories.insert(name.to_owned()) {
+                    listed.push(serde_json::json!({
+                        "path": name, "mode": "040000", "type": "tree", "sha": blob_sha(name)
+                    }));
+                }
+            }
+            None => {
+                listed.push(
+                    serde_json::json!({"path": rest, "mode": mode, "type": "blob", "sha": id}),
+                );
+            }
+        }
+    }
+    if !any {
+        return (
+            404,
+            "application/json",
+            br#"{"message":"Not Found"}"#.to_vec(),
+        );
+    }
+    let truncated = inner.trees == Trees::Truncated;
+    if truncated {
+        listed.truncate(listed.len() / 2);
+    }
+    json(serde_json::json!({"sha": sha, "tree": listed, "truncated": truncated}))
+}
+
+/// Pages a comparison's `files` and `commits` as the request's `per_page` and
+/// `page` ask, after the cap GitHub puts on the files it lists in all.
+fn page_comparison(inner: &Inner, request: &Received, host: &str, answer: &mut Answer) {
+    if answer.status != 200 {
+        return;
+    }
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&answer.body) else {
+        return;
+    };
+    let Some(per_page) = query_number(&request.target, "per_page") else {
+        return;
+    };
+    let per_page = per_page.clamp(1, 100);
+    let page = query_number(&request.target, "page").unwrap_or(1).max(1);
+    let start = (page - 1) * per_page;
+    let mut more = false;
+    for (key, cap) in [("files", inner.compare_cap), ("commits", usize::MAX)] {
+        let items: Vec<_> = value[key].as_array().cloned().unwrap_or_default();
+        let items: Vec<_> = items.into_iter().take(cap).collect();
+        more |= start + per_page < items.len();
+        value[key] = items.into_iter().skip(start).take(per_page).collect();
+    }
+    answer.body = serde_json::to_vec(&value).expect("serialize");
+    if more {
+        let path = request.target.split('?').next().unwrap_or_default();
+        answer.link = Some(format!(
+            "<http://{host}{path}?per_page={per_page}&page={}>; rel=\"next\"",
+            page + 1
+        ));
     }
 }
 
@@ -807,7 +1108,17 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
     if request.method != "GET" {
         return not_found();
     }
-    read_route(inner, request).into()
+    let mut answer: Answer = read_route(inner, request).into();
+    if segments.get(3) == Some(&"compare") {
+        page_comparison(inner, request, host, &mut answer);
+    } else if segments.get(3) == Some(&"pulls")
+        && segments.get(5) == Some(&"commits")
+        && answer.status == 200
+        && let Ok(serde_json::Value::Array(items)) = serde_json::from_slice(&answer.body)
+    {
+        return page(inner, request, host, items);
+    }
+    answer
 }
 
 fn route_discussion(

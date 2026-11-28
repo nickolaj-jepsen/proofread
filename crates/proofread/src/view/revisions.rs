@@ -885,6 +885,13 @@ impl Proofread {
         notes.extend(crate::findings::released_words(
             self.findings.released_by_update(),
         ));
+        if !comparison.modes_known() {
+            notes.push(
+                "File modes are not known for this review, so marks were carried on paths and \
+                 contents only."
+                    .to_owned(),
+            );
+        }
         self.extensions.update(cx, |host, cx| {
             host.apply_forge_update(cx);
         });

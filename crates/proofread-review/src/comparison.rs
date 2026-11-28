@@ -472,6 +472,17 @@ impl ChangedFile {
         }
     }
 
+    /// Whether the source declared a mode for every side this file has.
+    ///
+    /// Without that, a mode-only change to the file cannot be told from no
+    /// change, and a coverage mark cannot be compared on mode.
+    pub fn modes_known(&self) -> bool {
+        [&self.original, &self.modified]
+            .into_iter()
+            .filter_map(FileSide::version)
+            .all(|version| version.mode().is_some())
+    }
+
     /// Whether both sides declare modes, and they differ.
     ///
     /// A mode nobody declared proves nothing: a source that does not know the
@@ -573,6 +584,13 @@ impl Comparison {
     /// The changed files, in the order the source presents them.
     pub fn files(&self) -> &[ChangedFile] {
         &self.files
+    }
+
+    /// Whether the source declared a mode for every side of every changed
+    /// file, so a mode-only change would be identified and marks compare on
+    /// mode. A source that declares none, or only some, leaves this false.
+    pub fn modes_known(&self) -> bool {
+        self.files.iter().all(ChangedFile::modes_known)
     }
 
     /// One changed file by its stable identity.

@@ -535,6 +535,7 @@ fn targets(github: &GitHub) -> Vec<String> {
 fn is_open_read(target: &str) -> bool {
     target == "GET /repos/octo/proofread/pulls/12"
         || target.starts_with("GET /repos/octo/proofread/compare/")
+        || target.starts_with("GET /repos/octo/proofread/git/trees/")
         || target.starts_with("GET /repos/octo/proofread/contents/")
 }
 

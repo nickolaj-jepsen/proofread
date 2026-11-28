@@ -5334,6 +5334,11 @@ enum SelectedEntry {
     Branch,
 }
 
+/// What the review header says when the source declared no file mode, so that
+/// "no lines changed" is not taken for the whole truth about a file.
+pub(crate) const MODES_UNKNOWN: &str =
+    "File modes are not known for this review, so a mode-only change cannot be identified.";
+
 /// A review source's identity and context, above the comparison it supplied.
 ///
 /// This is the common detail band for extension-supplied reviews: the review's
@@ -5503,6 +5508,18 @@ fn render_forge_metadata(
                         .child(target),
                 ),
         )
+        .when(!comparison.modes_known(), |this| {
+            this.child(
+                div()
+                    .id("proofread-modes-unknown")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(MODES_UNKNOWN)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(MODES_UNKNOWN),
+            )
+        })
         .when(has_description && description_open, |this| {
             // The author's own words, kept whole and readable: long text
             // scrolls inside its own bounded area instead of pushing the

@@ -61,11 +61,14 @@ Every answer is an object with `schema`, `request` (the generation, echoed) and 
 ```text
 { id, title, context, description?, revisions?, comparisons: [ comparison ] }
 comparison = { id, original: { id, label }, modified: { id, label }, files: [ file ] }   // at most 8 comparisons, 100 files
-file       = { path, original_path?, original: side | null, modified: side | null }      // at least one side
+file       = { path, original_path?, original_mode?, modified_mode?,
+               original: side | null, modified: side | null }                                // at least one side
 side       = { response: "<id of a content response>" }                                   // read by the host
            | { media, schema, encoding: "base64", bytes: "<canonical padded base64>" }    // inline content
 revisions  = [ { role, name, id } ]                                                        // at most 6
 ```
+
+`original_mode` and `modified_mode` are optional: the file's mode on that side as one to eight octal digits (`"100644"`, `"100755"`), allowed only for a side the file has. They are the same facts a local review gets from Git. A file whose two sides carry different modes over equal content is shown as a mode-only change ("Mode changed 100644 → 100755 (now executable), content unchanged"), and a coverage mark does not carry across a mode change. A provider that omits them (every provider written before they existed) leaves modes *not known*: the host invents no mode change, the review header says "File modes are not known for this review, so a mode-only change cannot be identified", a file with no changed lines is captioned "No lines changed · file modes not known", and marks carry on paths and contents only (the update summary says so). Modes count as known for a comparison only when every side of every file declares one; a provider that could read only some should declare none.
 
 Bounds: ids (review, comparison, snapshot) at most 160 characters after the host namespaces them, titles 120, context 200, snapshot labels 120, description 8000, paths 200, revision role 24, name 120, id 64, at most 512 KiB of content in all. A side over 256 KiB is described as not loaded with its real size. `media: "text/plain"` with `schema: "text/plain"` is text; any other pair is an opaque artifact that a comparison tool may be offered. Revision roles `Base` and `Head` are what findings, the handoff and submission name; `Merge base` is optional. A forge review is read at exactly the revisions the answer pins.
 

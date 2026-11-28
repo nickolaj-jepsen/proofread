@@ -14,10 +14,16 @@
 // function again with the responses. File content is referred to by response id
 // and read by the host, so it never crosses the script runtime.
 //
-// Opening a pull request takes three rounds:
+// Opening a pull request takes four rounds:
 //   1. the pull request itself (title, description, base and head revisions);
 //   2. the comparison of those two revisions (the merge base and changed files);
-//   3. the content of each changed file on each side.
+//   3. the file modes of the changed files on each side (GitHub's comparison
+//      names none): the Git trees of the merge base and of the head, one read
+//      per directory a changed file lives in, or one recursive read per side
+//      when there are many directories. A tree that cannot be read (404,
+//      too large, `truncated`) leaves the modes unknown; the review still
+//      opens and the workspace says modes are not known for it;
+//   4. the content of each changed file on each side.
 //
 // A request may name `pinned` revisions: the base and head a reviewer already
 // read. Rounds 2 and 3 then use those revisions, not the ones the pull request
@@ -81,6 +87,10 @@ const MAX_TITLE = 120;
 const MAX_DESCRIPTION = 7800;
 const MAX_CONTEXT = 200;
 const MAX_FILES = 100;
+// Reading file modes: up to this many directories per side are read one tree
+// each (non-recursive); a pull request that touches more reads one recursive
+// tree per side instead.
+const MAX_TREE_DIRS = 24;
 // Reading a discussion: how many pages of 100 are followed per list, how many
 // characters one comment keeps, and how many characters of comments are kept in
 // all (the host's runtime passes a bounded amount of text back).
@@ -108,6 +118,49 @@ function description(body) {
 
 function encodePath(path) {
   return path.split("/").map(encodeURIComponent).join("/");
+}
+
+function parentOf(path) {
+  const slash = path.lastIndexOf("/");
+  return slash < 0 ? "" : path.slice(0, slash);
+}
+
+// The reads that give the modes of `paths` at `sha`: a tree per directory, or
+// one recursive tree when the paths are spread over too many directories.
+function treeReads(base, sha, side, paths) {
+  const directories = [...new Set(paths.map(parentOf))];
+  if (directories.length === 0) return [];
+  if (directories.length <= MAX_TREE_DIRS) {
+    return directories.map((directory, index) => ({
+      id: `t${side}${index}`,
+      directory,
+      path: `${base}/git/trees/${sha}${directory ? `:${encodePath(directory)}` : ""}`,
+    }));
+  }
+  return [{ id: `t${side}r`, directory: null, path: `${base}/git/trees/${sha}?recursive=1` }];
+}
+
+// What the reads of one side say: path -> mode, or null when any tree could
+// not be read whole (so the side's modes are not known).
+function readModes(reads, responses) {
+  const modes = new Map();
+  for (const read of reads) {
+    const response = responses.get(read.id);
+    if (!response || response.status !== 200 || typeof response.text !== "string") return null;
+    let tree;
+    try {
+      tree = JSON.parse(response.text);
+    } catch {
+      return null;
+    }
+    if (tree.truncated || !Array.isArray(tree.tree)) return null;
+    for (const entry of tree.tree) {
+      if (typeof entry.mode !== "string") continue;
+      const prefix = read.directory ? `${read.directory}/` : "";
+      modes.set(`${prefix}${entry.path}`, entry.mode);
+    }
+  }
+  return modes;
 }
 
 function answer(generation, provider, fields) {
@@ -218,7 +271,29 @@ function openPullRequest(generation, provider, url, pinned, responses) {
     );
   }
 
-  // Round 3: each changed file's content at the merge base and at the head.
+  // Round 3: the modes of the changed files at the merge base and at the head.
+  const originalPaths = [];
+  const modifiedPaths = [];
+  for (const file of changed) {
+    if (file.status !== "added" && file.status !== "copied") {
+      originalPaths.push(file.previous_filename ?? file.filename);
+    }
+    if (file.status !== "removed") modifiedPaths.push(file.filename);
+  }
+  const originalReads = treeReads(base, mergeBase, "o", originalPaths);
+  const modifiedReads = treeReads(base, headSha, "h", modifiedPaths);
+  const treeWanted = [...originalReads, ...modifiedReads];
+  if (treeWanted.some((read) => !responses.has(read.id))) {
+    return fetch(treeWanted.map((read) => ({ id: read.id, path: read.path, accept: JSON_ACCEPT })));
+  }
+  const originalModes = readModes(originalReads, responses);
+  const modifiedModes = readModes(modifiedReads, responses);
+  // A side is known only when both of its trees were read; with either
+  // unknown no mode is declared at all, so no change is invented from half of
+  // the truth.
+  const modesKnown = originalModes !== null && modifiedModes !== null;
+
+  // Round 4: each changed file's content at the merge base and at the head.
   const sides = changed.map((file, index) => {
     const status = file.status;
     const hasOriginal = status !== "added" && status !== "copied";
@@ -227,10 +302,18 @@ function openPullRequest(generation, provider, url, pinned, responses) {
     return {
       file,
       original: hasOriginal
-        ? { id: `o${index}`, path: `${base}/contents/${encodePath(originalPath)}?ref=${mergeBase}` }
+        ? {
+            id: `o${index}`,
+            path: `${base}/contents/${encodePath(originalPath)}?ref=${mergeBase}`,
+            mode: modesKnown ? originalModes.get(originalPath) : undefined,
+          }
         : null,
       modified: hasModified
-        ? { id: `m${index}`, path: `${base}/contents/${encodePath(file.filename)}?ref=${headSha}` }
+        ? {
+            id: `m${index}`,
+            path: `${base}/contents/${encodePath(file.filename)}?ref=${headSha}`,
+            mode: modesKnown ? modifiedModes.get(file.filename) : undefined,
+          }
         : null,
     };
   });
@@ -288,6 +371,8 @@ function openPullRequest(generation, provider, url, pinned, responses) {
               ...(side.file.status === "renamed" && side.file.previous_filename
                 ? { original_path: side.file.previous_filename }
                 : {}),
+              ...(side.original?.mode ? { original_mode: side.original.mode } : {}),
+              ...(side.modified?.mode ? { modified_mode: side.modified.mode } : {}),
               original: side.original ? { response: side.original.id } : null,
               modified: side.modified ? { response: side.modified.id } : null,
             })),
