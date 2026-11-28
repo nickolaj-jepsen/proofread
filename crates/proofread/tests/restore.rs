@@ -2490,6 +2490,44 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
         .expect("the resumed review");
 }
 
+#[gpui_kit::test]
+fn a_restart_resumes_the_review_with_the_files_the_reviewer_marked_reviewed(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    compare(cx, handle, "main", "topic");
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "r");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("1 of 2 files reviewed (1 by you, manually)")
+        );
+    })
+    .expect("one file is marked");
+    cx.run_until_parked();
+
+    // No close path at all: the next run starts from what reached the disk.
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-coverage-total").is_some()
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-coverage-total").as_deref(),
+                Some("1 of 2 files reviewed (1 by you, manually)"),
+                "the resumed review shows the same total"
+            );
+            assert!(sees(window, "Modified: src/lib.rs, reviewed"));
+        })
+        .expect("the resumed review keeps its marks");
+}
+
 /// A review of `main` and `topic` with a finding on its first file and the
 /// reader on the second change, left without a close path.
 fn read_topic(cx: &mut TestAppContext, root: &Root, reading: &Reading) -> AnyWindowHandle {
