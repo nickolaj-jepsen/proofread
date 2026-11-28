@@ -63,6 +63,8 @@ struct Environment {
     directory: tempfile::TempDir,
     api: String,
     extra_api: Vec<(String, String)>,
+    /// Bundled plugins other than the repository's own.
+    bundled: Option<PathBuf>,
 }
 
 impl Environment {
@@ -71,6 +73,7 @@ impl Environment {
             directory: tempfile::tempdir().expect("temporary directory"),
             api,
             extra_api: Vec::new(),
+            bundled: None,
         }
     }
 
@@ -87,10 +90,31 @@ impl Environment {
         self
     }
 
+    /// Bundle a copy of the repository's plugins in which the GitHub provider
+    /// declares only `operations`, as a provider that does less would.
+    fn with_github_operations(mut self, operations: &str) -> Self {
+        let bundled = self.directory.path().join("bundled");
+        copy_directory(&bundled_plugins(), &bundled);
+        let main = bundled.join("github/main.js");
+        let source = std::fs::read_to_string(&main).expect("the plugin source");
+        let declared = "operations: [\"open\", \"threads\", \"reply\"],";
+        assert!(
+            source.contains(declared),
+            "the plugin declares its operations"
+        );
+        std::fs::write(
+            &main,
+            source.replace(declared, &format!("operations: {operations},")),
+        )
+        .expect("write the narrower plugin");
+        self.bundled = Some(bundled);
+        self
+    }
+
     fn sources(&self) -> ExtensionSources {
         let root: &Path = self.directory.path();
         let mut sources = ExtensionSources::at(root.join("plugins"), root.join("data"))
-            .with_bundled_dir(bundled_plugins())
+            .with_bundled_dir(self.bundled.clone().unwrap_or_else(bundled_plugins))
             .with_forge_api_base("github", self.api.clone());
         for (provider, api) in &self.extra_api {
             sources = sources.with_forge_api_base(provider.clone(), api.clone());
@@ -842,4 +866,420 @@ fn a_line_thread_is_shown_at_its_line_as_a_github_thread_not_a_private_finding(
         github.writes().is_empty(),
         "reading a discussion only reads"
     );
+}
+
+/// The labels of every element of `role` that is on screen.
+fn labels_of(window: &gpui_kit::Window, role: Role) -> Vec<String> {
+    window
+        .find_all_by_role(role)
+        .into_iter()
+        .filter(|element| element.visible())
+        .filter_map(|element| element.label().map(str::to_owned))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belong(
+    cx: &mut TestAppContext,
+) {
+    let (github, _environment, handle, _view) = open_with_discussion(cx);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-thread/github/1001").is_some()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        // The list says, in text, which files carry threads. The outdated
+        // thread is not on a line of the comparison, so it is not counted.
+        let rows = labels_of(window, Role::ListItem);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("src/lib.rs") && row.ends_with("1 GitHub thread")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("docs/notes.md") && row.ends_with("1 GitHub thread")),
+            "{rows:?}"
+        );
+        // A thread is not a private finding: the private draft is unchanged.
+        assert_eq!(
+            window.find("proofread-draft-toggle").label(),
+            Some("Private draft, 0 private findings")
+        );
+
+        // The file-level thread is at its file's header.
+        assert!(window.try_find("proofread-file-thread/github/1003").is_none());
+        window.press("]", cx);
+        window.render_frame(cx);
+        let label = window
+            .find("proofread-file-thread/github/1003")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            label.starts_with("GitHub thread on file docs/notes.md (file-level)")
+                && label.contains("linus")
+                && label.contains("Notes need an owner."),
+            "{label}"
+        );
+
+        // The outdated thread, the conversation and the review summary are in
+        // the discussion, read-only.
+        window.press("ctrl-alt-t", cx);
+        window.render_frame(cx);
+        let outdated = window
+            .find("proofread-outdated-thread/github/1004")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            outdated.starts_with(
+                "GitHub thread on outdated: line 7 of src/lib.rs (modified side), made on revision 1234567"
+            ) && outdated.contains("This old helper is wrong."),
+            "{outdated}"
+        );
+        let comment = window
+            .find("proofread-conversation/0")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            comment.starts_with("Conversation comment by ada")
+                && comment.contains("Thanks for the PR, please add tests."),
+            "{comment}"
+        );
+        let summary = window
+            .find("proofread-conversation/1")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            summary.starts_with("Review summary (changes requested) by linus")
+                && summary.contains("Needs tests before merging."),
+            "{summary}"
+        );
+        assert!(
+            window.try_find("proofread-conversation/2").is_none(),
+            "a review with no words of its own is not a summary"
+        );
+        // Nothing resolves, reopens, edits or deletes a published comment.
+        for label in labels_of(window, Role::Button) {
+            let lowered = label.to_lowercase();
+            for banned in ["resolve", "reopen", "delete", "edit this comment"] {
+                assert!(!lowered.contains(banned), "{label}");
+            }
+        }
+    })
+    .unwrap();
+    assert!(github.writes().is_empty());
+}
+
+fn many_threads(count: u64) -> Discussion {
+    Discussion {
+        review_comments: (1..=count)
+            .map(|id| ReviewComment {
+                id,
+                in_reply_to: None,
+                path: "src/lib.rs",
+                line: Some(2),
+                original_line: 2,
+                side: "RIGHT",
+                commit: HEAD_SHA,
+                original_commit: HEAD_SHA,
+                subject: "line",
+                author: "grace",
+                body: "A comment.",
+                created_at: "2026-01-02T03:04:05Z",
+            })
+            .collect(),
+        ..Discussion::default()
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_discussion_is_read_page_by_page_without_an_account(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()])
+        .with_discussion("octo", "proofread", 12, discussion())
+        .paginating(2);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-thread/github/1003").is_some()
+            || window.try_find("proofread-review-title").is_some()
+                && window.try_find("proofread-thread/github/1001").is_some()
+    });
+
+    let received = github.received();
+    let pages: Vec<&str> = received
+        .iter()
+        .map(|request| request.target.as_str())
+        .filter(|target| target.contains("/pulls/12/comments"))
+        .collect();
+    assert_eq!(
+        pages,
+        [
+            "/repos/octo/proofread/pulls/12/comments?per_page=100",
+            "/repos/octo/proofread/pulls/12/comments?per_page=2&page=2",
+        ],
+        "the second page is the one the first page's Link header names"
+    );
+    assert!(
+        received
+            .iter()
+            .all(|request| request.method == "GET" && request.authorization.is_none()),
+        "a public pull request's discussion is read with no account: {received:?}"
+    );
+    cx.update_window(handle, |_, window, _| {
+        // The thread that was only on the second page is not missing.
+        assert!(window.try_find("proofread-thread/github/1001").is_some());
+        assert!(
+            window.try_find("proofread-discussion-truncated").is_none(),
+            "a discussion read to its end is not called cut off"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_discussion_cut_off_by_the_page_limit_says_so(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()])
+        .with_discussion("octo", "proofread", 12, many_threads(8))
+        .paginating(1);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-discussion-truncated").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let message = alert(window, "proofread-discussion-truncated");
+        assert!(
+            message.contains("Only part of the GitHub discussion is shown")
+                && message.contains("review-comment threads"),
+            "{message}"
+        );
+        assert_eq!(
+            window.find("proofread-discussion-toggle").label(),
+            Some("GitHub discussion, 5 GitHub threads"),
+            "five pages of one thread were read, and the count is what was read"
+        );
+    })
+    .unwrap();
+    let pages = github
+        .received()
+        .iter()
+        .filter(|request| request.target.contains("/pulls/12/comments"))
+        .count();
+    assert_eq!(pages, 5, "at most five pages of a list are followed");
+}
+
+#[gpui_kit::test]
+fn a_discussion_that_cannot_be_loaded_leaves_the_diff_usable_and_can_be_retried(
+    cx: &mut TestAppContext,
+) {
+    let github =
+        GitHub::serving([pull_request()]).with_discussion("octo", "proofread", 12, discussion());
+    github.fail_discussions(Some(500));
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-discussion-failed").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let message = alert(window, "proofread-discussion-failed");
+        assert!(
+            message.contains("could not be loaded") && message.contains("diff is unaffected"),
+            "{message}"
+        );
+        assert!(
+            visible_label(window, "fn two_reader() {}"),
+            "the diff is still there"
+        );
+        assert!(window.try_find("proofread-thread/github/1001").is_none());
+        assert!(
+            window.try_find("proofread-discussion-empty").is_none(),
+            "a failure is not an empty discussion"
+        );
+    })
+    .unwrap();
+
+    github.fail_discussions(None);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-discussion-retry", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-thread/github/1001").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-discussion-failed").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_provider_that_does_not_read_discussions_says_so_instead_of_showing_no_threads(
+    cx: &mut TestAppContext,
+) {
+    let github =
+        GitHub::serving([pull_request()]).with_discussion("octo", "proofread", 12, discussion());
+    let environment = Environment::new(github.url()).with_github_operations("[\"open\"]");
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-discussion-unsupported")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let message = window
+            .find("proofread-discussion-unsupported")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            message.contains("does not supply") && message.contains("diff is unaffected"),
+            "{message}"
+        );
+        assert!(window.try_find("proofread-thread/github/1001").is_none());
+        assert!(
+            !labels_of(window, Role::Button)
+                .iter()
+                .any(|label| label.contains("0 GitHub threads")),
+            "not knowing is not the same as zero"
+        );
+    })
+    .unwrap();
+    assert!(
+        github
+            .received()
+            .iter()
+            .all(|request| !request.target.contains("comments")),
+        "a provider that does not declare threads is never asked for them"
+    );
+}
+
+#[gpui_kit::test]
+fn refreshing_reads_new_comments_and_a_late_answer_never_lands_in_another_review(
+    cx: &mut TestAppContext,
+) {
+    let mut other = pull_request();
+    other.number = 13;
+    other.title = "Another pull request";
+    let github = GitHub::serving([pull_request(), other]).with_discussion(
+        "octo",
+        "proofread",
+        12,
+        discussion(),
+    );
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-thread/github/1001").is_some()
+    });
+
+    // Someone answers on GitHub; the refresh command reads it.
+    let mut updated = discussion();
+    updated.review_comments.push(ReviewComment {
+        id: 1005,
+        in_reply_to: Some(1001),
+        path: "src/lib.rs",
+        line: Some(2),
+        original_line: 2,
+        side: "RIGHT",
+        commit: HEAD_SHA,
+        original_commit: HEAD_SHA,
+        subject: "line",
+        author: "linus",
+        body: "Fair enough.",
+        created_at: "2026-01-07T00:00:00Z",
+    });
+    github.set_discussion("octo", "proofread", 12, updated);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            !window
+                .find("proofread-thread/github/1001")
+                .label()
+                .unwrap_or_default()
+                .contains("Fair enough.")
+        );
+        window.press("ctrl-alt-shift-t", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window
+            .find("proofread-thread/github/1001")
+            .label()
+            .unwrap_or_default()
+            .contains("Fair enough.")
+    });
+
+    // A slow answer for this review arrives after another review was opened.
+    github.delay_discussion(12, std::time::Duration::from_millis(1200));
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-alt-shift-t", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    github.set_discussion(
+        "octo",
+        "proofread",
+        13,
+        Discussion {
+            review_comments: vec![ReviewComment {
+                id: 7001,
+                in_reply_to: None,
+                path: "src/lib.rs",
+                line: Some(1),
+                original_line: 1,
+                side: "RIGHT",
+                commit: HEAD_SHA,
+                original_commit: HEAD_SHA,
+                subject: "line",
+                author: "ada",
+                body: "Only on the other pull request.",
+                created_at: "2026-01-08T00:00:00Z",
+            }],
+            ..Discussion::default()
+        },
+    );
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, "https://github.com/octo/proofread/pull/13")
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-thread/github/7001").is_some()
+    });
+    // Wait past the slow answer.
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-thread/github/7001").is_some());
+        assert!(
+            window.try_find("proofread-thread/github/1001").is_none(),
+            "the earlier review's late answer is not in this review"
+        );
+    })
+    .unwrap();
 }

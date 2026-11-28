@@ -145,6 +145,10 @@ struct Inner {
     login: &'static str,
     /// Comments created by accepted replies, as `(owner, repo, comment)`.
     created: Vec<serde_json::Value>,
+    /// Every list of the discussion answers with this status when set.
+    discussion_failure: Option<u16>,
+    /// How long a pull request's discussion lists take to answer.
+    delays: BTreeMap<u64, Duration>,
 }
 
 /// The running endpoint. Dropping it stops the server.
@@ -176,6 +180,8 @@ impl GitHub {
             reply: ReplyBehavior::Accept,
             login: "grace",
             created: Vec::new(),
+            discussion_failure: None,
+            delays: BTreeMap::new(),
         }));
         let listener = TcpListener::bind(address).expect("bind the local endpoint");
         let address = listener.local_addr().expect("endpoint address");
@@ -244,6 +250,17 @@ impl GitHub {
     pub fn paginating(self, size: usize) -> Self {
         self.inner.lock().unwrap().page_size = size;
         self
+    }
+
+    /// Make every list of the discussion answer with `status` (or answer
+    /// normally again with `None`).
+    pub fn fail_discussions(&self, status: Option<u16>) {
+        self.inner.lock().unwrap().discussion_failure = status;
+    }
+
+    /// Make the discussion lists of pull request `number` slow to answer.
+    pub fn delay_discussion(&self, number: u64, delay: Duration) {
+        self.inner.lock().unwrap().delays.insert(number, delay);
     }
 
     /// Choose what a posted reply does.
@@ -320,6 +337,8 @@ struct Answer {
     link: Option<String>,
     /// Close the connection without answering.
     hang_up: bool,
+    /// Wait this long before answering.
+    delay: Duration,
 }
 
 impl From<(u16, &'static str, Vec<u8>)> for Answer {
@@ -330,6 +349,7 @@ impl From<(u16, &'static str, Vec<u8>)> for Answer {
             body,
             link: None,
             hang_up: false,
+            delay: Duration::ZERO,
         }
     }
 }
@@ -389,6 +409,9 @@ fn serve(mut stream: TcpStream, inner: &Mutex<Inner>) {
         inner.received.push(received);
         answer
     };
+    if !answer.delay.is_zero() {
+        thread::sleep(answer.delay);
+    }
     if answer.hang_up {
         return;
     }
@@ -680,14 +703,67 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
         && inner
             .pulls
             .contains_key(&((*owner).to_owned(), (*repo).to_owned(), number))
-        && matches!(*kind, "pulls" | "issues")
+        && matches!(
+            (request.method.as_str(), *kind, rest),
+            ("GET", "pulls", ["comments" | "reviews"])
+                | ("GET", "issues", ["comments"])
+                | ("POST", "pulls", ["comments", _, "replies"])
+        )
     {
         if !unlocked {
             return hidden(inner).into();
         }
         let key = ((*owner).to_owned(), (*repo).to_owned(), number);
         let discussion = inner.discussions.get(&key).cloned().unwrap_or_default();
-        match (request.method.as_str(), *kind, rest) {
+        if request.method == "GET"
+            && matches!(
+                (*kind, rest),
+                ("pulls", ["comments" | "reviews"]) | ("issues", ["comments"])
+            )
+        {
+            if let Some(status) = inner.discussion_failure {
+                return json_answer(status, serde_json::json!({"message": "Server Error"}));
+            }
+            let delay = inner.delays.get(&number).copied().unwrap_or_default();
+            if !delay.is_zero() {
+                let mut answer =
+                    route_discussion(inner, request, host, &discussion, owner, repo, number);
+                answer.delay = delay;
+                return answer;
+            }
+        }
+        return route_discussion(inner, request, host, &discussion, owner, repo, number);
+    }
+    if request.method != "GET" {
+        return not_found();
+    }
+    read_route(inner, request).into()
+}
+
+fn route_discussion(
+    inner: &mut Inner,
+    request: &Received,
+    host: &str,
+    discussion: &Discussion,
+    owner: &str,
+    repo: &str,
+    number: u64,
+) -> Answer {
+    let authorized = request
+        .authorization
+        .as_deref()
+        .is_some_and(|value| value.starts_with("Bearer "));
+    let path = request
+        .target
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    {
+        let kind = segments[3];
+        let rest = &segments[5..];
+        match (request.method.as_str(), kind, rest) {
             ("GET", "pulls", ["comments"]) => {
                 let items = discussion
                     .review_comments
@@ -796,8 +872,5 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
             _ => {}
         }
     }
-    if request.method != "GET" {
-        return not_found();
-    }
-    read_route(inner, request).into()
+    not_found()
 }
