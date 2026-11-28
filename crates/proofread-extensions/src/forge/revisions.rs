@@ -226,6 +226,13 @@ impl ForgeState {
         self.revision_check = None;
         self.revisions_job = None;
         self.touch();
+        // The commits the reviewer was reading follow the new pins; a list not
+        // asked for yet is still not read.
+        let reading_commits = self.commits.is_some();
+        self.forget_commits();
+        if reading_commits {
+            self.request_commits();
+        }
         self.begin_threads_after_open();
         true
     }

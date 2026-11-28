@@ -1,6 +1,6 @@
 # Forge providers
 
-**Purpose.** A forge provider supplies reviews from a forge (GitHub, a self-hosted forge, anything with an address): it opens a review from a link the reviewer typed, and optionally reads its threads, prepares a reply, says where the review is now, and prepares a submission. Proofread shows the review in its own history and detail regions; there is no forge-specific view. The bundled GitHub plugin is a provider like any other.
+**Purpose.** A forge provider supplies reviews from a forge (GitHub, a self-hosted forge, anything with an address): it opens a review from a link the reviewer typed, and optionally reads its threads, lists its commits, prepares a reply, says where the review is now, and prepares a submission. Proofread shows the review in its own history and detail regions; there is no forge-specific view. The bundled GitHub plugin is a provider like any other.
 
 **Registration and element.**
 
@@ -9,7 +9,7 @@ import { ForgeReviews } from "proofread-native";
 import { register_forge_provider } from "proofread";
 
 this.token = register_forge_provider("my-forge", "My forge", {
-  operations: ["open", "threads", "reply", "revisions", "submit"],
+  operations: ["open", "threads", "reply", "revisions", "commits", "submit"],
   verdicts: ["comment", "approve", "request-changes"],
   hosts: ["forge.example.com"],
   api: "https://api.forge.example.com",
@@ -22,7 +22,7 @@ new ForgeReviews("my-forge", this.token, this.provide);
 
 | Option | Type | Meaning |
 | --- | --- | --- |
-| `operations` | array of `list`, `open`, `threads`, `reply`, `revisions`, `submit` | The operations the provider supports; when omitted, only `list`. The host never asks for one that is not declared |
+| `operations` | array of `list`, `open`, `threads`, `reply`, `revisions`, `commits`, `submit` | The operations the provider supports; when omitted, only `list`. The host never asks for one that is not declared |
 | `verdicts` | array of `comment`, `approve`, `request-changes` | Required for a provider that declares `submit` (registration fails without it): the verdicts it takes. A verdict not listed is shown as not offered |
 | `hosts` | array of strings | At most 4 plain host names (at most 100 characters of letters, digits, `.`, `-`) the provider opens links from (lower-cased) |
 | `api` | string | The `https://` address (at most 200 characters, no whitespace) its reads and writes go to. A host decision can override it; a provider that only answers with data of its own, like the example, needs none |
@@ -43,6 +43,7 @@ The element is `ForgeReviews(provider, token, provide)`. `provide` is called wit
 | `reply` | `url`, `thread` (the root comment id), `text` (the reviewer's own words) | The reviewer asked to prepare a reply |
 | `written` | `url`, `thread` | After the host sent a confirmed reply |
 | `revisions` | `url` | Asking where the review is now |
+| `commits` | `url`, and `pinned: {base, head}` when the review names its revisions | The reviewer opened the commits of a pull request (read when first wanted, again on retry, and again after an update when they were being read) |
 | `submit` | `url`, `base`, `head`, `verdict`, `summary`, `findings: [{id, kind: "comparison" \| "file" \| "line", path?, side?, line?, text}]` | The reviewer asked to prepare a submission; only the findings selected for the forge are carried |
 | `submitted` | `url` | After the host sent a confirmed submission |
 
@@ -89,6 +90,8 @@ Bounds: ids (review, comparison, snapshot) at most 160 characters after the host
 
 **`proofread.forge-revisions/1`** (for `revisions`): `base: {name, id}` and `head: {name, id}`, where the review is now. It changes nothing on screen.
 
+**`proofread.forge-commits/1`** (for `commits`): `commits`, `truncated` and optionally `total`. `commits` is at most 300 rows, **oldest to newest**, each row `[id, parents, subject, message, author, authored_at, url]`: the commit's full id (an identity, at most 64 characters, unique in the list); `parents`, at most 8 full ids; `subject`, one printable line of 1 to 300 characters (the first line of the message); `message`, the whole message as written (at most 8000 characters, 400 000 in all; text shown exactly as written, never interpreted); `author`, a name of 1 to 100 printable characters; `authored_at`, the forge's own time text (1 to 40 printable characters, shown as given); `url`, a web link with no whitespace (at most 300 characters) or `null`. A row, not an object, because the script runtime returns at most 4096 values and 1024 object keys in one answer. `truncated` says the provider cut its list off at a bound of its own (the list is then a prefix of the oldest commits), and `total`, when the provider knows it, is how many commits the review has in all (a whole number of at least the rows given). The commits are those of the revisions in `pinned`, so a review whose head moved on is still listed as it was read until it is updated. The bundled GitHub provider reads the pinned `compare/{base}...{head}` (`per_page=100`, pages 1 to 3, the first page says `total_commits`) and lists at most 250 commits, which is also where GitHub's own list of a pull request's commits stops; messages are shortened at 4000 characters and 200 000 in all, with a note. It lists commits; opening one commit's own changes is not part of this operation.
+
 **`proofread.forge-submitted/1`** (after a submission the host sent): `submitted: {id, url?}`, naming the review that was created.
 
 The field-by-field shapes of the discussion, write and submission answers are specified in the doc comments of the `forge/discussion.rs`, `forge/revisions.rs` and `forge/submission.rs` modules of `proofread-extensions`; the bundled `plugins/github` implements every one.
@@ -109,6 +112,7 @@ A provider declares what it supports, and the workspace says so in words, naming
 | Operation not declared | Where the reviewer sees it |
 | --- | --- |
 | `threads` | The discussion button reads "Discussion · not supported", and the notice says "<provider> does not support reading a pull request's discussion, so no threads are shown. The diff is unaffected." |
+| `commits` | The disclosure of Ctrl-Shift-H shows the description and then "<provider> does not list a pull request's commits, so none are shown here. The description, files and discussion are unaffected."; the provider is never asked |
 | `reply` | Each thread says "<provider> does not support replies from Proofread: there is no way to reply in this thread from here."; the reply command says the same |
 | `revisions` | The header's Check control is unavailable and a line says "<provider> cannot say whether this pull request moved, so Proofread does not check for a newer revision." |
 | `submit` | The draft's Submit command says "<provider> does not take reviews from Proofread, so there is no way to submit this one from here." (a provider that submits but cannot say `revisions` is told so, because the head cannot be rechecked) |

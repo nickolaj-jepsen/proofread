@@ -64,6 +64,7 @@ use crate::state::{SavedRepository, SavedReview, SavedWorkspace, SavedWorktree, 
 use crate::tools;
 
 mod analyzers;
+mod commits;
 mod coverage;
 mod discussion;
 mod file_filters;
@@ -441,6 +442,8 @@ pub struct Proofread {
     /// Whether the pull request's description is shown under its band. It is
     /// within reach, not part of the default view.
     description_open: bool,
+    /// The commits of the pull request whose details are open.
+    commits_expanded: std::collections::BTreeSet<String>,
     /// The reference the reviewer explicitly asked to inspect.
     ///
     /// Inspection is an intent, not an inference: a clone whose `origin/main`
@@ -787,6 +790,7 @@ impl Proofread {
             files_scroll: VirtualListScrollHandle::new(),
             files_revealed: std::cell::Cell::new(None),
             description_open: false,
+            commits_expanded: std::collections::BTreeSet::new(),
             inspected_ref: None,
             pending_ref_tip: None,
             history_notice: None,
@@ -1266,6 +1270,7 @@ impl Proofread {
         self.active = Some(source);
         self.selected = None;
         self.description_open = false;
+        self.commits_expanded.clear();
         self.branch = None;
         self.pending_update = None;
         self.revisions.clear();
@@ -1908,12 +1913,18 @@ impl Proofread {
     }
 
     /// Show or hide what stands behind the review on screen: a branch's own
-    /// commits, or a pull request's description.
+    /// commits, or a pull request's description and then its commits.
     pub(crate) fn toggle_review_context(&mut self, cx: &mut Context<Self>) {
         if let Some(branch) = self.branch.as_mut() {
             branch.toggle_commits();
         } else {
             self.description_open = !self.description_open;
+            if self.description_open && matches!(self.active, Some(ActiveSource::Forge { .. })) {
+                // The commits are read the first time they are wanted, and a
+                // provider that does not list them is never asked.
+                self.extensions
+                    .update(cx, |host, cx| host.show_forge_commits(cx));
+            }
         }
         cx.notify();
     }
@@ -5046,10 +5057,12 @@ impl Proofread {
                         .read(cx)
                         .forge_file_problem(comparison.id(), &file)
                 });
+                let commits = self.description_open.then(|| self.commits_view(cx));
                 render_forge_metadata(
                     review,
                     comparison,
                     self.description_open,
+                    commits,
                     unsupported.as_deref(),
                     file_problem,
                     cx,
@@ -5429,6 +5442,7 @@ fn render_forge_metadata(
     review: &ReviewMetadata,
     comparison: &Comparison,
     description_open: bool,
+    commits: Option<commits::CommitsView>,
     check_unsupported_by: Option<&str>,
     file_problem: Option<String>,
     cx: &mut Context<Proofread>,
@@ -5500,30 +5514,28 @@ fn render_forge_metadata(
                         .child(review.context().to_owned()),
                 )
                 .child(check)
-                .when(has_description, |this| {
-                    this.child(
-                        Button::new("proofread-review-description-toggle")
-                            .xsmall()
-                            .ghost()
-                            .flex_shrink_0()
-                            .label("Description")
-                            .selected(description_open)
-                            .aria_expanded(description_open)
-                            .accessibility_label("Description of the pull request")
-                            .tooltip_with_action(
-                                if description_open {
-                                    "Hide the description"
-                                } else {
-                                    "Show the description"
-                                },
-                                &ToggleReviewContext,
-                                Some(WORKSPACE_KEY_CONTEXT),
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.toggle_review_context(cx)
-                            })),
-                    )
-                }),
+                .child(
+                    Button::new("proofread-review-description-toggle")
+                        .xsmall()
+                        .ghost()
+                        .flex_shrink_0()
+                        .label("Context")
+                        .selected(description_open)
+                        .aria_expanded(description_open)
+                        .accessibility_label("Description and commits of the pull request")
+                        .tooltip_with_action(
+                            if description_open {
+                                "Hide the description and commits"
+                            } else {
+                                "Show the description and commits"
+                            },
+                            &ToggleReviewContext,
+                            Some(WORKSPACE_KEY_CONTEXT),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.toggle_review_context(cx)
+                        })),
+                ),
         )
         .child(
             // The revisions and the comparison they make share one line: the
@@ -5649,6 +5661,10 @@ fn render_forge_metadata(
                             .child(review.description().to_owned()),
                     ),
             )
+        })
+        .when_some(commits, |this, commits| {
+            // The commits follow the description, in the same disclosure.
+            this.child(commits::render_commits(&commits, cx))
         })
         .into_any_element()
 }

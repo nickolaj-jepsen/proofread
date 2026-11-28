@@ -265,10 +265,10 @@ pub use filter::{
     MAX_FILTER_TEXT, MAX_FILTER_TITLE,
 };
 pub use forge::{
-    ForgeCapability, ForgeFailure, ForgeFailureKind, ForgeProviderContribution, ForgeRevisions,
-    ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWrite, PreparedReply, PreparedSubmission,
-    ReplyRefusal, ReviewMoved, RevisionCheck, SentFinding, SentReview, SubmissionAttempt,
-    SubmitRefusal, WrittenComment,
+    CommitList, ForgeCapability, ForgeCommit, ForgeCommits, ForgeFailure, ForgeFailureKind,
+    ForgeProviderContribution, ForgeRevisions, ForgeSubmission, ForgeThreads, ForgeUpdate,
+    ForgeWrite, MAX_COMMITS, PreparedReply, PreparedSubmission, ReplyRefusal, ReviewMoved,
+    RevisionCheck, SentFinding, SentReview, SubmissionAttempt, SubmitRefusal, WrittenComment,
 };
 pub use group::{
     GROUPING_COMPONENT, GROUPING_HOST_FUNCTION, GroupingProviderContribution, GroupingState,

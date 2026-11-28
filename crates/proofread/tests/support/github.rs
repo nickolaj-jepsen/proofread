@@ -42,17 +42,23 @@ pub fn many_files(count: usize, directories: usize) -> Vec<PrFile> {
         .collect()
 }
 
+/// The id of the commit `number` (from 1) of [`many_commits`]: distinct in its
+/// first seven characters, as ids shown short are.
+pub fn commit_sha(number: usize) -> String {
+    format!("c{number:06x}{:033x}", 0)
+}
+
 /// `count` commits, oldest first, each the child of the one before: a pull
 /// request with a long history.
 pub fn many_commits(count: usize) -> Vec<PrCommit> {
     (0..count)
         .map(|index| PrCommit {
-            sha: format!("{:040x}", index + 1),
-            parents: if index == 0 {
-                vec![format!("{:040x}", 0xba5e_u64)]
+            sha: commit_sha(index + 1),
+            parents: vec![if index == 0 {
+                format!("{:040x}", 0xba5e_u64)
             } else {
-                vec![format!("{index:040x}")]
-            },
+                commit_sha(index)
+            }],
             message: format!("Step {index}\n\nWhat step {index} does."),
             author: "Ada".to_owned(),
             date: "2026-03-04T10:00:00Z".to_owned(),
@@ -233,6 +239,8 @@ struct Inner {
     compare_cap: usize,
     /// The commits of the revisions with this head, oldest first.
     commits: BTreeMap<(String, String, String), Vec<PrCommit>>,
+    /// Every comparison answers with this status when set.
+    compare_failure: Option<u16>,
 }
 
 /// The running endpoint. Dropping it stops the server.
@@ -274,6 +282,7 @@ impl GitHub {
             trees: Trees::Serve,
             compare_cap: 300,
             commits: BTreeMap::new(),
+            compare_failure: None,
         }));
         let listener = TcpListener::bind(address).expect("bind the local endpoint");
         let address = listener.local_addr().expect("endpoint address");
@@ -419,6 +428,11 @@ impl GitHub {
     pub fn capping_compare_at(self, files: usize) -> Self {
         self.inner.lock().unwrap().compare_cap = files;
         self
+    }
+
+    /// Make every comparison answer with `status` (or answer again with `None`).
+    pub fn fail_comparisons(&self, status: Option<u16>) {
+        self.inner.lock().unwrap().compare_failure = status;
     }
 
     /// Serve the commits that a comparison ending at `head` lists, oldest
@@ -1155,6 +1169,11 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
     }
     if request.method != "GET" {
         return not_found();
+    }
+    if segments.get(3) == Some(&"compare")
+        && let Some(status) = inner.compare_failure
+    {
+        return json_answer(status, serde_json::json!({"message": "Server Error"}));
     }
     let mut answer: Answer = read_route(inner, request).into();
     if segments.get(3) == Some(&"compare") {

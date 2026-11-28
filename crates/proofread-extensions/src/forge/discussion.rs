@@ -52,6 +52,7 @@ use proofread_review::{
     Truncation,
 };
 
+use super::commits::ForgeCommits;
 use super::*;
 
 /// The schema of a provider's answer with the discussion of a review.
@@ -240,13 +241,15 @@ pub(super) enum Slot {
     Update,
     /// The review being submitted.
     Submit,
+    /// The commits of the opened review.
+    Commits,
 }
 
 // ---------------------------------------------------------------------------
 // Translation
 // ---------------------------------------------------------------------------
 
-fn flag(value: &ComponentDataValue, name: &str) -> Result<bool, String> {
+pub(super) fn flag(value: &ComponentDataValue, name: &str) -> Result<bool, String> {
     match value {
         ComponentDataValue::Boolean(flag) => Ok(*flag),
         other => Err(format!(
@@ -257,7 +260,7 @@ fn flag(value: &ComponentDataValue, name: &str) -> Result<bool, String> {
 }
 
 /// Printable text that may span lines, as a comment body does.
-fn body_text(value: &ComponentDataValue, at: &str) -> Result<String, String> {
+pub(super) fn body_text(value: &ComponentDataValue, at: &str) -> Result<String, String> {
     let value = as_string(value, &format!("{at} body"))?;
     if value.chars().count() > MAX_BODY
         || value
@@ -651,6 +654,7 @@ impl ForgeState {
         self.forget_submission();
         self.forget_revisions();
         self.forget_file_reads();
+        self.forget_commits();
     }
 
     /// A number that changes whenever the discussion or the reply does, so a
@@ -842,6 +846,12 @@ impl ForgeState {
             .is_some_and(|job| job.request.generation == generation)
         {
             Some(Slot::Submit)
+        } else if self
+            .commits_job
+            .as_ref()
+            .is_some_and(|job| job.request.generation == generation)
+        {
+            Some(Slot::Commits)
         } else {
             None
         }
@@ -854,6 +864,7 @@ impl ForgeState {
             Slot::Revisions => self.revisions_job.as_ref(),
             Slot::Update => self.update_job.as_ref(),
             Slot::Submit => self.submit.job.as_ref(),
+            Slot::Commits => self.commits_job.as_ref(),
         }
     }
 
@@ -864,6 +875,7 @@ impl ForgeState {
             Slot::Revisions => self.revisions_job.as_mut(),
             Slot::Update => self.update_job.as_mut(),
             Slot::Submit => self.submit.job.as_mut(),
+            Slot::Commits => self.commits_job.as_mut(),
         }
     }
 
@@ -893,6 +905,7 @@ impl ForgeState {
             Slot::Revisions,
             Slot::Update,
             Slot::Submit,
+            Slot::Commits,
         ]
         .into_iter()
         .filter_map(|slot| self.job(slot))
@@ -1039,6 +1052,11 @@ impl ForgeState {
             }
             Some(Slot::Submit) => {
                 self.fail_submission(failure);
+                true
+            }
+            Some(Slot::Commits) => {
+                self.commits_job = None;
+                self.commits = Some(ForgeCommits::Failed(failure));
                 true
             }
             None => false,

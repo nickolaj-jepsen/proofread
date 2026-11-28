@@ -1,13 +1,13 @@
 // Example forge provider: the smallest provider that opens a review.
 //
 // Contract: docs/plugins/forge-providers.md (schema `proofread.forge-reviews/2`,
-// operations `list`, `open`, `threads`, `reply`, `revisions`, `submit`). Run it:
+// operations `list`, `open`, `threads`, `reply`, `revisions`, `commits`, `submit`). Run it:
 // docs/plugins/README.md, "Run an example".
 //
 // This provider declares ONE operation, `open`, and answers it with data of its
 // own: it has no network capability and never needs one. Because it declares
 // nothing else, Proofread never asks it for the discussion, a reply, a revision
-// check or a submission, and says in words, naming this provider, that it does
+// check, the pull request's commits or a submission, and says in words, naming this provider, that it does
 // not support them. To support more, add the operation to `operations` below and
 // answer its `kind` in `provide` (the bundled `plugins/github` does all of them).
 //

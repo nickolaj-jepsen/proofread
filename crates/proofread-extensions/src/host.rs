@@ -35,10 +35,10 @@ use crate::catalog::PluginCatalog;
 use crate::exchange::{self, ProviderResponse};
 use crate::filter::{self, FileFilter, FilterState, FilterSubject};
 use crate::forge::{
-    DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeFailure, ForgeProviderContribution,
-    ForgeState, ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWrite, PinnedRevisions,
-    ProviderOptions, REGISTER_PROVIDER_FUNCTION, ReplyRefusal, RevisionCheck, SendJob,
-    SubmitRefusal,
+    DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeCommits, ForgeFailure,
+    ForgeProviderContribution, ForgeState, ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWrite,
+    PinnedRevisions, ProviderOptions, REGISTER_PROVIDER_FUNCTION, ReplyRefusal, RevisionCheck,
+    SendJob, SubmitRefusal,
 };
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
@@ -1141,6 +1141,30 @@ impl ExtensionHost {
     /// Read the opened review's discussion again.
     pub fn refresh_forge_threads(&mut self, cx: &mut Context<Self>) {
         if self.forge.borrow_mut().request_threads() {
+            self.refresh_loaded_view(cx);
+        }
+        cx.notify();
+    }
+
+    /// The commits of the opened review: loading, loaded, cut off, unreadable,
+    /// or not something the provider lists. `None` until they are first asked
+    /// for with [`Self::show_forge_commits`].
+    pub fn forge_commits(&self) -> Option<ForgeCommits> {
+        self.forge.borrow().commits().cloned()
+    }
+
+    /// Reads the opened review's commits the first time they are wanted; a
+    /// provider that does not list them is never asked.
+    pub fn show_forge_commits(&mut self, cx: &mut Context<Self>) {
+        if self.forge.borrow_mut().ensure_commits() {
+            self.refresh_loaded_view(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the opened review's commits again, abandoning a read in progress.
+    pub fn refresh_forge_commits(&mut self, cx: &mut Context<Self>) {
+        if self.forge.borrow_mut().request_commits() {
             self.refresh_loaded_view(cx);
         }
         cx.notify();

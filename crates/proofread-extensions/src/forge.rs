@@ -37,11 +37,13 @@ use proofread_review::{
     Snapshot, SnapshotId, SourceProvenance, Submission, Verdict,
 };
 
+mod commits;
 mod discussion;
 mod later;
 mod revisions;
 mod submission;
 
+pub use commits::{CommitList, ForgeCommit, ForgeCommits, MAX_COMMITS};
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
 pub use revisions::{ForgeRevisions, ForgeUpdate, RevisionCheck};
 pub use submission::{
@@ -183,6 +185,9 @@ pub enum ForgeCapability {
     Reply,
     /// Say where an opened review is now: its base and head. Read-only.
     Revisions,
+    /// List the individual commits of an opened review, at the revisions the
+    /// review is pinned to. Read-only.
+    Commits,
     /// Prepare the review the reviewer submits: the selected findings, a
     /// summary and a verdict. The host shows the prepared request to the
     /// reviewer and sends it only once they confirm. A provider that declares
@@ -198,6 +203,7 @@ impl ForgeCapability {
             "threads" => Some(Self::Threads),
             "reply" => Some(Self::Reply),
             "revisions" => Some(Self::Revisions),
+            "commits" => Some(Self::Commits),
             "submit" => Some(Self::Submit),
             _ => None,
         }
@@ -228,7 +234,7 @@ impl ProviderOptions {
                     let mut operations = Vec::new();
                     for name in names {
                         operations.push(ForgeCapability::parse(&name).ok_or_else(|| {
-                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads`, `reply`, `revisions` or `submit`")
+                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads`, `reply`, `revisions`, `commits` or `submit`")
                         })?);
                     }
                     options.operations = Some(operations);
@@ -357,6 +363,12 @@ pub(crate) enum ForgeOperation {
     Written { url: String, root: String },
     /// Say where the review `url` names is now.
     Revisions { url: String },
+    /// List the commits of the review `url` names at the revisions it is
+    /// pinned to (`pinned` is absent only when the review names none).
+    Commits {
+        url: String,
+        pinned: Option<PinnedRevisions>,
+    },
     /// Prepare the submission of selected findings and a verdict to the review
     /// `url` names.
     Submit { url: String, submission: Submission },
@@ -509,6 +521,8 @@ pub(crate) enum Answer {
     Comment(proofread_review::ThreadComment),
     /// Where an opened review is now.
     Revisions(ForgeRevisions),
+    /// The commits of an opened review.
+    Commits(CommitList),
     /// The review the forge created from an accepted submission.
     Submitted(submission::CreatedReview),
 }
@@ -539,6 +553,10 @@ pub(crate) struct ForgeState {
     /// The discussion of the opened review, and the request that reads it.
     threads: Option<ForgeThreads>,
     threads_job: Option<discussion::Job>,
+    /// The commits of the opened review, read when the reviewer first asks for
+    /// them, and the request that reads them.
+    commits: Option<ForgeCommits>,
+    commits_job: Option<discussion::Job>,
     /// The reply being prepared, confirmed or sent, and the request for it.
     write: Option<ForgeWrite>,
     write_job: Option<discussion::Job>,
@@ -896,6 +914,15 @@ impl ForgeState {
                 json!({"kind": "written", "url": url, "thread": root})
             }
             ForgeOperation::Revisions { url } => json!({"kind": "revisions", "url": url}),
+            ForgeOperation::Commits { url, pinned: None } => json!({"kind": "commits", "url": url}),
+            ForgeOperation::Commits {
+                url,
+                pinned: Some(pinned),
+            } => json!({
+                "kind": "commits",
+                "url": url,
+                "pinned": {"base": pinned.base, "head": pinned.head},
+            }),
             ForgeOperation::Submit { url, submission } => {
                 submission::operation_json(url, submission)
             }
@@ -1198,6 +1225,7 @@ pub(crate) fn translate_answer(
         discussion::WRITE_SCHEMA => discussion::translate_prepared(value, request),
         discussion::COMMENT_SCHEMA => discussion::translate_comment(value, request),
         revisions::REVISIONS_SCHEMA => revisions::translate_revisions(value, request),
+        commits::COMMITS_SCHEMA => commits::translate_commits(value, request),
         submission::SUBMITTED_SCHEMA => submission::translate_submitted(value, request),
         FAILURE_SCHEMA => {
             only(
@@ -1220,11 +1248,12 @@ pub(crate) fn translate_answer(
         }
         other => Err(format!(
             "the answer schema is `{other}`, expected `{RESULT_SCHEMA}`, `{FETCH_SCHEMA}`, \
-             `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}`, `{}` or `{}`",
+             `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}`, `{}`, `{}` or `{}`",
             discussion::THREADS_SCHEMA,
             discussion::WRITE_SCHEMA,
             discussion::COMMENT_SCHEMA,
             revisions::REVISIONS_SCHEMA,
+            commits::COMMITS_SCHEMA,
             submission::SUBMITTED_SCHEMA
         )),
     }

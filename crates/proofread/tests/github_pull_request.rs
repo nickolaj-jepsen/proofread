@@ -97,7 +97,7 @@ impl Environment {
         copy_directory(&bundled_plugins(), &bundled);
         let main = bundled.join("github/main.js");
         let source = std::fs::read_to_string(&main).expect("the plugin source");
-        let declared = "operations: [\"open\", \"threads\", \"reply\", \"revisions\", \"submit\"],";
+        let declared = "operations: [\"open\", \"threads\", \"reply\", \"revisions\", \"commits\", \"submit\"],";
         assert!(
             source.contains(declared),
             "the plugin declares its operations"
@@ -108,6 +108,25 @@ impl Environment {
         )
         .expect("write the narrower plugin");
         self.bundled = Some(bundled);
+        self
+    }
+
+    /// As [`Self::with_github_operations`], and the provider is titled `title`.
+    fn with_github_declaration(mut self, operations: &str, title: &str) -> Self {
+        self = self.with_github_operations(operations);
+        let main = self
+            .bundled
+            .as_ref()
+            .expect("the bundled copy")
+            .join("github/main.js");
+        let source = std::fs::read_to_string(&main).expect("the plugin source");
+        let titled = "const PROVIDER_TITLE = \"GitHub\";";
+        assert!(source.contains(titled), "the plugin names its title");
+        std::fs::write(
+            &main,
+            source.replace(titled, &format!("const PROVIDER_TITLE = \"{title}\";")),
+        )
+        .expect("write the retitled plugin");
         self
     }
 
@@ -2826,6 +2845,345 @@ fn modes_are_read_by_a_documented_request_when_the_directory_form_answers_422(
     cx: &mut TestAppContext,
 ) {
     modes_after_the_directory_form_is_refused(cx, 422);
+}
+
+// ---------------------------------------------------------------------------
+// A pull request's individual commits, one disclosure away (Ctrl-Shift-H).
+// ---------------------------------------------------------------------------
+
+fn commit_id(index: usize) -> String {
+    support::github::commit_sha(index + 1)
+}
+
+fn row_of(window: &gpui_kit::Window, index: usize) -> Option<String> {
+    label_of(window, &format!("proofread-pr-commit/{}", commit_id(index)))
+}
+
+fn reading(
+    cx: &mut TestAppContext,
+    github: &GitHub,
+    environment: &Environment,
+) -> (AnyWindowHandle, Entity<proofread::Proofread>) {
+    let _ = github;
+    let (handle, view) = open(cx, environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+    });
+    (handle, view)
+}
+
+fn compare_targets(github: &GitHub) -> Vec<String> {
+    targets(github)
+        .into_iter()
+        .filter(|target| target.contains("/compare/"))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn the_commits_follow_the_description_oldest_first_and_are_read_only_when_wanted(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]).with_commits(
+        "octo",
+        "proofread",
+        HEAD_SHA,
+        many_commits(3),
+    );
+    let environment = Environment::new(github.url());
+    let (handle, _view) = reading(cx, &github, &environment);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-pr-commits").is_none(),
+            "the commits are within reach, not in the default view"
+        );
+    })
+    .unwrap();
+    github.clear_received();
+
+    press(cx, handle, "ctrl-shift-h");
+    settle_until(cx, handle, |window| row_of(window, 0).is_some());
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-review-description").as_deref(),
+            Some("Opens a pull request without a clone.\n\nIt reads the files over the API."),
+            "the description comes first"
+        );
+        assert_eq!(
+            [row_of(window, 0), row_of(window, 1), row_of(window, 2)],
+            [
+                Some("c000001 · Step 0 · Ada".to_owned()),
+                Some("c000002 · Step 1 · Ada".to_owned()),
+                Some("c000003 · Step 2 · Ada".to_owned()),
+            ],
+            "short id, subject and author, oldest first"
+        );
+        assert_eq!(
+            label_of(window, "proofread-pr-commits-heading").as_deref(),
+            Some("3 commits, oldest first")
+        );
+        assert!(window.try_find("proofread-pr-commits-truncated").is_none());
+        assert!(
+            window
+                .try_find("proofread-pr-commit-details/0000000000000000000000000000000000000001")
+                .is_none(),
+            "the full id and message are on demand"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        compare_targets(&github),
+        [format!(
+            "{API}/compare/{BASE_SHA}...{HEAD_SHA}?per_page=100"
+        )],
+        "the pinned comparison, one page for three commits, read when first wanted"
+    );
+    // Hiding and showing again reads nothing more.
+    github.clear_received();
+    press(cx, handle, "ctrl-shift-h");
+    press(cx, handle, "ctrl-shift-h");
+    cx.update_window(handle, |_, window, _| {
+        assert!(row_of(window, 0).is_some());
+    })
+    .unwrap();
+    assert!(targets(&github).is_empty(), "{:?}", targets(&github));
+}
+
+#[gpui_kit::test]
+fn a_commits_full_id_message_and_time_are_reachable_by_keyboard_and_the_id_is_copyable(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]).with_commits(
+        "octo",
+        "proofread",
+        HEAD_SHA,
+        many_commits(2),
+    );
+    let environment = Environment::new(github.url());
+    let (handle, _view) = reading(cx, &github, &environment);
+    press(cx, handle, "ctrl-shift-h");
+    settle_until(cx, handle, |window| row_of(window, 1).is_some());
+    let toggle = format!("proofread-pr-commit-toggle/{}", commit_id(1));
+    cx.update_window(handle, |_, window, cx| {
+        let mut reached = false;
+        for _ in 0..120 {
+            window.render_frame(cx);
+            if window
+                .try_find(toggle.clone())
+                .is_some_and(|button| button.focused() == Some(true))
+            {
+                reached = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(reached, "a commit's details are reachable with Tab");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let id = commit_id(1);
+        assert_eq!(
+            label_of(window, &format!("proofread-pr-commit-id/{id}")),
+            Some(format!("Commit {id}")),
+            "the full id, in full"
+        );
+        assert_eq!(
+            label_of(window, &format!("proofread-pr-commit-message/{id}")).as_deref(),
+            Some("Step 1\n\nWhat step 1 does.")
+        );
+        assert_eq!(
+            label_of(window, &format!("proofread-pr-commit-time/{id}")).as_deref(),
+            Some("Authored 2026-03-04T10:00:00Z by Ada")
+        );
+        window.click(format!("proofread-pr-commit-copy/{id}"), cx);
+    })
+    .unwrap();
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(commit_id(1)), "the id is copied whole");
+}
+
+#[gpui_kit::test]
+fn a_list_cut_off_by_the_providers_bound_says_how_much_is_shown(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]).with_commits(
+        "octo",
+        "proofread",
+        HEAD_SHA,
+        many_commits(300),
+    );
+    let environment = Environment::new(github.url());
+    let (handle, _view) = reading(cx, &github, &environment);
+    github.clear_received();
+    press(cx, handle, "ctrl-shift-h");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-pr-commits-truncated").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let said = label_of(window, "proofread-pr-commits-truncated").unwrap();
+        assert!(
+            said.contains("first 250 of 300 commits") && said.contains("GitHub"),
+            "{said}"
+        );
+        assert_eq!(
+            label_of(window, "proofread-pr-commits-heading").as_deref(),
+            Some("250 commits, oldest first")
+        );
+        assert!(row_of(window, 0).is_some() && row_of(window, 249).is_some());
+        assert!(row_of(window, 250).is_none(), "the oldest 250 are listed");
+    })
+    .unwrap();
+    let compare = format!("{API}/compare/{BASE_SHA}...{HEAD_SHA}?per_page=100");
+    assert_eq!(
+        sorted(compare_targets(&github)),
+        sorted(vec![
+            compare.clone(),
+            format!("{compare}&page=2"),
+            format!("{compare}&page=3"),
+        ]),
+        "three pages of 100 commits, the first saying how many there are"
+    );
+}
+
+#[gpui_kit::test]
+fn commits_that_cannot_be_read_say_so_leave_the_rest_working_and_can_be_retried(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]).with_commits(
+        "octo",
+        "proofread",
+        HEAD_SHA,
+        many_commits(2),
+    );
+    let environment = Environment::new(github.url());
+    let (handle, _view) = reading(cx, &github, &environment);
+    github.fail_comparisons(Some(503));
+    press(cx, handle, "ctrl-shift-h");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-commits-failed").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let said = label_of(window, "proofread-commits-failed").unwrap();
+        assert!(
+            said.contains("could not be listed") && said.contains("HTTP 503"),
+            "{said}"
+        );
+        assert!(
+            window.try_find("proofread-commits-unsupported").is_none()
+                && window.try_find("proofread-commits-loading").is_none(),
+            "a failure is not unsupported and not still loading"
+        );
+        assert_eq!(
+            label_of(window, "proofread-file-indicator").as_deref(),
+            Some("File 1 of 2"),
+            "the files are unaffected"
+        );
+        assert!(
+            label_of(window, "proofread-review-description").is_some(),
+            "so is the description"
+        );
+    })
+    .unwrap();
+    github.fail_comparisons(None);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-commits-retry", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| row_of(window, 0).is_some());
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-commits-failed").is_none());
+        assert!(row_of(window, 1).is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_provider_that_does_not_list_commits_is_never_asked_and_is_named_in_the_words(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]).with_commits(
+        "octo",
+        "proofread",
+        HEAD_SHA,
+        many_commits(2),
+    );
+    let environment = Environment::new(github.url())
+        .with_github_declaration("[\"open\", \"threads\"]", "Fable Forge");
+    let (handle, _view) = reading(cx, &github, &environment);
+    github.clear_received();
+    press(cx, handle, "ctrl-shift-h");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-commits-unsupported").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let said = label_of(window, "proofread-commits-unsupported").unwrap();
+        assert!(
+            said.starts_with("Fable Forge does not list a pull request's commits"),
+            "the provider's own title, not a hard-coded one: {said}"
+        );
+        assert!(!said.contains("GitHub"), "{said}");
+        assert!(row_of(window, 0).is_none());
+        assert!(
+            label_of(window, "proofread-review-description").is_some(),
+            "everything else keeps working"
+        );
+    })
+    .unwrap();
+    assert!(
+        targets(&github).is_empty(),
+        "a provider that does not declare commits is never asked: {:?}",
+        targets(&github)
+    );
+}
+
+#[gpui_kit::test]
+fn the_list_stays_on_the_pinned_head_when_the_head_moves_and_follows_the_pins_after_an_update(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()])
+        .with_commits("octo", "proofread", HEAD_SHA, many_commits(3))
+        .with_commits("octo", "proofread", NEWER_HEAD_SHA, many_commits(5));
+    let environment = Environment::new(github.url());
+    let (handle, _view) = reading(cx, &github, &environment);
+
+    // The head moves and the reviewer has not updated: the list is wanted now
+    // and describes what they are reading.
+    github.advance(pushed_pull_request(NEWER_HEAD_SHA, BASE_SHA));
+    look_again(cx, handle);
+    settle_until(cx, handle, |window| revision_notice(window).is_some());
+    github.clear_received();
+    press(cx, handle, "ctrl-shift-h");
+    settle_until(cx, handle, |window| row_of(window, 0).is_some());
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-pr-commits-heading").as_deref(),
+            Some("3 commits, oldest first"),
+            "the pinned head's commits, not the pull request's current ones"
+        );
+    })
+    .unwrap();
+    let asked = compare_targets(&github);
+    assert_eq!(
+        asked,
+        [format!(
+            "{API}/compare/{BASE_SHA}...{HEAD_SHA}?per_page=100"
+        )],
+        "the pinned comparison"
+    );
+
+    // After Update review the list describes the new pins.
+    update_pull_request(cx, handle);
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-pr-commits-heading").as_deref()
+            == Some("5 commits, oldest first")
+    });
+    assert!(
+        compare_targets(&github)
+            .iter()
+            .any(|target| target.contains(&format!("{BASE_SHA}...{NEWER_HEAD_SHA}"))),
+        "{:?}",
+        compare_targets(&github)
+    );
 }
 
 // ---------------------------------------------------------------------------

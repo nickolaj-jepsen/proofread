@@ -719,6 +719,107 @@ function readThreads(generation, provider, url, responses) {
   });
 }
 
+// What a commit's message is shown as: whole, at most MAX_COMMIT_MESSAGE
+// characters and, with the other messages, at most MAX_COMMIT_MESSAGES.
+function commitMessage(text, budget) {
+  const clean = String(text ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ");
+  const chars = Array.from(clean);
+  const room = Math.max(0, Math.min(MAX_COMMIT_MESSAGE, budget.left));
+  const body = chars.length <= room ? clean : `${chars.slice(0, room).join("")}\n[Message shortened to fit.]`;
+  budget.left -= Array.from(body).length;
+  return body;
+}
+
+// One commit as a compact row (an object per commit would spend the script
+// runtime's allowance of 1024 object keys on a few hundred commits):
+// [id, parents, subject, message, author, authored_at, url | null].
+function commitRow(raw, budget) {
+  const message = commitMessage(raw.commit?.message, budget);
+  const subject = shorten(message.split("\n")[0], 300) || "(no message)";
+  return [
+    raw.sha,
+    (raw.parents ?? []).slice(0, 8).map((parent) => parent.sha),
+    subject,
+    message,
+    shorten(raw.commit?.author?.name ?? raw.author?.login, 100) || "unknown",
+    shorten(raw.commit?.author?.date, 40) || "unknown",
+    raw.html_url ? shorten(raw.html_url, 300).replace(/\s/g, "") : null,
+  ];
+}
+
+// Lists the commits of the *pinned* revisions: the comparison of `base...head`,
+// 100 commits a page, oldest first, up to MAX_COMMITS. The first page says how
+// many commits there are in all (`total_commits`), so the others are asked for
+// together in the next round.
+function readCommits(generation, provider, url, pinned, responses) {
+  const fail = (kind, message) =>
+    answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
+  const match = PULL_URL.exec(url);
+  if (!match) return fail("failed", "That is not a GitHub pull request.");
+  const [, owner, repo, number] = match;
+  const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  let baseSha;
+  let headSha;
+  if (pinned) {
+    baseSha = pinned.base;
+    headSha = pinned.head;
+  } else {
+    // No pinned revisions: the pull request as it is now.
+    const pull = responses.get("pull");
+    if (!pull) {
+      return answer(generation, provider, {
+        schema: FETCH_SCHEMA,
+        requests: [{ id: "pull", path: `${base}/pulls/${number}`, accept: JSON_ACCEPT }],
+      });
+    }
+    const refused = refusal(generation, provider, pull, "pull request");
+    if (refused) return refused;
+    const pr = parse(pull);
+    baseSha = pr.base.sha;
+    headSha = pr.head.sha;
+  }
+  const first = readComparison(base, baseSha, headSha, responses, 1);
+  if (first.need) return answer(generation, provider, { schema: FETCH_SCHEMA, requests: [first.need] });
+  if (first.failed) return refusal(generation, provider, first.failed, "comparison");
+  if (first.unreadable) {
+    return fail(
+      "failed",
+      "GitHub's comparison of these revisions, which carries the text of every change, is larger than Proofread can read in one go, so its commits cannot be listed.",
+    );
+  }
+  const total = Number.isInteger(first.total) ? first.total : first.commits.length;
+  const wanted = Math.min(Math.ceil(Math.min(total, MAX_COMMITS) / COMMIT_PAGE), Math.ceil(MAX_COMMITS / COMMIT_PAGE));
+  const pages = [first];
+  const missing = [];
+  for (let page = 2; page <= wanted; page += 1) {
+    const read = readComparison(base, baseSha, headSha, responses, page);
+    if (read.need) missing.push(read.need);
+    else if (read.failed) return refusal(generation, provider, read.failed, "comparison");
+    else if (read.unreadable) return fail("failed", "GitHub's answer could not be read.");
+    else pages.push(read);
+  }
+  if (missing.length > 0) return answer(generation, provider, { schema: FETCH_SCHEMA, requests: missing });
+  const budget = { left: MAX_COMMIT_MESSAGES };
+  const seen = new Set();
+  const rows = [];
+  for (const page of pages) {
+    for (const raw of page.commits) {
+      if (rows.length >= MAX_COMMITS) break;
+      if (!raw.sha || seen.has(raw.sha)) continue;
+      seen.add(raw.sha);
+      rows.push(commitRow(raw, budget));
+    }
+  }
+  return answer(generation, provider, {
+    schema: COMMITS_SCHEMA,
+    commits: rows,
+    truncated: total > rows.length,
+    total: Math.max(total, rows.length),
+  });
+}
+
 // Says where the pull request is now: the revisions it has, from one GET.
 function checkRevisions(generation, provider, url, responses) {
   const fail = (kind, message) =>
@@ -984,6 +1085,8 @@ function provide(generation, provider, operationText, responsesText, _cx) {
       return describeSubmitted(generation, provider, responses);
     case "revisions":
       return checkRevisions(generation, provider, operation.url, responses);
+    case "commits":
+      return readCommits(generation, provider, operation.url, operation.pinned ?? null, responses);
     default:
       return answer(generation, provider, {
         schema: FAILURE_SCHEMA,
@@ -998,7 +1101,7 @@ export default class GitHubProvider extends View {
     // This plugin draws nothing of its own: it only answers the host.
     declare_headless();
     this.token = register_forge_provider(PROVIDER, PROVIDER_TITLE, {
-      operations: ["open", "threads", "reply", "revisions", "submit"],
+      operations: ["open", "threads", "reply", "revisions", "commits", "submit"],
       verdicts: ["comment", "approve", "request-changes"],
       hosts: HOSTS,
       api: API,
