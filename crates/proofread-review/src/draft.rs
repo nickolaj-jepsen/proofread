@@ -61,6 +61,12 @@ pub enum DraftError {
 pub enum Destination {
     /// The review on the forge (a GitHub pull request).
     Forge,
+    /// An agent handoff: a self-contained task a reviewer copies or saves.
+    ///
+    /// Choosing a finding for it publishes nothing, so a line finding that no
+    /// longer has a place in the review can still be chosen: the handoff quotes
+    /// what it was written on rather than anchoring a comment.
+    Handoff,
 }
 
 impl Destination {
@@ -68,6 +74,7 @@ impl Destination {
     pub fn token(self) -> &'static str {
         match self {
             Self::Forge => "forge",
+            Self::Handoff => "handoff",
         }
     }
 
@@ -75,6 +82,7 @@ impl Destination {
     pub fn from_token(token: &str) -> Option<Self> {
         match token {
             "forge" => Some(Self::Forge),
+            "handoff" => Some(Self::Handoff),
             _ => None,
         }
     }
@@ -575,8 +583,7 @@ impl ReviewDraft {
             }
             return Ok(());
         }
-        let Destination::Forge = destination;
-        if finding.is_unmatched() {
+        if destination == Destination::Forge && finding.is_unmatched() {
             return Err(DraftError::Unplaced);
         }
         self.selections
