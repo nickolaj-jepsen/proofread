@@ -11,9 +11,10 @@
 //!
 //! # Rules the host enforces
 //!
-//! - Only `GET` is expressible. A later operation that writes (a reply, a
-//!   submitted review) needs its own contract and Proofread's own confirmation,
-//!   not a loosened rule here.
+//! - Only `GET` is expressible in a fetch. A write (a reply, a submitted
+//!   review) is a different contract: a provider *prepares* it, Proofread shows
+//!   it to the reviewer, and only the reviewer's confirmation makes the host
+//!   send it through [`perform_write`], once.
 //! - A path is origin-relative: it starts with a single `/`, has no
 //!   authority, backslash, whitespace, control character, fragment or `..`
 //!   segment, so a provider cannot steer a request, or the credential, to
@@ -49,6 +50,7 @@ pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_TEXT_BYTES: usize = 768 * 1024;
 
 const MAX_PATH: usize = 2048;
+const MAX_LINK: usize = 2048;
 const MAX_ACCEPT: usize = 128;
 const MAX_ID: usize = 64;
 const WORKERS: usize = 8;
@@ -82,6 +84,8 @@ pub(crate) struct ProviderResponse {
     pub(crate) body_use: BodyUse,
     /// The body, unless it was longer than [`MAX_RESPONSE_BYTES`].
     pub(crate) body: Option<Vec<u8>>,
+    /// The `Link` header, which a provider follows to read a list page by page.
+    pub(crate) link: Option<String>,
 }
 
 /// Why a round of requests produced no responses at all.
@@ -269,6 +273,12 @@ fn one(
     }
     let response = builder.send().map_err(describe)?;
     let status = response.status().as_u16();
+    let link = response
+        .headers()
+        .get(reqwest::header::LINK)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.len() <= MAX_LINK)
+        .map(str::to_owned);
     let mut body = Vec::new();
     response
         .take(MAX_RESPONSE_BYTES as u64 + 1)
@@ -281,7 +291,76 @@ fn one(
         authenticated: token.is_some(),
         body_use: request.body,
         body,
+        link,
     })
+}
+
+/// One write a provider prepared and the reviewer confirmed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WriteRequest {
+    /// An origin-relative path, resolved against the provider's API base.
+    pub(crate) path: String,
+    /// The JSON text of the body, exactly as the reviewer was shown it.
+    pub(crate) body: String,
+    pub(crate) accept: Option<String>,
+}
+
+/// What the forge answered to a write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WriteResponse {
+    pub(crate) status: u16,
+    pub(crate) body: Option<Vec<u8>>,
+}
+
+/// Why a write ended without any answer. The forge may or may not have acted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NoAnswer(pub(crate) String);
+
+/// Sends one write with `token`, once.
+///
+/// There are no retries and no redirects: a redirected `POST` could be turned
+/// into a different request, and a retry could post twice. This runs on a
+/// background thread and is the one place a credential is attached to a write.
+pub(crate) fn perform_write(
+    base: &str,
+    token: Option<&Secret>,
+    request: &WriteRequest,
+) -> Result<WriteResponse, NoAnswer> {
+    use std::io::Read as _;
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("Proofread")
+        .build()
+        .map_err(|_| NoAnswer("the network client could not start".to_owned()))?;
+    let url = format!("{}{}", base.trim_end_matches('/'), request.path);
+    let mut builder = client
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(request.body.clone());
+    if let Some(accept) = &request.accept {
+        builder = builder.header(reqwest::header::ACCEPT, accept.as_str());
+    }
+    if let Some(token) = token {
+        let mut value =
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+                .map_err(|_| NoAnswer("the connected token cannot be sent".to_owned()))?;
+        value.set_sensitive(true);
+        builder = builder.header(reqwest::header::AUTHORIZATION, value);
+    }
+    let response = builder
+        .send()
+        .map_err(|error| NoAnswer(describe(error).0))?;
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    let read = response
+        .take(MAX_RESPONSE_BYTES as u64 + 1)
+        .read_to_end(&mut body);
+    // The status line arrived, so the forge did answer; a body cut short is
+    // still an answer, only one the provider cannot read.
+    let body = (read.is_ok() && body.len() <= MAX_RESPONSE_BYTES).then_some(body);
+    Ok(WriteResponse { status, body })
 }
 
 fn describe(error: reqwest::Error) -> Unreachable {

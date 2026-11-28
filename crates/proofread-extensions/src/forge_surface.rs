@@ -145,6 +145,10 @@ fn render_forge(
         );
     };
 
+    // Discussions and replies are answered beside the review itself, whatever
+    // the review's own request is doing.
+    answer_side_requests(&bridge, payload, compute, window, cx);
+
     let (step, title) = {
         let state = bridge.borrow();
         let title = state
@@ -240,6 +244,15 @@ fn render_forge(
                     cx.refresh_windows();
                     empty()
                 }
+                Ok(Answer::Threads(_) | Answer::Prepared(_) | Answer::Comment(_)) => {
+                    let failure = "The forge provider answered a review request with a \
+                                   discussion or a prepared write."
+                        .to_owned();
+                    bridge.borrow_mut().fail(failure.clone());
+                    crate::bridge::ComparisonBridge::notify_owner(cx);
+                    cx.refresh_windows();
+                    message("proofread-forge-surface-error", &failure, true, cx)
+                }
                 Ok(Answer::Failure(failure)) => {
                     bridge
                         .borrow_mut()
@@ -259,6 +272,68 @@ fn render_forge(
                 }
             }
         }
+    }
+}
+
+/// Answers the discussion and reply requests that are waiting for this
+/// provider, each in the same one callback the review request uses.
+fn answer_side_requests(
+    bridge: &std::rc::Rc<std::cell::RefCell<crate::forge::ForgeState>>,
+    payload: &ForgePayload,
+    compute: &ComponentDataCallback,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let waiting = bridge
+        .borrow()
+        .side_requests(&payload.provider, payload.token);
+    for request in waiting {
+        let (operation, responses) = bridge.borrow().request_payload(&request);
+        let generation = request.generation();
+        let provider = request.provider().to_owned();
+        let answer = invoke_reviews(compute, &request, &operation, &responses, window, cx)
+            .map_err(|error| format!("The forge provider failed: {error:#}"))
+            .and_then(|value| {
+                translate_answer(&value, &request, &[])
+                    .map_err(|error| format!("The forge answer was refused: {error}"))
+            });
+        let mut job = None;
+        {
+            let mut state = bridge.borrow_mut();
+            match answer {
+                Ok(Answer::Threads(set)) => {
+                    state.store_threads(payload.token, generation, &provider, set);
+                }
+                Ok(Answer::Prepared(prepared)) => {
+                    state.store_prepared(payload.token, generation, &provider, prepared);
+                }
+                Ok(Answer::Comment(comment)) => {
+                    state.store_comment(payload.token, generation, &provider, comment);
+                }
+                Ok(Answer::Fetch(requests)) => {
+                    job = state.begin_side_fetch(payload.token, generation, &provider, requests);
+                }
+                Ok(Answer::Failure(failure)) => {
+                    state.fail_side(generation, failure);
+                }
+                Ok(Answer::Reviews(_)) => {
+                    state.fail_side(
+                        generation,
+                        crate::forge::ForgeFailure::other(
+                            "The forge provider answered with reviews instead of what was asked.",
+                        ),
+                    );
+                }
+                Err(problem) => {
+                    state.fail_side(generation, crate::forge::ForgeFailure::other(problem));
+                }
+            }
+        }
+        if let Some(job) = job {
+            crate::bridge::ComparisonBridge::start_fetch(cx, job);
+        }
+        crate::bridge::ComparisonBridge::notify_owner(cx);
+        cx.refresh_windows();
     }
 }
 

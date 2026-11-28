@@ -23,9 +23,21 @@
 // still made for the title, the description and the current revisions, which
 // the review states as "Current base" and "Current head" beside the pinned ones.
 //
-// Operations this provider does not declare (listing, threads, replies,
-// verdicts) are not offered by the host; they are future operations on this same
-// contract and need no change to how a request is made.
+// Reading the discussion (`threads`) is also only reads. It asks for the pull
+// request's review comments, its conversation and its review summaries, a page
+// at a time by following `Link: rel="next"` up to MAX_PAGES pages of 100, and
+// says in its answer when that bound cut a list off.
+//
+// Replying (`reply`) is the one operation here that writes, and it cannot send:
+// it only *prepares* a request. It asks the host for the connected account's
+// login (a read), then answers with the one POST that would post the reply. The
+// host shows that to the reviewer and sends it only after they confirm. When
+// the host did send it, it calls this provider again (`written`) with what
+// GitHub answered, and this provider says which comment was created.
+//
+// Operations this provider does not declare (listing, verdicts) are not offered
+// by the host; they are future operations on this same contract and need no
+// change to how a request is made.
 import { View, div } from "gpui-kit";
 import { ForgeReviews } from "proofread-native";
 import { declare_headless, register_forge_provider } from "proofread";
@@ -36,6 +48,9 @@ const API = "https://api.github.com";
 const HOSTS = ["github.com", "www.github.com"];
 
 const RESULT_SCHEMA = "proofread.forge-reviews/2";
+const THREADS_SCHEMA = "proofread.forge-threads/1";
+const WRITE_SCHEMA = "proofread.forge-write/1";
+const COMMENT_SCHEMA = "proofread.forge-comment/1";
 const FETCH_SCHEMA = "proofread.forge-fetch/1";
 const FAILURE_SCHEMA = "proofread.forge-failure/1";
 
@@ -48,6 +63,12 @@ const MAX_TITLE = 120;
 const MAX_DESCRIPTION = 7800;
 const MAX_CONTEXT = 200;
 const MAX_FILES = 100;
+// Reading a discussion: how many pages of 100 are followed per list, how many
+// characters one comment keeps, and how many characters of comments are kept in
+// all (the host's runtime passes a bounded amount of text back).
+const MAX_PAGES = 5;
+const MAX_BODY = 7800;
+const MAX_BODY_TOTAL = 300000;
 
 const PULL_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
 
@@ -256,18 +277,262 @@ function openPullRequest(generation, provider, url, pinned, responses) {
   });
 }
 
+// The address of the next page of a list, as a path on the API, or null.
+function nextPath(response) {
+  if (!response.link) return null;
+  for (const part of response.link.split(",")) {
+    const match = /<([^>]+)>\s*;\s*rel="next"/.exec(part);
+    if (match) {
+      const path = /^https?:\/\/[^/]+(\/.*)$/.exec(match[1]);
+      return path ? path[1] : null;
+    }
+  }
+  return null;
+}
+
+// What one list of the discussion gave, following its pages round by round.
+// `wanted` says what is still to ask for; `items` is what arrived.
+function readList(name, firstPath, responses) {
+  const items = [];
+  let wanted = null;
+  let truncated = false;
+  let failed = null;
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const response = responses.get(`${name}${page}`);
+    const path = page === 1 ? firstPath : nextPath(responses.get(`${name}${page - 1}`) ?? {});
+    if (!response) {
+      if (path) wanted = { id: `${name}${page}`, path, accept: JSON_ACCEPT };
+      return { items, wanted, truncated, failed };
+    }
+    if (response.status !== 200) return { items, wanted, truncated, failed: response };
+    items.push(...parse(response));
+    const following = nextPath(response);
+    if (!following) return { items, wanted, truncated, failed };
+    if (page === MAX_PAGES) truncated = true;
+  }
+  return { items, wanted, truncated, failed };
+}
+
+function commentBody(text, budget) {
+  const clean = String(text ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ");
+  const chars = Array.from(clean);
+  const body =
+    chars.length <= MAX_BODY
+      ? clean
+      : `${chars.slice(0, MAX_BODY).join("")}\n[Comment shortened to fit.]`;
+  budget.left -= body.length;
+  return body;
+}
+
+function commentOf(raw, budget, at) {
+  return {
+    id: String(raw.id),
+    author: shorten(raw.user?.login, 100) || "unknown",
+    created_at: shorten(at ?? raw.created_at, 40) || "unknown",
+    body: commentBody(raw.body, budget),
+    ...(raw.html_url ? { url: shorten(raw.html_url, 300).replace(/\s/g, "") } : {}),
+  };
+}
+
+function lineAnchor(side, line, revision) {
+  return line && revision ? { side, line, revision: String(revision) } : null;
+}
+
+function threadLocation(raw) {
+  if (raw.subject_type === "file" || (raw.line == null && raw.original_line == null)) {
+    return { kind: "file", path: shorten(raw.path, 200) };
+  }
+  const side = raw.side === "LEFT" ? "original" : "modified";
+  const original = lineAnchor(side, raw.original_line ?? raw.line, raw.original_commit_id ?? raw.commit_id);
+  if (!original) return { kind: "file", path: shorten(raw.path, 200) };
+  return {
+    kind: "line",
+    path: shorten(raw.path, 200),
+    current: lineAnchor(side, raw.line, raw.commit_id),
+    original,
+  };
+}
+
+function readThreads(generation, provider, url, responses) {
+  const fail = (kind, message) =>
+    answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
+  const match = PULL_URL.exec(url);
+  if (!match) return fail("failed", "That address is not a GitHub pull request.");
+  const [, owner, repo, number] = match;
+  const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const lists = {
+    rc: `${base}/pulls/${number}/comments?per_page=100`,
+    ic: `${base}/issues/${number}/comments?per_page=100`,
+    rv: `${base}/pulls/${number}/reviews?per_page=100`,
+  };
+  const read = Object.fromEntries(
+    Object.entries(lists).map(([name, path]) => [name, readList(name, path, responses)]),
+  );
+  for (const list of Object.values(read)) {
+    if (list.failed) {
+      return refusal(generation, provider, list.failed, "discussion") ??
+        fail("failed", "GitHub's answer could not be read.");
+    }
+  }
+  const wanted = Object.values(read)
+    .map((list) => list.wanted)
+    .filter((request) => request !== null);
+  if (wanted.length > 0 || responses.size === 0) {
+    return answer(generation, provider, {
+      schema: FETCH_SCHEMA,
+      requests: responses.size === 0
+        ? Object.entries(lists).map(([name, path]) => ({ id: `${name}1`, path, accept: JSON_ACCEPT }))
+        : wanted,
+    });
+  }
+
+  const budget = { left: MAX_BODY_TOTAL };
+  let cut = { threads: read.rc.truncated, conversation: read.ic.truncated, summaries: read.rv.truncated };
+  const roots = new Map();
+  const order = [];
+  const replies = [];
+  for (const raw of read.rc.items) {
+    if (budget.left < 0) {
+      cut.threads = true;
+      break;
+    }
+    if (raw.in_reply_to_id == null) {
+      roots.set(raw.id, { raw, comments: [commentOf(raw, budget)] });
+      order.push(raw.id);
+    } else {
+      replies.push(raw);
+    }
+  }
+  for (const raw of replies) {
+    // A reply names the first comment of its thread; follow a reply to a reply
+    // up to it.
+    let parent = raw.in_reply_to_id;
+    const seen = new Set();
+    while (!roots.has(parent) && !seen.has(parent)) {
+      seen.add(parent);
+      const next = read.rc.items.find((item) => item.id === parent);
+      if (!next || next.in_reply_to_id == null) break;
+      parent = next.in_reply_to_id;
+    }
+    const thread = roots.get(parent);
+    if (!thread) {
+      // Its first comment was not read: say so rather than hide the reply.
+      cut.threads = true;
+      continue;
+    }
+    if (budget.left < 0) {
+      cut.threads = true;
+      break;
+    }
+    thread.comments.push(commentOf(raw, budget));
+  }
+  const threads = order.map((id) => {
+    const thread = roots.get(id);
+    return {
+      root: String(id),
+      location: threadLocation(thread.raw),
+      comments: thread.comments.slice(0, 200),
+    };
+  });
+  const conversation = [];
+  for (const raw of read.ic.items) {
+    if (budget.left < 0) {
+      cut.conversation = true;
+      break;
+    }
+    conversation.push({ kind: "comment", ...commentOf(raw, budget) });
+  }
+  for (const raw of read.rv.items) {
+    if (String(raw.body ?? "").trim() === "") continue;
+    if (budget.left < 0) {
+      cut.summaries = true;
+      break;
+    }
+    conversation.push({
+      kind: "summary",
+      state: shorten(raw.state, 40) || "COMMENTED",
+      ...commentOf(raw, budget, raw.submitted_at),
+    });
+  }
+  conversation.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
+  return answer(generation, provider, {
+    schema: THREADS_SCHEMA,
+    threads,
+    conversation,
+    truncated: cut,
+  });
+}
+
+// Prepares a reply: the one request that would post it. It sends nothing.
+function prepareReply(generation, provider, url, root, text, responses) {
+  const fail = (kind, message) =>
+    answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
+  const match = PULL_URL.exec(url);
+  if (!match || !/^\d+$/.test(String(root))) {
+    return fail("failed", "That is not a thread of a GitHub pull request.");
+  }
+  const [, owner, repo, number] = match;
+  const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const user = responses.get("user");
+  if (!user) {
+    // Who the reply would be posted as, so the reviewer is shown it.
+    return answer(generation, provider, {
+      schema: FETCH_SCHEMA,
+      requests: [{ id: "user", path: "/user", accept: JSON_ACCEPT }],
+    });
+  }
+  const refused = refusal(generation, provider, user, "account");
+  if (refused) return refused;
+  const login = shorten(parse(user).login, 100);
+  return answer(generation, provider, {
+    schema: WRITE_SCHEMA,
+    write: {
+      method: "POST",
+      path: `${base}/pulls/${number}/comments/${root}/replies`,
+      body: { body: text },
+      accept: JSON_ACCEPT,
+      destination: `Reply in thread ${root} of ${owner}/${repo}#${number} on GitHub`,
+      account: login || "the connected account",
+    },
+  });
+}
+
+// Says which comment GitHub created from an accepted reply.
+function describeWritten(generation, provider, responses) {
+  const fail = (message) =>
+    answer(generation, provider, { schema: FAILURE_SCHEMA, kind: "failed", message });
+  const written = responses.get("written");
+  if (!written || typeof written.text !== "string") {
+    return fail("GitHub's answer to the reply could not be read.");
+  }
+  return answer(generation, provider, {
+    schema: COMMENT_SCHEMA,
+    comment: commentOf(parse(written), { left: MAX_BODY_TOTAL }),
+  });
+}
+
 function provide(generation, provider, operationText, responsesText, _cx) {
   if (provider !== PROVIDER) throw new Error(`unknown forge provider ${provider}`);
   const operation = JSON.parse(operationText);
   const responses = new Map(JSON.parse(responsesText).map((response) => [response.id, response]));
-  if (operation.kind !== "open") {
-    return answer(generation, provider, {
-      schema: FAILURE_SCHEMA,
-      kind: "failed",
-      message: "GitHub opens a pull request from its address.",
-    });
+  switch (operation.kind) {
+    case "open":
+      return openPullRequest(generation, provider, operation.url, operation.pinned ?? null, responses);
+    case "threads":
+      return readThreads(generation, provider, operation.url, responses);
+    case "reply":
+      return prepareReply(generation, provider, operation.url, operation.thread, operation.text, responses);
+    case "written":
+      return describeWritten(generation, provider, responses);
+    default:
+      return answer(generation, provider, {
+        schema: FAILURE_SCHEMA,
+        kind: "failed",
+        message: "GitHub does not do that.",
+      });
   }
-  return openPullRequest(generation, provider, operation.url, operation.pinned ?? null, responses);
 }
 
 export default class GitHubProvider extends View {
@@ -275,7 +540,7 @@ export default class GitHubProvider extends View {
     // This plugin draws nothing of its own: it only answers the host.
     declare_headless();
     this.token = register_forge_provider(PROVIDER, PROVIDER_TITLE, {
-      operations: ["open"],
+      operations: ["open", "threads", "reply"],
       hosts: HOSTS,
       api: API,
     });

@@ -33,7 +33,8 @@ use crate::catalog::PluginCatalog;
 use crate::exchange::{self, ProviderResponse};
 use crate::forge::{
     DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeFailure, ForgeProviderContribution,
-    ForgeState, PinnedRevisions, ProviderOptions, REGISTER_PROVIDER_FUNCTION,
+    ForgeState, ForgeThreads, ForgeWrite, PinnedRevisions, ProviderOptions,
+    REGISTER_PROVIDER_FUNCTION, ReplyRefusal,
 };
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
@@ -249,6 +250,13 @@ pub struct ExtensionHost {
     /// The requests being made for a forge provider. Replacing the request
     /// drops it, so a round nobody is waiting for is not applied.
     fetch: Option<Task<()>>,
+    /// The requests made for discussions and replies, by request generation.
+    /// They live beside the review's own, since reading a discussion or sending
+    /// a reply must not cancel the fetch of the review on screen.
+    side_fetches: BTreeMap<u64, Task<()>>,
+    /// The reply being sent. Dropping it stops waiting for the answer; it does
+    /// not recall a request the forge may already have received.
+    sending: Option<Task<()>>,
 }
 
 impl ExtensionHost {
@@ -389,6 +397,8 @@ impl ExtensionHost {
             forge,
             preparation: None,
             fetch: None,
+            side_fetches: BTreeMap::new(),
+            sending: None,
         }
     }
 
@@ -417,6 +427,8 @@ impl ExtensionHost {
             forge,
             preparation: None,
             fetch: None,
+            side_fetches: BTreeMap::new(),
+            sending: None,
         }
     }
 
@@ -786,7 +798,87 @@ impl ExtensionHost {
                 .await;
             let _ = this.update(cx, |host, cx| host.finish_fetch(generation, outcome, cx));
         });
-        self.fetch = Some(task);
+        if self.forge.borrow().is_side_generation(generation) {
+            self.side_fetches.insert(generation, task);
+        } else {
+            self.fetch = Some(task);
+        }
+    }
+
+    /// The discussion of the opened review: loading, loaded, unreadable, or
+    /// not something the provider reads. `None` for a review that has none.
+    pub fn forge_threads(&self) -> Option<ForgeThreads> {
+        self.forge.borrow().threads().cloned()
+    }
+
+    /// Read the opened review's discussion again.
+    pub fn refresh_forge_threads(&mut self, cx: &mut Context<Self>) {
+        if self.forge.borrow_mut().request_threads() {
+            self.refresh_loaded_view(cx);
+        }
+        cx.notify();
+    }
+
+    /// A number that changes whenever the discussion or the reply being made
+    /// does, so a view can tell cheaply that it must look again.
+    pub fn forge_discussion_revision(&self) -> u64 {
+        self.forge.borrow().discussion_revision()
+    }
+
+    /// Where the reply being prepared or sent stands.
+    pub fn forge_write(&self) -> Option<ForgeWrite> {
+        self.forge.borrow().write().cloned()
+    }
+
+    /// Ask the provider to prepare a reply with `text` to a thread, whose first
+    /// comment is `root`.
+    ///
+    /// Nothing is sent: the provider only describes the request, and the
+    /// reviewer sees it before [`Self::confirm_forge_write`] can send it. A
+    /// reply is posted as an account, so without one this is refused.
+    pub fn prepare_forge_reply(
+        &mut self,
+        thread: &proofread_review::ThreadId,
+        root: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ReplyRefusal> {
+        self.forge.borrow_mut().prepare_reply(thread, root, text)?;
+        self.refresh_loaded_view(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Let go of the prepared reply without sending it.
+    pub fn cancel_forge_write(&mut self, cx: &mut Context<Self>) {
+        self.forge.borrow_mut().cancel_write();
+        cx.notify();
+    }
+
+    /// The reviewer confirmed the prepared reply: send it, once.
+    ///
+    /// This is the only way a write leaves the host. A reply that is not
+    /// waiting for confirmation, or was confirmed already, sends nothing.
+    pub fn confirm_forge_write(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = self.forge.borrow_mut().confirm_write() else {
+            return;
+        };
+        let generation = job.generation;
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    exchange::perform_write(&job.base, job.token.as_ref(), &job.request)
+                })
+                .await;
+            let _ = this.update(cx, |host, cx| {
+                if host.forge.borrow_mut().finish_send(generation, outcome) {
+                    host.refresh_loaded_view(cx);
+                    cx.notify();
+                }
+            });
+        });
+        self.sending = Some(task);
+        cx.notify();
     }
 
     fn finish_fetch(

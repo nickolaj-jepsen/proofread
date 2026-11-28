@@ -37,6 +37,10 @@ use proofread_review::{
     SnapshotId, SourceProvenance,
 };
 
+mod discussion;
+
+pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
+
 use crate::accounts::{AccountStore, Secret};
 use crate::exchange::{self, BodyUse, ProviderRequest, ProviderResponse};
 
@@ -158,6 +162,12 @@ pub enum ForgeCapability {
     List,
     /// Open one review from an address the reviewer typed.
     Open,
+    /// Supply the existing discussion of an opened review: its threads, and
+    /// the conversation around them. Read-only.
+    Threads,
+    /// Prepare a reply to one thread of an opened review. The host shows the
+    /// prepared request to the reviewer and sends it only once they confirm.
+    Reply,
 }
 
 impl ForgeCapability {
@@ -165,6 +175,8 @@ impl ForgeCapability {
         match name {
             "list" => Some(Self::List),
             "open" => Some(Self::Open),
+            "threads" => Some(Self::Threads),
+            "reply" => Some(Self::Reply),
             _ => None,
         }
     }
@@ -192,7 +204,7 @@ impl ProviderOptions {
                     let mut operations = Vec::new();
                     for name in names {
                         operations.push(ForgeCapability::parse(&name).ok_or_else(|| {
-                            format!("unknown forge operation `{name}`; expected `list` or `open`")
+                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads` or `reply`")
                         })?);
                     }
                     options.operations = Some(operations);
@@ -284,6 +296,17 @@ pub(crate) enum ForgeOperation {
         url: String,
         pinned: Option<PinnedRevisions>,
     },
+    /// Supply the discussion of the review `url` names.
+    Threads { url: String, review: ReviewId },
+    /// Prepare a reply with `text` to the thread whose first comment is
+    /// `root`, in the review `url` names.
+    Reply {
+        url: String,
+        root: String,
+        text: String,
+    },
+    /// Read the comment the forge created from an accepted reply.
+    Written { url: String, root: String },
 }
 
 /// The base and head revision identities an opened review must be read at.
@@ -344,6 +367,11 @@ pub struct ForgeFailure {
 }
 
 impl ForgeFailure {
+    /// A failure with no more specific kind.
+    pub(crate) fn other(message: impl Into<String>) -> Self {
+        Self::new(ForgeFailureKind::Other, message)
+    }
+
     fn new(kind: ForgeFailureKind, message: impl Into<String>) -> Self {
         Self {
             kind,
@@ -413,6 +441,12 @@ pub(crate) enum Answer {
     Reviews(ReviewSet),
     Fetch(Vec<ProviderRequest>),
     Failure(ForgeFailure),
+    /// The discussion of an opened review.
+    Threads(proofread_review::ThreadSet),
+    /// One write the provider prepared, for the reviewer to confirm.
+    Prepared(discussion::PreparedWrite),
+    /// The comment the forge created from an accepted reply.
+    Comment(proofread_review::ThreadComment),
 }
 
 /// Everything the forge bridge owns, in one place.
@@ -438,6 +472,13 @@ pub(crate) struct ForgeState {
     last_open: Option<(String, ForgeOperation)>,
     accounts: Option<AccountStore>,
     api_overrides: BTreeMap<String, String>,
+    /// The discussion of the opened review, and the request that reads it.
+    threads: Option<ForgeThreads>,
+    threads_job: Option<discussion::Job>,
+    /// The reply being prepared, confirmed or sent, and the request for it.
+    write: Option<ForgeWrite>,
+    write_job: Option<discussion::Job>,
+    discussion_revision: u64,
 }
 
 impl ForgeState {
@@ -498,6 +539,7 @@ impl ForgeState {
             self.responses.clear();
             self.round = 0;
             self.fetching = false;
+            self.forget_discussion();
         }
     }
 
@@ -708,6 +750,9 @@ impl ForgeState {
         self.responses.clear();
         self.round = 0;
         self.fetching = false;
+        // What was said on the previous review is not said on this one, and a
+        // reply being prepared for it belongs to nothing now.
+        self.forget_discussion();
         true
     }
 
@@ -752,6 +797,13 @@ impl ForgeState {
     pub(crate) fn request_payload(&self, request: &ForgeRequest) -> (String, String) {
         use serde_json::json;
         let operation = match &request.operation {
+            ForgeOperation::Threads { url, .. } => json!({"kind": "threads", "url": url}),
+            ForgeOperation::Reply { url, root, text } => {
+                json!({"kind": "reply", "url": url, "thread": root, "text": text})
+            }
+            ForgeOperation::Written { url, root } => {
+                json!({"kind": "written", "url": url, "thread": root})
+            }
             ForgeOperation::List => json!({"kind": "list"}),
             ForgeOperation::Open { url, pinned: None } => json!({"kind": "open", "url": url}),
             ForgeOperation::Open {
@@ -765,7 +817,7 @@ impl ForgeState {
         };
         let mut text_budget = exchange::MAX_TEXT_BYTES;
         let responses: Vec<serde_json::Value> = self
-            .responses
+            .responses_of(request.generation)
             .iter()
             .map(|response| {
                 let utf8 = response
@@ -785,6 +837,7 @@ impl ForgeState {
                     "authenticated": response.authenticated,
                     "utf8": utf8,
                     "size": response.body.as_ref().map(Vec::len),
+                    "link": response.link,
                     "text": text,
                 })
             })
@@ -861,6 +914,7 @@ impl ForgeState {
         }
         self.reviews = Some(set);
         self.failure = None;
+        self.begin_threads_after_open();
         true
     }
 
@@ -942,6 +996,9 @@ impl ForgeState {
         generation: u64,
         outcome: Result<Vec<ProviderResponse>, exchange::Unreachable>,
     ) -> bool {
+        if self.is_side_generation(generation) {
+            return self.finish_side_fetch(generation, outcome);
+        }
         if !self.fetching
             || self
                 .request
@@ -1041,6 +1098,9 @@ pub(crate) fn translate_answer(
             let requests = exchange::parse_requests(field(fields, "requests", "the fetch")?)?;
             Ok(Answer::Fetch(requests))
         }
+        discussion::THREADS_SCHEMA => discussion::translate_threads(value, request),
+        discussion::WRITE_SCHEMA => discussion::translate_prepared(value, request),
+        discussion::COMMENT_SCHEMA => discussion::translate_comment(value, request),
         FAILURE_SCHEMA => {
             only(
                 fields,
@@ -1061,8 +1121,11 @@ pub(crate) fn translate_answer(
             Ok(Answer::Failure(ForgeFailure::new(kind, message)))
         }
         other => Err(format!(
-            "the answer schema is `{other}`, expected `{RESULT_SCHEMA}`, `{FETCH_SCHEMA}` or \
-             `{FAILURE_SCHEMA}`"
+            "the answer schema is `{other}`, expected `{RESULT_SCHEMA}`, `{FETCH_SCHEMA}`, \
+             `{FAILURE_SCHEMA}`, `{}`, `{}` or `{}`",
+            discussion::THREADS_SCHEMA,
+            discussion::WRITE_SCHEMA,
+            discussion::COMMENT_SCHEMA
         )),
     }
 }
@@ -2177,6 +2240,7 @@ mod tests {
                 authenticated: true,
                 body_use: BodyUse::Text,
                 body: Some(br#"{"title":"T"}"#.to_vec()),
+                link: None,
             }]),
         );
         assert!(answered);
@@ -2324,6 +2388,7 @@ mod tests {
             authenticated: false,
             body_use: BodyUse::Content,
             body,
+            link: None,
         }
     }
 

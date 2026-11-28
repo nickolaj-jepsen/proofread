@@ -147,7 +147,10 @@ pub use bridge::{
     ComparisonResultRow, ComparisonToolContribution, ComparisonToolSelection,
     PluginComparisonError, PluginComparisonResult,
 };
-pub use forge::{ForgeCapability, ForgeFailure, ForgeFailureKind, ForgeProviderContribution};
+pub use forge::{
+    ForgeCapability, ForgeFailure, ForgeFailureKind, ForgeProviderContribution, ForgeThreads,
+    ForgeWrite, PreparedReply, ReplyRefusal,
+};
 pub use group::{
     GROUPING_COMPONENT, GROUPING_HOST_FUNCTION, GroupingProviderContribution, GroupingState,
     PluginGroupError,
