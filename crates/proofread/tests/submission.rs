@@ -2448,3 +2448,186 @@ fn the_history_fits_the_window_at_the_common_and_the_smallest_sizes(cx: &mut Tes
         close_history(cx, handle);
     }
 }
+
+// ---------------------------------------------------------------------------
+// The decisive journey, with its restart
+// ---------------------------------------------------------------------------
+
+/// The pull request with a second file that changes in two separate places, so
+/// a reading position can be a particular change.
+fn two_change_pull_request() -> PullRequest {
+    let mut pull = pull_request();
+    pull.files[1] = PrFile {
+        path: "docs/notes.md",
+        previous: None,
+        status: "modified",
+        old: Some("a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n"),
+        new: Some("A\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\n"),
+    };
+    pull
+}
+
+/// The text in the handoff dialog's preview field.
+fn handoff_preview(window: &gpui_kit::Window) -> String {
+    window
+        .find_all_by_role(Role::MultilineTextInput)
+        .into_iter()
+        .find(|input| input.label() == Some("Handoff preview"))
+        .and_then(|input| input.value().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// What shows where the reviewer is reading: the file and the change.
+fn reading_position(window: &gpui_kit::Window) -> (Option<String>, Option<String>) {
+    (
+        label_of(window, "proofread-file-indicator"),
+        label_of(window, "proofread-change-indicator"),
+    )
+}
+
+#[gpui_kit::test]
+fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage_and_place(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([two_change_pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment,
+        ..
+    } = reviewer(cx, github, None);
+
+    // Read: the first file is marked reviewed by hand, which moves on to the
+    // second file, where the reviewer goes on to its second change.
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "r");
+    press(cx, handle, "n");
+    write_line(cx, handle, SECOND);
+    let (coverage, position) = cx
+        .update_window(handle, |_, window, _| {
+            (
+                label_of(window, "proofread-coverage-total").expect("coverage is shown"),
+                reading_position(window),
+            )
+        })
+        .unwrap();
+    assert!(coverage.contains("1 by you, manually"), "{coverage}");
+    assert_eq!(position.0.as_deref(), Some("File 2 of 2"), "{position:?}");
+    let second_change = position.1.clone().expect("a change position");
+    assert!(second_change.contains('2'), "{second_change}");
+
+    // The first finding goes to GitHub, the second to a handoff.
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    click(cx, handle, "proofread-draft-handoff/finding-2");
+    prepare(cx, handle, "comment", Some("One question."));
+    preview(cx, handle);
+    confirm(cx, handle);
+    close_dialog(cx, handle);
+
+    // GitHub received only the first, at the pinned head.
+    let writes = github.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(
+        posted(&github).remove(0),
+        serde_json::json!({
+            "commit_id": HEAD_SHA,
+            "event": "COMMENT",
+            "body": "One question.",
+            "comments": [{"path": "src/lib.rs", "line": 2, "side": "RIGHT", "body": FIRST}],
+        })
+    );
+    assert!(!everything_received(&github).contains("needs an owner"));
+
+    // The handoff has only the second finding and names the revisions.
+    press(cx, handle, "ctrl-alt-e");
+    settle_until(cx, handle, |window| {
+        handoff_preview(window).contains(SECOND)
+    });
+    cx.update_window(handle, |_, window, _| {
+        let text = handoff_preview(window);
+        for wanted in [SECOND, "docs/notes.md", BASE_SHA, HEAD_SHA] {
+            assert!(text.contains(wanted), "{wanted:?}:\n{text}");
+        }
+        for unwanted in [FIRST, "One question."] {
+            assert!(!text.contains(unwanted), "{unwanted:?}:\n{text}");
+        }
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-handoff").is_none()
+    });
+    let writes_before_restart = github.writes().len();
+
+    // Close and open a new window over the same state directory.
+    let mut app = cx.new_app();
+    let (reopened, view) = open(&mut app, &environment);
+    connect_account(&mut app, &view);
+    settle_until(&mut app, reopened, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+            && window.try_find("proofread-draft-toggle").is_some()
+    });
+
+    // The reading position and coverage are as they were left.
+    app.update_window(reopened, |_, window, _| {
+        assert_eq!(
+            reading_position(window),
+            position,
+            "the same file and change"
+        );
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some(coverage.as_str())
+        );
+    })
+    .unwrap();
+
+    // Both private originals, word for word, with where each stands.
+    show_draft(&mut app, reopened);
+    app.update_window(reopened, |_, window, _| {
+        let first = draft_row(window, FIRST);
+        let second = draft_row(window, SECOND);
+        assert!(first.contains("Sent to GitHub on 20"), "{first}");
+        assert!(
+            first.contains("at head 9f8e7d6 (src/lib.rs, line 2)"),
+            "{first}"
+        );
+        assert!(
+            first.contains("Not selected for GitHub"),
+            "the sent finding is no longer selected for the forge: {first}"
+        );
+        assert!(second.contains("Private: never sent"), "{second}");
+        assert!(second.contains("Selected for the handoff"), "{second}");
+    })
+    .unwrap();
+    let on_disk = draft_text(&environment);
+    for words in [FIRST, SECOND] {
+        assert!(on_disk.contains(words), "{words} is kept word for word");
+    }
+
+    // The publication history shows the first as sent against that head.
+    open_history(&mut app, reopened);
+    app.update_window(reopened, |_, window, _| {
+        assert!(says(window, "✓ Sent to GitHub · confirmed by GitHub · 20"));
+        assert!(says(
+            window,
+            &format!("Verdict: Comment · head {HEAD_SHA} · base {BASE_SHA}")
+        ));
+        assert!(says(
+            window,
+            &format!("Comment as sent on src/lib.rs, line 2: {FIRST}")
+        ));
+    })
+    .unwrap();
+    close_history(&mut app, reopened);
+
+    // The restart sent nothing.
+    assert_eq!(
+        github.writes().len(),
+        writes_before_restart,
+        "no request was made by the restart"
+    );
+    assert_eq!(github.review_posts().len(), 1);
+}
