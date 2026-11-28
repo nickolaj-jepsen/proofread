@@ -409,9 +409,11 @@ pub enum ForgeFailureKind {
     NotFound,
     /// The forge could not be reached, or answered with a server error.
     Unreachable,
-    /// The review has more files than a review can carry, or more than the
-    /// forge lists, so it cannot be opened in full. The message says what the
-    /// limit is and how many files the review has.
+    /// The review cannot be opened in full because it is too large: it has more
+    /// files than a review can carry (or than the forge lists), or the forge's
+    /// comparison of it, with the text of every change, is larger than can be
+    /// read in one go. The provider's message says which, and gives the limit
+    /// and the file count when it is the files.
     TooLarge,
     /// Anything else, with the provider's or the host's own message.
     Other,
