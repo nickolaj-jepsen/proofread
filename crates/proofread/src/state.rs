@@ -159,7 +159,7 @@ fn state_directory(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -> Opti
 }
 
 /// Write `bytes` over `path` without ever leaving it half written.
-fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
     let Some(parent) = path.parent() else {

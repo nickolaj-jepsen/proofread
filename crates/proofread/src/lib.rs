@@ -7,6 +7,7 @@
 mod branch;
 mod close_guard;
 mod detail;
+mod drafts;
 mod files;
 mod follow;
 mod graph;

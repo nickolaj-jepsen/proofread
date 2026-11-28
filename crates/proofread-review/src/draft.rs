@@ -26,7 +26,7 @@ use crate::id::{ComparisonId, DraftId, FileId, FindingId, ReviewId, ReviewSource
 pub const MAX_FINDING_CHARS: usize = 8_000;
 
 /// The most findings one draft may hold.
-pub const MAX_FINDINGS: usize = 500;
+pub const MAX_FINDINGS: usize = 200;
 
 /// How many lines of context are kept on each side of an anchored line.
 const CONTEXT_LINES: usize = 2;
