@@ -1416,3 +1416,38 @@ fn the_arrow_page_and_home_end_keys_scroll_the_diff_once_it_is_read(cx: &mut Tes
     })
     .expect("scroll the diff from the keyboard");
 }
+
+#[gpui_kit::test]
+fn a_line_wider_than_its_half_of_the_diff_wraps_so_all_of_it_is_on_screen(cx: &mut TestAppContext) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..4 {
+            if on_screen_line(window, LONG_LINE).is_some() {
+                break;
+            }
+            window.press("n", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        }
+        let viewport = window.viewport_size();
+        let lines = window.find_all_by_label(LONG_LINE);
+        assert!(!lines.is_empty(), "the long line is drawn");
+        let modified = lines
+            .iter()
+            .find(|line| line.bounds().left() > viewport.width / 2.)
+            .expect("the modified half draws the long line");
+        let bounds = modified.bounds();
+        assert!(
+            bounds.right() <= viewport.width,
+            "the end of the long line ('max_attempts: 7') is inside the window, not clipped: {bounds:?} in {viewport:?}"
+        );
+        let short = on_screen_line(window, "line 21").expect("a short line below it");
+        assert!(
+            bounds.size.height > short.bounds().size.height * 1.5,
+            "the long line continues on further rows: {bounds:?} against {:?}",
+            short.bounds()
+        );
+    })
+    .expect("read the long line");
+}

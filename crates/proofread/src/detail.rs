@@ -1198,7 +1198,11 @@ impl ReviewDetail {
     /// A line finding is shown beneath the line it was written on, in the
     /// side's own numbering; the diff's own add control writes a new one.
     fn render_diff(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let diff = Diff::new(&self.diff);
+        // A reviewer at laptop width must be able to read a whole changed line:
+        // each half of a side-by-side diff is about 500 px there, so a long line
+        // wraps onto further rows (one numbered line, drawn over several rows)
+        // instead of being cut off at the edge with nothing to say it goes on.
+        let diff = Diff::new(&self.diff).soft_wrap(true);
         let Some(all) = self.findings.as_ref() else {
             return diff;
         };
