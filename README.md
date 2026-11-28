@@ -34,6 +34,18 @@ Proofread, not the GitHub plugin, keeps the access token you connect for a priva
 | Ctrl-Shift-H | Show or hide the feature's commits, or the pull request's description |
 | Ctrl-Shift-T | Switch between the merge base and tip to tip |
 
+## Write private findings
+
+In a branch review or a pull request you can write findings that stay on this device: about a line, a file (including a rename, a binary file or one too large to show), or the whole comparison. A finding may be a question, a note or a defect. Writing, editing or removing one sends nothing and marks nothing reviewed. The draft is saved as you work, one file per review, under `drafts/` beside the workspace state file (`${XDG_STATE_HOME:-~/.local/state}/proofread/`), and an unreadable draft file is treated as an empty draft.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl-Alt-L | Write on the selected line. With no line selected it selects the first line of the current change (`p` `n` choose the change); Shift-Up and Shift-Down move the selection, and a run of lines is written on its last line. Clicking a line number, or the diff's add control beside a line, chooses either side |
+| Ctrl-Alt-F | Write on the file the diff shows |
+| Ctrl-Alt-C | Write on the whole comparison |
+| Ctrl-Alt-D | Show or hide the private draft, which lists every finding with the revisions and line text it was written against, and leads to each; Esc closes it |
+| Ctrl-Enter / Esc | Save / cancel in the finding editor |
+
 ## Verify
 
 Run the same commands as CI from the checkout (or just the recipes if already in the shell):
