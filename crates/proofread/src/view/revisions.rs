@@ -405,6 +405,14 @@ impl Proofread {
 
     /// What the header says about revisions: the announcement, the quiet
     /// indication that the review is behind, and what the last update did.
+    /// The title of the provider that opened the review on screen when it
+    /// cannot say where the review is now, so there is no update to check for.
+    pub(super) fn revision_check_unsupported_by(&self, cx: &App) -> Option<String> {
+        self.opened_provider(cx)
+            .filter(|entry| !entry.supports(proofread_extensions::ForgeCapability::Revisions))
+            .map(|entry| entry.title().to_owned())
+    }
+
     pub(super) fn render_revision_notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         if let Some(applied) = &self.revisions.applied {
@@ -591,6 +599,22 @@ impl Proofread {
                 .into_any_element(),
             );
         }
+        if let Some(title) = self.revision_check_unsupported_by(cx) {
+            return Some(
+                Self::notice_row(
+                    "proofread-revision-unsupported",
+                    format!(
+                        "{title} cannot say whether this pull request moved, so Proofread does \
+                         not check for a newer revision. You keep reading the revisions you \
+                         opened."
+                    ),
+                    None,
+                    false,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
         if let Some(checked) = &revisions.checked {
             return Some(
                 Self::notice_row(
@@ -711,8 +735,10 @@ impl Proofread {
             Some(RevisionCheck::Unsupported) => {
                 if std::mem::take(&mut self.revisions.explicit) {
                     self.revisions.check = Progress::Idle;
-                    self.revisions.checked =
-                        Some("This provider cannot say whether the pull request moved.".to_owned());
+                    let title = self.opened_provider_title(cx);
+                    self.revisions.checked = Some(format!(
+                        "{title} cannot say whether the pull request moved."
+                    ));
                     cx.notify();
                 }
             }

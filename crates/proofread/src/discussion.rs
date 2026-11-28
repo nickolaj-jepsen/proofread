@@ -83,6 +83,10 @@ pub(crate) struct ShownThread {
     pub(crate) selected: bool,
     /// Whether a reply can be started from here.
     pub(crate) replyable: bool,
+    /// The provider's title when it supplies threads but does not take
+    /// replies from Proofread, so the card can say so instead of showing no
+    /// reply control without a word.
+    pub(crate) reply_unsupported: Option<String>,
 }
 
 impl ShownThread {
@@ -338,6 +342,28 @@ pub(crate) fn card(
         .child(body)
         .children(outcome)
         .children(unsent)
+        .children(
+            shown
+                .reply_unsupported
+                .as_ref()
+                .filter(|_| !shown.replyable)
+                .map(|title| {
+                    let said = format!(
+                        "{title} does not support replies from Proofread: there is no way to \
+                         reply in this thread from here."
+                    );
+                    div()
+                        .id(ElementId::Name(
+                            format!("proofread-{scope}-no-reply/{}", id.as_str()).into(),
+                        ))
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(said.clone())
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(said)
+                }),
+        )
         .when(shown.replyable, |this| {
             this.child(
                 div().flex().items_center().gap_2().child(

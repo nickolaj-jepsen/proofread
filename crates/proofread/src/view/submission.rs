@@ -246,7 +246,9 @@ impl Proofread {
             .is_ok_and(|verdicts| verdicts.contains(&verdict));
         if !offered {
             self.submission.problem = Some(format!(
-                "This provider does not take the verdict {}.",
+                "{} does not take the verdict {}, so it is not offered. Choose one of the \
+                 others.",
+                self.opened_provider_title(cx),
                 verdict.words()
             ));
             cx.notify();
@@ -988,6 +990,18 @@ impl Proofread {
                 }
             })
         });
+        let missing: Vec<&str> = Verdict::ALL
+            .iter()
+            .filter(|choice| !supported.contains(choice))
+            .map(|choice| choice.words())
+            .collect();
+        let unsupported_verdicts = (!missing.is_empty()).then(|| {
+            format!(
+                "{provider_title} does not support {}: not offered, so it cannot be chosen \
+                 and then refused.",
+                missing.join(" or ")
+            )
+        });
         let verdict_label = match verdict {
             Some(chosen) => format!("Verdict: {}", chosen.words()),
             None => "Verdict: none chosen yet".to_owned(),
@@ -1014,6 +1028,16 @@ impl Proofread {
                     .gap_2()
                     .children(choices),
             )
+            .children(unsupported_verdicts.map(|words| {
+                div()
+                    .id("proofread-submission-verdicts-unsupported")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(words.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(words)
+            }))
             .child(div().text_xs().text_color(theme.muted_foreground).child(
                 "Your verdict is your decision: it does not depend on which files are marked \
                  reviewed or how many findings are selected. Ctrl+Alt+1 Comment · Ctrl+Alt+2 \

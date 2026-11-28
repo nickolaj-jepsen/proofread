@@ -234,7 +234,7 @@ fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>) -> AnyElem
 /// the work. The feature's commits are one disclosure away.
 pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofread>) -> AnyElement {
     let request = review.request();
-    let check = crate::view::check_button(cx);
+    let check = crate::view::check_button(None, cx);
     let theme = cx.theme();
     let mode = request.mode();
     let title = format!("{} into {}", request.head().name(), request.base().name());

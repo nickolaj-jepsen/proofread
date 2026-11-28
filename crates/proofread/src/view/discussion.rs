@@ -100,13 +100,30 @@ impl Proofread {
     }
 
     fn provider_replies(&self, cx: &App) -> bool {
+        self.opened_provider(cx)
+            .is_some_and(|entry| entry.supports(ForgeCapability::Reply))
+    }
+
+    /// The loaded provider that opened the review on screen, if it is by
+    /// address.
+    pub(super) fn opened_provider(
+        &self,
+        cx: &App,
+    ) -> Option<proofread_extensions::ForgeProviderContribution> {
         let host = self.extensions.read(cx);
-        let Some((provider, _)) = host.forge_opened_address() else {
-            return false;
-        };
+        let (provider, _) = host.forge_opened_address()?;
         host.forge_providers()
-            .iter()
-            .any(|entry| entry.id() == provider && entry.supports(ForgeCapability::Reply))
+            .into_iter()
+            .find(|entry| entry.id() == provider)
+    }
+
+    /// The title of the provider that opened the review, for a sentence that
+    /// must name it.
+    pub(super) fn opened_provider_title(&self, cx: &App) -> String {
+        self.opened_provider(cx).map_or_else(
+            || "The provider".to_owned(),
+            |entry| entry.title().to_owned(),
+        )
     }
 
     /// Every thread of the discussion placed on the comparison on screen, in
@@ -117,6 +134,12 @@ impl Proofread {
         let scope = self.shown_scope(cx)?;
         let comparison = self.detail.read(cx).comparison().cloned()?;
         let replyable = self.provider_replies(cx);
+        // A provider that threads but does not take replies says so on every
+        // thread instead of silently offering no reply.
+        let reply_unsupported = self
+            .opened_provider(cx)
+            .filter(|entry| !entry.supports(ForgeCapability::Reply))
+            .map(|entry| entry.title().to_owned());
         let mut shown: Vec<(usize, ShownThread)> = set
             .threads()
             .iter()
@@ -138,6 +161,7 @@ impl Proofread {
                         outcome: self.discussion.outcomes.get(thread.id()).cloned(),
                         selected: self.discussion.cursor.as_ref() == Some(thread.id()),
                         replyable,
+                        reply_unsupported: reply_unsupported.clone(),
                         thread: thread.clone(),
                     },
                 )
@@ -362,7 +386,14 @@ impl Proofread {
             return;
         }
         if !self.provider_replies(cx) {
-            self.say_discussion("This provider does not take replies from Proofread.", cx);
+            let title = self.opened_provider_title(cx);
+            self.say_discussion(
+                format!(
+                    "{title} does not support replies from Proofread, so there is nothing to \
+                     reply with here. Your findings and the diff are unaffected."
+                ),
+                cx,
+            );
             return;
         }
         self.discussion.notice = None;
@@ -947,8 +978,11 @@ impl Proofread {
                 "GitHub discussion, loading".to_owned(),
             ),
             ForgeThreads::Unsupported => (
-                "Discussion · n/a".to_owned(),
-                "GitHub discussion, not available from this provider".to_owned(),
+                "Discussion · not supported".to_owned(),
+                format!(
+                    "Discussion, not supported by {}",
+                    self.opened_provider_title(cx)
+                ),
             ),
             ForgeThreads::Failed(_) => (
                 "Discussion · !".to_owned(),
@@ -988,9 +1022,11 @@ impl Proofread {
                 ),
                 ForgeThreads::Unsupported => (
                     "proofread-discussion-unsupported",
-                    "This provider does not supply a pull request's discussion, so no threads \
-                     are shown. The diff is unaffected."
-                        .to_owned(),
+                    format!(
+                        "{} does not support reading a pull request's discussion, so no \
+                         threads are shown. The diff is unaffected.",
+                        self.opened_provider_title(cx)
+                    ),
                     false,
                     false,
                     false,
@@ -1189,7 +1225,10 @@ impl Proofread {
             ForgeThreads::Unsupported => {
                 rows = rows.child(status(
                     "proofread-discussion-panel-unsupported",
-                    "This provider does not supply a pull request's discussion.",
+                    &format!(
+                        "{} does not support reading a pull request's discussion.",
+                        self.opened_provider_title(cx)
+                    ),
                 ));
             }
             ForgeThreads::Failed(failure) => {

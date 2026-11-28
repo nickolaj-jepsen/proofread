@@ -1190,7 +1190,8 @@ fn a_provider_that_does_not_read_discussions_says_so_instead_of_showing_no_threa
             .unwrap_or_default()
             .to_string();
         assert!(
-            message.contains("does not supply") && message.contains("diff is unaffected"),
+            message.contains("GitHub does not support reading")
+                && message.contains("diff is unaffected"),
             "{message}"
         );
         assert!(window.try_find("proofread-thread/github/1001").is_none());
@@ -1924,7 +1925,10 @@ fn a_provider_that_reads_but_does_not_reply_offers_no_reply(cx: &mut TestAppCont
         assert!(window.try_find("proofread-reply-editor").is_none());
         assert_eq!(
             label_of(window, "proofread-discussion-notice").as_deref(),
-            Some("This provider does not take replies from Proofread.")
+            Some(
+                "GitHub does not support replies from Proofread, so there is nothing to reply \
+                 with here. Your findings and the diff are unaffected."
+            )
         );
     })
     .unwrap();

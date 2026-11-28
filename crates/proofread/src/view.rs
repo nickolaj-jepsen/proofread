@@ -4926,7 +4926,14 @@ impl Proofread {
         match entry {
             SelectedEntry::Sample(commit) => self.render_sample_metadata(commit, cx),
             SelectedEntry::Forge { review, comparison } => {
-                render_forge_metadata(review, comparison, self.description_open, cx)
+                let unsupported = self.revision_check_unsupported_by(cx);
+                render_forge_metadata(
+                    review,
+                    comparison,
+                    self.description_open,
+                    unsupported.as_deref(),
+                    cx,
+                )
             }
             SelectedEntry::Local(description) => {
                 let state = self.band_state(cx);
@@ -5297,9 +5304,10 @@ fn render_forge_metadata(
     review: &ReviewMetadata,
     comparison: &Comparison,
     description_open: bool,
+    check_unsupported_by: Option<&str>,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
-    let check = check_button(cx);
+    let check = check_button(check_unsupported_by, cx);
     let theme = cx.theme();
     let target = format!(
         "{} → {}",
@@ -5482,7 +5490,23 @@ fn render_forge_metadata(
 }
 
 /// The header's command to look for a newer revision of the review on screen.
-pub(crate) fn check_button(cx: &mut Context<Proofread>) -> Button {
+///
+/// A provider that cannot say where the review is now cannot be checked: the
+/// control stays, unavailable, and says whose limit that is.
+pub(crate) fn check_button(unsupported_by: Option<&str>, cx: &mut Context<Proofread>) -> Button {
+    if let Some(title) = unsupported_by {
+        return Button::new("proofread-revision-check")
+            .xsmall()
+            .ghost()
+            .flex_shrink_0()
+            .label("Check")
+            .disabled(true)
+            .accessibility_label(format!("Check for new revisions, not supported by {title}"))
+            .tooltip(format!(
+                "{title} cannot say whether this pull request moved, so Proofread cannot check \
+                 for a newer revision."
+            ));
+    }
     Button::new("proofread-revision-check")
         .xsmall()
         .ghost()

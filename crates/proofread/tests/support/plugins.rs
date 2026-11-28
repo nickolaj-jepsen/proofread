@@ -296,10 +296,15 @@ pub fn preview_of(window: &gpui_kit::Window) -> String {
 
 /// Open the pull request by URL, as a reviewer types it.
 pub fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    open_review_at(cx, handle, PR_URL);
+}
+
+/// Open the review a provider supplies for this address, as a reviewer types it.
+pub fn open_review_at(cx: &mut TestAppContext, handle: AnyWindowHandle, url: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-shift-p", cx);
         window.render_frame(cx);
-        window.input(PR_URL, cx);
+        window.input(url, cx);
         window.press("enter", cx);
         window.render_frame(cx);
     })
@@ -402,4 +407,19 @@ pub fn rewrite_script(package: &Path, from: &str, to: &str) {
     let source = std::fs::read_to_string(&main).expect("the package script");
     assert!(source.contains(from), "the script holds {from:?}");
     std::fs::write(&main, source.replace(from, to)).expect("write the changed script");
+}
+
+/// Connect an account to a forge provider, as the account dialog does.
+pub fn connect_account(
+    cx: &mut TestAppContext,
+    view: &Entity<proofread::Proofread>,
+    provider: &str,
+) {
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().clone();
+        host.update(cx, |host, _| {
+            host.connect_forge_account(provider, "ghp_exampleAccessToken0123456789")
+        })
+    })
+    .expect("keep the account");
 }

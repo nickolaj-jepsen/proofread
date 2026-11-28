@@ -1,0 +1,9 @@
+{
+  "id": "dev.proofread.example.forge",
+  "name": "Example forge",
+  "version": "0.1.0",
+  "entry": "main.js",
+  "capabilities": {
+    "storage": false
+  }
+}

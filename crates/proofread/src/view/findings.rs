@@ -1067,6 +1067,14 @@ impl Proofread {
             .filter(|finding| self.findings.standing(finding.id()).was_sent())
             .count();
         let handoff_count = self.selected_for_handoff();
+        // A provider that does not take reviews says so where the reviewer
+        // would look for the command, not only after pressing it.
+        let muted = cx.theme().muted_foreground;
+        let submit_unavailable = if forge && self.opened_provider(cx).is_some() {
+            self.extensions.read(cx).forge_submit_support().err()
+        } else {
+            None
+        };
         let heading = if forge {
             format!(
                 "Private draft · {} · {sent_count} sent to GitHub · {chosen_count} selected for \
@@ -1167,19 +1175,39 @@ impl Proofread {
                                     .xsmall()
                                     .ghost()
                                     .label("Submit review…")
-                                    .accessibility_label(
-                                        "Submit the selected findings and a verdict to GitHub",
-                                    )
-                                    .tooltip(
-                                        "Submit the selected findings and a verdict as a GitHub \
-                                     review. Ctrl+Alt+S",
-                                    )
+                                    .accessibility_label(match &submit_unavailable {
+                                        Some(why) => format!(
+                                            "Submit the selected findings and a verdict, not \
+                                             available: {why}"
+                                        ),
+                                        None => "Submit the selected findings and a verdict to \
+                                                 GitHub"
+                                            .to_owned(),
+                                    })
+                                    .tooltip(match &submit_unavailable {
+                                        Some(why) => why.clone(),
+                                        None => "Submit the selected findings and a verdict as a \
+                                                 GitHub review. Ctrl+Alt+S"
+                                            .to_owned(),
+                                    })
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         this.open_submission(window, cx)
                                     })),
                             )
                         }),
                 )
+                .children(submit_unavailable.map(|why| {
+                    div()
+                        .id("proofread-draft-submit-unavailable")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(why.clone())
+                        .px_3()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(why)
+                }))
                 .child(rows)
                 .on_action(cx.listener(|this, _: &crate::CloseDraft, window, cx| {
                     this.close_draft(window, cx);

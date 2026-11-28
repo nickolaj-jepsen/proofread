@@ -15,7 +15,7 @@ mod support;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
-use support::github::GitHub;
+use support::github::{Discussion, GitHub, ReviewComment};
 use support::plugins::*;
 
 const VIEWER_ID: &str = "dev.proofread.example.text-viewer";
@@ -434,4 +434,344 @@ fn a_formatter_that_answers_badly_fails_alone(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert_eq!(environment.review_files(), before);
+}
+
+// ---------------------------------------------------------------------------
+// A provider that does not support every operation, said honestly
+// ---------------------------------------------------------------------------
+
+const EXAMPLE_FORGE_URL: &str = "https://forge.example.test/acme/widgets/pull/7";
+const EXAMPLE_FINDING: &str = "EXAMPLE: is this label final?";
+
+#[gpui_kit::test]
+fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut TestAppContext) {
+    let environment =
+        Environment::new("http://127.0.0.1:9".to_owned()).with_manual(&["forge-example-plugin"]);
+    let (handle, _view) = open(cx, &environment);
+    load_in_sheet(cx, handle, "dev.proofread.example.forge");
+    open_review_at(cx, handle, EXAMPLE_FORGE_URL);
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-review-title").as_deref(),
+            Some("Fix the widget label")
+        );
+        assert_eq!(
+            window.find("proofread-source-forge/example-forge").label(),
+            Some("Example forge")
+        );
+        // Nothing failed: the provider was never asked for what it did not
+        // declare (it throws if it is).
+        assert!(
+            window
+                .try_find("proofread-forge-failed".to_owned())
+                .is_none()
+        );
+        assert_eq!(
+            label_of(window, "proofread-discussion-unsupported").as_deref(),
+            Some(
+                "Example forge does not support reading a pull request's discussion, so no \
+                 threads are shown. The diff is unaffected."
+            )
+        );
+        assert_eq!(
+            label_of(window, "proofread-revision-unsupported").as_deref(),
+            Some(
+                "Example forge cannot say whether this pull request moved, so Proofread does \
+                 not check for a newer revision. You keep reading the revisions you opened."
+            )
+        );
+    })
+    .unwrap();
+
+    // Everything else works: a private finding, and the handoff of it.
+    write_line(cx, handle, EXAMPLE_FINDING);
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-draft-submit-unavailable").as_deref(),
+            Some(
+                "Example forge does not take reviews from Proofread, so there is no way to \
+                 submit this one from here."
+            )
+        );
+    })
+    .unwrap();
+    click(cx, handle, "proofread-draft-handoff/finding-1");
+    begin_handoff(cx, handle);
+    settle_until(cx, handle, |window| {
+        preview_of(window).contains(EXAMPLE_FINDING)
+    });
+    cx.update_window(handle, |_, window, _| {
+        let text = preview_of(window);
+        for wanted in ["src/widget.js", "acme/widgets", "Fix the widget label"] {
+            assert!(text.contains(wanted), "{wanted}:\n{text}");
+        }
+    })
+    .unwrap();
+}
+
+const GITHUB_OPERATIONS: &str =
+    "operations: [\"open\", \"threads\", \"reply\", \"revisions\", \"submit\"],";
+
+/// The bundled GitHub package, declaring only `operations`, as a provider that
+/// does less would.
+fn github_declaring(api: String, operations: &str) -> Environment {
+    let operations = format!("operations: {operations},");
+    Environment::new(api).with_bundled_changed(move |bundled| {
+        rewrite_script(&bundled.join("github"), GITHUB_OPERATIONS, &operations);
+    })
+}
+
+/// What the endpoint was asked, as paths: the reads GitHub's `open` makes.
+fn targets(github: &GitHub) -> Vec<String> {
+    github
+        .received()
+        .into_iter()
+        .map(|request| format!("{} {}", request.method, request.target))
+        .collect()
+}
+
+fn is_open_read(target: &str) -> bool {
+    target == "GET /repos/octo/proofread/pulls/12"
+        || target.starts_with("GET /repos/octo/proofread/compare/")
+        || target.starts_with("GET /repos/octo/proofread/contents/")
+}
+
+#[gpui_kit::test]
+fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]).with_discussion(
+        "octo",
+        "proofread",
+        12,
+        Discussion {
+            review_comments: Vec::new(),
+            conversation: Vec::new(),
+            reviews: Vec::new(),
+        },
+    );
+    let environment = github_declaring(github.url(), "[\"open\"]");
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, "github");
+    open_pull_request(cx, handle);
+
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-discussion-unsupported".to_owned())
+            .is_some()
+    });
+
+    // Threads: said in words, with the provider named; not an empty list, a
+    // spinner or a failure.
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-discussion-unsupported").as_deref(),
+            Some(
+                "GitHub does not support reading a pull request's discussion, so no threads are \
+                 shown. The diff is unaffected."
+            )
+        );
+        let toggle = window.find("proofread-discussion-toggle");
+        assert_eq!(toggle.label(), Some("Discussion, not supported by GitHub"));
+        assert!(!visible(window, "proofread-discussion-loading"));
+        assert!(!visible(window, "proofread-discussion-failed"));
+        // Revisions: where the reviewer looks for the update check.
+        assert_eq!(
+            label_of(window, "proofread-revision-unsupported").as_deref(),
+            Some(
+                "GitHub cannot say whether this pull request moved, so Proofread does not check \
+                 for a newer revision. You keep reading the revisions you opened."
+            )
+        );
+        let check = window.find("proofread-revision-check");
+        assert_eq!(check.disabled(), Some(true));
+        assert_eq!(
+            check.label(),
+            Some("Check for new revisions, not supported by GitHub")
+        );
+    })
+    .unwrap();
+
+    write_line(cx, handle, FINDING);
+    show_draft(cx, handle);
+    click(cx, handle, "proofread-draft-handoff/finding-1");
+    cx.update_window(handle, |_, window, _| {
+        // Submit: where the reviewer looks for the command.
+        let why = "GitHub does not take reviews from Proofread, so there is no way to submit \
+                   this one from here.";
+        assert_eq!(
+            label_of(window, "proofread-draft-submit-unavailable").as_deref(),
+            Some(why)
+        );
+        assert!(
+            window
+                .find("proofread-draft-submit")
+                .label()
+                .unwrap()
+                .contains(why)
+        );
+    })
+    .unwrap();
+
+    // The commands themselves ask nothing of the plugin and say the same.
+    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "ctrl-alt-u");
+    cx.update_window(handle, |_, window, _| {
+        assert!(!visible(window, "proofread-submission"), "no dialog opens");
+        let notice = label_of(window, "proofread-finding-notice").unwrap();
+        assert!(
+            notice.starts_with("GitHub does not take reviews from Proofread"),
+            "{notice}"
+        );
+    })
+    .unwrap();
+    let asked = targets(&github);
+    assert!(
+        asked.iter().all(|target| is_open_read(target)),
+        "the plugin was asked only to open, so only open's reads reached GitHub: {asked:?}"
+    );
+    assert!(github.writes().is_empty());
+
+    // Everything else works: the finding is private, and the handoff has it.
+    begin_handoff(cx, handle);
+    settle_until(cx, handle, |window| preview_of(window).contains(FINDING));
+    cx.update_window(handle, |_, window, _| {
+        let text = preview_of(window);
+        for wanted in [FINDING, "src/lib.rs", HEAD_SHA] {
+            assert!(text.contains(wanted), "{wanted}:\n{text}");
+        }
+    })
+    .unwrap();
+    assert!(!environment.review_files().is_empty());
+}
+
+fn one_thread() -> Discussion {
+    Discussion {
+        review_comments: vec![ReviewComment {
+            id: 1001,
+            in_reply_to: None,
+            path: "src/lib.rs",
+            line: Some(2),
+            original_line: 2,
+            side: "RIGHT",
+            commit: HEAD_SHA,
+            original_commit: HEAD_SHA,
+            subject: "line",
+            author: "grace",
+            body: "Why two readers here?",
+            created_at: "2026-01-02T03:04:05Z",
+        }],
+        conversation: Vec::new(),
+        reviews: Vec::new(),
+    }
+}
+
+#[gpui_kit::test]
+fn a_provider_with_threads_but_no_reply_says_so_on_the_thread(cx: &mut TestAppContext) {
+    let github =
+        GitHub::serving([pull_request()]).with_discussion("octo", "proofread", 12, one_thread());
+    let environment = github_declaring(github.url(), "[\"open\", \"threads\", \"revisions\"]");
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, "github");
+    open_pull_request(cx, handle);
+    settle_until(cx, handle, |window| {
+        visible(window, "proofread-thread/github/1001")
+    });
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-thread-no-reply/github/1001").as_deref(),
+            Some(
+                "GitHub does not support replies from Proofread: there is no way to reply in \
+                 this thread from here."
+            )
+        );
+        assert!(!visible(window, "proofread-thread-reply/github/1001"));
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-alt-n");
+    press(cx, handle, "ctrl-alt-r");
+    cx.update_window(handle, |_, window, _| {
+        assert!(!visible(window, "proofread-reply-editor"));
+        assert_eq!(
+            label_of(window, "proofread-discussion-notice").as_deref(),
+            Some(
+                "GitHub does not support replies from Proofread, so there is nothing to reply \
+                 with here. Your findings and the diff are unaffected."
+            )
+        );
+    })
+    .unwrap();
+    let asked = targets(&github);
+    assert!(
+        asked.iter().all(|target| !target.contains("/user")),
+        "no reply was prepared: {asked:?}"
+    );
+    assert!(github.writes().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_provider_that_does_not_take_every_verdict_shows_it_unavailable_with_the_reason(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url()).with_bundled_changed(|bundled| {
+        rewrite_script(
+            &bundled.join("github"),
+            "verdicts: [\"comment\", \"approve\", \"request-changes\"],",
+            "verdicts: [\"comment\"],",
+        );
+    });
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, "github");
+    open_pull_request(cx, handle);
+    write_line(cx, handle, FINDING);
+    press(cx, handle, "ctrl-alt-s");
+    settle_until(cx, handle, |window| visible(window, "proofread-submission"));
+
+    cx.update_window(handle, |_, window, _| {
+        assert_ne!(
+            window
+                .find("proofread-submission-verdict/comment")
+                .disabled(),
+            Some(true)
+        );
+        for (token, words) in [
+            ("approve", "Approve"),
+            ("request-changes", "Request changes"),
+        ] {
+            let button = window.find(format!("proofread-submission-verdict/{token}"));
+            assert_eq!(button.disabled(), Some(true), "{token}");
+            assert_eq!(
+                button.label().map(str::to_owned),
+                Some(format!("Verdict: {words}, not offered by this provider"))
+            );
+        }
+        assert_eq!(
+            label_of(window, "proofread-submission-verdicts-unsupported").as_deref(),
+            Some(
+                "GitHub does not support Approve or Request changes: not offered, so it cannot \
+                 be chosen and then refused."
+            )
+        );
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-alt-3");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            Some("Verdict: none chosen yet")
+        );
+        assert_eq!(
+            label_of(window, "proofread-submission-problem").as_deref(),
+            Some(
+                "GitHub does not take the verdict Request changes, so it is not offered. Choose \
+                 one of the others."
+            )
+        );
+    })
+    .unwrap();
+    assert!(github.writes().is_empty());
 }
