@@ -28,8 +28,8 @@ use crate::action::{
     Refusal, validate_answer,
 };
 
-/// One materialized handoff surface: the format that asked for it, the load
-/// token that issued its access, and the plugin's formatting function.
+/// One materialized finding action surface: the action that asked for it, the load
+/// token that issued its access, and the plugin's action function.
 #[derive(Clone)]
 struct ActionPayload {
     action: String,
@@ -37,7 +37,7 @@ struct ActionPayload {
     compute: u64,
 }
 
-/// Registers the host's handoff component in the one catalog a plugin can
+/// Registers the host's finding-action component in the one catalog a plugin can
 /// construct host elements from.
 pub(crate) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
     registry

@@ -28,8 +28,8 @@ use crate::filter::{
     Refusal, validate_answer,
 };
 
-/// One materialized handoff surface: the format that asked for it, the load
-/// token that issued its access, and the plugin's formatting function.
+/// One materialized file filter surface: the filter that asked for it, the load
+/// token that issued its access, and the plugin's filtering function.
 #[derive(Clone)]
 struct FilterPayload {
     filter: String,
@@ -37,7 +37,7 @@ struct FilterPayload {
     compute: u64,
 }
 
-/// Registers the host's handoff component in the one catalog a plugin can
+/// Registers the host's file-filter component in the one catalog a plugin can
 /// construct host elements from.
 pub(crate) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
     registry
