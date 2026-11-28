@@ -235,6 +235,29 @@ impl Findings {
         Ok(())
     }
 
+    /// Choose or release a finding for the agent handoff, and keep the draft.
+    ///
+    /// This is a separate selection from the forge's: neither changes the
+    /// other, and choosing a finding for a handoff publishes nothing.
+    pub(crate) fn select_for_handoff(
+        &mut self,
+        id: &FindingId,
+        chosen: bool,
+    ) -> Result<(), DraftError> {
+        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
+        draft.select(Destination::Handoff, id, chosen)?;
+        self.keep();
+        Ok(())
+    }
+
+    /// Keep the outcome the reviewer asks of a handoff, and keep the draft.
+    pub(crate) fn set_outcome(&mut self, text: &str) -> Result<(), DraftError> {
+        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
+        draft.set_summary(Destination::Handoff, text)?;
+        self.keep();
+        Ok(())
+    }
+
     /// Release the findings that were sent, and keep the draft. The findings
     /// themselves are not changed.
     pub(crate) fn release(&mut self, ids: &[FindingId]) {

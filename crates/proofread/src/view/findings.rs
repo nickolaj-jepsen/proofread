@@ -850,15 +850,32 @@ impl Proofread {
                 became = format!("{became} · Selected again on purpose. {warning}");
             }
             provenance = format!("{became} · {provenance}");
-            if let Some(selection) = &selection {
-                provenance = format!("{selection} · {provenance}");
-            }
+            // The handoff has its own selection, said beside the GitHub one and
+            // never merged with it: neither changes the other.
+            let for_handoff =
+                draft.is_selected(proofread_review::Destination::Handoff, finding.id());
+            let handoff_words = if for_handoff {
+                "Selected for the handoff"
+            } else {
+                "Not selected for the handoff"
+            };
+            let both_selections = match &selection {
+                Some(github) => format!("{github} · {handoff_words}"),
+                None => handoff_words.to_owned(),
+            };
+            provenance = format!("{both_selections} · {provenance}");
             let described = format!("{label}. {provenance}");
             let chosen = selection.as_deref() == Some("Selected for GitHub");
             let selectable = !finding.is_unmatched();
             let toggle = {
                 let id = id.clone();
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_selection(&id, cx))
+            };
+            let toggle_handoff = {
+                let id = id.clone();
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toggle_handoff_selection(&id, cx)
+                })
             };
             let has_place = finding.shown_file().is_some();
             let unmatched = finding.is_unmatched() && !finding.is_kept_unmatched();
@@ -924,6 +941,26 @@ impl Proofread {
                             .on_click(toggle),
                         )
                     })
+                    .child(
+                        Button::new(ElementId::Name(
+                            format!("proofread-draft-handoff/{}", id.as_str()).into(),
+                        ))
+                        .xsmall()
+                        .ghost()
+                        .selected(for_handoff)
+                        .label(if for_handoff {
+                            "In handoff"
+                        } else {
+                            "Add to handoff"
+                        })
+                        .accessibility_label(if for_handoff {
+                            "This private finding is selected for the agent handoff. Remove it \
+                             from the handoff selection"
+                        } else {
+                            "Select this private finding for the agent handoff"
+                        })
+                        .on_click(toggle_handoff),
+                    )
                     .when(has_place, |this| {
                         this.child(
                             Button::new(ElementId::Name(
@@ -992,15 +1029,18 @@ impl Proofread {
             .iter()
             .filter(|finding| self.findings.standing(finding.id()).was_sent())
             .count();
+        let handoff_count = self.selected_for_handoff();
         let heading = if forge {
             format!(
                 "Private draft · {} · {sent_count} sent to GitHub · {chosen_count} selected for \
-                 GitHub · the originals stay on this device only · Esc closes",
+                 GitHub · {handoff_count} selected for the handoff · the originals stay on this \
+                 device only · Esc closes",
                 findings::count_phrase(count)
             )
         } else {
             format!(
-                "Private draft · {} · on this device only, never sent · Esc closes",
+                "Private draft · {} · on this device only, never sent · {handoff_count} selected \
+                 for the handoff · Esc closes",
                 findings::count_phrase(count)
             )
         };
@@ -1048,6 +1088,23 @@ impl Proofread {
                                 )
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.write_on_comparison(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("proofread-draft-handoff-open")
+                                .xsmall()
+                                .ghost()
+                                .label("Handoff…")
+                                .accessibility_label(
+                                    "Prepare the findings selected for the handoff to copy or \
+                                     save as Markdown",
+                                )
+                                .tooltip(
+                                    "Preview, copy or save the selected findings as a Markdown \
+                                     task for an agent. Nothing is launched. Ctrl+Alt+E",
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.open_handoff(window, cx)
                                 })),
                         )
                         .when(forge, |this| {

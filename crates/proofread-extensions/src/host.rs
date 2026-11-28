@@ -732,8 +732,9 @@ impl ExtensionHost {
     /// Forget the handoff request and whatever answered it. The draft and the
     /// selection are untouched.
     pub fn release_handoff(&mut self, cx: &mut Context<Self>) {
-        self.bridge.borrow_mut().forget_handoff();
-        cx.notify();
+        if self.bridge.borrow_mut().forget_handoff() {
+            cx.notify();
+        }
     }
 
     /// The forge providers the loaded plugin declared, in declaration order.

@@ -767,8 +767,8 @@ impl BridgeState {
     }
 
     /// Forgets the handoff request and whatever answered it.
-    pub(crate) fn forget_handoff(&mut self) {
-        self.handoff.forget();
+    pub(crate) fn forget_handoff(&mut self) -> bool {
+        self.handoff.forget()
     }
 
     /// Stores a validated document for the current request.

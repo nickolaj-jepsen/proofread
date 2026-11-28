@@ -64,6 +64,7 @@ use crate::tools;
 mod coverage;
 mod discussion;
 mod findings;
+mod handoff;
 mod publications;
 mod pull_request;
 mod reading;
@@ -87,6 +88,7 @@ use crate::{CheckForNewRevisions, UpdateReview};
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, ToggleKeys};
 use discussion::DiscussionState;
 use findings::FindingEditor;
+use handoff::HandoffUi;
 use pull_request::{AccountDialog, PullRequestDialog};
 use submission::SubmissionState;
 
@@ -308,6 +310,10 @@ pub struct Proofread {
     submit_focus: FocusHandle,
     /// Takes what the host learned about a review in flight.
     _submit_observer: Subscription,
+    /// The agent handoff: its dialog and what the last copy or save said.
+    handoff: HandoffUi,
+    /// Takes what the format learned about the handoff in preparation.
+    _handoff_observer: Subscription,
     /// What the detail region asks for about findings.
     _detail_subscription: Subscription,
     /// Where the reviewer is reading is written as it moves.
@@ -584,6 +590,9 @@ impl Proofread {
         let submit_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
             this.advance_submission(window, cx);
         });
+        let handoff_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
+            this.advance_handoff(window, cx);
+        });
         let local_subscription = cx.subscribe(&local, |this, _, event, cx| {
             this.on_local_event(event.clone(), cx);
             this.note_review(cx);
@@ -648,6 +657,8 @@ impl Proofread {
             submission: SubmissionState::default(),
             submit_focus,
             _submit_observer: submit_observer,
+            handoff: HandoffUi::default(),
+            _handoff_observer: handoff_observer,
             _detail_subscription: detail_subscription,
             _detail_observer: detail_observer,
             sample: None,
@@ -4942,6 +4953,9 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &crate::SubmitReview, window, cx| {
                 this.open_submission(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::OpenHandoff, window, cx| {
+                this.open_handoff(window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &crate::ShowPublications, window, cx| {

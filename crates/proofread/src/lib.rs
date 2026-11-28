@@ -144,6 +144,13 @@ gpui_kit::actions!(
         CheckForNewRevisions,
         /// Submit the findings selected for GitHub, with a verdict, as a review.
         SubmitReview,
+        /// Prepare the findings selected for an agent as a Markdown handoff to
+        /// preview, copy or save.
+        OpenHandoff,
+        /// Put the previewed handoff on the clipboard.
+        CopyHandoff,
+        /// Save the previewed handoff where the reviewer chooses.
+        SaveHandoff,
         /// Show what was sent to GitHub from this review, and where.
         ShowPublications,
         /// Send the review the confirmation shows, once.
@@ -202,6 +209,10 @@ const SUBMIT_CONFIRM_KEY_CONTEXT: &str = "ProofreadSubmitConfirm";
 /// The key context of the submission dialog, in which the verdict is chosen
 /// from wherever the keyboard is, including the summary field.
 const SUBMISSION_KEY_CONTEXT: &str = "ProofreadSubmission";
+
+/// The key context of the handoff dialog, in which copying and saving are
+/// bound from wherever the keyboard is, including the outcome field.
+const HANDOFF_KEY_CONTEXT: &str = "ProofreadHandoff";
 
 /// The key context in which the changed-file list's navigation is bound.
 const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
@@ -355,6 +366,12 @@ pub fn init(cx: &mut App) {
         // the other.
         KeyBinding::new("ctrl-alt-s", SubmitReview, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-alt-h", ShowPublications, Some(WORKSPACE_KEY_CONTEXT)),
+        // Handing findings to an agent is its own command; the outcome field
+        // keeps Tab for itself, so copying and saving have chords that work
+        // from inside it.
+        KeyBinding::new("ctrl-alt-e", OpenHandoff, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-enter", CopyHandoff, Some(HANDOFF_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-s", SaveHandoff, Some(HANDOFF_KEY_CONTEXT)),
         KeyBinding::new(
             "ctrl-shift-enter",
             SendReview,

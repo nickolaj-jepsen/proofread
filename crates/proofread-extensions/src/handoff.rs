@@ -363,12 +363,15 @@ impl HandoffFamily {
         Ok(true)
     }
 
-    /// Forgets the request, its document and any failure.
-    pub(crate) fn forget(&mut self) {
+    /// Forgets the request, its document and any failure. Returns whether
+    /// there was anything to forget.
+    pub(crate) fn forget(&mut self) -> bool {
+        let held = self.ask.is_some() || self.document.is_some() || self.error.is_some();
         self.generation = self.generation.wrapping_add(1).max(1);
         self.ask = None;
         self.document = None;
         self.error = None;
+        held
     }
 
     pub(crate) fn current(&self) -> Option<&HandoffAsk> {
