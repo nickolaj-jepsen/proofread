@@ -260,6 +260,17 @@ fn file_rows(window: &Window) -> Vec<String> {
 /// Open the repository, choose `main` as the target and `topic` as the
 /// feature, and wait until the comparison is on screen.
 fn review_topic(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
+    review_branches(cx, fixture, "main", "topic")
+}
+
+/// Open the repository, choose `target` and then `feature` by pointer, and wait
+/// until the comparison is on screen.
+fn review_branches(
+    cx: &mut TestAppContext,
+    fixture: &Kinds,
+    target: &str,
+    feature: &str,
+) -> AnyWindowHandle {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -281,21 +292,21 @@ fn review_topic(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
     .expect("open the target picker");
     settle_until(cx, handle, |window, _| {
         window
-            .try_find("proofread-branch-target/refs/heads/main")
+            .try_find(format!("proofread-branch-target/refs/heads/{target}"))
             .is_some()
     });
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-branch-target/refs/heads/main", cx);
+        window.click(format!("proofread-branch-target/refs/heads/{target}"), cx);
         window.render_frame(cx);
     })
     .expect("choose the target");
     settle_until(cx, handle, |window, _| {
         window
-            .try_find("proofread-branch-feature/refs/heads/topic")
+            .try_find(format!("proofread-branch-feature/refs/heads/{feature}"))
             .is_some()
     });
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-branch-feature/refs/heads/topic", cx);
+        window.click(format!("proofread-branch-feature/refs/heads/{feature}"), cx);
     })
     .expect("choose the feature");
     settle_until(cx, handle, |window, _| {
@@ -1203,4 +1214,205 @@ fn narrowing_the_window_does_not_strand_the_keyboard_on_the_list_that_left(
         );
     })
     .expect("reopen a picker");
+}
+
+/// The value a reviewer needs sits at the far end of a line much wider than
+/// either half of a side-by-side diff at laptop width.
+const LONG_LINE: &str = "    let policy = Policy { endpoint: endpoint.to_string(), timeout_secs: 30, \
+     backoff_millis: 250, jitter_millis: 40, user_agent: \"proofread-reader-gate\", max_attempts: 7 };";
+
+/// The client file's base: forty numbered lines.
+fn client_base() -> String {
+    (1..=40).map(|line| format!("line {line}\n")).collect()
+}
+
+/// The client file after the feature: three separate edits (lines 3 and 6 in
+/// one hunk, the long line in another), and nothing else.
+fn client_edited() -> String {
+    (1..=40)
+        .map(|line| match line {
+            3 => "line 3 edited\n".to_owned(),
+            6 => "line 6 edited\n".to_owned(),
+            20 => format!("{LONG_LINE}\n"),
+            other => format!("line {other}\n"),
+        })
+        .collect()
+}
+
+/// A repository like a reviewer's own: `feature/retry-policy` is checked out,
+/// `main` is the default branch and sorts after it, and the feature carries a
+/// file with several separate edits, a second text file, a binary file and a
+/// mode-only change.
+fn reader_repo() -> Kinds {
+    let dir = TempDir::new().expect("a temporary directory");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .expect("a signature");
+    let regular = 0o100_644;
+    let executable = 0o100_755;
+    let base: Vec<(&str, Vec<u8>, u32)> = vec![
+        ("src/client.rs", client_base().into_bytes(), regular),
+        ("src/server.rs", b"alpha\nbeta\ngamma\n".to_vec(), regular),
+        ("assets/logo.bin", vec![0, 1, 2, 3, 255], regular),
+        (
+            "scripts/build.sh",
+            b"#!/bin/sh\necho build\n".to_vec(),
+            regular,
+        ),
+        ("docs/guide.md", b"guide\n".to_vec(), regular),
+    ];
+    let base_tree = tree(&repository, &base);
+    let root = repository
+        .commit(
+            Some("refs/heads/main"),
+            &signature,
+            &signature,
+            "Open the workspace",
+            &base_tree,
+            &[],
+        )
+        .expect("the root commit");
+    let root_commit = repository.find_commit(root).expect("the root");
+    let feature: Vec<(&str, Vec<u8>, u32)> = vec![
+        ("src/client.rs", client_edited().into_bytes(), regular),
+        ("src/server.rs", b"alpha\nBETA\ngamma\n".to_vec(), regular),
+        ("assets/logo.bin", vec![0, 1, 2, 3, 4, 255], regular),
+        (
+            "scripts/build.sh",
+            b"#!/bin/sh\necho build\n".to_vec(),
+            executable,
+        ),
+        ("docs/handbook.md", b"guide\n".to_vec(), regular),
+        // Long enough that the whole diff does not fit one screen.
+        (
+            "zz/bulk.txt",
+            (1..=120)
+                .map(|line| format!("bulk {line}\n"))
+                .collect::<String>()
+                .into_bytes(),
+            regular,
+        ),
+    ];
+    let feature_tree = tree(&repository, &feature);
+    let tip = repository
+        .commit(
+            Some("refs/heads/feature/retry-policy"),
+            &signature,
+            &signature,
+            "Retry sends",
+            &feature_tree,
+            &[&root_commit],
+        )
+        .expect("the feature commit");
+    let mut main_files = base.clone();
+    main_files.push(("target-only.txt", b"landed on main\n".to_vec(), regular));
+    let main_tree = tree(&repository, &main_files);
+    repository
+        .commit(
+            Some("refs/heads/main"),
+            &signature,
+            &signature,
+            "Land unrelated work",
+            &main_tree,
+            &[&root_commit],
+        )
+        .expect("the main commit");
+    repository
+        .set_head("refs/heads/feature/retry-policy")
+        .expect("check the feature out");
+    repository
+        .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .expect("populate the working tree");
+    drop(root_commit);
+    drop(base_tree);
+    drop(feature_tree);
+    drop(main_tree);
+    Kinds {
+        dir,
+        topic_tip: tip,
+    }
+}
+
+/// The reader's repository, reviewed from the picker, with the client file
+/// selected in the list.
+fn review_reader_repo(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
+    let handle = review_branches(cx, fixture, "main", "feature/retry-policy");
+    cx.simulate_window_resize(handle, size(px(1366.), px(768.)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        select_file_by_name(window, "src/client.rs", cx);
+    })
+    .expect("select the client file");
+    settle_until(cx, handle, |window, _| line_top(window, "line 1").is_some());
+    handle
+}
+
+/// Choose a file by name from the picker, as a keyboard reviewer would.
+fn select_file_by_name(window: &mut Window, name: &str, cx: &mut gpui_kit::App) {
+    window.press("ctrl-g", cx);
+    window.render_frame(cx);
+    window.input(name, cx);
+    window.render_frame(cx);
+    window.press("enter", cx);
+    window.render_frame(cx);
+}
+
+/// A drawn diff line whose text is `text` and which lies inside the diff's
+/// viewport: a line scrolled out of it is not on screen.
+fn on_screen_line(window: &Window, text: &str) -> Option<ElementSnapshot> {
+    let body = window.find("proofread-comparison-region").bounds();
+    window.find_all_by_label(text).into_iter().find(|line| {
+        let bounds = line.bounds();
+        line.role() == Some(Role::Label)
+            && bounds.top() >= body.top()
+            && bounds.bottom() <= body.bottom()
+    })
+}
+
+/// The vertical position of the on-screen diff line whose text is `text`.
+fn line_top(window: &Window, text: &str) -> Option<gpui_kit::Pixels> {
+    on_screen_line(window, text).map(|line| line.bounds().top())
+}
+
+#[gpui_kit::test]
+fn the_arrow_page_and_home_end_keys_scroll_the_diff_once_it_is_read(cx: &mut TestAppContext) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        let start = line_top(window, "line 1").expect("the first line is on screen");
+        window.press("escape", cx);
+        window.press("enter", cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        let after_down = line_top(window, "line 1").expect("one step keeps line 1 in view");
+        assert!(
+            after_down < start,
+            "Down scrolls the diff: {start:?} -> {after_down:?}"
+        );
+        window.press("pagedown", cx);
+        window.render_frame(cx);
+        assert!(
+            line_top(window, "line 1").is_none_or(|top| top < after_down),
+            "Page Down scrolls further"
+        );
+        window.press("end", cx);
+        window.render_frame(cx);
+        assert!(
+            line_top(window, "line 1").is_none(),
+            "End reaches the end of the diff"
+        );
+        window.press("home", cx);
+        window.render_frame(cx);
+        assert!(
+            try_diff_header_top(window, "docs/handbook.md").is_some(),
+            "Home returns to the top of the diff: the first file's header is on screen"
+        );
+    })
+    .expect("scroll the diff from the keyboard");
 }

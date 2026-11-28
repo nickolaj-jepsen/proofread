@@ -3889,7 +3889,10 @@ impl Proofread {
                 .update(cx, |detail, cx| detail.show_next_change(cx))
         }))
         .on_action(cx.listener(|this, _: &FocusDiff, window, cx| {
-            this.detail_focus.focus(window, cx);
+            // The diff's own body, not the pane around it: the arrow, page and
+            // Home/End keys scroll the body only while it holds the focus.
+            this.detail
+                .update(cx, |detail, cx| detail.focus_diff(window, cx));
         }))
         .on_action(
             cx.listener(|this, _: &SelectPreviousRefTip, _, cx| this.select_ref_tip(false, cx)),
