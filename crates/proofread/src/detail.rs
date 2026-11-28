@@ -19,8 +19,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _, rems,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
+    canvas, div, prelude::FluentBuilder as _, px, rems,
 };
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
@@ -32,7 +32,7 @@ use crate::coverage::{CoverageView, FileMark};
 use crate::files::FileEntry;
 use crate::findings::{self, FindingHandler, PRIVATE_NOTE};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
-use crate::{GoToFile, MarkReviewedAndNext, ToggleCoverage, UnmarkReviewed};
+use crate::{GoToFile, MarkReviewedAndNext, UnmarkReviewed};
 use gpui_kit::Action as _;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
@@ -79,6 +79,30 @@ pub(crate) enum DetailEvent {
     Edit(FindingId),
     /// Remove an existing finding.
     Remove(FindingId),
+    /// The reviewer chose how coverage is collected.
+    SetCoverageMode(CoverageMode),
+    /// The reviewer moved off a file in Automatic coverage after the end of its
+    /// displayed diff had been on screen while it was the file on show.
+    LeftAfterItsEnd {
+        comparison: ComparisonId,
+        file: FileId,
+    },
+}
+
+/// What Automatic coverage has seen of the one file the reviewer is on.
+///
+/// It exists only for what was actually painted: a file the reviewer passed
+/// over before a frame drew it has none, so mere selection cannot mark it.
+#[derive(Clone, Debug)]
+struct Visit {
+    comparison: ComparisonId,
+    file: FileId,
+    /// The end of the file's displayed diff was inside the diff's viewport in
+    /// a painted frame of this visit.
+    end_shown: bool,
+    /// The reviewer unmarked the file during this visit, so leaving it does not
+    /// mark it again.
+    unmarked: bool,
 }
 
 /// The comparison currently displayed, with its selected file and change.
@@ -255,6 +279,8 @@ pub struct ReviewDetail {
     /// The reviewer's coverage of the comparison, or `None` where there is no
     /// review to cover.
     coverage: Option<CoverageView>,
+    /// What Automatic coverage has seen of the file on show.
+    visit: Option<Visit>,
     /// Whether the workspace's file list or file picker already tells which
     /// files have no text diff, so no comparison-wide band need.
     files_listed: bool,
@@ -334,6 +360,7 @@ impl ReviewDetail {
             crossed: None,
             keys_open: false,
             coverage: None,
+            visit: None,
             files_listed: false,
             _diff_subscription: diff_subscription,
         }
@@ -369,8 +396,93 @@ impl ReviewDetail {
     /// Show the reviewer's coverage, or none where there is no review to cover.
     pub(crate) fn set_coverage(&mut self, coverage: Option<CoverageView>, cx: &mut Context<Self>) {
         if self.coverage != coverage {
+            // What was seen under another mode is not evidence for this one:
+            // Manual and Off keep no record of the end, and Automatic starts
+            // from what is on screen now.
+            if self.coverage.as_ref().map(|view| view.mode) != coverage.as_ref().map(|v| v.mode) {
+                self.visit = None;
+            }
             self.coverage = coverage;
             cx.notify();
+        }
+    }
+
+    fn collecting_automatically(&self) -> bool {
+        self.coverage
+            .as_ref()
+            .is_some_and(|view| view.mode == CoverageMode::Automatic)
+    }
+
+    /// The end of the displayed diff of the file at `path` was painted, and was
+    /// or was not inside the diff's viewport. Seeing it once is enough: having
+    /// seen the end, scrolling back up does not take it back.
+    fn end_painted(&mut self, path: &str, visible: bool, cx: &mut Context<Self>) {
+        if !visible
+            || !self.collecting_automatically()
+            || self.selected_file_path().as_deref() != Some(path)
+        {
+            return;
+        }
+        let (Some(comparison), Some(file)) = (
+            self.comparison.as_ref().map(|held| held.id().clone()),
+            self.selected_file_id(),
+        ) else {
+            return;
+        };
+        let visit = match &mut self.visit {
+            Some(visit) if visit.file == file && visit.comparison == comparison => visit,
+            slot => slot.insert(Visit {
+                comparison,
+                file,
+                end_shown: false,
+                unmarked: false,
+            }),
+        };
+        if !visit.end_shown && !visit.unmarked {
+            visit.end_shown = true;
+            cx.notify();
+        }
+    }
+
+    /// The reviewer unmarked the selected file: leaving it does not mark it
+    /// again, and what was seen of its end is not counted again this visit.
+    pub(crate) fn note_unmarked(&mut self, cx: &mut Context<Self>) {
+        let (Some(comparison), Some(file)) = (
+            self.comparison.as_ref().map(|held| held.id().clone()),
+            self.selected_file_id(),
+        ) else {
+            return;
+        };
+        self.visit = Some(Visit {
+            comparison,
+            file,
+            end_shown: false,
+            unmarked: true,
+        });
+        cx.notify();
+    }
+
+    /// End the visit if the reviewer is no longer on its file; say so when its
+    /// end had been shown. `leaving` ends it whatever is selected, for a
+    /// comparison about to be replaced.
+    fn settle_visit(&mut self, leaving: bool, cx: &mut Context<Self>) {
+        let Some(visit) = self.visit.as_ref() else {
+            return;
+        };
+        let still_there = !leaving
+            && self.selected_file_id().as_ref() == Some(&visit.file)
+            && self.comparison.as_ref().map(Comparison::id) == Some(&visit.comparison);
+        if still_there {
+            return;
+        }
+        if let Some(visit) = self.visit.take()
+            && visit.end_shown
+            && !visit.unmarked
+        {
+            cx.emit(DetailEvent::LeftAfterItsEnd {
+                comparison: visit.comparison,
+                file: visit.file,
+            });
         }
     }
 
@@ -605,6 +717,7 @@ impl ReviewDetail {
     /// cleared: navigating away and back must return the reviewer to the same
     /// file and change, not to the comparison's first one.
     fn reset(&mut self, cx: &mut Context<Self>) {
+        self.settle_visit(true, cx);
         self.remember_shown();
         self.picked = None;
         self.crossed = None;
@@ -949,6 +1062,7 @@ impl ReviewDetail {
     }
 
     fn reveal_file(&mut self, cx: &mut Context<Self>) {
+        self.settle_visit(false, cx);
         self.crossed = None;
         self.sync_diff(cx);
         let Some(shown) = self.shown.as_ref() else {
@@ -1010,6 +1124,7 @@ impl ReviewDetail {
     }
 
     fn reveal_change(&mut self, cx: &mut Context<Self>) {
+        self.settle_visit(false, cx);
         self.sync_diff(cx);
         self.scroll_to_change(cx);
         // Moving to another file is an explicit artifact selection too.
@@ -1506,17 +1621,38 @@ fn end_path(id: &ElementId) -> Option<String> {
 }
 
 /// The line under a file's last line: the diff is over, and what comes next.
-fn end_marker(path: String, cx: &mut App) -> gpui_kit::AnyElement {
+///
+/// When it is painted it reports whether it lies wholly inside the viewport the
+/// diff is clipped to: that is what "the end was visible" means to Automatic
+/// coverage, so a marker that is laid out but scrolled out of view, or never
+/// painted at all, is not an end the reviewer saw.
+fn end_marker(path: String, detail: Entity<ReviewDetail>, cx: &mut App) -> gpui_kit::AnyElement {
     let text = format!("End of the diff of {path}");
+    let reported = path.clone();
     div()
         .id(end_marker_id(&path))
         .role(Role::Label)
         .test_support()
         .aria_label(text.clone())
+        .relative()
         .px_3()
         .py_1()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    let viewport = window.content_mask().bounds;
+                    let visible = bounds.size.height > px(0.)
+                        && bounds.top() >= viewport.top()
+                        && bounds.bottom() <= viewport.bottom();
+                    detail.update(cx, |detail, cx| detail.end_painted(&reported, visible, cx));
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
         .child(text)
         .into_any_element()
 }
@@ -1613,12 +1749,13 @@ impl ReviewDetail {
         );
         let detail = cx.entity();
         let adding = detail.clone();
+        let ending = detail.clone();
         let cards = std::rc::Rc::new(lines.clone());
         let diff = diff
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
                 if let Some(path) = end_path(annotation.id()) {
-                    return end_marker(path, cx);
+                    return end_marker(path, ending.clone(), cx);
                 }
                 let found = cards
                     .iter()
@@ -1709,7 +1846,8 @@ impl ReviewDetail {
                       label: &'static str,
                       name: &'static str,
                       tip: &'static str,
-                      selected: bool| {
+                      choice: CoverageMode| {
+            let selected = choice == mode;
             Button::new(id)
                 .xsmall()
                 .ghost()
@@ -1717,11 +1855,11 @@ impl ReviewDetail {
                 .accessibility_label(name)
                 .tooltip(tip)
                 .selected(selected)
-                .on_click(move |_, window, cx| {
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     if !selected {
-                        window.dispatch_action(ToggleCoverage.boxed_clone(), cx);
+                        cx.emit(DetailEvent::SetCoverageMode(choice));
                     }
-                })
+                }))
         };
         let selected = self.selected_file_id();
         let state = selected
@@ -1761,7 +1899,19 @@ impl ReviewDetail {
                     "Switch coverage to Manual"
                 },
                 "You mark each file reviewed · Ctrl+Alt+M switches coverage on or off",
-                mode == CoverageMode::Manual,
+                CoverageMode::Manual,
+            ))
+            .child(toggle(
+                "proofread-coverage-automatic",
+                "Automatic",
+                if mode == CoverageMode::Automatic {
+                    "Coverage is Automatic: moving on from a file whose end you saw marks it reviewed"
+                } else {
+                    "Switch coverage to Automatic"
+                },
+                "Moving on from a file marks it reviewed once the end of its diff was on screen. \
+                 Mere selection never does",
+                CoverageMode::Automatic,
             ))
             .child(toggle(
                 "proofread-coverage-off",
@@ -1772,7 +1922,7 @@ impl ReviewDetail {
                     "Switch coverage off"
                 },
                 "Show and collect no coverage. Marks already made are kept · Ctrl+Alt+M",
-                mode == CoverageMode::Off,
+                CoverageMode::Off,
             ));
         if !mode.is_shown() {
             strip = strip.child(
@@ -1808,6 +1958,19 @@ impl ReviewDetail {
                     .aria_label(text.clone())
                     .child(text),
             );
+            if mode == CoverageMode::Automatic
+                && !reviewed
+                && let Some(rule) = self.automatic_rule_note()
+            {
+                strip = strip.child(
+                    div()
+                        .id("proofread-coverage-rule")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(rule)
+                        .child(rule),
+                );
+            }
             strip = strip.child(if reviewed {
                 Button::new("proofread-unmark-reviewed")
                     .xsmall()
@@ -1844,6 +2007,20 @@ impl ReviewDetail {
             );
         }
         strip.into_any_element()
+    }
+
+    /// What leaving the selected file will do under the automatic rule.
+    fn automatic_rule_note(&self) -> Option<&'static str> {
+        let file = self.selected_file_id()?;
+        if self.end_of_diff().is_none() {
+            return Some("No diff end to see: mark it yourself");
+        }
+        let visit = self.visit.as_ref().filter(|visit| visit.file == file);
+        Some(match visit {
+            Some(visit) if visit.unmarked => "Unmarked: leaving will not mark it again",
+            Some(visit) if visit.end_shown => "End shown: will be marked reviewed when you move on",
+            _ => "End not shown yet",
+        })
     }
 
     /// The finding commands, with the reminder that findings are private.

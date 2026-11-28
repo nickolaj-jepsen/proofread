@@ -125,6 +125,10 @@ impl Proofread {
             DetailEvent::WriteOnComparison => self.write_on_comparison(window, cx),
             DetailEvent::Edit(id) => self.edit_finding(id, window, cx),
             DetailEvent::Remove(id) => self.remove_finding(id, cx),
+            DetailEvent::SetCoverageMode(mode) => self.set_coverage_mode(*mode, cx),
+            DetailEvent::LeftAfterItsEnd { comparison, file } => {
+                self.mark_left_file(comparison, file, cx);
+            }
         }
     }
 

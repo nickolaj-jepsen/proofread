@@ -305,9 +305,9 @@ impl FileMark {
                 ..
             } => format!("Reviewed automatically, after its end was shown · {when}"),
             Self::Reviewed { who, when, .. } => format!("Reviewed by {who} · {when}"),
-            Self::Earlier { who, when } => format!(
-                "Not reviewed: this change differs from the one marked by {who} · {when}"
-            ),
+            Self::Earlier { who, when } => {
+                format!("Not reviewed: this change differs from the one marked by {who} · {when}")
+            }
         }
     }
 
@@ -331,11 +331,7 @@ impl Progress {
         let noun = if self.files == 1 { "file" } else { "files" };
         let mut text = format!("{} of {} {noun} reviewed", self.reviewed, self.files);
         if !self.by.is_empty() {
-            let parts: Vec<String> = self
-                .by
-                .iter()
-                .map(|count| count.tally.clone())
-                .collect();
+            let parts: Vec<String> = self.by.iter().map(|count| count.tally.clone()).collect();
             text.push_str(&format!(" ({})", parts.join(" · ")));
         }
         text
@@ -364,6 +360,8 @@ impl CoverageView {
 pub(crate) struct Coverage {
     store: Option<CoverageStore>,
     mode: CoverageMode,
+    /// The mode that collects, which turning coverage back on returns to.
+    resume: CoverageMode,
     scope: Option<ReviewScope>,
     record: Option<ReviewCoverage>,
     comparison: Option<ComparisonId>,
@@ -389,6 +387,11 @@ impl Coverage {
         Self {
             store,
             mode,
+            resume: if mode.collects() {
+                mode
+            } else {
+                CoverageMode::Manual
+            },
             scope: None,
             record: None,
             comparison: None,
@@ -399,6 +402,16 @@ impl Coverage {
 
     pub(crate) fn mode(&self) -> CoverageMode {
         self.mode
+    }
+
+    /// The mode that switching coverage on or off gives: Off, or else the
+    /// collecting mode last in use (Manual when there was none).
+    pub(crate) fn switched(&self) -> CoverageMode {
+        if self.mode.collects() {
+            CoverageMode::Off
+        } else {
+            self.resume
+        }
     }
 
     /// What to tell the reviewer now, given the file they are on.
@@ -500,6 +513,9 @@ impl Coverage {
     /// Choose how coverage is collected. Marks already made are untouched.
     pub(crate) fn set_mode(&mut self, mode: CoverageMode) {
         self.mode = mode;
+        if mode.collects() {
+            self.resume = mode;
+        }
         self.notice = match &self.store {
             Some(store) => store.save_mode(mode).err().map(|_| {
                 (

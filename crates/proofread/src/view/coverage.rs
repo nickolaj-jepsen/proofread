@@ -47,19 +47,47 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Choose between Manual and Off. Automatic is not offered until its rule
-    /// exists, so choosing never promises marks nothing makes.
+    /// Switch coverage off, or back on in the mode it was last collecting in.
     pub(super) fn toggle_coverage(&mut self, cx: &mut Context<Self>) {
+        self.sync_coverage(cx);
+        let next = self.coverage.switched();
+        self.set_coverage_mode(next, cx);
+    }
+
+    /// Choose how coverage is collected from now on. Marks already made are
+    /// kept as they are, with their sources, and nothing is marked because of
+    /// what was seen under another mode.
+    pub(super) fn set_coverage_mode(&mut self, mode: CoverageMode, cx: &mut Context<Self>) {
         self.sync_coverage(cx);
         if !self.coverage.has_review() {
             return;
         }
-        let next = match self.coverage.mode() {
-            CoverageMode::Off => CoverageMode::Manual,
-            _ => CoverageMode::Off,
-        };
-        self.coverage.set_mode(next);
+        self.coverage.set_mode(mode);
         self.push_coverage(cx);
+    }
+
+    /// The reviewer moved off a file whose end the automatic rule saw: mark it,
+    /// for the change that was on screen, unless it is already reviewed.
+    ///
+    /// Made at the moment of leaving, only while Automatic is still the mode
+    /// and the review the file belongs to is still the one coverage follows.
+    pub(super) fn mark_left_file(
+        &mut self,
+        comparison: &proofread_review::ComparisonId,
+        file: &FileId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.coverage.mode() != CoverageMode::Automatic
+            || self.coverage.comparison() != Some(comparison)
+        {
+            return;
+        }
+        if matches!(
+            self.coverage.mark(file, CoverageSource::Automatic),
+            Ok(true)
+        ) {
+            self.push_coverage(cx);
+        }
     }
 
     /// Mark the selected file reviewed and go to the next file that is not.
@@ -170,9 +198,14 @@ impl Proofread {
             .selected_file_path()
             .unwrap_or_default();
         match self.coverage.unmark(&file) {
-            Ok(true) => self
-                .coverage
-                .say_about(file, format!("Unmarked {path}: it is not reviewed.")),
+            Ok(true) => {
+                if self.coverage.mode() == CoverageMode::Automatic {
+                    self.detail
+                        .update(cx, |detail, cx| detail.note_unmarked(cx));
+                }
+                self.coverage
+                    .say_about(file, format!("Unmarked {path}: it is not reviewed."));
+            }
             Ok(false) => {}
             Err(_) => return,
         }
