@@ -104,7 +104,7 @@ const MAX_FILES: usize = 100;
 const MAX_DESCRIPTION: usize = 8000;
 
 /// The most revisions one review may name.
-const MAX_REVISIONS: usize = 4;
+const MAX_REVISIONS: usize = 6;
 
 const MAX_REVISION_ROLE: usize = 24;
 const MAX_REVISION_NAME: usize = 120;
@@ -277,7 +277,32 @@ pub(crate) enum ForgeOperation {
     /// Supply the reviews of the source.
     List,
     /// Open the review the reviewer's address names.
-    Open { url: String },
+    ///
+    /// With `pinned`, the reviewer already read this review at those revisions
+    /// and asks for the review as it stood there, not as it stands now.
+    Open {
+        url: String,
+        pinned: Option<PinnedRevisions>,
+    },
+}
+
+/// The base and head revision identities an opened review must be read at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedRevisions {
+    base: String,
+    head: String,
+}
+
+impl PinnedRevisions {
+    /// The revisions, or nothing when either is not an identity this contract
+    /// carries.
+    pub fn new(base: &str, head: &str) -> Option<Self> {
+        (is_identity(base) && is_identity(head) && base.len() <= MAX_REVISION_ID && head.len() <= MAX_REVISION_ID)
+            .then(|| Self {
+                base: base.to_owned(),
+                head: head.to_owned(),
+            })
+    }
 }
 
 /// Why a request ended without reviews, in terms a reviewer acts on.
@@ -407,7 +432,7 @@ pub(crate) struct ForgeState {
     round: u32,
     fetching: bool,
     /// The address the reviewer last asked a provider to open.
-    last_open: Option<(String, String)>,
+    last_open: Option<(String, ForgeOperation)>,
     accounts: Option<AccountStore>,
     api_overrides: BTreeMap<String, String>,
 }
@@ -607,6 +632,16 @@ impl ForgeState {
     /// Starts opening the review `url` names, with the provider that opens
     /// links from its host. Returns that provider's id.
     pub(crate) fn request_open(&mut self, url: &str) -> Result<String, String> {
+        self.request_open_at(url, None)
+    }
+
+    /// Starts opening the review `url` names at the revisions the reviewer
+    /// already read it at, when there are any.
+    pub(crate) fn request_open_at(
+        &mut self,
+        url: &str,
+        pinned: Option<PinnedRevisions>,
+    ) -> Result<String, String> {
         let parsed = reqwest::Url::parse(url.trim()).ok().filter(|parsed| {
             matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
         });
@@ -624,18 +659,30 @@ impl ForgeState {
         else {
             return Err(format!("No installed provider opens links from {host}."));
         };
-        let url = parsed.to_string();
-        self.last_open = Some((provider.clone(), url.clone()));
-        self.begin_request(&provider, ForgeOperation::Open { url });
+        let operation = ForgeOperation::Open {
+            url: parsed.to_string(),
+            pinned,
+        };
+        self.last_open = Some((provider.clone(), operation.clone()));
+        self.begin_request(&provider, operation);
         Ok(provider)
     }
 
-    /// Asks the same provider to open the same address again.
+    /// Asks the same provider to open the same address, at the same revisions,
+    /// again.
     pub(crate) fn retry_open(&mut self) -> bool {
-        let Some((provider, url)) = self.last_open.clone() else {
+        let Some((provider, operation)) = self.last_open.clone() else {
             return false;
         };
-        self.begin_request(&provider, ForgeOperation::Open { url })
+        self.begin_request(&provider, operation)
+    }
+
+    /// The provider and address the reviewer last asked to open.
+    pub(crate) fn last_opened(&self) -> Option<(&str, &str)> {
+        match self.last_open.as_ref()? {
+            (provider, ForgeOperation::Open { url, .. }) => Some((provider, url)),
+            _ => None,
+        }
     }
 
     fn begin_request(&mut self, provider: &str, operation: ForgeOperation) -> bool {
@@ -703,7 +750,15 @@ impl ForgeState {
         use serde_json::json;
         let operation = match &request.operation {
             ForgeOperation::List => json!({"kind": "list"}),
-            ForgeOperation::Open { url } => json!({"kind": "open", "url": url}),
+            ForgeOperation::Open { url, pinned: None } => json!({"kind": "open", "url": url}),
+            ForgeOperation::Open {
+                url,
+                pinned: Some(pinned),
+            } => json!({
+                "kind": "open",
+                "url": url,
+                "pinned": {"base": pinned.base, "head": pinned.head},
+            }),
         };
         let mut text_budget = exchange::MAX_TEXT_BYTES;
         let responses: Vec<serde_json::Value> = self
@@ -2050,7 +2105,8 @@ mod tests {
         assert_eq!(
             request.operation,
             ForgeOperation::Open {
-                url: "https://github.com/octo/proofread/pull/12".to_owned()
+                url: "https://github.com/octo/proofread/pull/12".to_owned(),
+                pinned: None,
             }
         );
         assert!(

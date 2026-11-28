@@ -17,6 +17,12 @@
 //   2. the comparison of those two revisions (the merge base and changed files);
 //   3. the content of each changed file on each side.
 //
+// A request may name `pinned` revisions: the base and head a reviewer already
+// read. Rounds 2 and 3 then use those revisions, not the ones the pull request
+// has now, so a pull request that moved on is shown as it was read. Round 1 is
+// still made for the title, the description and the current revisions, which
+// the review states as "Current base" and "Current head" beside the pinned ones.
+//
 // Operations this provider does not declare (listing, threads, replies,
 // verdicts) are not offered by the host; they are future operations on this same
 // contract and need no change to how a request is made.
@@ -105,7 +111,7 @@ function parse(response) {
   return JSON.parse(response.text);
 }
 
-function openPullRequest(generation, provider, url, responses) {
+function openPullRequest(generation, provider, url, pinned, responses) {
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
   const fetch = (requests) =>
@@ -130,7 +136,14 @@ function openPullRequest(generation, provider, url, responses) {
   const pullRefusal = refusal(generation, provider, pull, "pull request");
   if (pullRefusal) return pullRefusal;
   const pr = parse(pull);
-  if (pr.changed_files > MAX_FILES) {
+  // What the review is read at: the pinned revisions when the reviewer already
+  // read it, else what the pull request is now.
+  const baseSha = pinned ? pinned.base : pr.base.sha;
+  const headSha = pinned ? pinned.head : pr.head.sha;
+  // The pull request's own file count describes its current revisions; it says
+  // nothing about the revisions of a pull request that has moved on.
+  const moved = Boolean(pinned) && (pinned.base !== pr.base.sha || pinned.head !== pr.head.sha);
+  if (!moved && pr.changed_files > MAX_FILES) {
     return fail(
       "failed",
       `This pull request changes ${pr.changed_files} files; Proofread opens at most ${MAX_FILES} for now.`,
@@ -143,7 +156,7 @@ function openPullRequest(generation, provider, url, responses) {
     return fetch([
       {
         id: "compare",
-        path: `${base}/compare/${pr.base.sha}...${pr.head.sha}?per_page=100`,
+        path: `${base}/compare/${baseSha}...${headSha}?per_page=100`,
         accept: JSON_ACCEPT,
       },
     ]);
@@ -153,7 +166,13 @@ function openPullRequest(generation, provider, url, responses) {
   const compared = parse(comparison);
   const mergeBase = compared.merge_base_commit.sha;
   const changed = compared.files ?? [];
-  if (changed.length < pr.changed_files) {
+  if (moved && changed.length >= MAX_FILES) {
+    return fail(
+      "failed",
+      `These revisions may change more than ${MAX_FILES} files; Proofread opens at most ${MAX_FILES} for now.`,
+    );
+  }
+  if (!moved && changed.length < pr.changed_files) {
     return fail(
       "failed",
       `GitHub listed ${changed.length} of the ${pr.changed_files} changed files; the rest cannot be shown yet.`,
@@ -172,7 +191,7 @@ function openPullRequest(generation, provider, url, responses) {
         ? { id: `o${index}`, path: `${base}/contents/${encodePath(originalPath)}?ref=${mergeBase}` }
         : null,
       modified: hasModified
-        ? { id: `m${index}`, path: `${base}/contents/${encodePath(file.filename)}?ref=${pr.head.sha}` }
+        ? { id: `m${index}`, path: `${base}/contents/${encodePath(file.filename)}?ref=${headSha}` }
         : null,
     };
   });
@@ -203,15 +222,23 @@ function openPullRequest(generation, provider, url, responses) {
         context: shorten(`${id} · ${state} · ${baseName} ← ${headName}`, MAX_CONTEXT),
         description: description(pr.body),
         revisions: [
-          { role: "Base", name: shorten(baseName, 100), id: pr.base.sha },
-          { role: "Head", name: shorten(headName, 100), id: pr.head.sha },
+          { role: "Base", name: shorten(baseName, 100), id: baseSha },
+          { role: "Head", name: shorten(headName, 100), id: headSha },
           { role: "Merge base", name: shorten(baseName, 100), id: mergeBase },
+          // What the pull request is now, beside what is being read: a later
+          // update can tell the reviewer the two differ.
+          ...(pinned
+            ? [
+                { role: "Current base", name: shorten(baseName, 100), id: pr.base.sha },
+                { role: "Current head", name: shorten(headName, 100), id: pr.head.sha },
+              ]
+            : []),
         ],
         comparisons: [
           {
             id,
             original: { id: mergeBase, label: `${shorten(baseName, 80)}@${mergeBase.slice(0, 7)}` },
-            modified: { id: pr.head.sha, label: `${shorten(headName, 80)}@${pr.head.sha.slice(0, 7)}` },
+            modified: { id: headSha, label: `${shorten(headName, 80)}@${headSha.slice(0, 7)}` },
             files: sides.map((side) => ({
               path: side.file.filename,
               // A renamed file names the path it had, so the reader shows a
@@ -240,7 +267,7 @@ function provide(generation, provider, operationText, responsesText, _cx) {
       message: "GitHub opens a pull request from its address.",
     });
   }
-  return openPullRequest(generation, provider, operation.url, responses);
+  return openPullRequest(generation, provider, operation.url, operation.pinned ?? null, responses);
 }
 
 export default class GitHubProvider extends View {

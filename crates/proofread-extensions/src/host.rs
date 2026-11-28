@@ -33,7 +33,7 @@ use crate::catalog::PluginCatalog;
 use crate::exchange::{self, ProviderResponse};
 use crate::forge::{
     DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeFailure, ForgeProviderContribution,
-    ForgeState, ProviderOptions, REGISTER_PROVIDER_FUNCTION,
+    ForgeState, PinnedRevisions, ProviderOptions, REGISTER_PROVIDER_FUNCTION,
 };
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
@@ -727,6 +727,38 @@ impl ExtensionHost {
         self.refresh_loaded_view(cx);
         cx.notify();
         Ok(provider)
+    }
+
+    /// Open the review an address names as it stood at the revisions the
+    /// reviewer already read it at, and return the provider's id.
+    ///
+    /// The provider is asked for those revisions and no others: a review that
+    /// has moved on since is not shown in their place. It is the same read-only
+    /// request as [`Self::open_forge_review`], with the revisions named.
+    pub fn open_forge_review_at(
+        &mut self,
+        url: &str,
+        base: &str,
+        head: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let Some(pinned) = PinnedRevisions::new(base, head) else {
+            return Err("The saved revisions are not identities a provider can read.".to_owned());
+        };
+        let provider = self.forge.borrow_mut().request_open_at(url, Some(pinned))?;
+        self.fetch = None;
+        self.refresh_loaded_view(cx);
+        cx.notify();
+        Ok(provider)
+    }
+
+    /// The provider and address the reviewer last asked to open, when one was
+    /// opened by address.
+    pub fn forge_opened_address(&self) -> Option<(String, String)> {
+        self.forge
+            .borrow()
+            .last_opened()
+            .map(|(provider, url)| (provider.to_owned(), url.to_owned()))
     }
 
     /// Ask the provider to open the address it last opened again, such as
