@@ -28,6 +28,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::group::{GroupContext, GroupRequest, GroupState, GroupingState};
+use crate::handoff::{HandoffAsk, HandoffDocument, HandoffFamily, HandoffFormat, HandoffState};
 
 use gpui_kit::{App, Global};
 use proofread_review::ArtifactInput;
@@ -338,6 +339,10 @@ pub(crate) struct BridgeState {
     /// one unload removes both capabilities without either borrowing the
     /// other's result.
     groups: GroupState,
+    /// The handoff-format family: its formats (each owned by the plugin load
+    /// that declared it), the request last made, and the document or failure
+    /// that answered it.
+    handoff: HandoffFamily,
 }
 
 impl BridgeState {
@@ -388,6 +393,7 @@ impl BridgeState {
             self.groups.clear();
             self.group_owner = None;
         }
+        self.handoff.unload(plugin);
     }
 
     fn clear_comparison_owner(&mut self) {
@@ -704,6 +710,85 @@ impl BridgeState {
         let session = self.groups.register_provider(id, title, session)?;
         self.group_owner = Some((plugin, session));
         Ok(session)
+    }
+
+    /// Declares a handoff format for the plugin currently loading.
+    ///
+    /// Unlike comparison tools and grouping, any number of plugins may provide
+    /// formats; only a duplicate format id is refused.
+    pub(crate) fn register_handoff_format(
+        &mut self,
+        id: &str,
+        title: &str,
+        media_type: &str,
+    ) -> Result<u64, String> {
+        let Some((plugin, session)) = self.loading.clone() else {
+            return Err(format!(
+                "{} is only available while a plugin is loading",
+                crate::handoff::HANDOFF_HOST_FUNCTION
+            ));
+        };
+        self.handoff
+            .register(&plugin, session, id, title, media_type)
+    }
+
+    /// The handoff formats the loaded plugins declared.
+    pub(crate) fn handoff_formats(&self) -> Vec<HandoffFormat> {
+        self.handoff.formats()
+    }
+
+    /// One declared handoff format.
+    pub(crate) fn handoff_format(&self, id: &str) -> Option<&HandoffFormat> {
+        self.handoff.format(id)
+    }
+
+    /// The load session that owns a handoff format, or zero.
+    pub(crate) fn handoff_session(&self, id: &str) -> u64 {
+        self.handoff.session_of(id)
+    }
+
+    /// The request the formatters are asked to answer, if any.
+    pub(crate) fn handoff_ask(&self) -> Option<&HandoffAsk> {
+        self.handoff.current()
+    }
+
+    /// Whether the current handoff request has its answer or its failure.
+    pub(crate) fn handoff_settled(&self) -> bool {
+        self.handoff.is_settled()
+    }
+
+    /// Asks a format for a document; true when the request changed.
+    pub(crate) fn ask_handoff(
+        &mut self,
+        format: &str,
+        request: proofread_review::HandoffRequest,
+    ) -> Result<bool, String> {
+        self.handoff.ask(format, request)
+    }
+
+    /// Forgets the handoff request and whatever answered it.
+    pub(crate) fn forget_handoff(&mut self) {
+        self.handoff.forget();
+    }
+
+    /// Stores a validated document for the current request.
+    pub(crate) fn store_handoff(
+        &mut self,
+        token: u64,
+        generation: u64,
+        document: HandoffDocument,
+    ) -> bool {
+        self.handoff.store(token, generation, document)
+    }
+
+    /// Records why the current handoff request has no document.
+    pub(crate) fn fail_handoff(&mut self, token: u64, generation: u64, message: String) -> bool {
+        self.handoff.fail(token, generation, message)
+    }
+
+    /// What the handoff family holds for the request last made.
+    pub(crate) fn handoff_state(&self) -> HandoffState {
+        self.handoff.state()
     }
 
     /// The load session of the plugin that owns the grouping family.

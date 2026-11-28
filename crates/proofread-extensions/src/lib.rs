@@ -95,6 +95,28 @@
 //! has nothing to organize instead of claiming a computation that is not
 //! running.
 //!
+//! # The handoff bridge
+//!
+//! A handoff format is a fourth, separate family: its own host function
+//! (`register_handoff_format(id, title, mediaType)`), its own native
+//! `HandoffFormatter` element, request, answer and state. When the reviewer asks
+//! for an agent handoff, the host gives the formatter one JSON request
+//! (`proofread.handoff-request/1`) holding only the *selected* findings with
+//! their place and surrounding lines, the review's identity, the exact
+//! revisions and the reviewer's requested outcome; it never holds unselected
+//! findings, the forge selection or summary, coverage, publication history, a
+//! token or a local path, and the formatter has no network, forge or account
+//! access through this contract. The formatter answers with one document
+//! (`proofread.handoff-document/1`: media type, a suggested file name, text).
+//! The host refuses a document that breaks the contract (schema or version,
+//! more than 512 KiB, unprintable text, an unsafe file name, another media type
+//! than the format declared), drops an answer for an older request as stale, and
+//! previews, copies and saves exactly the text it accepted. Formats are keyed by
+//! id and owned by the plugin load that declared them, so several plugins may
+//! each provide formats; unloading one removes its formats without touching the
+//! draft or the selection. The request and answer shapes are documented on the
+//! `handoff` module and in the bundled Markdown formatter's header.
+//!
 //! # Several plugins at once
 //!
 //! Any number of plugins may be loaded together. Each load gets its own session
@@ -153,6 +175,8 @@ mod forge;
 mod forge_surface;
 mod group;
 mod group_surface;
+mod handoff;
+mod handoff_surface;
 mod host;
 mod slot;
 mod sources;
@@ -172,6 +196,11 @@ pub use forge::{
 pub use group::{
     GROUPING_COMPONENT, GROUPING_HOST_FUNCTION, GroupingProviderContribution, GroupingState,
     PluginGroupError,
+};
+pub use handoff::{
+    HANDOFF_COMPONENT, HANDOFF_DOCUMENT_SCHEMA, HANDOFF_HOST_FUNCTION, HANDOFF_REQUEST_SCHEMA,
+    HandoffDocument, HandoffFormat, HandoffState, MAX_DOCUMENT_BYTES, MAX_FILE_NAME_CHARS,
+    safe_file_name,
 };
 pub use host::{
     DiscoveryProblem, ExtensionHost, LoadFailure, PluginEntry, PluginOrigin, PluginStatus,

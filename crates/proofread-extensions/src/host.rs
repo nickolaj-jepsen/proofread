@@ -39,6 +39,8 @@ use crate::forge::{
 };
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
+use crate::handoff;
+use crate::handoff::{HandoffFormat, HandoffState};
 use crate::sources::ExtensionSources;
 use crate::surface;
 
@@ -344,6 +346,7 @@ impl ExtensionHost {
         let module_forge = forge.clone();
         let module_group = bridge.clone();
         let module_headless = forge.clone();
+        let module_handoff = bridge.clone();
         let module = HostModule::new(HOST_MODULE)
             .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
                 register_contribution(&module_bridge, arguments)
@@ -363,6 +366,12 @@ impl ExtensionHost {
                 group::GROUPING_HOST_FUNCTION,
                 move |arguments: &HostArguments| group::register_provider(&module_group, arguments),
             )
+            .function(
+                handoff::HANDOFF_HOST_FUNCTION,
+                move |arguments: &HostArguments| {
+                    handoff::register_format(&module_handoff, arguments)
+                },
+            )
             .declarations(
                 "export function register_comparison_tool(id: string, title: string, \
                  mediaType: string, sourceMediaTypes?: string[]): number;\n\
@@ -370,7 +379,9 @@ impl ExtensionHost {
                  options?: { operations?: string[]; verdicts?: string[]; hosts?: string[]; \
                  api?: string }): number;\n\
                  export function declare_headless(): void;\n\
-                 export function register_grouping_provider(id: string, title: string): number;\n",
+                 export function register_grouping_provider(id: string, title: string): number;\n\
+                 export function register_handoff_format(id: string, title: string, \
+                 mediaType: string): number;\n",
             );
         let manager = match manager.with_host_module(module) {
             Ok(manager) => manager,
@@ -681,6 +692,47 @@ impl ExtensionHost {
     pub fn suspend_review(&mut self, cx: &mut Context<Self>) {
         self.bridge.borrow_mut().suspend_group_review();
         self.refresh_loaded_view(cx);
+        cx.notify();
+    }
+
+    /// The handoff formats the loaded plugins declared.
+    ///
+    /// Any number of plugins may each provide formats; the reviewer's own
+    /// commands do not depend on which plugin that is.
+    pub fn handoff_formats(&self) -> Vec<HandoffFormat> {
+        self.bridge.borrow().handoff_formats()
+    }
+
+    /// What the handoff formatters answered to the request last made.
+    pub fn handoff_state(&self) -> HandoffState {
+        self.bridge.borrow().handoff_state()
+    }
+
+    /// Ask a handoff format for a document.
+    ///
+    /// The request is bounded plain data built from the selected findings and
+    /// the review's identity. Asking again for what was already asked changes
+    /// nothing. Anything the formatter answered before for another request is
+    /// dropped: it can never be shown for this one, and a late answer for the
+    /// older request is refused when it arrives.
+    pub fn prepare_handoff(
+        &mut self,
+        format: &str,
+        request: proofread_review::HandoffRequest,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let changed = self.bridge.borrow_mut().ask_handoff(format, request)?;
+        if changed {
+            self.refresh_loaded_view(cx);
+            cx.notify();
+        }
+        Ok(())
+    }
+
+    /// Forget the handoff request and whatever answered it. The draft and the
+    /// selection are untouched.
+    pub fn release_handoff(&mut self, cx: &mut Context<Self>) {
+        self.bridge.borrow_mut().forget_handoff();
         cx.notify();
     }
 

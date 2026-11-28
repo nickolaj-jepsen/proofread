@@ -99,6 +99,7 @@ pub(crate) fn registry() -> Result<FrozenComponentRegistry, RegistryError> {
     // component module) but not its contract, token, or state.
     crate::forge_surface::register(&mut registry)?;
     crate::group_surface::register(&mut registry)?;
+    crate::handoff_surface::register(&mut registry)?;
     registry.freeze()
 }
 
