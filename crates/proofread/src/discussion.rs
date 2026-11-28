@@ -31,11 +31,17 @@ use crate::findings::ReviewScope;
 
 /// The words that say, wherever a thread is read, that it is shared and where
 /// it comes from.
-pub(crate) const THREAD_NOTE: &str = "GitHub thread";
+pub(crate) fn thread_note(provider: &str) -> String {
+    format!("{provider} thread")
+}
 
 /// The keys of the discussion, said where the keys of the diff are.
-pub(crate) const THREAD_KEYS: &str = " · GitHub threads: Ctrl+Alt+N next · Ctrl+Alt+P previous · \
-     Ctrl+Alt+R reply · Ctrl+Alt+T discussion · Ctrl+Alt+Shift+T refresh";
+pub(crate) fn thread_keys(provider: &str) -> String {
+    format!(
+        " · {provider} threads: Ctrl+Alt+N next · Ctrl+Alt+P previous · \
+         Ctrl+Alt+R reply · Ctrl+Alt+T discussion · Ctrl+Alt+Shift+T refresh"
+    )
+}
 
 /// What became of the last attempt to post a reply to one thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,9 +58,9 @@ pub(crate) enum ReplyOutcome {
 
 impl ReplyOutcome {
     /// The words the thread says about it.
-    pub(crate) fn words(&self) -> String {
+    pub(crate) fn words(&self, provider: &str) -> String {
         match self {
-            Self::Sent => "Reply sent to GitHub. It is now part of this thread.".to_owned(),
+            Self::Sent => format!("Reply sent to {provider}. It is now part of this thread."),
             Self::NotPosted(why) => format!("Reply NOT posted. {why} Your text is kept."),
             Self::Unknown(why) => format!(
                 "Reply NOT confirmed. {why} Refresh the discussion to check whether it arrived. \
@@ -87,6 +93,8 @@ pub(crate) struct ShownThread {
     /// replies from Proofread, so the card can say so instead of showing no
     /// reply control without a word.
     pub(crate) reply_unsupported: Option<String>,
+    /// The title of the provider the thread comes from.
+    pub(crate) provider: String,
 }
 
 impl ShownThread {
@@ -149,10 +157,10 @@ pub(crate) fn time_words(time: &str) -> String {
 }
 
 /// The count of threads, said as a phrase for a row's name.
-pub(crate) fn count_phrase(count: usize) -> String {
+pub(crate) fn count_phrase(count: usize, provider: &str) -> String {
     match count {
-        1 => "1 GitHub thread".to_owned(),
-        count => format!("{count} GitHub threads"),
+        1 => format!("1 {provider} thread"),
+        count => format!("{count} {provider} threads"),
     }
 }
 
@@ -180,14 +188,14 @@ pub(crate) fn comment_line(comment: &ThreadComment) -> String {
 
 /// The whole of a thread as one accessible name.
 pub(crate) fn thread_label(shown: &ShownThread) -> String {
-    let mut label = format!("{THREAD_NOTE} on {}", shown.place());
+    let mut label = format!("{} on {}", thread_note(&shown.provider), shown.place());
     for comment in shown.thread.comments() {
         label.push_str(" | ");
         label.push_str(&comment_line(comment));
     }
     if let Some(outcome) = &shown.outcome {
         label.push_str(" | ");
-        label.push_str(&outcome.words());
+        label.push_str(&outcome.words(&shown.provider));
     }
     if shown.selected {
         label.push_str(" | Selected thread: Ctrl+Alt+R replies in it");
@@ -262,7 +270,7 @@ pub(crate) fn card(
         );
     }
     let outcome = shown.outcome.as_ref().map(|outcome| {
-        let words = outcome.words();
+        let words = outcome.words(&shown.provider);
         div()
             .id(ElementId::Name(
                 format!("proofread-{scope}-outcome/{}", id.as_str()).into(),
@@ -284,7 +292,8 @@ pub(crate) fn card(
     });
     let unsent = shown.unsent.as_ref().map(|unsent| {
         let said = format!(
-            "Unsent reply · private to this device, not on GitHub: {}",
+            "Unsent reply · private to this device, not on {}: {}",
+            shown.provider,
             first_words(unsent, 80)
         );
         div()
@@ -299,7 +308,8 @@ pub(crate) fn card(
             .child(said)
     });
     let heading = format!(
-        "{THREAD_NOTE} · {} · {}{}",
+        "{} · {} · {}{}",
+        thread_note(&shown.provider),
         shown.place(),
         match shown.thread.comments().len() {
             1 => "1 comment".to_owned(),
@@ -373,12 +383,15 @@ pub(crate) fn card(
                     .xsmall()
                     .outline()
                     .label(if shown.unsent.is_some() {
-                        "Continue reply on GitHub…"
+                        format!("Continue reply on {}…", shown.provider)
                     } else {
-                        "Reply on GitHub…"
+                        format!("Reply on {}…", shown.provider)
                     })
-                    .accessibility_label("Reply in this thread on GitHub")
-                    .tooltip("Reply in this thread on GitHub. Ctrl+Alt+R")
+                    .accessibility_label(format!("Reply in this thread on {}", shown.provider))
+                    .tooltip(format!(
+                        "Reply in this thread on {}. Ctrl+Alt+R",
+                        shown.provider
+                    ))
                     .on_click(move |_: &ClickEvent, window, cx| on_reply(&reply_id, window, cx)),
                 ),
             )

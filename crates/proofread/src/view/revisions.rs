@@ -540,7 +540,7 @@ impl Proofread {
         if let Some(behind) = revisions.announced() {
             let row = Self::notice_row(
                 "proofread-revision-notice",
-                behind.text(),
+                behind.text(&self.opened_provider_title(cx)),
                 Some(behind.full()),
                 false,
                 cx,

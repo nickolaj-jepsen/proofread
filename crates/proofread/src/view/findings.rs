@@ -801,6 +801,7 @@ impl Proofread {
             .iter()
             .map(|finding| self.draft_action_buttons(finding.id(), &offers, cx))
             .collect();
+        let provider = self.opened_provider_title(cx);
         let theme = cx.theme();
         let count = draft.findings().len();
         let forge = self.is_forge_review();
@@ -862,22 +863,23 @@ impl Proofread {
             {
                 provenance.push_str(&format!(" · {note}"));
             }
-            // Whether it goes to GitHub, in words: selection is never colour alone.
+            // Whether it goes to the forge, in words: selection is never colour alone.
+            let selected_words = format!("Selected for {provider}");
             let selection = forge.then(|| {
                 if draft.is_selected(proofread_review::Destination::Forge, finding.id()) {
-                    "Selected for GitHub".to_owned()
+                    selected_words.clone()
                 } else if finding.is_unmatched() {
                     "Not selected: it cannot be sent, because its line was not found in the \
                      updated review. Place it on a line, keep it as it is, or remove it."
                         .to_owned()
                 } else {
-                    "Not selected for GitHub".to_owned()
+                    format!("Not selected for {provider}")
                 }
             });
             // What became of it on GitHub, in words, ahead of the rest: where
             // it was sent, or that it never was.
             let standing = self.findings.standing(finding.id());
-            let chosen_now = selection.as_deref() == Some("Selected for GitHub");
+            let chosen_now = selection.as_deref() == Some(selected_words.as_str());
             let mut became = standing.summary(finding.text());
             if forge
                 && chosen_now
@@ -901,7 +903,7 @@ impl Proofread {
             };
             provenance = format!("{both_selections} · {provenance}");
             let described = format!("{label}. {provenance}");
-            let chosen = selection.as_deref() == Some("Selected for GitHub");
+            let chosen = selection.as_deref() == Some(selected_words.as_str());
             let selectable = !finding.is_unmatched();
             let toggle = {
                 let id = id.clone();
@@ -967,13 +969,16 @@ impl Proofread {
                             .disabled(!selectable)
                             .label(if chosen { "Selected" } else { "Select" })
                             .accessibility_label(if chosen {
-                                "This private finding is selected for the GitHub review. Remove \
-                                 it from the selection"
+                                format!(
+                                    "This private finding is selected for the {provider} review. \
+                                     Remove it from the selection"
+                                )
                             } else if selectable {
-                                "Select this private finding for the GitHub review"
+                                format!("Select this private finding for the {provider} review")
                             } else {
-                                "This private finding cannot be selected: its line was not found \
-                                 in the updated review"
+                                "This private finding cannot be selected: its line was not \
+                                 found in the updated review"
+                                    .to_owned()
                             })
                             .on_click(toggle),
                         )
@@ -1077,9 +1082,9 @@ impl Proofread {
         };
         let heading = if forge {
             format!(
-                "Private draft · {} · {sent_count} sent to GitHub · {chosen_count} selected for \
-                 GitHub · {handoff_count} selected for the handoff · the originals stay on this \
-                 device only · Esc closes",
+                "Private draft · {} · {sent_count} sent to {provider} · {chosen_count} selected \
+                 for {provider} · {handoff_count} selected for the handoff · the originals stay \
+                 on this device only · Esc closes",
                 findings::count_phrase(count)
             )
         } else {
@@ -1160,10 +1165,13 @@ impl Proofread {
                                     .xsmall()
                                     .ghost()
                                     .label("History")
-                                    .accessibility_label(
-                                        "Publication history: what was sent to GitHub, and where",
-                                    )
-                                    .tooltip("What was sent to GitHub, and where. Ctrl+Alt+H")
+                                    .accessibility_label(format!(
+                                        "Publication history: what was sent to {provider}, and \
+                                         where"
+                                    ))
+                                    .tooltip(format!(
+                                        "What was sent to {provider}, and where. Ctrl+Alt+H"
+                                    ))
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         this.open_publications(window, cx)
                                     })),
@@ -1180,15 +1188,17 @@ impl Proofread {
                                             "Submit the selected findings and a verdict, not \
                                              available: {why}"
                                         ),
-                                        None => "Submit the selected findings and a verdict to \
-                                                 GitHub"
-                                            .to_owned(),
+                                        None => format!(
+                                            "Submit the selected findings and a verdict to \
+                                             {provider}"
+                                        ),
                                     })
                                     .tooltip(match &submit_unavailable {
                                         Some(why) => why.clone(),
-                                        None => "Submit the selected findings and a verdict as a \
-                                                 GitHub review. Ctrl+Alt+S"
-                                            .to_owned(),
+                                        None => format!(
+                                            "Submit the selected findings and a verdict as a \
+                                             {provider} review. Ctrl+Alt+S"
+                                        ),
                                     })
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         this.open_submission(window, cx)

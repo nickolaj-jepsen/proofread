@@ -928,3 +928,104 @@ fn the_bundled_integrations_work_the_same_when_installed_manually(cx: &mut TestA
     .unwrap();
     assert!(github.writes().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Core wording names the provider that supplied the review
+// ---------------------------------------------------------------------------
+
+const RETITLED_PROVIDER: &str = "Acme Forge";
+const PUSHED_HEAD: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+/// The bundled provider under another title, so every operation is available
+/// and the only thing that differs is the name the reviewer reads.
+fn retitled_github(api: String) -> Environment {
+    Environment::new(api).with_bundled_changed(|bundled| {
+        rewrite_script(
+            &bundled.join("github"),
+            "const PROVIDER_TITLE = \"GitHub\";",
+            &format!("const PROVIDER_TITLE = \"{RETITLED_PROVIDER}\";"),
+        );
+    })
+}
+
+#[gpui_kit::test]
+fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = retitled_github(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, "github");
+    open_pull_request(cx, handle);
+
+    // The selection chip on a finding, and the draft's own heading.
+    write_line(cx, handle, FINDING);
+    show_draft(cx, handle);
+    click(cx, handle, "proofread-draft-select/finding-1");
+    cx.update_window(handle, |_, window, _| {
+        let row = row_with(window, FINDING);
+        assert!(
+            row.contains(&format!("Selected for {RETITLED_PROVIDER}")),
+            "{row}"
+        );
+        let heading = label_of(window, "proofread-draft-heading").expect("the draft heading");
+        assert!(
+            heading.contains(&format!("1 selected for {RETITLED_PROVIDER}")),
+            "{heading}"
+        );
+        for text in [row, heading] {
+            assert!(!text.contains("GitHub"), "{text}");
+        }
+        let button = window.find("proofread-draft-submit");
+        let submit = button.label().unwrap();
+        assert!(submit.contains(RETITLED_PROVIDER) && !submit.contains("GitHub"));
+    })
+    .unwrap();
+
+    // The revision notice after a push.
+    let mut pushed = pull_request();
+    pushed.head_sha = PUSHED_HEAD;
+    github.advance(pushed);
+    press(cx, handle, "ctrl-alt-u");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-revision-notice").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let notice = label_of(window, "proofread-revision-notice").unwrap();
+        assert_eq!(
+            notice,
+            format!(
+                "{RETITLED_PROVIDER} has a newer head: {} → {}",
+                &HEAD_SHA[..7],
+                &PUSHED_HEAD[..7]
+            )
+        );
+    })
+    .unwrap();
+
+    // The publication history, where nothing has been sent yet.
+    press(cx, handle, "ctrl-alt-h");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-history-note").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let note = label_of(window, "proofread-history-note").unwrap();
+        assert!(
+            note.contains(&format!("nothing here changes {RETITLED_PROVIDER}")),
+            "{note}"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+
+    // The submission dialog.
+    press(cx, handle, "ctrl-alt-s");
+    settle_until(cx, handle, |window| visible(window, "proofread-submission"));
+    cx.update_window(handle, |_, window, _| {
+        let words = labels_of(window, gpui_kit::Role::Label).join("\n");
+        assert!(
+            words.contains(&format!("selected for {RETITLED_PROVIDER}")),
+            "{words}"
+        );
+        assert!(!words.contains("GitHub"), "{words}");
+    })
+    .unwrap();
+}

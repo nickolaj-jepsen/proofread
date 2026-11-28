@@ -39,9 +39,7 @@ use proofread_review::{ConversationKind, Placement, SharedThread, ThreadId, Thre
 
 use super::*;
 use crate::detail::DetailEvent;
-use crate::discussion::{
-    self, Replies, ReplyOutcome, ShownThread, THREAD_NOTE, ThreadHandler, first_words,
-};
+use crate::discussion::{self, Replies, ReplyOutcome, ShownThread, ThreadHandler, first_words};
 use crate::drafts::MAX_REPLY_CHARS;
 use crate::findings::ReviewScope;
 
@@ -126,6 +124,20 @@ impl Proofread {
         )
     }
 
+    /// The provider to name when there may be no review open yet: the one that
+    /// opened the review on screen, else the first loaded forge provider.
+    pub(super) fn hint_provider_title(&self, cx: &App) -> String {
+        self.opened_provider(cx)
+            .or_else(|| {
+                self.extensions
+                    .read(cx)
+                    .forge_providers()
+                    .into_iter()
+                    .next()
+            })
+            .map_or_else(|| "A forge".to_owned(), |entry| entry.title().to_owned())
+    }
+
     /// Every thread of the discussion placed on the comparison on screen, in
     /// reading order: the files in their order, lines within a file, then
     /// threads that are not on this comparison.
@@ -134,6 +146,7 @@ impl Proofread {
         let scope = self.shown_scope(cx)?;
         let comparison = self.detail.read(cx).comparison().cloned()?;
         let replyable = self.provider_replies(cx);
+        let provider = self.opened_provider_title(cx);
         // A provider that threads but does not take replies says so on every
         // thread instead of silently offering no reply.
         let reply_unsupported = self
@@ -162,6 +175,7 @@ impl Proofread {
                         selected: self.discussion.cursor.as_ref() == Some(thread.id()),
                         replyable,
                         reply_unsupported: reply_unsupported.clone(),
+                        provider: provider.clone(),
                         thread: thread.clone(),
                     },
                 )
@@ -211,9 +225,10 @@ impl Proofread {
             self.discussion.local += 1;
         }
         let shown = self.shown_threads(cx);
+        let provider = self.opened_provider_title(cx);
         self.discussion.pushed = Some(self.discussion_signature(cx));
         self.detail
-            .update(cx, |detail, cx| detail.set_threads(shown, cx));
+            .update(cx, |detail, cx| detail.set_threads(shown, provider, cx));
         cx.notify();
     }
 
@@ -243,7 +258,10 @@ impl Proofread {
     pub(super) fn toggle_discussion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.threads_state(cx).is_none() {
             self.say_discussion(
-                "A pull request opened from GitHub has a discussion. Open one first.",
+                format!(
+                    "A pull request opened from {} has a discussion. Open one first.",
+                    self.hint_provider_title(cx)
+                ),
                 cx,
             );
             return;
@@ -278,7 +296,11 @@ impl Proofread {
     /// Read the discussion again.
     pub(super) fn refresh_discussion(&mut self, cx: &mut Context<Self>) {
         if self.threads_state(cx).is_none() {
-            self.say_discussion("There is no GitHub discussion to refresh here.", cx);
+            let provider = self.hint_provider_title(cx);
+            self.say_discussion(
+                format!("There is no {provider} discussion to refresh here."),
+                cx,
+            );
             return;
         }
         self.extensions
@@ -303,18 +325,27 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         let Some(shown) = self.shown_threads(cx).filter(|shown| !shown.is_empty()) else {
+            let provider = self.hint_provider_title(cx);
             let note = match self.threads_state(cx) {
-                Some(ForgeThreads::Loaded(_)) => "This pull request has no GitHub threads.",
-                Some(ForgeThreads::Loading) => "The GitHub discussion is still loading.",
+                Some(ForgeThreads::Loaded(_)) => {
+                    format!("This pull request has no {provider} threads.")
+                }
+                Some(ForgeThreads::Loading) => {
+                    format!("The {provider} discussion is still loading.")
+                }
                 Some(ForgeThreads::Unsupported) => {
                     "This provider does not supply a discussion, so there are no threads."
+                        .to_owned()
                 }
-                Some(ForgeThreads::Failed(_)) => {
-                    "The GitHub discussion could not be loaded, so there are no threads to step to."
+                Some(ForgeThreads::Failed(_)) => format!(
+                    "The {provider} discussion could not be loaded, so there are no threads to \
+                     step to."
+                ),
+                None => {
+                    format!("A pull request opened from {provider} has threads. Open one first.")
                 }
-                None => "A pull request opened from GitHub has threads. Open one first.",
             };
-            self.say_discussion(note, cx);
+            self.say_discussion(&note, cx);
             return;
         };
         let current = self
@@ -344,7 +375,8 @@ impl Proofread {
             self.open_discussion(window, cx);
         }
         self.discussion.notice = Some(format!(
-            "GitHub thread {} of {}: {place}",
+            "{} {} of {}: {place}",
+            discussion::thread_note(&self.opened_provider_title(cx)),
             next + 1,
             shown.len()
         ));
@@ -375,8 +407,9 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         let Some(id) = id.or_else(|| self.discussion.cursor.clone()) else {
+            let provider = self.hint_provider_title(cx);
             self.say_discussion(
-                "Choose a GitHub thread first: Ctrl+Alt+N selects the next one.",
+                format!("Choose a {provider} thread first: Ctrl+Alt+N selects the next one."),
                 cx,
             );
             return;
@@ -410,9 +443,13 @@ impl Proofread {
             .get(&id)
             .unwrap_or_default()
             .to_owned();
+        let placeholder = format!(
+            "Your reply to this {} thread",
+            self.opened_provider_title(cx)
+        );
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Your reply to this GitHub thread")
+                .placeholder(placeholder)
                 .default_value(text)
         });
         let thread = id.clone();
@@ -596,7 +633,7 @@ impl Proofread {
                 .as_ref()
                 .is_some_and(|editor| editor.thread == thread);
         if show_in_editor {
-            let words = outcome.words();
+            let words = outcome.words(&self.opened_provider_title(cx));
             if let Some(editor) = &mut self.discussion.editor {
                 editor.problem = Some(words);
             }
@@ -671,6 +708,7 @@ impl Proofread {
             })
             .unwrap_or_default();
         let destination = format!("{repository} “{title}” · the thread on {place}, {started_by}");
+        let provider = self.opened_provider_title(cx);
         let theme = cx.theme();
 
         let mut content = div()
@@ -689,7 +727,7 @@ impl Proofread {
                     cx,
                 ));
                 (
-                    "Post this reply to GitHub?",
+                    format!("Post this reply to {provider}?"),
                     gpui_kit::base::h_flex()
                         .justify_end()
                         .gap_2()
@@ -712,8 +750,10 @@ impl Proofread {
                             Button::new("proofread-reply-post")
                                 .small()
                                 .outline()
-                                .label("Post reply on GitHub")
-                                .accessibility_label("Post this reply on GitHub. Ctrl+Shift+Enter")
+                                .label(format!("Post reply on {provider}"))
+                                .accessibility_label(format!(
+                                    "Post this reply on {provider}. Ctrl+Shift+Enter"
+                                ))
                                 .on_click({
                                     let this = this.clone();
                                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -726,22 +766,22 @@ impl Proofread {
             Some(ForgeWrite::Preparing { .. }) | Some(ForgeWrite::Sending { .. }) => {
                 let sending = matches!(write, Some(ForgeWrite::Sending { .. }));
                 let words = if sending {
-                    "Posting the reply to GitHub… do not close the window."
+                    format!("Posting the reply to {provider}… do not close the window.")
                 } else {
-                    "Preparing the reply with GitHub. Nothing has been sent."
+                    format!("Preparing the reply with {provider}. Nothing has been sent.")
                 };
                 content = content.child(
                     div()
                         .id("proofread-reply-working")
                         .role(Role::Status)
                         .test_support()
-                        .aria_label(words)
+                        .aria_label(words.clone())
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(words),
                 );
                 (
-                    "Reply in this thread on GitHub",
+                    format!("Reply in this thread on {provider}"),
                     gpui_kit::base::h_flex().justify_end().gap_2().child(
                         Button::new("proofread-reply-cancel")
                             .small()
@@ -764,28 +804,30 @@ impl Proofread {
                             .id("proofread-reply-destination")
                             .role(Role::Label)
                             .test_support()
-                            .aria_label(format!("Reply in this thread on GitHub: {destination}"))
+                            .aria_label(format!(
+                                "Reply in this thread on {provider}: {destination}"
+                            ))
                             .text_sm()
                             .font_medium()
-                            .child(format!("Replying on GitHub: {destination}")),
+                            .child(format!("Replying on {provider}: {destination}")),
                     )
                     .child(
                         div()
                             .id("proofread-reply-note")
                             .role(Role::Label)
                             .test_support()
-                            .aria_label(
-                                "This reply is posted to GitHub in this thread, where the pull \
+                            .aria_label(format!(
+                                "This reply is posted to {provider} in this thread, where the pull \
                                  request's participants can read it, once you confirm. It is not \
-                                 a private finding. Until then it stays on this device.",
-                            )
+                                 a private finding. Until then it stays on this device."
+                            ))
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(
-                                "This reply is posted to GitHub in this thread, where the pull \
+                            .child(format!(
+                                "This reply is posted to {provider} in this thread, where the pull \
                                  request's participants can read it, once you confirm. It is not \
-                                 a private finding. Until then it stays on this device.",
-                            ),
+                                 a private finding. Until then it stays on this device."
+                            )),
                     )
                     .child(
                         Textarea::new(&editor.input)
@@ -812,7 +854,7 @@ impl Proofread {
                         .child("Ctrl+Enter reviews the reply before anything is sent · Esc closes and keeps your text"),
                 );
                 (
-                    "Reply in this thread on GitHub",
+                    format!("Reply in this thread on {provider}"),
                     gpui_kit::base::h_flex()
                         .justify_end()
                         .gap_2()
@@ -836,9 +878,9 @@ impl Proofread {
                                 .small()
                                 .outline()
                                 .label("Review reply…")
-                                .accessibility_label(
-                                    "Review this reply before posting it on GitHub",
-                                )
+                                .accessibility_label(format!(
+                                    "Review this reply before posting it on {provider}"
+                                ))
                                 .on_click({
                                     let this = this.clone();
                                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -917,7 +959,10 @@ impl Proofread {
             ))
             .child(line(
                 "proofread-reply-confirm-destination",
-                format!("Posting to GitHub: {destination}"),
+                format!(
+                    "Posting to {}: {destination}",
+                    self.opened_provider_title(cx)
+                ),
             ))
             .child(line("proofread-reply-confirm-account", account))
             .child(line(
@@ -965,17 +1010,18 @@ impl Proofread {
     pub(super) fn discussion_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.threads_state(cx)?;
         let open = self.discussion.panel_open;
+        let provider = self.opened_provider_title(cx);
         let (label, name) = match &state {
             ForgeThreads::Loaded(set) => (
                 format!("Discussion · {}", set.threads().len()),
                 format!(
-                    "GitHub discussion, {}",
-                    discussion::count_phrase(set.threads().len())
+                    "{provider} discussion, {}",
+                    discussion::count_phrase(set.threads().len(), &provider)
                 ),
             ),
             ForgeThreads::Loading => (
                 "Discussion…".to_owned(),
-                "GitHub discussion, loading".to_owned(),
+                format!("{provider} discussion, loading"),
             ),
             ForgeThreads::Unsupported => (
                 "Discussion · not supported".to_owned(),
@@ -986,7 +1032,7 @@ impl Proofread {
             ),
             ForgeThreads::Failed(_) => (
                 "Discussion · !".to_owned(),
-                "GitHub discussion, could not be loaded".to_owned(),
+                format!("{provider} discussion, could not be loaded"),
             ),
         };
         Some(
@@ -998,7 +1044,9 @@ impl Proofread {
                 .selected(open)
                 .aria_expanded(open)
                 .accessibility_label(name)
-                .tooltip("The pull request's discussion on GitHub. Ctrl+Alt+T")
+                .tooltip(format!(
+                    "The pull request's discussion on {provider}. Ctrl+Alt+T"
+                ))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.toggle_discussion(window, cx);
                 }))
@@ -1010,12 +1058,13 @@ impl Proofread {
     /// simply loaded: still loading, unreadable, not offered, or cut off.
     pub(super) fn render_discussion_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.threads_state(cx)?;
+        let provider_title = self.opened_provider_title(cx);
         let theme = cx.theme();
         let (id, text, alert, retry, connect): (&'static str, String, bool, bool, bool) =
             match &state {
                 ForgeThreads::Loading => (
                     "proofread-discussion-loading",
-                    "Loading the GitHub discussion…".to_owned(),
+                    format!("Loading the {provider_title} discussion…"),
                     false,
                     false,
                     false,
@@ -1039,7 +1088,7 @@ impl Proofread {
                     (
                         "proofread-discussion-failed",
                         format!(
-                            "The GitHub discussion could not be loaded: {} The diff is \
+                            "The {provider_title} discussion could not be loaded: {} The diff is \
                              unaffected.",
                             failure.message()
                         ),
@@ -1063,8 +1112,8 @@ impl Proofread {
                     (
                         "proofread-discussion-truncated",
                         format!(
-                            "Only part of the GitHub discussion is shown: the {} were cut off \
-                             at Proofread's limit. The rest is on GitHub.",
+                            "Only part of the {provider_title} discussion is shown: the {} were cut \
+                             off at Proofread's limit. The rest is on {provider_title}.",
                             parts.join(", ")
                         ),
                         true,
@@ -1106,7 +1155,7 @@ impl Proofread {
                     .xsmall()
                     .outline()
                     .label("Retry")
-                    .accessibility_label("Load the GitHub discussion again")
+                    .accessibility_label(format!("Load the {provider_title} discussion again"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.refresh_discussion(cx);
                     })),
@@ -1161,7 +1210,7 @@ impl Proofread {
             return dialog;
         };
         dialog
-            .title("GitHub discussion")
+            .title(format!("{} discussion", self.opened_provider_title(cx)))
             .child(panel)
             .footer(
                 gpui_kit::base::h_flex().justify_end().child(
@@ -1169,7 +1218,10 @@ impl Proofread {
                         .small()
                         .ghost()
                         .label("Close")
-                        .accessibility_label("Close the GitHub discussion")
+                        .accessibility_label(format!(
+                            "Close the {} discussion",
+                            self.opened_provider_title(cx)
+                        ))
                         .on_click({
                             let this = this.clone();
                             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1196,6 +1248,7 @@ impl Proofread {
             return None;
         }
         let state = self.threads_state(cx)?;
+        let provider = self.opened_provider_title(cx);
         let theme = cx.theme();
         let mut rows = div()
             .flex()
@@ -1214,12 +1267,12 @@ impl Proofread {
                 .text_color(theme.muted_foreground)
                 .child(text.to_owned())
         };
-        let mut heading = "GitHub discussion".to_owned();
+        let mut heading = format!("{provider} discussion");
         match &state {
             ForgeThreads::Loading => {
                 rows = rows.child(status(
                     "proofread-discussion-panel-loading",
-                    "Loading the GitHub discussion…",
+                    &format!("Loading the {provider} discussion…"),
                 ));
             }
             ForgeThreads::Unsupported => {
@@ -1239,8 +1292,8 @@ impl Proofread {
             }
             ForgeThreads::Loaded(set) => {
                 heading = format!(
-                    "GitHub discussion · {} · {} conversation items",
-                    discussion::count_phrase(set.threads().len()),
+                    "{provider} discussion · {} · {} conversation items",
+                    discussion::count_phrase(set.threads().len(), &provider),
                     set.conversation().len()
                 );
                 if set.is_empty() {
@@ -1315,7 +1368,7 @@ impl Proofread {
                             .id("proofread-thread-list-heading")
                             .role(Role::Heading)
                             .test_support()
-                            .aria_label("Every GitHub thread, in reading order")
+                            .aria_label(format!("Every {provider} thread, in reading order"))
                             .px_3()
                             .pt_1()
                             .text_xs()
@@ -1333,7 +1386,7 @@ impl Proofread {
                 .id("proofread-discussion-panel")
                 .role(Role::Group)
                 .test_support()
-                .aria_label("GitHub discussion")
+                .aria_label(format!("{provider} discussion"))
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -1343,7 +1396,7 @@ impl Proofread {
                         .role(Role::Heading)
                         .test_support()
                         .aria_label(format!(
-                            "{heading} · shared on GitHub, plain text as written"
+                            "{heading} · shared on {provider}, plain text as written"
                         ))
                         .flex()
                         .items_center()
@@ -1353,14 +1406,16 @@ impl Proofread {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(div().min_w_0().flex_1().truncate().child(format!(
-                            "{heading} · shared on GitHub, plain text as written"
+                            "{heading} · shared on {provider}, plain text as written"
                         )))
                         .child(
                             Button::new("proofread-discussion-refresh")
                                 .xsmall()
                                 .ghost()
                                 .label("Refresh")
-                                .accessibility_label("Read the GitHub discussion again")
+                                .accessibility_label(format!(
+                                    "Read the {provider} discussion again"
+                                ))
                                 .tooltip("Ctrl+Alt+Shift+T")
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.refresh_discussion(cx);
@@ -1379,7 +1434,8 @@ impl Proofread {
         let on_page = shown.shown_path().is_some();
         let root = shown.thread.root();
         let said = format!(
-            "{THREAD_NOTE} on {} · {}: {}",
+            "{} on {} · {}: {}",
+            discussion::thread_note(&shown.provider),
             shown.place(),
             root.author(),
             first_words(root.body(), 60)
@@ -1420,7 +1476,7 @@ impl Proofread {
                     .xsmall()
                     .ghost()
                     .label("Show")
-                    .accessibility_label("Show where this GitHub thread is")
+                    .accessibility_label(format!("Show where this {} thread is", shown.provider))
                     .on_click(go),
                 )
             })

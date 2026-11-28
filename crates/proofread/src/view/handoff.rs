@@ -143,10 +143,13 @@ impl Proofread {
         if self.findings.select_for_handoff(id, chosen).is_ok() && self.findings.notice().is_none()
         {
             self.findings.say(if chosen {
-                "Selected for the handoff. Nothing is sent or started; the GitHub selection is \
-                 not changed."
+                format!(
+                    "Selected for the handoff. Nothing is sent or started; the {} selection is \
+                     not changed.",
+                    self.opened_provider_title(cx)
+                )
             } else {
-                "No longer selected for the handoff."
+                "No longer selected for the handoff.".to_owned()
             });
         }
         cx.notify();
@@ -741,7 +744,7 @@ impl Proofread {
                 format!(
                     "A newer revision was announced: {} The handoff still describes the \
                      revisions being read; update the review first to hand off the newer ones.",
-                    behind.text()
+                    behind.text(&self.opened_provider_title(cx))
                 ),
                 false,
             ));

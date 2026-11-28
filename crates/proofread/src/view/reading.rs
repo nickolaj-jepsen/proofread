@@ -167,6 +167,7 @@ impl Proofread {
                                 files::RowState {
                                     findings: detail.finding_count(entry.id()),
                                     threads: detail.thread_count(entry.path()),
+                                    provider: detail.thread_provider(),
                                     mark: detail.file_mark(entry.id()),
                                     updated: detail.changed_in_update(entry.path()),
                                     selected: selected == Some(index),

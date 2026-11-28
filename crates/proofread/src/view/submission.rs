@@ -100,18 +100,19 @@ impl Proofread {
         self.branch.is_none() && matches!(self.active, Some(ActiveSource::Forge { .. }))
     }
 
-    /// How many findings are selected for GitHub.
+    /// How many findings are selected for the forge.
     pub(super) fn selected_for_github(&self) -> usize {
         self.findings
             .draft()
             .map_or(0, |draft| draft.selected(Destination::Forge).len())
     }
 
-    /// Choose or release a finding for the GitHub review.
+    /// Choose or release a finding for the forge review.
     pub(super) fn toggle_selection(&mut self, id: &FindingId, cx: &mut Context<Self>) {
         let Some(draft) = self.findings.draft() else {
             return;
         };
+        let provider = self.opened_provider_title(cx);
         let chosen = !draft.is_selected(Destination::Forge, id);
         let warning = chosen
             .then(|| self.findings.standing(id).resend_warning())
@@ -124,10 +125,11 @@ impl Proofread {
                             "Selected again, on purpose. {warning} Nothing is sent until you \
                              submit and confirm."
                         ),
-                        (true, None) => "Selected for the GitHub review. Nothing is sent until \
-                                         you submit and confirm."
-                            .to_owned(),
-                        (false, _) => "No longer selected for the GitHub review.".to_owned(),
+                        (true, None) => format!(
+                            "Selected for the {provider} review. Nothing is sent until you \
+                             submit and confirm."
+                        ),
+                        (false, _) => format!("No longer selected for the {provider} review."),
                     });
                 }
             }
@@ -318,12 +320,12 @@ impl Proofread {
                 self.submission.in_flight = self.findings.scope().cloned();
             }
             Err(SubmitRefusal::AccountRequired) => {
-                self.submission.problem = Some(
-                    "A review is posted as your GitHub account, and none is connected on this \
+                self.submission.problem = Some(format!(
+                    "A review is posted as your {} account, and none is connected on this \
                      device. Connect one, then review the submission again. Your summary, \
-                     verdict and selection are kept."
-                        .to_owned(),
-                );
+                     verdict and selection are kept.",
+                    self.opened_provider_title(cx)
+                ));
             }
             Err(SubmitRefusal::Unavailable(why)) => self.submission.problem = Some(why),
         }
@@ -437,7 +439,7 @@ impl Proofread {
                     // Close ends it.
                     self.submit_focus.focus(window, cx);
                 }
-                let words = accepted_words(&sent);
+                let words = accepted_words(&sent, &self.opened_provider_title(cx));
                 self.submission.accepted = Some(*sent);
                 if self.submission.dialog.is_none() {
                     self.findings.say(words);
@@ -484,11 +486,11 @@ impl Proofread {
             },
             Some(ForgeSubmission::NotSubmitted { why }) => Outcome::NotSubmitted(why.clone()),
             Some(ForgeSubmission::Unknown { why }) => Outcome::NotConfirmed(why.clone()),
-            _ => Outcome::NotConfirmed(
-                "Proofread stopped following the review before an answer was read, so it is not \
-                 known whether GitHub received it."
-                    .to_owned(),
-            ),
+            _ => Outcome::NotConfirmed(format!(
+                "Proofread stopped following the review before an answer was read, so it is \
+                     not known whether {} received it.",
+                self.opened_provider_title(cx)
+            )),
         };
         let confirmed = matches!(outcome, Outcome::Confirmed { .. });
         let Some((key, result)) = journal.settle(outcome) else {
@@ -500,9 +502,12 @@ impl Proofread {
                 let words = format!(
                     "The answer could not be written to the publication history ({why}). {}",
                     if confirmed {
-                        "GitHub did accept the review; it is not in the history on this device."
+                        format!(
+                            "{} did accept the review; it is not in the history on this device.",
+                            self.opened_provider_title(cx)
+                        )
                     } else {
-                        "The attempt stays recorded as not confirmed."
+                        "The attempt stays recorded as not confirmed.".to_owned()
                     }
                 );
                 self.submission.record_problem = Some(words.clone());
@@ -597,7 +602,10 @@ impl Proofread {
                     .into_iter()
                     .find(|entry| entry.id() == provider)
             })
-            .map_or_else(|| "GitHub".to_owned(), |entry| entry.title().to_owned());
+            .map_or_else(
+                || "the provider".to_owned(),
+                |entry| entry.title().to_owned(),
+            );
         let theme = cx.theme();
         let mut content = div()
             .id("proofread-submission")
@@ -777,10 +785,14 @@ impl Proofread {
                                     .label("Review submission…")
                                     .disabled(!ready)
                                     .accessibility_label(if ready {
-                                        "Review this submission before sending it to GitHub"
+                                        format!(
+                                            "Review this submission before sending it to \
+                                             {provider_title}"
+                                        )
                                     } else {
                                         "Review submission, not available yet; the reason is \
                                          shown above"
+                                            .to_owned()
                                     })
                                     .on_click({
                                         let this = this.clone();
@@ -933,7 +945,7 @@ impl Proofread {
                     .small()
                     .outline()
                     .label("Connect account…")
-                    .accessibility_label("Connect your GitHub account")
+                    .accessibility_label(format!("Connect your {provider_title} account"))
                     .on_click({
                         let this = this.clone();
                         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1340,10 +1352,10 @@ impl Proofread {
         preview.into_any_element()
     }
 
-    /// What GitHub accepted.
+    /// What the provider accepted.
     fn render_accepted(&self, sent: &SentReview, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let words = accepted_words(sent);
+        let words = accepted_words(sent, &self.opened_provider_title(cx));
         let problem = self.submission.record_problem.clone().map(|problem| {
             div()
                 .id("proofread-submission-record-problem")
@@ -1380,8 +1392,8 @@ impl Proofread {
     }
 }
 
-/// The words that say GitHub accepted the review.
-fn accepted_words(sent: &SentReview) -> String {
+/// The words that say the provider accepted the review.
+fn accepted_words(sent: &SentReview, provider_title: &str) -> String {
     let comments = sent
         .findings()
         .iter()
@@ -1390,11 +1402,11 @@ fn accepted_words(sent: &SentReview) -> String {
     let others = sent.findings().len() - comments;
     let link = match (sent.url(), sent.review_id()) {
         (Some(url), _) => format!(" It is at {url}."),
-        (None, Some(id)) => format!(" GitHub numbered it {id}."),
+        (None, Some(id)) => format!(" {provider_title} numbered it {id}."),
         (None, None) => String::new(),
     };
     format!(
-        "Review submitted to GitHub with the verdict {}, attached to head {}: {} on lines and {} \
+        "Review submitted to {provider_title} with the verdict {}, attached to head {}: {} on lines and {} \
          in the summary.{link} The private findings are still in your draft, unchanged; the ones \
          that were sent are no longer selected, so a new submission does not send them again. \
          What was sent is kept in the publication history (Ctrl+Alt+H).",

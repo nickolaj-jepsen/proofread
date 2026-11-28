@@ -67,8 +67,9 @@ impl Behind {
         !self.moves.iter().any(|m| m.kind == MoveKind::Deleted)
     }
 
-    /// The sentence the notice says.
-    pub(crate) fn text(&self) -> String {
+    /// The sentence the notice says. A forge's notice names the provider by
+    /// `provider_title`; a local branch names none.
+    pub(crate) fn text(&self, provider_title: &str) -> String {
         match self.origin {
             Origin::Local => self
                 .moves
@@ -76,7 +77,7 @@ impl Behind {
                 .map(local_sentence)
                 .collect::<Vec<_>>()
                 .join(" · "),
-            Origin::Forge => forge_sentence(&self.moves),
+            Origin::Forge => forge_sentence(provider_title, &self.moves),
         }
     }
 
@@ -130,13 +131,17 @@ fn local_sentence(m: &Move) -> String {
     }
 }
 
-fn forge_sentence(moves: &[Move]) -> String {
+fn forge_sentence(provider_title: &str, moves: &[Move]) -> String {
     let arrow = |m: &Move| match &m.to {
         Some(to) => format!("{} → {}", short(&m.from), short(to)),
         None => short(&m.from),
     };
     match moves {
-        [only] => format!("GitHub has a newer {}: {}", only.role, arrow(only)),
+        [only] => format!(
+            "{provider_title} has a newer {}: {}",
+            only.role,
+            arrow(only)
+        ),
         many => {
             let roles = many
                 .iter()
@@ -148,7 +153,7 @@ fn forge_sentence(moves: &[Move]) -> String {
                 .map(|m| format!("{} {}", m.role, arrow(m)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("GitHub has a newer {roles}: {each}")
+            format!("{provider_title} has a newer {roles}: {each}")
         }
     }
 }
@@ -508,7 +513,7 @@ mod tests {
             moves: vec![moved("feature branch", MoveKind::Commits(2))],
         };
         assert_eq!(
-            behind.text(),
+            behind.text("GitHub"),
             "The feature branch moved: abc1234 → def5678 (2 new commits)"
         );
         let one = Behind {
@@ -516,7 +521,7 @@ mod tests {
             moves: vec![moved("target branch", MoveKind::Commits(1))],
         };
         assert_eq!(
-            one.text(),
+            one.text("GitHub"),
             "The target branch moved: abc1234 → def5678 (1 new commit)"
         );
     }
@@ -527,7 +532,7 @@ mod tests {
             origin: Origin::Local,
             moves: vec![moved("feature branch", MoveKind::Rewritten)],
         };
-        let text = behind.text();
+        let text = behind.text("GitHub");
         assert_eq!(text, "The feature branch was rewritten: abc1234 → def5678");
         assert!(!text.contains("new commit"));
         assert!(behind.can_update());
@@ -542,8 +547,8 @@ mod tests {
             moves: vec![gone],
         };
         assert!(!behind.can_update());
-        assert!(behind.text().contains("was deleted"));
-        assert!(behind.text().contains("nothing to update to"));
+        assert!(behind.text("GitHub").contains("was deleted"));
+        assert!(behind.text("GitHub").contains("nothing to update to"));
     }
 
     #[test]
@@ -552,7 +557,14 @@ mod tests {
             origin: Origin::Forge,
             moves: vec![moved("head", MoveKind::Newer)],
         };
-        assert_eq!(head.text(), "GitHub has a newer head: abc1234 → def5678");
+        assert_eq!(
+            head.text("GitHub"),
+            "GitHub has a newer head: abc1234 → def5678"
+        );
+        assert_eq!(
+            head.text("Example Forge"),
+            "Example Forge has a newer head: abc1234 → def5678"
+        );
         let both = Behind {
             origin: Origin::Forge,
             moves: vec![
@@ -561,7 +573,7 @@ mod tests {
             ],
         };
         assert_eq!(
-            both.text(),
+            both.text("GitHub"),
             "GitHub has a newer base and head: base abc1234 → def5678, head abc1234 → def5678"
         );
     }

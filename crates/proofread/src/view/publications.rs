@@ -61,16 +61,17 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let provider = self.opened_provider_title(cx);
         match self.findings.ledger_mut().settle_by_reviewer(id, on_forge) {
             Ok(ids) => {
                 if on_forge {
                     // It is there, so its findings are sent, and are no longer
                     // chosen for a second submission.
                     self.findings.release(&ids);
-                    self.findings.say(
-                        "Recorded as sent, by you: Proofread could not confirm it with GitHub. \
-                         Its findings are no longer selected.",
-                    );
+                    self.findings.say(format!(
+                        "Recorded as sent, by you: Proofread could not confirm it with \
+                         {provider}. Its findings are no longer selected."
+                    ));
                 } else {
                     self.findings.say(
                         "Recorded as not submitted, by you. Its findings stay private and \
@@ -100,17 +101,18 @@ impl Proofread {
             .flex_col()
             .gap_3()
             .min_w_0();
+        let note = history_note(&self.opened_provider_title(cx));
         content = content.child(
             div()
                 .id("proofread-history-note")
                 .role(Role::Label)
                 .test_support()
-                .aria_label(HISTORY_NOTE)
+                .aria_label(note.clone())
                 .min_w_0()
                 .whitespace_normal()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(HISTORY_NOTE),
+                .child(note),
         );
         if let Some(problem) = ledger.problem() {
             content = content.child(
@@ -257,11 +259,12 @@ impl Proofread {
                             ))
                             .xsmall()
                             .outline()
-                            .label("It is on GitHub")
-                            .accessibility_label(
-                                "It is on GitHub: record that you checked the pull request and \
+                            .label(format!("It is on {}", record.provider_title))
+                            .accessibility_label(format!(
+                                "It is on {}: record that you checked the pull request and \
                                  this review is there",
-                            )
+                                record.provider_title
+                            ))
                             .on_click({
                                 let (this, id) = (this.clone(), id.clone());
                                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -277,11 +280,12 @@ impl Proofread {
                             ))
                             .xsmall()
                             .outline()
-                            .label("It is not on GitHub")
-                            .accessibility_label(
-                                "It is not on GitHub: record that you checked the pull request \
+                            .label(format!("It is not on {}", record.provider_title))
+                            .accessibility_label(format!(
+                                "It is not on {}: record that you checked the pull request \
                                  and this review is not there",
-                            )
+                                record.provider_title
+                            ))
                             .on_click({
                                 let (this, id) = (this.clone(), id.clone());
                                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -373,5 +377,10 @@ impl Proofread {
     }
 }
 
-const HISTORY_NOTE: &str = "What was sent, exactly as it was sent. Editing or removing a finding \
-    never changes it, and nothing here changes GitHub. Esc closes.";
+/// The note above the publication history, naming the provider it concerns.
+fn history_note(provider_title: &str) -> String {
+    format!(
+        "What was sent, exactly as it was sent. Editing or removing a finding \
+         never changes it, and nothing here changes {provider_title}. Esc closes."
+    )
+}

@@ -33,6 +33,9 @@ pub(crate) struct World<'a> {
     pub(crate) coverage: Option<&'a ReviewCoverage>,
     /// The change each file of the comparison on screen shows now.
     pub(crate) changes: &'a dyn Fn(&FileId) -> Option<ChangeIdentity>,
+    /// The title of the provider of the review on screen, for the words that
+    /// say what an undo does not change.
+    pub(crate) provider_title: &'a str,
 }
 
 /// What the reviewer has done to a finding since it was contributed, in words
@@ -46,6 +49,8 @@ pub(crate) struct Mine {
     pub(crate) sent: Vec<String>,
     /// One sentence per attempt that is not confirmed.
     pub(crate) unconfirmed: Vec<String>,
+    /// The provider of the review these states are about.
+    pub(crate) provider: String,
 }
 
 impl Mine {
@@ -64,7 +69,7 @@ impl Mine {
             states.push("edited by you".to_owned());
         }
         if self.forge {
-            states.push("selected by you for GitHub".to_owned());
+            states.push(format!("selected by you for {}", self.provider));
         }
         if self.handoff {
             states.push("selected by you for a handoff".to_owned());
@@ -80,24 +85,28 @@ impl Mine {
     }
 
     /// The reasons an undo keeps the finding. Anything sent or not confirmed
-    /// says that undoing a run changes nothing on GitHub.
+    /// says that undoing a run changes nothing on the provider.
     fn reasons(&self) -> Vec<String> {
         let mut reasons = Vec::new();
         if self.edited {
             reasons.push("you edited it".to_owned());
         }
         if self.forge {
-            reasons.push("you selected it for GitHub".to_owned());
+            reasons.push(format!("you selected it for {}", self.provider));
         }
         if self.handoff {
             reasons.push("you selected it for a handoff".to_owned());
         }
         for sent in &self.sent {
-            reasons.push(format!("{sent}; undoing a run changes nothing on GitHub"));
+            reasons.push(format!(
+                "{sent}; undoing a run changes nothing on {}",
+                self.provider
+            ));
         }
         for attempt in &self.unconfirmed {
             reasons.push(format!(
-                "{attempt}; undoing a run changes nothing on GitHub"
+                "{attempt}; undoing a run changes nothing on {}",
+                self.provider
             ));
         }
         reasons
@@ -110,6 +119,7 @@ pub(crate) fn mine(finding: &Finding, world: &World) -> Mine {
         edited: finding.edited_by_reviewer(),
         forge: world.draft.is_selected(Destination::Forge, finding.id()),
         handoff: world.draft.is_selected(Destination::Handoff, finding.id()),
+        provider: world.provider_title.to_owned(),
         ..Mine::default()
     };
     if let Some(standing) = world.standings.get(finding.id()) {
@@ -948,6 +958,7 @@ mod tests {
             standings,
             coverage,
             changes,
+            provider_title: "GitHub",
         }
     }
 

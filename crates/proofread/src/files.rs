@@ -359,8 +359,10 @@ impl FileEntry {
 pub(crate) struct RowState<'a> {
     /// How many private findings are about the file.
     pub(crate) findings: usize,
-    /// How many GitHub threads are shown on the file.
+    /// How many forge threads are shown on the file.
     pub(crate) threads: usize,
+    /// The title of the provider those threads come from.
+    pub(crate) provider: &'a str,
     /// Its coverage, while coverage is shown.
     pub(crate) mark: Option<&'a FileMark>,
     /// Whether its change differs from before the last review update.
@@ -392,6 +394,7 @@ pub(crate) fn file_row(
     let RowState {
         findings,
         threads,
+        provider,
         mark,
         updated,
         selected,
@@ -417,7 +420,10 @@ pub(crate) fn file_row(
                 label = format!("{label}, {}", crate::findings::count_phrase(findings));
             }
             if threads > 0 {
-                label = format!("{label}, {}", crate::discussion::count_phrase(threads));
+                label = format!(
+                    "{label}, {}",
+                    crate::discussion::count_phrase(threads, provider)
+                );
             }
             if updated {
                 label = format!("{label}, changed since your last read");

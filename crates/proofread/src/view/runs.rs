@@ -91,15 +91,21 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 impl Proofread {
     /// Evaluate `read` against the draft, coverage and publications of the review
     /// on screen. `None` when no review is open.
-    fn with_run_world<R>(&self, read: impl FnOnce(&ReviewDraft, &World) -> R) -> Option<R> {
+    fn with_run_world<R>(
+        &self,
+        cx: &App,
+        read: impl FnOnce(&ReviewDraft, &World) -> R,
+    ) -> Option<R> {
         let draft = self.findings.draft()?;
         let standings = self.findings.standings();
         let changes = |file: &FileId| self.coverage.change_on_screen(file).cloned();
+        let provider_title = self.hint_provider_title(cx);
         let world = World {
             draft,
             standings: &standings,
             coverage: self.coverage.record(),
             changes: &changes,
+            provider_title: &provider_title,
         };
         Some(read(draft, &world))
     }
@@ -180,8 +186,8 @@ impl Proofread {
     }
 
     /// What undoing `number` would do, as it stands now.
-    fn undo_plan(&self, number: u64) -> Option<Plan> {
-        self.with_run_world(|draft, world| {
+    fn undo_plan(&self, number: u64, cx: &App) -> Option<Plan> {
+        self.with_run_world(cx, |draft, world| {
             let run = draft.run(number)?;
             Some(runs::plan_undo(run, world))
         })
@@ -203,7 +209,7 @@ impl Proofread {
         if run.undone.is_some() {
             return;
         }
-        let Some(plan) = self.undo_plan(number) else {
+        let Some(plan) = self.undo_plan(number, cx) else {
             return;
         };
         if plan.is_empty() {
@@ -293,7 +299,10 @@ impl Proofread {
                     plural(plan.kept.len(), "effect", "effects")
                 ));
             }
-            text.push_str(". Nothing on GitHub was changed.");
+            text.push_str(&format!(
+                ". Nothing on {} was changed.",
+                self.hint_provider_title(cx)
+            ));
             self.analyzers.set_status(text, false);
             self.show_runs(RunsMode::Inspect(number), window, cx);
         } else {
@@ -361,10 +370,12 @@ impl Proofread {
                 title = "Plugin runs".to_owned();
                 content = content.child(Self::text_line(
                     "proofread-runs-note".to_owned(),
-                    "Every run of a trusted analyzer on this review, newest first. Inspect shows \
+                    format!(
+                        "Every run of a trusted analyzer on this review, newest first. Inspect shows \
                      what a run did and where each effect stands now; Undo run reverses what is \
-                     still its own as one action. Nothing here changes anything on GitHub."
-                        .to_owned(),
+                     still its own as one action. Nothing here changes anything on {}.",
+                        self.hint_provider_title(cx)
+                    ),
                     true,
                     cx,
                 ));
@@ -427,7 +438,7 @@ impl Proofread {
             }
             RunsMode::Inspect(number) | RunsMode::Undo(number) => {
                 let inspection = self
-                    .with_run_world(|draft, world| {
+                    .with_run_world(cx, |draft, world| {
                         draft
                             .run(number)
                             .map(|run| (run.clone(), runs::inspect(run, world)))
@@ -452,7 +463,7 @@ impl Proofread {
                 };
                 if let RunsMode::Undo(_) = mode {
                     title = format!("Undo run {number} of {}?", run.title);
-                    let plan = self.undo_plan(number).unwrap_or_default();
+                    let plan = self.undo_plan(number, cx).unwrap_or_default();
                     let off = self.coverage.mode() == CoverageMode::Off;
                     content = content.child(Self::text_line(
                         "proofread-undo-intro".to_owned(),
@@ -533,9 +544,11 @@ impl Proofread {
                     }
                     content = content.child(Self::text_line(
                         "proofread-undo-github".to_owned(),
-                        "Undoing a run changes nothing on GitHub: a review or comment already \
-                         sent stays there, and the publication history is not touched."
-                            .to_owned(),
+                        format!(
+                            "Undoing a run changes nothing on {}: a review or comment already \
+                             sent stays there, and the publication history is not touched.",
+                            self.hint_provider_title(cx)
+                        ),
                         true,
                         cx,
                     ));

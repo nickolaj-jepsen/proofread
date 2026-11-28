@@ -303,6 +303,8 @@ pub struct ReviewDetail {
     /// The GitHub threads of the review on screen, placed on this comparison,
     /// or `None` when the review has no thread discussion to show.
     threads: Option<Vec<ShownThread>>,
+    /// The title of the provider those threads come from.
+    thread_provider: String,
     /// The line the reviewer last chose in the diff.
     ///
     /// Pressing a button elsewhere clears the diff's own selection, so a
@@ -405,6 +407,7 @@ impl ReviewDetail {
             findings: None,
             marks: findings::Marks::default(),
             threads: None,
+            thread_provider: String::new(),
             picked: None,
             crossed: None,
             keys_open: false,
@@ -470,15 +473,22 @@ impl ReviewDetail {
     pub(crate) fn set_threads(
         &mut self,
         threads: Option<Vec<ShownThread>>,
+        provider: String,
         cx: &mut Context<Self>,
     ) {
-        if self.threads != threads {
+        if self.threads != threads || self.thread_provider != provider {
             self.threads = threads;
+            self.thread_provider = provider;
             cx.notify();
         }
     }
 
-    /// How many GitHub threads are shown on the file at `path`, for its row.
+    /// The title of the provider the shown threads come from.
+    pub(crate) fn thread_provider(&self) -> &str {
+        &self.thread_provider
+    }
+
+    /// How many forge threads are shown on the file at `path`, for its row.
     pub(crate) fn thread_count(&self, path: &str) -> usize {
         self.threads.as_deref().map_or(0, |threads| {
             threads
@@ -1786,7 +1796,7 @@ impl Render for ReviewDetail {
             DIFF_KEYS.to_owned()
         };
         if self.threads.is_some() {
-            keys_text.push_str(discussion::THREAD_KEYS);
+            keys_text.push_str(&discussion::thread_keys(&self.thread_provider));
         }
         root = root.children((roomy || self.keys_open).then(|| {
             div()
@@ -2517,7 +2527,7 @@ impl ReviewDetail {
         Some(list.into_any_element())
     }
 
-    /// The GitHub threads about the selected file as a whole, above its diff.
+    /// The forge threads about the selected file as a whole, above its diff.
     ///
     /// They are drawn here for the reason a file's private findings are: a
     /// file with no text diff has no diff to hold them.
@@ -2537,7 +2547,7 @@ impl ReviewDetail {
             .id("proofread-file-threads")
             .role(Role::Group)
             .test_support()
-            .aria_label("GitHub threads about this file")
+            .aria_label(format!("{} threads about this file", self.thread_provider))
             .flex_shrink_0()
             .flex()
             .flex_col()
