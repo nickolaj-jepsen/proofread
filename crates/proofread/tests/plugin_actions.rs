@@ -1375,3 +1375,247 @@ fn the_narrow_width_file_picker_offers_the_same_filters_and_counts(cx: &mut Test
     })
     .unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// The title bar at the minimum window width
+// ---------------------------------------------------------------------------
+
+/// What the title bar draws that a reader can click or read: its buttons and
+/// its words, each with its bounds.
+fn titlebar_parts(window: &mut Window) -> Vec<(String, gpui_kit::Bounds<gpui_kit::Pixels>)> {
+    let mut parts = Vec::new();
+    for role in [Role::Button, Role::Status, Role::Label, Role::Heading] {
+        parts.extend(
+            window
+                .within("proofread-titlebar")
+                .find_all_by_role(role)
+                .into_iter()
+                .filter(|element| element.visible())
+                .map(|element| (element.label().unwrap_or("").to_owned(), element.bounds())),
+        );
+    }
+    parts
+}
+
+/// Nothing in the title bar is clipped by the window or drawn over another part.
+fn assert_titlebar_clean(window: &mut Window, state: &str) {
+    let width = window.viewport_size().width;
+    let parts = titlebar_parts(window);
+    assert!(!parts.is_empty(), "{state}: the title bar has parts");
+    for (name, bounds) in &parts {
+        assert!(
+            bounds.origin.x >= gpui_kit::px(0.) && bounds.right() <= width,
+            "{state}: {name:?} is clipped by the window ({:.0}..{:.0} of {:.0})",
+            bounds.origin.x.as_f32(),
+            bounds.right().as_f32(),
+            width.as_f32()
+        );
+    }
+    for (at, (a_name, a)) in parts.iter().enumerate() {
+        for (b_name, b) in &parts[at + 1..] {
+            let overlap = a.origin.x < b.right()
+                && b.origin.x < a.right()
+                && a.origin.y < b.bottom()
+                && b.origin.y < a.bottom();
+            assert!(!overlap, "{state}: {a_name:?} overlaps {b_name:?}");
+        }
+    }
+}
+
+fn open_commands_by_keyboard(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        tab_to(window, cx, "proofread-more-commands");
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-picker").is_some()
+    });
+}
+
+fn at_minimum(cx: &mut TestAppContext, handle: AnyWindowHandle, base_font: f32) {
+    cx.update(|cx| {
+        gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(base_font))
+    });
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    cx.simulate_window_resize(handle, minimum);
+    settle_frames(cx, handle);
+}
+
+#[gpui_kit::test]
+fn the_title_bar_holds_at_the_minimum_width_with_no_review_open(cx: &mut TestAppContext) {
+    for base_font in [16., 20.] {
+        let world = World::bundled();
+        let handle = world.open(cx);
+        at_minimum(cx, handle, base_font);
+        cx.update_window(handle, |_, window, _| {
+            assert_titlebar_clean(window, "empty workspace");
+            for id in ["proofread-more-commands", "proofread-plugins"] {
+                assert!(window.try_find(id).is_some(), "{id} is on the bar");
+            }
+        })
+        .unwrap();
+
+        // By keyboard: the collapsed commands list each task by name and key.
+        open_commands_by_keyboard(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            let rows = picker_labels(window);
+            assert_eq!(
+                rows,
+                [
+                    "Open pull request · Ctrl+Shift+P",
+                    "Open sample review",
+                    "Compare branches · Ctrl+Shift+D"
+                ],
+                "{base_font}"
+            );
+        })
+        .unwrap();
+        press(cx, handle, "enter");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-pull-request-address").is_some()
+                || window
+                    .try_find("proofread-open-pull-request-dialog")
+                    .is_some()
+                || window
+                    .find_all_by_role(Role::TextInput)
+                    .iter()
+                    .any(|_| true)
+        });
+        press(cx, handle, "escape");
+
+        // By pointer: the chooser's own rows, and Plugins…, answer a click.
+        click(cx, handle, "proofread-more-commands");
+        click(cx, handle, "proofread-command/open-sample");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-sample-notice").is_some()
+        });
+        click(cx, handle, "proofread-plugins");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("plugins-list").is_some(),
+                "the sheet opened"
+            );
+        })
+        .unwrap();
+        click(cx, handle, "plugins-close");
+    }
+}
+
+#[gpui_kit::test]
+fn the_title_bar_holds_at_the_minimum_width_in_a_local_review(cx: &mut TestAppContext) {
+    title_bar_in_a_local_review(cx, 16.);
+}
+
+#[gpui_kit::test]
+fn the_title_bar_holds_at_the_minimum_width_in_a_local_review_zoomed(cx: &mut TestAppContext) {
+    title_bar_in_a_local_review(cx, 20.);
+}
+
+fn title_bar_in_a_local_review(cx: &mut TestAppContext, base_font: f32) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    open_repository(cx, handle, &repository);
+    at_minimum(cx, handle, base_font);
+    cx.update_window(handle, |_, window, _| {
+        assert_titlebar_clean(window, "open repository");
+    })
+    .unwrap();
+    click(cx, handle, "proofread-more-commands");
+    click(cx, handle, "proofread-command/compare-branches");
+    for row in [
+        "proofread-branch-target/refs/heads/main",
+        "proofread-branch-feature/refs/heads/topic",
+    ] {
+        settle_until(cx, handle, |window| window.try_find(row).is_some());
+        click(cx, handle, row);
+    }
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_titlebar_clean(window, "local review");
+    })
+    .unwrap();
+    open_commands_by_keyboard(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let rows = picker_labels(window);
+        assert!(
+            rows.contains(&"Compare branches · Ctrl+Shift+D".to_owned()),
+            "{rows:#?}"
+        );
+        assert!(
+            window.try_find("proofread-inspect-ref").is_some(),
+            "the breadcrumb's own Inspect ref… stays on the bar"
+        );
+        assert!(
+            rows.contains(&"Check out branch… · Ctrl+Shift+C".to_owned()),
+            "{rows:#?}"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+}
+
+#[gpui_kit::test]
+fn the_title_bar_holds_at_the_minimum_width_in_a_pull_request(cx: &mut TestAppContext) {
+    title_bar_in_a_pull_request(cx, 16.);
+}
+
+#[gpui_kit::test]
+fn the_title_bar_holds_at_the_minimum_width_in_a_pull_request_zoomed(cx: &mut TestAppContext) {
+    title_bar_in_a_pull_request(cx, 20.);
+}
+
+fn title_bar_in_a_pull_request(cx: &mut TestAppContext, base_font: f32) {
+    let github = GitHub::serving([pull_request()]);
+    let world = World::bundled().serving(&github);
+    let (handle, view) = world.open_view(cx);
+    connect_account(cx, &view);
+    at_minimum(cx, handle, base_font);
+    open_pull_request(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        eprintln!(
+            "PARTS {}",
+            titlebar_parts(window)
+                .iter()
+                .map(|(n, b)| format!(
+                    "{n:?} [{:.0}..{:.0}]",
+                    b.origin.x.as_f32(),
+                    b.right().as_f32()
+                ))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        );
+        assert_titlebar_clean(window, "pull request");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_title_bar_keeps_a_button_for_each_command_in_a_wide_window(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    let wide = gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.));
+    cx.simulate_window_resize(handle, wide);
+    settle_frames(cx, handle);
+    review_topic(cx, handle, &repository);
+    cx.update_window(handle, |_, window, _| {
+        assert_titlebar_clean(window, "1366 local review");
+        for id in [
+            "proofread-open-pull-request",
+            "proofread-open-sample",
+            "proofread-plugins",
+            "proofread-compare-branches",
+            "proofread-inspect-ref",
+            "proofread-checkout-branch",
+        ] {
+            assert!(window.try_find(id).is_some(), "{id}");
+        }
+        assert!(window.try_find("proofread-more-commands").is_none());
+    })
+    .unwrap();
+}

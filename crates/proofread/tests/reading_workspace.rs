@@ -536,13 +536,9 @@ fn assert_chrome_reachable(window: &Window, controls: &[&'static str]) {
     }
 }
 
-const CHROME: [&str; 5] = [
-    "proofread-compare-branches",
-    "proofread-checkout-branch",
-    "proofread-open-pull-request",
-    "proofread-open-sample",
-    "proofread-plugins",
-];
+/// The title bar's controls at the minimum window: the commands that open or
+/// choose something share one button, whose chooser lists each by name.
+const CHROME: [&str; 2] = ["proofread-more-commands", "proofread-plugins"];
 
 #[gpui_kit::test]
 fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is_reachable(
@@ -591,11 +587,31 @@ fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is
     // Hittable, not merely on screen: at the largest zoom the pointer still
     // reaches the command the reviewer needs to start another comparison.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-compare-branches", cx);
+        window.click("proofread-more-commands", cx);
         window.render_frame(cx);
+    })
+    .expect("open the commands");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-command/compare-branches")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-command/compare-branches", cx);
+        window.render_frame(cx);
+    })
+    .expect("choose Compare branches");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-branch-target/refs/heads/main")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
         assert!(
-            window.try_find("proofread-picker").is_some(),
-            "Compare… opens its picker at the minimum window and zoom"
+            window
+                .try_find("proofread-branch-target/refs/heads/main")
+                .is_some(),
+            "Compare branches opens its picker at the minimum window and zoom"
         );
     })
     .expect("the minimum window");
@@ -1088,14 +1104,23 @@ fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-history-pane").is_none());
-        window.click("proofread-open-pull-request", cx);
+        window.click("proofread-more-commands", cx);
         window.render_frame(cx);
-        assert!(
-            window.try_find("proofread-pull-request").is_some(),
-            "Open pull request stays reachable at the minimum window"
-        );
     })
-    .expect("the narrow pull request");
+    .expect("open the commands");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-command/open-pull-request")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-command/open-pull-request", cx);
+        window.render_frame(cx);
+    })
+    .expect("choose Open pull request");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-pull-request").is_some()
+    });
 }
 
 #[gpui_kit::test]
@@ -1223,11 +1248,13 @@ fn narrowing_the_window_does_not_strand_the_keyboard_on_the_list_that_left(
     // A picker that was opened and dismissed leaves the workspace usable by
     // pointer and keyboard alike.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-compare-branches", cx);
+        window.click("proofread-more-commands", cx);
+        window.render_frame(cx);
+        window.click("proofread-command/compare-branches", cx);
         window.render_frame(cx);
         assert!(
             window.try_find("proofread-picker").is_some(),
-            "Compare… opens after another picker was dismissed"
+            "Compare opens after another picker was dismissed"
         );
     })
     .expect("reopen a picker");

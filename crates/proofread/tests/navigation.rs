@@ -1608,7 +1608,8 @@ fn assert_chrome_fits(window: &gpui_kit::Window, context: &str, inspecting: bool
     } else {
         ids.push("proofread-inspect-ref");
     }
-    ids.push("proofread-open-sample");
+    // At this width the commands that open or choose something share one button.
+    ids.push("proofread-more-commands");
     ids.push("proofread-plugins");
     for id in ids {
         let target = window.find(id);

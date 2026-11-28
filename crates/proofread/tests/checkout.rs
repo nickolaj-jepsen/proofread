@@ -1273,13 +1273,26 @@ fn the_checkout_command_keeps_the_band_legible_at_the_minimum_window(cx: &mut Te
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let checkout = window.find("proofread-checkout-branch");
-        assert!(checkout.visible(), "the checkout command stays visible");
+        // The title bar's commands collapse into one button at this width, so
+        // none is clipped or drawn over the branch; the checkout command stays
+        // one press away, in that button's chooser.
+        let commands = window.find("proofread-more-commands");
+        assert!(commands.visible(), "the commands button stays visible");
         assert!(
-            checkout.bounds().right() <= window.viewport_size().width,
-            "the command stays inside the window: {:?}",
-            checkout.bounds()
+            commands.bounds().right() <= window.viewport_size().width,
+            "the button stays inside the window: {:?}",
+            commands.bounds()
         );
+        window.click("proofread-more-commands", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-command/checkout-branch")
+                .is_some_and(|row| row.label() == Some("Check out branch… · Ctrl+Shift+C")),
+            "the checkout command is offered by name and key"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
         let head = window.find("proofread-repository-head");
         assert!(head.visible(), "the actual branch stays visible");
         assert_eq!(head.label(), Some("branch main"));

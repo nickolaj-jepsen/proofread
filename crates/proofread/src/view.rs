@@ -84,9 +84,9 @@ use crate::{
     SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip,
     SelectPreviousCommit, SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip,
     ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile,
-    ShowPreviousGroupMember, ToggleBranchMode, ToggleCoverage, ToggleDraft, ToggleReviewContext,
-    UnmarkReviewed, WORKSPACE_KEY_CONTEXT, WriteComparisonFinding, WriteFileFinding,
-    WriteLineFinding,
+    ShowPreviousGroupMember, TITLEBAR_COMPACT_BELOW, ToggleBranchMode, ToggleCoverage, ToggleDraft,
+    ToggleReviewContext, UnmarkReviewed, WORKSPACE_KEY_CONTEXT, WriteComparisonFinding,
+    WriteFileFinding, WriteLineFinding,
 };
 use crate::{CheckForNewRevisions, UpdateReview};
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, ToggleKeys};
@@ -180,6 +180,9 @@ enum PickerKind {
     File,
     /// A plugin-provided filter of the changed-file list.
     Filter,
+    /// The title bar's commands, when the window is too narrow for a button
+    /// each.
+    Commands,
 }
 
 impl PickerKind {
@@ -193,6 +196,7 @@ impl PickerKind {
             Self::BranchFeature => "Compare branches: choose the feature",
             Self::File => "Go to file",
             Self::Filter => "Filter the changed files",
+            Self::Commands => "Commands",
         }
     }
 
@@ -206,6 +210,7 @@ impl PickerKind {
             Self::BranchFeature => "Search for the feature branch",
             Self::File => "Search the changed files by name or path",
             Self::Filter => "Search the file filters by name or plugin",
+            Self::Commands => "Search the commands",
         }
     }
 }
@@ -254,6 +259,33 @@ enum PickerChoice {
     File { id: FileId, search: String },
     /// List only the files a plugin's filter keeps (`Some`), or every file.
     Filter(Option<String>),
+    /// Run one of the title bar's commands.
+    Command(TitleCommand),
+}
+
+/// One source the reviewer can switch to.
+struct SourceOption {
+    id: String,
+    label: String,
+    selected: bool,
+    kind: SourceKind,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum SourceKind {
+    Repository,
+    Sample,
+    Forge(String),
+}
+
+/// The title bar's commands, as the narrow window's chooser lists them.
+#[derive(Clone, PartialEq, Eq)]
+enum TitleCommand {
+    Source(SourceKind),
+    OpenPullRequest,
+    OpenSample,
+    CompareBranches,
+    CheckoutBranch,
 }
 
 struct ResolvedGroupMember {
@@ -2835,7 +2867,7 @@ impl Proofread {
     /// segments open their searchable pickers, while the third segment states
     /// the branch actually checked out. A ref being inspected is a separate
     /// fact beside them, so browsing history is never mistaken for checkout.
-    fn render_local_context(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_local_context(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (repository, worktree, actual, inspected, can_inspect) = {
             let local = self.local.read(cx);
@@ -3011,7 +3043,7 @@ impl Proofread {
             }
             None => {}
         }
-        if can_inspect {
+        if can_inspect && !compact {
             // Reviewing a branch is a read like inspecting a ref: it compares
             // two pinned revisions and leaves the checkout alone.
             context = context.child(
@@ -3095,6 +3127,7 @@ impl Proofread {
             PickerKind::BranchTarget | PickerKind::BranchFeature => self.branch_rows(kind, cx),
             PickerKind::File => self.file_rows(cx),
             PickerKind::Filter => self.filter_rows(cx),
+            PickerKind::Commands => self.command_rows(cx),
             PickerKind::Repository => local
                 .repositories()
                 .iter()
@@ -3312,6 +3345,76 @@ impl Proofread {
             PickerChoice::Checkout(tip) => self.choose_checkout(tip, cx),
             PickerChoice::File { id, .. } => self.choose_file(&id, window, cx),
             PickerChoice::Filter(key) => self.choose_file_filter(key, cx),
+            PickerChoice::Command(command) => self.run_title_command(command, window, cx),
+        }
+    }
+
+    /// The title bar's commands, each by its task and its key, and the sources
+    /// the reviewer can switch to.
+    fn command_rows(&self, cx: &App) -> Vec<PickerRow> {
+        let can_inspect = matches!(
+            self.local.read(cx).state(),
+            LocalRepositoryState::Open { .. }
+        );
+        let row = |command: TitleCommand, id: &str, label: &str, selected: bool| PickerRow {
+            id: format!("proofread-command/{id}"),
+            label: label.to_owned(),
+            selected,
+            hint: None,
+            choice: PickerChoice::Command(command),
+        };
+        let mut rows = vec![row(
+            TitleCommand::OpenPullRequest,
+            "open-pull-request",
+            &format!("{OPEN_PULL_REQUEST_ACTION} · Ctrl+Shift+P"),
+            false,
+        )];
+        if self.active != Some(ActiveSource::Sample) {
+            rows.push(row(
+                TitleCommand::OpenSample,
+                "open-sample",
+                SAMPLE_ACTION,
+                false,
+            ));
+        }
+        rows.push(row(
+            TitleCommand::CompareBranches,
+            "compare-branches",
+            "Compare branches · Ctrl+Shift+D",
+            false,
+        ));
+        if can_inspect {
+            rows.push(row(
+                TitleCommand::CheckoutBranch,
+                "checkout-branch",
+                "Check out branch… · Ctrl+Shift+C",
+                false,
+            ));
+        }
+        for option in self.source_options(cx).unwrap_or_default() {
+            rows.push(PickerRow {
+                id: format!("proofread-command/{}", option.id),
+                label: format!("Source: {}", option.label),
+                selected: option.selected,
+                hint: None,
+                choice: PickerChoice::Command(TitleCommand::Source(option.kind)),
+            });
+        }
+        rows
+    }
+
+    fn run_title_command(
+        &mut self,
+        command: TitleCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            TitleCommand::Source(kind) => self.choose_source(kind, window, cx),
+            TitleCommand::OpenPullRequest => self.open_pull_request_dialog(window, cx),
+            TitleCommand::OpenSample => self.open_sample(window, cx),
+            TitleCommand::CompareBranches => self.begin_branch_choice(window, cx),
+            TitleCommand::CheckoutBranch => self.open_picker(PickerKind::Checkout, window, cx),
         }
     }
 
@@ -3366,7 +3469,7 @@ impl Proofread {
                         format!("{} {}", tip.name(), tip.short_oid())
                     }
                     PickerChoice::File { search, .. } => search.clone(),
-                    PickerChoice::Filter(_) => label.clone(),
+                    PickerChoice::Filter(_) | PickerChoice::Command(_) => label.clone(),
                 };
                 CommandItem::new()
                     .label(label.clone())
@@ -3405,6 +3508,7 @@ impl Proofread {
         let empty_message = match kind {
             PickerKind::File => "No changed file matches.".to_owned(),
             PickerKind::Filter => "No file filter matches.".to_owned(),
+            PickerKind::Commands => "No command matches.".to_owned(),
             PickerKind::Repository => {
                 "No visited repository matches. Type a path and choose Open.".to_owned()
             }
@@ -3642,9 +3746,11 @@ impl Proofread {
         }
     }
 
-    fn render_chrome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_chrome(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact =
+            window.viewport_size().width < TITLEBAR_COMPACT_BELOW.to_pixels(window.rem_size());
         let is_local = self.active == Some(ActiveSource::Local);
-        let local_context = is_local.then(|| self.render_local_context(cx));
+        let local_context = is_local.then(|| self.render_local_context(compact, cx));
         let can_compare = is_local
             && matches!(
                 self.local.read(cx).state(),
@@ -3655,7 +3761,7 @@ impl Proofread {
         // the repository, checkout, actual branch, inspected ref, and Stop —
         // the information a reviewer acts on, at every width. Other sources keep
         // the wordmark beside their context.
-        let show_title = !is_local;
+        let show_title = !is_local && !compact;
         let theme = cx.theme();
         let (context, provenance) = self.source_identity(cx);
         let notice = match provenance {
@@ -3717,13 +3823,15 @@ impl Proofread {
                         .child(label),
                 )
             })
-            .when_some(self.render_sources(cx), |this, sources| this.child(sources))
+            .when_some(self.render_sources(compact, cx), |this, sources| {
+                this.child(sources)
+            })
             // Compare answers without a repository too: it says why it cannot
             // start and leads to opening one. (A sample or extension review
             // leaves the room to the controls it already needs at the minimum
             // window; the key still answers there.)
             .when(
-                !can_compare && (self.active.is_none() || is_local),
+                !compact && !can_compare && (self.active.is_none() || is_local),
                 |this| {
                     this.child(
                     Button::new("proofread-compare-branches")
@@ -3741,27 +3849,54 @@ impl Proofread {
                 )
                 },
             )
-            .child(div().flex_1())
-            .child(
-                Button::new("proofread-open-pull-request")
-                    .label(OPEN_PULL_REQUEST_ACTION)
-                    .small()
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_pull_request_dialog(window, cx);
-                    })),
-            )
-            .when(self.active != Some(ActiveSource::Sample), |this| {
+            .child(div().flex_1().min_w_0())
+            // Wide enough, every command has its own button. Narrower, the
+            // commands that open or choose something collapse into one
+            // "Commands…" button whose chooser names each by its task and key,
+            // so nothing is clipped or drawn over another control.
+            .when(!compact, |this| {
                 this.child(
-                    Button::new("proofread-open-sample")
-                        .label(SAMPLE_ACTION)
+                    Button::new("proofread-open-pull-request")
+                        .label(OPEN_PULL_REQUEST_ACTION)
                         .small()
-                        .on_click(cx.listener(|this, _, window, cx| this.open_sample(window, cx))),
+                        .flex_shrink_0()
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_pull_request_dialog(window, cx);
+                        })),
+                )
+                .when(self.active != Some(ActiveSource::Sample), |this| {
+                    this.child(
+                        Button::new("proofread-open-sample")
+                            .label(SAMPLE_ACTION)
+                            .small()
+                            .flex_shrink_0()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_sample(window, cx)),
+                            ),
+                    )
+                })
+            })
+            .when(compact, |this| {
+                this.child(
+                    Button::new("proofread-more-commands")
+                        .small()
+                        .flex_shrink_0()
+                        .label("Commands…")
+                        .accessibility_label(
+                            "Commands: open a pull request or the sample, compare branches, \
+                             check out a branch",
+                        )
+                        .tooltip("Open a pull request or the sample, compare branches or check out a branch")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_picker(PickerKind::Commands, window, cx);
+                        })),
                 )
             })
             .child(
                 Button::new("proofread-plugins")
                     .small()
                     .ghost()
+                    .flex_shrink_0()
                     .label("Plugins…")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.extensions
@@ -4615,7 +4750,9 @@ impl Proofread {
     ///
     /// The selector exists only when an extension contributes an alternative
     /// source, so the workspace without a plugin looks exactly as before.
-    fn render_sources(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The sources the reviewer can switch between, or `None` while the active
+    /// source is the only one there is.
+    fn source_options(&self, cx: &App) -> Option<Vec<SourceOption>> {
         let active_provider = match &self.active {
             Some(ActiveSource::Forge { provider }) => Some(provider.clone()),
             _ => None,
@@ -4653,44 +4790,53 @@ impl Proofread {
         if providers.is_empty() && self.active == Some(ActiveSource::Local) {
             return None;
         }
-        let active_forge = match &self.active {
-            Some(ActiveSource::Forge { provider }) => Some(provider.clone()),
-            _ => None,
-        };
-        let active_sample = self.active == Some(ActiveSource::Sample);
-        let active_local = self.active == Some(ActiveSource::Local);
-        let mut group = ButtonGroup::new("proofread-sources").compact().outline();
+        let mut options = Vec::new();
         if let Some(name) = repository {
-            group = group.child(
-                Button::new("proofread-source-repository")
-                    .xsmall()
-                    .label(name)
-                    .selected(active_local)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.select_repository_source(window, cx);
-                    })),
-            );
+            options.push(SourceOption {
+                id: "proofread-source-repository".to_owned(),
+                label: name,
+                selected: self.active == Some(ActiveSource::Local),
+                kind: SourceKind::Repository,
+            });
         }
-        group = group.child(
-            Button::new("proofread-source-sample")
-                .xsmall()
-                .label("Sample review")
-                .selected(active_sample)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.select_sample_source(window, cx);
-                })),
-        );
+        options.push(SourceOption {
+            id: "proofread-source-sample".to_owned(),
+            label: "Sample review".to_owned(),
+            selected: self.active == Some(ActiveSource::Sample),
+            kind: SourceKind::Sample,
+        });
         for provider in providers {
             let id = provider.id().to_owned();
-            let selected = active_forge.as_deref() == Some(id.as_str());
+            options.push(SourceOption {
+                id: format!("proofread-source-forge/{id}"),
+                label: provider.title().to_owned(),
+                selected: active_provider.as_deref() == Some(id.as_str()),
+                kind: SourceKind::Forge(id),
+            });
+        }
+        Some(options)
+    }
+
+    fn choose_source(&mut self, kind: SourceKind, window: &mut Window, cx: &mut Context<Self>) {
+        match kind {
+            SourceKind::Repository => self.select_repository_source(window, cx),
+            SourceKind::Sample => self.select_sample_source(window, cx),
+            SourceKind::Forge(id) => self.select_forge_source(&id, window, cx),
+        }
+    }
+
+    fn render_sources(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let options = self.source_options(cx)?;
+        let mut group = ButtonGroup::new("proofread-sources").compact().outline();
+        for option in options {
+            let kind = option.kind.clone();
             group = group.child(
-                Button::new(format!("proofread-source-forge/{id}"))
+                Button::new(gpui_kit::ElementId::Name(option.id.into()))
                     .xsmall()
-                    .label(provider.title().to_owned())
-                    .selected(selected)
+                    .label(option.label)
+                    .selected(option.selected)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        let id = id.clone();
-                        this.select_forge_source(&id, window, cx);
+                        this.choose_source(kind.clone(), window, cx);
                     })),
             );
         }
@@ -4703,12 +4849,14 @@ impl Proofread {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Source"),
-                )
+                .when(!compact, |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Source"),
+                    )
+                })
                 .child(group)
                 .into_any_element(),
         )
@@ -5046,7 +5194,7 @@ impl Render for Proofread {
             .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(self.render_chrome(cx))
+            .child(self.render_chrome(window, cx))
             .child(self.render_workspace(window, cx))
     }
 }

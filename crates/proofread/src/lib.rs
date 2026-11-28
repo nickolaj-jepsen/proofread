@@ -234,6 +234,11 @@ const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
 /// diff keeps the whole window, and the same files stay one command away.
 pub const FILES_PANE_MIN_VIEWPORT: Rems = rems(54.);
 
+/// The window width below which the title bar collapses its commands into one
+/// "Commands…" button, so that every command stays reachable and none is
+/// clipped or drawn over another at the minimum window.
+pub const TITLEBAR_COMPACT_BELOW: Rems = rems(60.);
+
 /// The key context in which review-outline navigation is bound.
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";
 
