@@ -439,7 +439,19 @@ impl HandoffFamily {
 }
 
 fn request_json(generation: u64, request: &HandoffRequest) -> Value {
-    let repository = match request.repository() {
+    json!({
+        "schema": HANDOFF_REQUEST_SCHEMA,
+        "request": generation,
+        "repository": repository_json(request.repository()),
+        "revisions": revisions_json(request.revisions()),
+        "outcome": request.outcome(),
+        "findings": request.findings().iter().map(finding_json).collect::<Vec<_>>(),
+    })
+}
+
+/// The repository as every contract that describes a review states it.
+pub(crate) fn repository_json(repository: &HandoffRepository) -> Value {
+    match repository {
         HandoffRepository::PullRequest {
             forge,
             repository,
@@ -462,20 +474,16 @@ fn request_json(generation: u64, request: &HandoffRequest) -> Value {
                 .map(|remote| json!({ "name": remote.name, "url": remote.url }))
                 .collect::<Vec<_>>(),
         }),
-    };
-    let revisions = request.revisions();
+    }
+}
+
+/// The pinned revisions as every contract that describes a review states them.
+pub(crate) fn revisions_json(revisions: &proofread_review::HandoffRevisions) -> Value {
     json!({
-        "schema": HANDOFF_REQUEST_SCHEMA,
-        "request": generation,
-        "repository": repository,
-        "revisions": {
-            "comparison": revisions.comparison.token(),
-            "base": { "name": revisions.base.name(), "id": revisions.base.id() },
-            "head": { "name": revisions.head.name(), "id": revisions.head.id() },
-            "merge_base": revisions.merge_base,
-        },
-        "outcome": request.outcome(),
-        "findings": request.findings().iter().map(finding_json).collect::<Vec<_>>(),
+        "comparison": revisions.comparison.token(),
+        "base": { "name": revisions.base.name(), "id": revisions.base.id() },
+        "head": { "name": revisions.head.name(), "id": revisions.head.id() },
+        "merge_base": revisions.merge_base,
     })
 }
 

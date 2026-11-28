@@ -117,6 +117,22 @@
 //! draft or the selection. The request and answer shapes are documented on the
 //! `handoff` module and in the bundled Markdown formatter's header.
 //!
+//! # The analyzer bridge
+//!
+//! A background analyzer is a fifth, separate family: its own host function
+//! (`register_analyzer(id, title)`), its own native `AnalyzerRunner` element,
+//! request, result and state. The reviewer starts a run; the host gives the
+//! analyzer one JSON request (`proofread.analyzer-request/1`: the review, the
+//! revisions and the comparison's files with the content the workspace has
+//! loaded) and the analyzer answers, possibly later, with findings and coverage
+//! marks (`proofread.analyzer-result/1`). The contract has no operation to
+//! select a finding for a destination, choose a verdict, submit, reply or
+//! export, or to touch what is not the analyzer's own; the host refuses a result
+//! that breaks it as a whole or item by item, and the application writes an
+//! accepted one only while the review is still at the comparison the run was
+//! started on. The shapes and bounds are documented on the `analyzer` module and
+//! in the example package `fixtures/analyzer-plugin`.
+//!
 //! # Several plugins at once
 //!
 //! Any number of plugins may be loaded together. Each load gets its own session
@@ -167,6 +183,8 @@
 //! would be.
 
 mod accounts;
+mod analyzer;
+mod analyzer_surface;
 mod authority;
 mod bridge;
 mod catalog;
@@ -183,6 +201,12 @@ mod sources;
 mod surface;
 mod wire;
 
+pub use analyzer::{
+    ANALYZER_COMPONENT, ANALYZER_CONTRACT_VERSION, ANALYZER_HOST_FUNCTION, ANALYZER_REQUEST_SCHEMA,
+    ANALYZER_RESULT_SCHEMA, AnalysisEnd, AnalysisOutcome, AnalysisSubject, Analyzer,
+    AnalyzerResult, ContributedFinding, MAX_REFUSAL_NOTES, MAX_REQUEST_BYTES, MAX_REQUEST_FILES,
+    MAX_RESULT_FINDINGS, MAX_RESULT_MARKS, MAX_SIDE_BYTES, MAX_TEXT_CHARS,
+};
 pub use bridge::{
     ComparisonResultRow, ComparisonToolContribution, ComparisonToolSelection,
     PluginComparisonError, PluginComparisonResult,
@@ -203,8 +227,8 @@ pub use handoff::{
     safe_file_name,
 };
 pub use host::{
-    DiscoveryProblem, ExtensionHost, LoadFailure, PluginEntry, PluginOrigin, PluginStatus,
-    SubmissionJournal,
+    ANALYSIS_TIMEOUT, DiscoveryProblem, ExtensionHost, LoadFailure, PluginEntry, PluginOrigin,
+    PluginStatus, SubmissionJournal,
 };
 pub use slot::PluginSlot;
 pub use sources::ExtensionSources;

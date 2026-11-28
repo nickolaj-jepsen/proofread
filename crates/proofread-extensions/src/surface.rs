@@ -100,6 +100,7 @@ pub(crate) fn registry() -> Result<FrozenComponentRegistry, RegistryError> {
     crate::forge_surface::register(&mut registry)?;
     crate::group_surface::register(&mut registry)?;
     crate::handoff_surface::register(&mut registry)?;
+    crate::analyzer_surface::register(&mut registry)?;
     registry.freeze()
 }
 

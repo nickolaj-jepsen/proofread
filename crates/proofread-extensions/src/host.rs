@@ -24,6 +24,7 @@ use gpui_shell::{
 use proofread_review::{ArtifactInput, Comparison, ReviewSet};
 
 use crate::accounts::AccountStore;
+use crate::analyzer::{self, AnalysisEnd, AnalysisSubject, Analyzer};
 use crate::authority::{RequestedAuthority, read_manifests};
 use crate::bridge::{
     BridgeState, ComparisonBridge, ComparisonToolContribution, ComparisonToolSelection,
@@ -43,6 +44,9 @@ use crate::handoff;
 use crate::handoff::{HandoffFormat, HandoffState};
 use crate::sources::ExtensionSources;
 use crate::surface;
+
+/// How long a run may wait for its analyzer before it ends as failed.
+pub const ANALYSIS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// How far one discovered plugin has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,6 +261,8 @@ pub struct ExtensionHost {
     /// They live beside the review's own, since reading a discussion or sending
     /// a reply must not cancel the fetch of the review on screen.
     side_fetches: BTreeMap<u64, Task<()>>,
+    /// The clocks that end an analyzer run no answer ever came for.
+    analysis_timeouts: BTreeMap<u64, Task<()>>,
     /// The reply being sent. Dropping it stops waiting for the answer; it does
     /// not recall a request the forge may already have received.
     sending: Option<Task<()>>,
@@ -347,6 +353,7 @@ impl ExtensionHost {
         let module_group = bridge.clone();
         let module_headless = forge.clone();
         let module_handoff = bridge.clone();
+        let module_analyzer = bridge.clone();
         let module = HostModule::new(HOST_MODULE)
             .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
                 register_contribution(&module_bridge, arguments)
@@ -372,6 +379,12 @@ impl ExtensionHost {
                     handoff::register_format(&module_handoff, arguments)
                 },
             )
+            .function(
+                analyzer::ANALYZER_HOST_FUNCTION,
+                move |arguments: &HostArguments| {
+                    analyzer::register_analyzer(&module_analyzer, arguments)
+                },
+            )
             .declarations(
                 "export function register_comparison_tool(id: string, title: string, \
                  mediaType: string, sourceMediaTypes?: string[]): number;\n\
@@ -381,7 +394,8 @@ impl ExtensionHost {
                  export function declare_headless(): void;\n\
                  export function register_grouping_provider(id: string, title: string): number;\n\
                  export function register_handoff_format(id: string, title: string, \
-                 mediaType: string): number;\n",
+                 mediaType: string): number;\n\
+                 export function register_analyzer(id: string, title: string): number;\n",
             );
         let manager = match manager.with_host_module(module) {
             Ok(manager) => manager,
@@ -420,6 +434,7 @@ impl ExtensionHost {
             preparation: None,
             fetch: None,
             side_fetches: BTreeMap::new(),
+            analysis_timeouts: BTreeMap::new(),
             sending: None,
             submitting: None,
             journal: None,
@@ -452,6 +467,7 @@ impl ExtensionHost {
             preparation: None,
             fetch: None,
             side_fetches: BTreeMap::new(),
+            analysis_timeouts: BTreeMap::new(),
             sending: None,
             submitting: None,
             journal: None,
@@ -735,6 +751,77 @@ impl ExtensionHost {
         if self.bridge.borrow_mut().forget_handoff() {
             cx.notify();
         }
+    }
+
+    /// The analyzers the loaded plugins declared.
+    ///
+    /// A plugin is loaded only if it is bundled or the reviewer approved it, so
+    /// every analyzer listed is one the reviewer may run; an unapproved plugin
+    /// declares nothing, and disabling a plugin removes its analyzers.
+    pub fn analyzers(&self) -> Vec<Analyzer> {
+        self.bridge.borrow().analyzers()
+    }
+
+    /// Whether the plugin that provides `analyzer` shipped with the application
+    /// (as opposed to being installed and approved by the reviewer).
+    pub fn analyzer_is_bundled(&self, analyzer: &Analyzer) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.id == analyzer.plugin() && entry.origin == PluginOrigin::Bundled)
+    }
+
+    /// The generations and analyzer ids of the runs still waiting for an answer.
+    pub fn pending_analyses(&self) -> Vec<(u64, String)> {
+        self.bridge.borrow().pending_analyses()
+    }
+
+    /// Start one run of an analyzer and return its generation.
+    ///
+    /// The run proceeds in the background: the analyzer is asked, with the
+    /// request built from `subject`, each time its plugin view renders, and
+    /// answers when it is ready. A run nothing answers ends as failed after
+    /// [`ANALYSIS_TIMEOUT`]. Its end is taken with
+    /// [`ExtensionHost::take_analysis_ends`].
+    pub fn start_analysis(
+        &mut self,
+        analyzer: &str,
+        subject: &AnalysisSubject,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, String> {
+        let generation = self.bridge.borrow_mut().start_analysis(analyzer, subject)?;
+        let timeout = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ANALYSIS_TIMEOUT).await;
+            let _ = this.update(cx, |host, cx| {
+                host.analysis_timeouts.remove(&generation);
+                let message = format!("it did not answer within {} s", ANALYSIS_TIMEOUT.as_secs());
+                if host
+                    .bridge
+                    .borrow_mut()
+                    .expire_analysis(generation, &message)
+                {
+                    cx.notify();
+                }
+            });
+        });
+        self.analysis_timeouts.insert(generation, timeout);
+        self.refresh_loaded_view(cx);
+        cx.notify();
+        Ok(generation)
+    }
+
+    /// Take the runs that ended since this was last asked: answered, failed, or
+    /// dropped because their plugin was unloaded.
+    pub fn take_analysis_ends(&mut self) -> Vec<AnalysisEnd> {
+        let ends = self.bridge.borrow_mut().take_analysis_ends();
+        for end in &ends {
+            self.analysis_timeouts.remove(&end.generation);
+        }
+        ends
+    }
+
+    /// Whether a run has ended and its end has not been taken.
+    pub fn has_analysis_ends(&self) -> bool {
+        self.bridge.borrow().has_analysis_ends()
     }
 
     /// The forge providers the loaded plugin declared, in declaration order.

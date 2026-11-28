@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::analyzer::{AnalysisEnd, AnalysisSubject, Analyzer, AnalyzerFamily, PendingAsk};
 use crate::group::{GroupContext, GroupRequest, GroupState, GroupingState};
 use crate::handoff::{HandoffAsk, HandoffDocument, HandoffFamily, HandoffFormat, HandoffState};
 
@@ -343,6 +344,9 @@ pub(crate) struct BridgeState {
     /// that declared it), the request last made, and the document or failure
     /// that answered it.
     handoff: HandoffFamily,
+    /// The background-analyzer family: its analyzers (each owned by the plugin
+    /// load that declared it) and the runs started on them.
+    analyzers: AnalyzerFamily,
 }
 
 impl BridgeState {
@@ -394,6 +398,7 @@ impl BridgeState {
             self.group_owner = None;
         }
         self.handoff.unload(plugin);
+        self.analyzers.unload(plugin);
     }
 
     fn clear_comparison_owner(&mut self) {
@@ -789,6 +794,76 @@ impl BridgeState {
     /// What the handoff family holds for the request last made.
     pub(crate) fn handoff_state(&self) -> HandoffState {
         self.handoff.state()
+    }
+
+    /// Declares an analyzer for the plugin currently loading.
+    pub(crate) fn register_analyzer(&mut self, id: &str, title: &str) -> Result<u64, String> {
+        let Some((plugin, session)) = self.loading.clone() else {
+            return Err(format!(
+                "{} is only available while a plugin is loading",
+                crate::analyzer::ANALYZER_HOST_FUNCTION
+            ));
+        };
+        self.analyzers.register(&plugin, session, id, title)
+    }
+
+    /// The analyzers the loaded plugins declared.
+    pub(crate) fn analyzers(&self) -> Vec<Analyzer> {
+        self.analyzers.analyzers()
+    }
+
+    /// One declared analyzer.
+    pub(crate) fn analyzer(&self, id: &str) -> Option<&Analyzer> {
+        self.analyzers.analyzer(id)
+    }
+
+    /// The load session that owns an analyzer, or zero.
+    pub(crate) fn analyzer_session(&self, id: &str) -> u64 {
+        self.analyzers.session_of(id)
+    }
+
+    /// Starts a run; returns its generation.
+    pub(crate) fn start_analysis(
+        &mut self,
+        analyzer: &str,
+        subject: &AnalysisSubject,
+    ) -> Result<u64, String> {
+        self.analyzers.start(analyzer, subject)
+    }
+
+    /// The run of `analyzer` awaiting an answer, for the load `token`.
+    pub(crate) fn pending_analysis(&self, analyzer: &str, token: u64) -> Option<PendingAsk> {
+        self.analyzers.pending_for(analyzer, token)
+    }
+
+    /// The generations and analyzers of the runs awaiting an answer.
+    pub(crate) fn pending_analyses(&self) -> Vec<(u64, String)> {
+        self.analyzers.pending()
+    }
+
+    /// Takes an analyzer's answer; true when the run ended.
+    pub(crate) fn answer_analysis(
+        &mut self,
+        token: u64,
+        generation: u64,
+        answer: Result<gpui_shell::ComponentDataValue, String>,
+    ) -> bool {
+        self.analyzers.answer(token, generation, answer)
+    }
+
+    /// Ends a run that was not answered in time.
+    pub(crate) fn expire_analysis(&mut self, generation: u64, message: &str) -> bool {
+        self.analyzers.expire(generation, message)
+    }
+
+    /// Takes the runs that ended since this was last asked.
+    pub(crate) fn take_analysis_ends(&mut self) -> Vec<AnalysisEnd> {
+        self.analyzers.take_ends()
+    }
+
+    /// Whether a run ended and awaits the application.
+    pub(crate) fn has_analysis_ends(&self) -> bool {
+        self.analyzers.has_ends()
     }
 
     /// The load session of the plugin that owns the grouping family.
