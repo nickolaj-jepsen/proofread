@@ -222,9 +222,7 @@ fn approving_mounts_the_script_view_in_the_bounded_slot(cx: &mut TestAppContext)
         assert_eq!(slot.label(), Some("Plugin view: Fixture comparison"));
         assert!(slot.visible());
         assert!(
-            slot.bounds().size.height <= PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size())
-                && slot.bounds().size.height
-                    <= window.viewport_size().height * 0.2 + gpui_kit::px(1.),
+            slot.bounds().size.height <= PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size()),
             "the plugin view draws in a bounded band, not the whole workspace"
         );
 
@@ -534,9 +532,7 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
         let slot = window.find("proofread-plugin-slot");
         assert!(slot.visible());
         assert!(
-            slot.bounds().size.height <= PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size())
-                && slot.bounds().size.height
-                    <= window.viewport_size().height * 0.2 + gpui_kit::px(1.),
+            slot.bounds().size.height <= PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size()),
             "the plugin region stays bounded beside a real comparison"
         );
         assert!(

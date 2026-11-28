@@ -41,21 +41,10 @@ impl PluginSlot {
     }
 }
 
-/// The height the plugin views may take together: a fifth of the window, so
-/// the comparison region keeps at least half of the detail pane however many views are
-/// loaded, never more than [`PLUGIN_SLOT_HEIGHT`] and never less than
-/// [`PLUGIN_SLOT_MIN_HEIGHT`].
-fn slot_height(window: &Window) -> gpui_kit::Pixels {
-    let rem = window.rem_size();
-    let most = PLUGIN_SLOT_HEIGHT.to_pixels(rem);
-    let least = PLUGIN_SLOT_MIN_HEIGHT.to_pixels(rem);
-    (window.viewport_size().height * 0.2).clamp(least, most)
-}
-
 impl Render for PluginSlot {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let bound = slot_height(window);
+        let bound = PLUGIN_SLOT_HEIGHT;
 
         let all: Vec<(String, String, Entity<ScriptView>, bool)> = self
             .host
@@ -170,6 +159,7 @@ impl Render for PluginSlot {
                         .child(
                             div()
                                 .id(format!("proofread-plugin-view-body/{id}"))
+                                .test_support()
                                 .flex()
                                 .flex_1()
                                 .min_h_0()

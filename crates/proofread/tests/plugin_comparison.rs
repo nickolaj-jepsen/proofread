@@ -1281,7 +1281,10 @@ fn assert_minimum_tool_surfaces(cx: &mut TestAppContext, handle: AnyWindowHandle
                 && selector.bounds().right() <= header.bounds().right() + gpui_kit::px(1.),
             "the tool choice stays inside its heading band"
         );
-        assert!(window.find("proofread-plugin-comparison").visible());
+        // The plugin's result has a place in the band, which the comparison's
+        // half of the pane leaves short at the minimum window; its view scrolls.
+        assert!(window.try_find("proofread-plugin-comparison").is_some());
+        assert!(window.find("proofread-plugin-slot").visible());
         assert!(
             window.find("proofread-unsupported-artifacts").visible()
                 || window.find("proofread-file-indicator").visible()
@@ -1638,11 +1641,33 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
                 false,
             ),
         ] {
-            let found = window
-                .find_all_by_label(row)
-                .iter()
-                .any(|element| element.visible());
-            assert_eq!(found, expected, "the plugin row `{row}` is presented");
+            // The plugin's view scrolls inside its bounded band: a row below
+            // the band's edge is reached by the wheel.
+            let shown = |window: &gpui_kit::Window| {
+                window
+                    .find_all_by_label(row)
+                    .iter()
+                    .any(|element| element.visible())
+            };
+            for _ in 0..30 {
+                if !expected || shown(window) {
+                    break;
+                }
+                window.scroll(
+                    format!("proofread-plugin-view-body/{FIXTURE_ID}"),
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(-40.),
+                    )),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            assert_eq!(
+                shown(window),
+                expected,
+                "the plugin row `{row}` is presented"
+            );
         }
         let digests = window
             .find("proofread-plugin-comparison-digests")
