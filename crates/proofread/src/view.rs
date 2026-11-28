@@ -481,16 +481,18 @@ impl Proofread {
         let detail_observer = cx.observe(&detail, |this, _, cx| this.note_review(cx));
         let draft_focus = cx.focus_handle().tab_stop(true);
         let local = cx.new(|cx| LocalGit::new(tools, cx));
-        // Two owners may have to finish something before this window goes away: a
+        // Owners may have to finish something before this window goes away: a
         // checkout that has started writing a repository must not lose the window
         // it belongs to, and the workspace state this reviewer just changed must
         // reach disk. The normal close is the one close an application can
         // intercept, so both are participants in the window's single close guard
         // — asked together, never as a second callback that would replace the
         // first. Each states its own reason in its own region instead of the
-        // close happening silently.
+        // close happening silently. A third waits only for words still being
+        // typed in a finding's editor, which no write has saved yet.
         let closing_local = local.downgrade();
         let state_owner = cx.entity().downgrade();
+        let editor_owner = cx.entity().downgrade();
         let close_guard = crate::close_guard::install(
             window,
             vec![
@@ -503,6 +505,13 @@ impl Proofread {
                     !state_owner
                         .update(cx, |view, cx| view.state_flushed(cx))
                         .unwrap_or(true)
+                }),
+                // Words still being typed in the finding editor are the one
+                // thing a close would lose: a saved draft is already on disk.
+                Box::new(move |cx: &mut App| {
+                    editor_owner
+                        .update(cx, |view, cx| view.finding_text_blocks_close(cx))
+                        .unwrap_or(false)
                 }),
             ],
             cx,

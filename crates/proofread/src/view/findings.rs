@@ -457,7 +457,10 @@ impl Proofread {
             let this = this.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
-                this.update(cx, |view, _| view.finding_editor = None);
+                this.update(cx, |view, cx| {
+                    view.finding_editor = None;
+                    view.complete_deferred_close(cx);
+                });
             }
         };
         let save = {
@@ -488,7 +491,7 @@ impl Proofread {
             .child(content)
             .footer(footer)
             .on_close(move |_, _, cx| {
-                this.update(cx, |view, _| {
+                this.update(cx, |view, cx| {
                     if view
                         .finding_editor
                         .as_ref()
@@ -496,8 +499,43 @@ impl Proofread {
                     {
                         view.finding_editor = None;
                     }
+                    view.complete_deferred_close(cx);
                 });
             })
+    }
+
+    /// Whether the words typed in the open editor would be lost by closing.
+    ///
+    /// A saved finding is already on disk, so the draft never holds a close
+    /// back. Words still being typed are not saved yet, and closing the window
+    /// would discard them silently: that one case defers the close, and the
+    /// editor says why. Saving them, or cancelling them, completes the close
+    /// the reviewer asked for.
+    pub(super) fn finding_text_blocks_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = &self.finding_editor else {
+            return false;
+        };
+        let typed = editor.input.read(cx).value().to_string();
+        let unchanged = match &editor.purpose {
+            EditorPurpose::Rewrite { id, .. } => self
+                .findings
+                .draft()
+                .and_then(|draft| draft.finding(id))
+                .is_some_and(|finding| finding.text() == typed),
+            EditorPurpose::Write { .. } => false,
+        };
+        if typed.trim().is_empty() || unchanged {
+            return false;
+        }
+        if let Some(editor) = &mut self.finding_editor {
+            editor.problem = Some(
+                "This finding is not saved yet. Save it with Ctrl+Enter, or cancel to \
+                 discard it, then close the window."
+                    .to_owned(),
+            );
+        }
+        cx.notify();
+        true
     }
 
     /// Keep what the editor holds, and close it when the draft took it.
@@ -521,6 +559,9 @@ impl Proofread {
                 window.close_dialog(cx);
                 self.push_findings(cx);
                 self.detail_focus.focus(window, cx);
+                // The words are on disk now: a close they were holding back
+                // goes ahead.
+                self.complete_deferred_close(cx);
             }
             Err(error) => {
                 if let Some(editor) = &mut self.finding_editor {
