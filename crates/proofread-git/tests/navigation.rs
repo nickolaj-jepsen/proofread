@@ -540,3 +540,59 @@ fn a_linked_worktree_replaced_by_another_repository_is_reported_not_offered() {
     assert_eq!(main.problem(), None);
     assert!(main.head().is_some());
 }
+
+#[test]
+fn the_catalog_names_the_default_branch_from_the_remote_head_else_main_or_master() {
+    let fixture = linear();
+    let root = fixture
+        .repository()
+        .revparse_single("HEAD~2")
+        .expect("the root commit")
+        .id();
+    let repository = fixture.repository();
+    // A branch that sorts before `main` and is not the default.
+    repository
+        .reference("refs/heads/feature/a-first", root, false, "a feature")
+        .expect("a feature branch");
+    let catalog = read_navigation(fixture.path()).expect("a readable catalog");
+    assert_eq!(
+        catalog.default_branch(),
+        Some("refs/heads/main"),
+        "with no remote HEAD, `main` is the default, whatever sorts first"
+    );
+
+    // The remote says its default is `develop`: that wins over `main`.
+    repository
+        .reference("refs/heads/develop", root, false, "the default")
+        .expect("develop");
+    repository
+        .reference("refs/remotes/origin/develop", root, false, "cached")
+        .expect("a cached develop");
+    repository
+        .reference_symbolic(
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+            false,
+            "the remote head",
+        )
+        .expect("the remote HEAD");
+    let catalog = read_navigation(fixture.path()).expect("a readable catalog");
+    assert_eq!(
+        catalog.default_branch(),
+        Some("refs/heads/develop"),
+        "the remote HEAD's target is the default, as the local branch of that name"
+    );
+}
+
+#[test]
+fn a_repository_with_neither_a_remote_head_nor_main_has_no_default_branch() {
+    let fixture = linear();
+    fixture
+        .repository()
+        .find_branch("main", git2::BranchType::Local)
+        .expect("main")
+        .rename("trunk", false)
+        .expect("rename main");
+    let catalog = read_navigation(fixture.path()).expect("a readable catalog");
+    assert_eq!(catalog.default_branch(), None);
+}

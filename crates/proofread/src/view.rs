@@ -2898,10 +2898,25 @@ impl Proofread {
             .as_ref()
             .filter(|_| feature)
             .map(RefTip::name);
-        catalog
+        // The branch a reviewer most plausibly means comes first, so it is the
+        // row Enter takes: the repository's default branch as the target, and
+        // the branch that is checked out as the feature. Alphabetical order
+        // would offer whatever sorts first, which is often the feature itself.
+        let preferred: Option<String> = if feature {
+            match local.summary().map(|summary| summary.head()) {
+                Some(HeadState::Branch { name }) => Some(format!("refs/heads/{name}")),
+                _ => None,
+            }
+        } else {
+            catalog.default_branch().map(str::to_owned)
+        };
+        let mut tips: Vec<&RefTip> = catalog
             .refs()
             .iter()
             .filter(|tip| Some(tip.name()) != excluded)
+            .collect();
+        tips.sort_by_key(|tip| Some(tip.name()) != preferred.as_deref());
+        tips.into_iter()
             .map(|tip| PickerRow {
                 id: format!(
                     "proofread-branch-{}/{}",
@@ -2909,12 +2924,17 @@ impl Proofread {
                     tip.name()
                 ),
                 label: format!(
-                    "{} {} · {}{}",
+                    "{} {} · {}{}{}",
                     if feature { "Feature" } else { "Target" },
                     tip.display(),
                     tip.short_oid(),
                     match tip.kind() {
                         RefKind::RemoteTracking => " · cached remote ref",
+                        _ => "",
+                    },
+                    match (Some(tip.name()) == preferred.as_deref(), feature) {
+                        (true, true) => " · checked out",
+                        (true, false) => " · default branch",
                         _ => "",
                     }
                 ),

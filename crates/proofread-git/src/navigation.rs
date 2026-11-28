@@ -83,6 +83,7 @@ impl WorktreeEntry {
 pub struct NavigationCatalog {
     worktrees: Vec<WorktreeEntry>,
     refs: Vec<RefTip>,
+    default_branch: Option<String>,
     problem: Option<String>,
 }
 
@@ -95,6 +96,17 @@ impl NavigationCatalog {
     /// Every inspectable ref: local branches, then cached remote-tracking refs.
     pub fn refs(&self) -> &[RefTip] {
         &self.refs
+    }
+
+    /// The full name of the branch a reviewer most plausibly means by "the
+    /// target": the repository's default branch.
+    ///
+    /// It is what a remote's `HEAD` points at, read from the refs stored on
+    /// disk (no network), as the matching local branch when there is one;
+    /// otherwise `main`, then `master`. `None` when none of these exists, so a
+    /// caller never invents a default.
+    pub fn default_branch(&self) -> Option<&str> {
+        self.default_branch.as_deref()
     }
 
     /// Why part of the catalog could not be read, when it could not.
@@ -182,11 +194,47 @@ pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Prob
         .into_iter()
         .filter(|tip| tip.kind() != RefKind::Head)
         .collect();
+    let default_branch = default_branch(&repository, &refs);
     Ok(NavigationCatalog {
         worktrees,
         refs,
+        default_branch,
         problem,
     })
+}
+
+/// The repository's default branch among `refs`: what a remote `HEAD` names
+/// (`origin` first), preferring the local branch of that name, else `main`,
+/// else `master`.
+fn default_branch(repository: &git2::Repository, refs: &[RefTip]) -> Option<String> {
+    let listed = |name: &str| refs.iter().any(|tip| tip.name() == name);
+    let mut remote_heads: Vec<(String, String)> = Vec::new();
+    if let Ok(references) = repository.references_glob("refs/remotes/*/HEAD") {
+        for reference in references.flatten() {
+            if let (Ok(name), Ok(Some(target))) = (reference.name(), reference.symbolic_target()) {
+                remote_heads.push((name.to_owned(), target.to_owned()));
+            }
+        }
+    }
+    // `origin` is the conventional remote; any other remote's head follows.
+    remote_heads.sort_by_key(|(name, _)| !name.starts_with("refs/remotes/origin/"));
+    for (_, target) in &remote_heads {
+        // `refs/remotes/origin/develop` → the local `refs/heads/develop`.
+        let local = target
+            .strip_prefix("refs/remotes/")
+            .and_then(|rest| rest.split_once('/'))
+            .map(|(_, branch)| format!("refs/heads/{branch}"));
+        if let Some(local) = local.filter(|local| listed(local)) {
+            return Some(local);
+        }
+        if listed(target) {
+            return Some(target.clone());
+        }
+    }
+    ["refs/heads/main", "refs/heads/master"]
+        .into_iter()
+        .find(|name| listed(name))
+        .map(str::to_owned)
 }
 
 /// Where the repository's main checkout is, as far as the Git directory says.

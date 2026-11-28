@@ -263,14 +263,8 @@ fn review_topic(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
     review_branches(cx, fixture, "main", "topic")
 }
 
-/// Open the repository, choose `target` and then `feature` by pointer, and wait
-/// until the comparison is on screen.
-fn review_branches(
-    cx: &mut TestAppContext,
-    fixture: &Kinds,
-    target: &str,
-    feature: &str,
-) -> AnyWindowHandle {
+/// Open the fixture's repository from the dialog and wait for its history.
+fn open_repository(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -285,6 +279,18 @@ fn review_branches(
         window.try_find("proofread-compare-branches").is_some()
             && window.find_all_by_role(Role::ListItem).len() >= 2
     });
+    handle
+}
+
+/// Open the repository, choose `target` and then `feature` by pointer, and wait
+/// until the comparison is on screen.
+fn review_branches(
+    cx: &mut TestAppContext,
+    fixture: &Kinds,
+    target: &str,
+    feature: &str,
+) -> AnyWindowHandle {
+    let handle = open_repository(cx, fixture);
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-compare-branches", cx);
         window.render_frame(cx);
@@ -1699,4 +1705,49 @@ fn a_notice_about_a_file_with_no_text_diff_is_about_that_file_and_not_the_others
         );
     })
     .expect("return to a text file");
+}
+
+#[gpui_kit::test]
+fn compare_offers_the_default_branch_as_target_and_the_checked_out_branch_as_feature(
+    cx: &mut TestAppContext,
+) {
+    // `feature/retry-policy` is checked out and sorts before `main`.
+    let fixture = reader_repo();
+    let handle = open_repository(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-d", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target step");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-branch-target/refs/heads/main")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("accept the default target");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-branch-feature/refs/heads/feature/retry-policy")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("accept the checked-out feature");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-file-indicator").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-branch-title").as_deref(),
+            Some("feature/retry-policy into main"),
+            "Enter twice reviews the checked-out branch against the default branch"
+        );
+    })
+    .expect("the review that opened");
 }
