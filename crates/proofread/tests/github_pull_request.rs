@@ -620,6 +620,11 @@ fn a_plugin_cannot_read_the_account_token_nor_make_an_authenticated_request_itse
         &github.url(),
     );
     let (handle, view) = open(cx, &environment);
+    // Two bundled plugins and the fixture are listed: tall enough for the sheet.
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1104.), gpui_kit::px(1400.)),
+    );
     cx.update_window(handle, |_, window, cx| {
         approve(window, cx, "dev.proofread.fixture.forge-spy")
     })
@@ -669,6 +674,11 @@ fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppConte
         &github.url(),
     );
     let (handle, view) = open(cx, &environment);
+    // Two bundled plugins and the fixture are listed: tall enough for the sheet.
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1104.), gpui_kit::px(1400.)),
+    );
     cx.update_window(handle, |_, window, cx| {
         approve(window, cx, "dev.proofread.fixture.comparison");
         assert!(
