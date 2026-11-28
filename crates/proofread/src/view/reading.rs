@@ -59,8 +59,17 @@ impl Proofread {
 
     /// The pane's title: what it lists, and how many.
     pub(super) fn files_pane_title(&self, cx: &App) -> String {
-        match self.detail.read(cx).file_entries().len() {
+        let detail = self.detail.read(cx);
+        match detail.file_entries().len() {
             0 => FILES_PANE_TITLE.to_owned(),
+            count if detail.is_filtered() => {
+                let shown = detail
+                    .file_entries()
+                    .iter()
+                    .filter(|entry| detail.lists_file(entry.id()))
+                    .count();
+                format!("{FILES_PANE_TITLE} · {shown} of {count}")
+            }
             count => format!("{FILES_PANE_TITLE} · {count}"),
         }
     }
@@ -106,26 +115,43 @@ impl Proofread {
                 cx,
             );
         }
+        // The rows a filter lists, as positions among the review's files.
+        let listed: Rc<Vec<usize>> = Rc::new({
+            let detail = self.detail.read(cx);
+            detail
+                .file_entries()
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| detail.lists_file(entry.id()))
+                .map(|(index, _)| index)
+                .collect()
+        });
         if self.files_revealed.get() != selected {
             self.files_revealed.set(selected);
-            if let Some(index) = selected {
+            if let Some(row) = selected.and_then(|index| listed.iter().position(|at| *at == index))
+            {
                 self.files_scroll
-                    .scroll_to_item(index, ScrollStrategy::Nearest);
+                    .scroll_to_item(row, ScrollStrategy::Nearest);
             }
         }
         let row_height = files::row_height(window);
-        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(vec![size(px(0.), row_height); count]);
-        let hint = if self.detail.read(cx).offers_coverage() {
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(vec![size(px(0.), row_height); listed.len()]);
+        let mut hint = if self.detail.read(cx).offers_coverage() {
             format!("{FILES_HINT}{}", crate::detail::COVERAGE_KEYS)
         } else {
             FILES_HINT.to_owned()
         };
+        if !self.file_filters_offered(cx).is_empty() {
+            hint.push_str(" · Ctrl+Alt+J filter the files");
+        }
+        let listed_count = listed.len();
         let entity = cx.entity();
         let list = v_virtual_list(
             entity,
             "proofread-file-list",
             sizes,
             move |this, range, window, cx| {
+                let listed = listed.clone();
                 let on_select: files::SelectHandler =
                     Rc::new(cx.listener(|this, id: &FileId, _, cx| this.select_file_row(id, cx)));
                 let detail = this.detail.read(cx);
@@ -133,6 +159,7 @@ impl Proofread {
                 let entries = detail.file_entries();
                 let keyboard = this.history_focus.contains_focused(window, cx);
                 range
+                    .filter_map(|row| listed.get(row).copied())
                     .filter_map(|index| {
                         entries.get(index).map(|entry| {
                             files::file_row(
@@ -164,7 +191,24 @@ impl Proofread {
             .min_w_0()
             .min_h_0()
             .children(self.groups_outline(window, cx))
-            .child(div().flex().flex_1().min_w_0().min_h_0().child(list))
+            .children(self.render_file_filter_bar(cx))
+            .child(if listed_count == 0 {
+                history_message(
+                    "proofread-files-filtered-empty",
+                    "The filter keeps none of this review's files. Show all lists them again.",
+                    false,
+                    false,
+                    cx,
+                )
+            } else {
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(list)
+                    .into_any_element()
+            })
             .child(
                 // The keys a keyboard-only reviewer needs, where they are looking:
                 // nothing here depends on hovering a control to learn them.
@@ -212,25 +256,37 @@ impl Proofread {
         self.open_picker(PickerKind::File, window, cx);
     }
 
-    /// The files the picker offers: each as its row of the list says it.
+    /// The files the picker offers: each as its row of the list says it. A
+    /// filter narrows them, and the filters themselves come first, so the
+    /// narrow-width picker offers the same choices as the list's header.
     pub(super) fn file_rows(&self, cx: &App) -> Vec<PickerRow> {
         let detail = self.detail.read(cx);
         let selected = detail.selected_file_index();
-        detail
-            .file_entries()
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| PickerRow {
-                id: format!("proofread-file-choice/{}", entry.id().as_str()),
-                label: entry.label(),
-                selected: selected == Some(index),
-                hint: None,
-                choice: PickerChoice::File {
-                    id: entry.id().clone(),
-                    search: entry.search_text(),
-                },
-            })
-            .collect()
+        let filtering = self.files_navigator(cx)
+            && (!self.file_filters_offered(cx).is_empty() || self.file_filter.active.is_some());
+        let mut rows = if filtering {
+            self.filter_rows(cx)
+        } else {
+            Vec::new()
+        };
+        rows.extend(
+            detail
+                .file_entries()
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| detail.lists_file(entry.id()))
+                .map(|(index, entry)| PickerRow {
+                    id: format!("proofread-file-choice/{}", entry.id().as_str()),
+                    label: entry.label(),
+                    selected: selected == Some(index),
+                    hint: None,
+                    choice: PickerChoice::File {
+                        id: entry.id().clone(),
+                        search: entry.search_text(),
+                    },
+                }),
+        );
+        rows
     }
 
     /// Show the file the picker chose, and leave the keyboard where the diff is

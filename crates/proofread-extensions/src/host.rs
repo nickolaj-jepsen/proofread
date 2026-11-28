@@ -32,6 +32,7 @@ use crate::bridge::{
 };
 use crate::catalog::PluginCatalog;
 use crate::exchange::{self, ProviderResponse};
+use crate::filter::{self, FileFilter, FilterState, FilterSubject};
 use crate::forge::{
     DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeFailure, ForgeProviderContribution,
     ForgeState, ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWrite, PinnedRevisions,
@@ -354,6 +355,7 @@ impl ExtensionHost {
         let module_headless = forge.clone();
         let module_handoff = bridge.clone();
         let module_analyzer = bridge.clone();
+        let module_filter = bridge.clone();
         let module = HostModule::new(HOST_MODULE)
             .function(REGISTER_FUNCTION, move |arguments: &HostArguments| {
                 register_contribution(&module_bridge, arguments)
@@ -385,6 +387,10 @@ impl ExtensionHost {
                     analyzer::register_analyzer(&module_analyzer, arguments)
                 },
             )
+            .function(
+                filter::FILTER_HOST_FUNCTION,
+                move |arguments: &HostArguments| filter::register_filter(&module_filter, arguments),
+            )
             .declarations(
                 "export function register_comparison_tool(id: string, title: string, \
                  mediaType: string, sourceMediaTypes?: string[]): number;\n\
@@ -395,7 +401,8 @@ impl ExtensionHost {
                  export function register_grouping_provider(id: string, title: string): number;\n\
                  export function register_handoff_format(id: string, title: string, \
                  mediaType: string): number;\n\
-                 export function register_analyzer(id: string, title: string): number;\n",
+                 export function register_analyzer(id: string, title: string): number;\n\
+                 export function register_file_filter(id: string, title: string): number;\n",
             );
         let manager = match manager.with_host_module(module) {
             Ok(manager) => manager,
@@ -749,6 +756,52 @@ impl ExtensionHost {
     /// selection are untouched.
     pub fn release_handoff(&mut self, cx: &mut Context<Self>) {
         if self.bridge.borrow_mut().forget_handoff() {
+            cx.notify();
+        }
+    }
+
+    /// The file filters the loaded plugins declared, in load order.
+    ///
+    /// Any number of plugins may each provide filters. A plugin is loaded only
+    /// if it is bundled or the reviewer approved it, so an unapproved plugin
+    /// offers none, and disabling a plugin removes its filters.
+    pub fn file_filters(&self) -> Vec<FileFilter> {
+        self.bridge.borrow().file_filters()
+    }
+
+    /// What the asked file filter answered.
+    pub fn file_filter_state(&self) -> FilterState {
+        self.bridge.borrow().file_filter_state()
+    }
+
+    /// How many filter answers were dropped because they were for a request
+    /// that was no longer the current one.
+    pub fn file_filter_dropped(&self) -> usize {
+        self.bridge.borrow().file_filter_dropped()
+    }
+
+    /// Ask the filter `key` (`plugin/id`) which of `subject`'s files it keeps.
+    ///
+    /// Asking again for what is already asked changes nothing; asking about
+    /// other files drops what answered before, and a late answer for the older
+    /// request is refused when it arrives.
+    pub fn ask_file_filter(
+        &mut self,
+        key: &str,
+        subject: FilterSubject,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let changed = self.bridge.borrow_mut().ask_file_filter(key, subject)?;
+        if changed {
+            self.refresh_loaded_view(cx);
+            cx.notify();
+        }
+        Ok(())
+    }
+
+    /// Forget the filter request and its answer. Nothing else is touched.
+    pub fn release_file_filter(&mut self, cx: &mut Context<Self>) {
+        if self.bridge.borrow_mut().forget_file_filter() {
             cx.notify();
         }
     }

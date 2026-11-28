@@ -143,9 +143,20 @@ impl Proofread {
         let is_reviewed = |coverage: &crate::coverage::Coverage, id: &FileId| {
             matches!(coverage.mark_of(id), Some(FileMark::Reviewed { .. }))
         };
-        let next = (index + 1..ids.len()).find(|at| !is_reviewed(&self.coverage, &ids[*at]));
+        // With a file filter on, `r` stays inside the files that are listed and
+        // says when not reviewed files are hidden: it never silently leaves the
+        // filter or skips what the reviewer cannot see.
+        let listed: Vec<bool> = {
+            let detail = self.detail.read(cx);
+            ids.iter().map(|id| detail.lists_file(id)).collect()
+        };
+        let next = (index + 1..ids.len())
+            .find(|at| listed[*at] && !is_reviewed(&self.coverage, &ids[*at]));
         let earlier = (0..index.min(ids.len()))
-            .filter(|at| !is_reviewed(&self.coverage, &ids[*at]))
+            .filter(|at| listed[*at] && !is_reviewed(&self.coverage, &ids[*at]))
+            .count();
+        let hidden_unreviewed = (0..ids.len())
+            .filter(|at| !listed[*at] && !is_reviewed(&self.coverage, &ids[*at]))
             .count();
         let lead = if marked {
             format!("Marked {path} reviewed.")
@@ -165,17 +176,21 @@ impl Proofread {
             }
             None => file.clone(),
         };
+        let hidden_note = crate::filters::hidden_unreviewed_phrase(hidden_unreviewed);
         let text = match earlier {
+            0 if hidden_unreviewed > 0 => {
+                format!("{lead} No listed file follows that is not reviewed.{hidden_note}")
+            }
             0 => format!(
                 "{lead} No file follows that is not reviewed, and every file is now reviewed."
             ),
             1 => format!(
                 "{lead} No file follows that is not reviewed. 1 earlier file is not reviewed yet; \
-                 the list does not wrap."
+                 the list does not wrap.{hidden_note}"
             ),
             count => format!(
                 "{lead} No file follows that is not reviewed. {count} earlier files are not \
-                 reviewed yet; the list does not wrap."
+                 reviewed yet; the list does not wrap.{hidden_note}"
             ),
         };
         self.coverage.say_about(target, text);

@@ -12,6 +12,7 @@ mod detail;
 mod discussion;
 mod drafts;
 mod files;
+mod filters;
 mod findings;
 mod follow;
 mod graph;
@@ -150,6 +151,9 @@ gpui_kit::actions!(
         OpenAnalyzers,
         /// Inspect what each plugin run did to the review, and undo a run.
         OpenRuns,
+        /// Choose which changed files the list shows, from the filters that
+        /// loaded plugins provide.
+        OpenFileFilter,
         /// Prepare the findings selected for an agent as a Markdown handoff to
         /// preview, copy or save.
         OpenHandoff,
@@ -376,6 +380,9 @@ pub fn init(cx: &mut App) {
         // keeps Tab for itself, so copying and saving have chords that work
         // from inside it.
         KeyBinding::new("ctrl-alt-e", OpenHandoff, Some(WORKSPACE_KEY_CONTEXT)),
+        // A plugin's file filter narrows the changed-file list; it is chosen
+        // here and "All files" is always the first choice.
+        KeyBinding::new("ctrl-alt-j", OpenFileFilter, Some(WORKSPACE_KEY_CONTEXT)),
         // Running a trusted analyzer is its own command: it starts background
         // work the reviewer chose, and never publishes anything.
         KeyBinding::new("ctrl-alt-a", OpenAnalyzers, Some(WORKSPACE_KEY_CONTEXT)),

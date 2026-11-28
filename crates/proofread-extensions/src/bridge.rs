@@ -28,6 +28,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::analyzer::{AnalysisEnd, AnalysisSubject, Analyzer, AnalyzerFamily, PendingAsk};
+use crate::filter::{FileFilter, FilterAsk, FilterFamily, FilterState, FilterSubject};
 use crate::group::{GroupContext, GroupRequest, GroupState, GroupingState};
 use crate::handoff::{HandoffAsk, HandoffDocument, HandoffFamily, HandoffFormat, HandoffState};
 
@@ -347,6 +348,9 @@ pub(crate) struct BridgeState {
     /// The background-analyzer family: its analyzers (each owned by the plugin
     /// load that declared it) and the runs started on them.
     analyzers: AnalyzerFamily,
+    /// The file-filter family: its filters (each owned by the plugin load that
+    /// declared it), the request last made and the answer to it.
+    filters: FilterFamily,
 }
 
 impl BridgeState {
@@ -399,6 +403,7 @@ impl BridgeState {
         }
         self.handoff.unload(plugin);
         self.analyzers.unload(plugin);
+        self.filters.unload(plugin);
     }
 
     fn clear_comparison_owner(&mut self) {
@@ -794,6 +799,90 @@ impl BridgeState {
     /// What the handoff family holds for the request last made.
     pub(crate) fn handoff_state(&self) -> HandoffState {
         self.handoff.state()
+    }
+
+    /// Declares a file filter for the plugin currently loading.
+    ///
+    /// Any number of plugins may provide filters; a filter is keyed by its
+    /// plugin and its id.
+    pub(crate) fn register_file_filter(&mut self, id: &str, title: &str) -> Result<u64, String> {
+        let Some((plugin, session)) = self.loading.clone() else {
+            return Err(format!(
+                "{} is only available while a plugin is loading",
+                crate::filter::FILTER_HOST_FUNCTION
+            ));
+        };
+        self.filters.register(&plugin, session, id, title)
+    }
+
+    /// The file filters the loaded plugins declared.
+    pub(crate) fn file_filters(&self) -> Vec<FileFilter> {
+        self.filters.filters()
+    }
+
+    /// The filter a surface built with `id` and `token` answers for.
+    pub(crate) fn file_filter_for_surface(&self, id: &str, token: u64) -> Option<&FileFilter> {
+        self.filters.for_surface(id, token)
+    }
+
+    /// The request currently asked of a filter.
+    pub(crate) fn file_filter_ask(&self) -> Option<&FilterAsk> {
+        self.filters.current()
+    }
+
+    /// Whether the current filter request has its answer or its failure.
+    pub(crate) fn file_filter_settled(&self) -> bool {
+        self.filters.is_settled()
+    }
+
+    /// Asks a filter about a comparison's files.
+    pub(crate) fn ask_file_filter(
+        &mut self,
+        key: &str,
+        subject: FilterSubject,
+    ) -> Result<bool, String> {
+        self.filters.ask(key, subject)
+    }
+
+    /// Forgets the filter request and whatever answered it.
+    pub(crate) fn forget_file_filter(&mut self) -> bool {
+        self.filters.forget()
+    }
+
+    /// Stores a validated filter answer; false when it is not for the current
+    /// request of the load that owns the filter.
+    pub(crate) fn store_file_filter(
+        &mut self,
+        token: u64,
+        generation: u64,
+        keep: Vec<String>,
+    ) -> bool {
+        self.filters.store(token, generation, keep)
+    }
+
+    /// Records why the current filter request has no answer.
+    pub(crate) fn fail_file_filter(
+        &mut self,
+        token: u64,
+        generation: u64,
+        message: String,
+    ) -> bool {
+        self.filters.fail(token, generation, message)
+    }
+
+    /// Counts an answer that was dropped for being about an older request.
+    pub(crate) fn note_file_filter_dropped(&mut self) {
+        self.filters.note_dropped();
+    }
+
+    /// How many filter answers were dropped as stale.
+    pub(crate) fn file_filter_dropped(&self) -> usize {
+        self.filters.dropped()
+    }
+
+    /// What the filter family holds for the request last made.
+    pub(crate) fn file_filter_state(&self) -> FilterState {
+        self.filters.state()
     }
 
     /// Declares an analyzer for the plugin currently loading.

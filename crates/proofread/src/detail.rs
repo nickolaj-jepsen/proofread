@@ -321,6 +321,11 @@ pub struct ReviewDetail {
     files_listed: bool,
     /// The paths whose change differs from before the last update.
     updated_paths: std::collections::BTreeSet<String>,
+    /// The files a file filter keeps listed, with the comparison it was
+    /// computed for, or `None` while every file is listed. It narrows the
+    /// list and the stepping between files; nothing else (coverage, findings
+    /// and the review's totals are about every file).
+    listed: Option<(ComparisonId, std::collections::BTreeSet<FileId>)>,
     _diff_subscription: Subscription,
 }
 
@@ -402,6 +407,7 @@ impl ReviewDetail {
             visit: None,
             files_listed: false,
             updated_paths: Default::default(),
+            listed: None,
             _diff_subscription: diff_subscription,
         }
     }
@@ -923,6 +929,13 @@ impl ReviewDetail {
         self.diff
             .update(cx, |state, cx| state.set_files(presentation.files(), cx));
         self.comparison = Some(comparison.clone());
+        if self
+            .listed
+            .as_ref()
+            .is_some_and(|(computed_for, _)| computed_for != comparison.id())
+        {
+            self.listed = None;
+        }
         let shown = presentation.shown();
         let entries = {
             let changed: std::collections::HashMap<&FileId, &proofread_review::ChangedFile> =
@@ -1061,16 +1074,40 @@ impl ReviewDetail {
         self.step_change(-1, cx);
     }
 
+    /// Whether the file at `index` is listed: every file is, unless a file
+    /// filter keeps only some.
+    fn is_listed(&self, index: usize) -> bool {
+        match (&self.listed, &self.shown) {
+            (Some((_, keep)), Some(shown)) => shown
+                .entries
+                .get(index)
+                .is_some_and(|entry| keep.contains(entry.id())),
+            _ => true,
+        }
+    }
+
+    /// The nearest listed file after (or before) `from`.
+    fn listed_neighbour(&self, from: usize, forward: bool) -> Option<usize> {
+        let count = self.shown.as_ref()?.files.len();
+        if forward {
+            (from + 1..count).find(|index| self.is_listed(*index))
+        } else {
+            (0..from).rev().find(|index| self.is_listed(*index))
+        }
+    }
+
     /// Reveal the next file's first change.
     pub fn show_next_file(&mut self, cx: &mut Context<Self>) {
-        let Some(shown) = self.shown.as_mut() else {
+        let Some(shown) = self.shown.as_ref() else {
             return;
         };
-        if shown.selected_file + 1 >= shown.files.len() {
+        let Some(next) = self.listed_neighbour(shown.selected_file, true) else {
             return;
+        };
+        if let Some(shown) = self.shown.as_mut() {
+            shown.selected_file = next;
+            shown.selected_change = 0;
         }
-        shown.selected_file += 1;
-        shown.selected_change = 0;
         self.reveal_file(cx);
     }
 
@@ -1100,6 +1137,47 @@ impl ReviewDetail {
         self.shown
             .as_ref()
             .map_or(&[], |shown| shown.entries.as_slice())
+    }
+
+    /// List only the files a file filter kept for `comparison`, or every file
+    /// again with `None`.
+    ///
+    /// When the selected file is not kept, the first listed file is selected
+    /// instead (by the ordinary file selection, so a coverage mark follows
+    /// only from the ordinary rule) and its path is returned so the move can be
+    /// said. Nothing else changes: the draft, coverage and findings do not
+    /// depend on what is listed.
+    pub(crate) fn set_listed_files(
+        &mut self,
+        listed: Option<(ComparisonId, std::collections::BTreeSet<FileId>)>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        self.listed = listed;
+        cx.notify();
+        let selected = self.shown.as_ref()?.selected_file;
+        if self.is_listed(selected) {
+            return None;
+        }
+        let first = (0..self.shown.as_ref()?.files.len()).find(|index| self.is_listed(*index))?;
+        let shown = self.shown.as_mut()?;
+        shown.selected_file = first;
+        shown.selected_change = 0;
+        let path = shown.files[first].path.clone();
+        self.picked = None;
+        self.reveal_file(cx);
+        Some(path)
+    }
+
+    /// Whether the file filter lists the file: true while none is applied.
+    pub(crate) fn lists_file(&self, file: &FileId) -> bool {
+        self.listed
+            .as_ref()
+            .is_none_or(|(_, keep)| keep.contains(file))
+    }
+
+    /// Whether a file filter is narrowing the list.
+    pub(crate) fn is_filtered(&self) -> bool {
+        self.listed.is_some()
     }
 
     /// The position of the selected file among [`Self::file_entries`].
@@ -1161,38 +1239,54 @@ impl ReviewDetail {
 
     /// Reveal the first file's first change.
     pub fn show_first_file(&mut self, cx: &mut Context<Self>) {
+        let first = (0..self.shown.as_ref().map_or(0, |shown| shown.files.len()))
+            .find(|index| self.is_listed(*index))
+            .unwrap_or(0);
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
-        shown.selected_file = 0;
+        shown.selected_file = first;
         shown.selected_change = 0;
         self.reveal_file(cx);
     }
 
     /// Reveal the last file's first change.
     pub fn show_last_file(&mut self, cx: &mut Context<Self>) {
+        let count = self.shown.as_ref().map_or(0, |shown| shown.files.len());
+        let last = (0..count)
+            .rev()
+            .find(|index| self.is_listed(*index))
+            .unwrap_or_else(|| count.saturating_sub(1));
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
-        shown.selected_file = shown.files.len().saturating_sub(1);
+        shown.selected_file = last;
         shown.selected_change = 0;
         self.reveal_file(cx);
     }
 
     /// Reveal the previous file's first change.
     pub fn show_previous_file(&mut self, cx: &mut Context<Self>) {
-        let Some(shown) = self.shown.as_mut() else {
+        let Some(shown) = self.shown.as_ref() else {
             return;
         };
-        if shown.selected_file == 0 {
+        let Some(previous) = self.listed_neighbour(shown.selected_file, false) else {
             return;
+        };
+        if let Some(shown) = self.shown.as_mut() {
+            shown.selected_file = previous;
+            shown.selected_change = 0;
         }
-        shown.selected_file -= 1;
-        shown.selected_change = 0;
         self.reveal_file(cx);
     }
 
     fn step_change(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(selected_file) = self.shown.as_ref().map(|shown| shown.selected_file) else {
+            return;
+        };
+        // Crossing into another file stays among the listed files.
+        let before = self.listed_neighbour(selected_file, false);
+        let after = self.listed_neighbour(selected_file, true);
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
@@ -1205,22 +1299,22 @@ impl ReviewDetail {
         if (0..count as isize).contains(&target) {
             shown.selected_change = target as usize;
         } else if target < 0 {
-            if shown.selected_file == 0 {
+            let Some(before) = before else {
                 self.crossed = Some(Crossing::BeforeFirst);
                 cx.notify();
                 return;
-            }
-            shown.selected_file -= 1;
+            };
+            shown.selected_file = before;
             let count = shown.files[shown.selected_file].changes.len();
             shown.selected_change = count.saturating_sub(1);
             crossed = Some(Crossing::Previous);
         } else {
-            if shown.selected_file + 1 >= shown.files.len() {
+            let Some(after) = after else {
                 self.crossed = Some(Crossing::PastLast);
                 cx.notify();
                 return;
-            }
-            shown.selected_file += 1;
+            };
+            shown.selected_file = after;
             shown.selected_change = 0;
             crossed = Some(Crossing::Next);
         }

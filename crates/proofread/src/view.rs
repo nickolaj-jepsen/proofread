@@ -50,6 +50,7 @@ use crate::coverage::{Coverage, CoverageStore};
 use crate::detail::{DetailPosition, ReviewDetail};
 use crate::drafts::DraftStore;
 use crate::files;
+use crate::filters::FilterUi;
 use crate::findings::Findings;
 use crate::follow::{self, FollowOrigin, FollowScope};
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
@@ -64,6 +65,7 @@ use crate::tools;
 mod analyzers;
 mod coverage;
 mod discussion;
+mod file_filters;
 mod findings;
 mod handoff;
 mod publications;
@@ -176,6 +178,8 @@ enum PickerKind {
     BranchFeature,
     /// A changed file of the comparison on screen.
     File,
+    /// A plugin-provided filter of the changed-file list.
+    Filter,
 }
 
 impl PickerKind {
@@ -188,6 +192,7 @@ impl PickerKind {
             Self::BranchTarget => "Compare branches: choose the target",
             Self::BranchFeature => "Compare branches: choose the feature",
             Self::File => "Go to file",
+            Self::Filter => "Filter the changed files",
         }
     }
 
@@ -200,6 +205,7 @@ impl PickerKind {
             Self::BranchTarget => "Search for the target branch",
             Self::BranchFeature => "Search for the feature branch",
             Self::File => "Search the changed files by name or path",
+            Self::Filter => "Search the file filters by name or plugin",
         }
     }
 }
@@ -246,6 +252,8 @@ enum PickerChoice {
     BranchFeature(proofread_git::RefTip),
     /// Show this changed file of the comparison on screen.
     File { id: FileId, search: String },
+    /// List only the files a plugin's filter keeps (`Some`), or every file.
+    Filter(Option<String>),
 }
 
 struct ResolvedGroupMember {
@@ -316,6 +324,9 @@ pub struct Proofread {
     _submit_observer: Subscription,
     /// The agent handoff: its dialog and what the last copy or save said.
     handoff: HandoffUi,
+    /// The plugin file filter on the changed-file list, and what was said of it.
+    file_filter: FilterUi,
+    _filter_observer: Subscription,
     /// Takes what the format learned about the handoff in preparation.
     _handoff_observer: Subscription,
     /// The trusted analyzers running on the review, and what the last said.
@@ -536,7 +547,10 @@ impl Proofread {
         let detail_subscription = cx.subscribe_in(&detail, window, |this, _, event, window, cx| {
             this.on_detail_event(event, window, cx);
         });
-        let detail_observer = cx.observe(&detail, |this, _, cx| this.note_review(cx));
+        let detail_observer = cx.observe(&detail, |this, _, cx| {
+            this.note_review(cx);
+            this.advance_file_filter(cx);
+        });
         let draft_focus = cx.focus_handle().tab_stop(true);
         let reply_focus = cx.focus_handle().tab_stop(true);
         let submit_focus = cx.focus_handle().tab_stop(true);
@@ -602,6 +616,9 @@ impl Proofread {
         });
         let handoff_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
             this.advance_handoff(window, cx);
+        });
+        let filter_observer = cx.observe(&extensions, |this, _, cx| {
+            this.advance_file_filter(cx);
         });
         let analyzer_observer = cx.observe(&extensions, |this, _, cx| {
             this.advance_analyses(cx);
@@ -672,6 +689,8 @@ impl Proofread {
             _submit_observer: submit_observer,
             handoff: HandoffUi::default(),
             _handoff_observer: handoff_observer,
+            file_filter: FilterUi::default(),
+            _filter_observer: filter_observer,
             analyzers: AnalyzerUi::new(),
             runs: RunsUi::new(),
             _analyzer_observer: analyzer_observer,
@@ -3075,6 +3094,7 @@ impl Proofread {
             PickerKind::Checkout => self.checkout_rows(cx),
             PickerKind::BranchTarget | PickerKind::BranchFeature => self.branch_rows(kind, cx),
             PickerKind::File => self.file_rows(cx),
+            PickerKind::Filter => self.filter_rows(cx),
             PickerKind::Repository => local
                 .repositories()
                 .iter()
@@ -3291,6 +3311,7 @@ impl Proofread {
             PickerChoice::Ref(tip) => self.choose_ref(tip, cx),
             PickerChoice::Checkout(tip) => self.choose_checkout(tip, cx),
             PickerChoice::File { id, .. } => self.choose_file(&id, window, cx),
+            PickerChoice::Filter(key) => self.choose_file_filter(key, cx),
         }
     }
 
@@ -3345,6 +3366,7 @@ impl Proofread {
                         format!("{} {}", tip.name(), tip.short_oid())
                     }
                     PickerChoice::File { search, .. } => search.clone(),
+                    PickerChoice::Filter(_) => label.clone(),
                 };
                 CommandItem::new()
                     .label(label.clone())
@@ -3382,6 +3404,7 @@ impl Proofread {
             .collect::<Vec<_>>();
         let empty_message = match kind {
             PickerKind::File => "No changed file matches.".to_owned(),
+            PickerKind::Filter => "No file filter matches.".to_owned(),
             PickerKind::Repository => {
                 "No visited repository matches. Type a path and choose Open.".to_owned()
             }
@@ -3506,6 +3529,20 @@ impl Proofread {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(problem.to_owned()),
+            );
+        }
+        if kind == PickerKind::File
+            && let Some(line) = self.file_filter_picker_line(cx)
+        {
+            content = content.child(
+                div()
+                    .id("proofread-picker-filter-summary")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(line.clone())
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(line),
             );
         }
         let close = {
@@ -4976,6 +5013,9 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &crate::OpenRuns, window, cx| {
                 this.open_runs(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::OpenFileFilter, window, cx| {
+                this.open_file_filter_picker(window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::OpenHandoff, window, cx| {
                 this.open_handoff(window, cx);
