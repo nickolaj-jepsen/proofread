@@ -790,18 +790,18 @@ impl ExtensionHost {
     /// if it is bundled or the reviewer approved it, so an unapproved plugin
     /// offers none, and disabling a plugin removes its filters.
     pub fn file_filters(&self) -> Vec<FileFilter> {
-        self.bridge.borrow().file_filters()
+        self.bridge.borrow().filters().filters()
     }
 
     /// What the asked file filter answered.
     pub fn file_filter_state(&self) -> FilterState {
-        self.bridge.borrow().file_filter_state()
+        self.bridge.borrow().filters().state()
     }
 
     /// How many filter answers were dropped because they were for a request
     /// that was no longer the current one.
     pub fn file_filter_dropped(&self) -> usize {
-        self.bridge.borrow().file_filter_dropped()
+        self.bridge.borrow().filters().dropped()
     }
 
     /// Ask the filter `key` (`plugin/id`) which of `subject`'s files it keeps.
@@ -815,7 +815,7 @@ impl ExtensionHost {
         subject: FilterSubject,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let changed = self.bridge.borrow_mut().ask_file_filter(key, subject)?;
+        let changed = self.bridge.borrow_mut().filters_mut().ask(key, subject)?;
         if changed {
             self.refresh_loaded_view(cx);
             cx.notify();
@@ -825,7 +825,7 @@ impl ExtensionHost {
 
     /// Forget the filter request and its answer. Nothing else is touched.
     pub fn release_file_filter(&mut self, cx: &mut Context<Self>) {
-        if self.bridge.borrow_mut().forget_file_filter() {
+        if self.bridge.borrow_mut().filters_mut().forget() {
             cx.notify();
         }
     }
@@ -836,18 +836,18 @@ impl ExtensionHost {
     /// it is bundled or the reviewer approved it, so an unapproved plugin offers
     /// none, and disabling a plugin removes its actions.
     pub fn finding_actions(&self) -> Vec<FindingAction> {
-        self.bridge.borrow().finding_actions()
+        self.bridge.borrow().actions().actions()
     }
 
     /// What the invoked finding action answered.
     pub fn finding_action_state(&self) -> ActionState {
-        self.bridge.borrow().finding_action_state()
+        self.bridge.borrow().actions().state()
     }
 
     /// How many action answers were dropped because they were for a request
     /// that was no longer the current one.
     pub fn finding_action_dropped(&self) -> usize {
-        self.bridge.borrow().finding_action_dropped()
+        self.bridge.borrow().actions().dropped()
     }
 
     /// Invoke the action `key` (`plugin/id`) on the one finding `subject`
@@ -863,7 +863,8 @@ impl ExtensionHost {
     ) -> Result<(), String> {
         self.bridge
             .borrow_mut()
-            .invoke_finding_action(key, invocation, subject)?;
+            .actions_mut()
+            .invoke(key, invocation, subject)?;
         self.refresh_loaded_view(cx);
         cx.notify();
         Ok(())
@@ -871,7 +872,7 @@ impl ExtensionHost {
 
     /// Forget the action request and its answer. Nothing else is touched.
     pub fn release_finding_action(&mut self, cx: &mut Context<Self>) {
-        if self.bridge.borrow_mut().forget_finding_action() {
+        if self.bridge.borrow_mut().actions_mut().forget() {
             cx.notify();
         }
     }

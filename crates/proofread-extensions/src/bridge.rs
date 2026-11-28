@@ -27,11 +27,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::action::{
-    ActionAsk, ActionEffect, ActionFamily, ActionState, ActionSubject, FindingAction,
-};
+use crate::action::ActionFamily;
 use crate::analyzer::{AnalysisEnd, AnalysisSubject, Analyzer, AnalyzerFamily, PendingAsk};
-use crate::filter::{FileFilter, FilterAsk, FilterFamily, FilterState, FilterSubject};
+use crate::filter::FilterFamily;
 use crate::group::{GroupContext, GroupRequest, GroupState, GroupingState};
 use crate::handoff::{HandoffAsk, HandoffDocument, HandoffFamily, HandoffFormat, HandoffState};
 
@@ -839,79 +837,14 @@ impl BridgeState {
         self.actions.register(&plugin, session, id, title)
     }
 
-    /// The finding actions the loaded plugins declared.
-    pub(crate) fn finding_actions(&self) -> Vec<FindingAction> {
-        self.actions.actions()
+    /// The finding-action family: what plugins declared and how requests stand.
+    pub(crate) fn actions(&self) -> &ActionFamily {
+        &self.actions
     }
 
-    /// The action a surface built with `id` and `token` answers for.
-    pub(crate) fn finding_action_for_surface(
-        &self,
-        id: &str,
-        token: u64,
-    ) -> Option<&FindingAction> {
-        self.actions.for_surface(id, token)
-    }
-
-    /// The request currently asked of an action.
-    pub(crate) fn finding_action_ask(&self) -> Option<&ActionAsk> {
-        self.actions.current()
-    }
-
-    /// Whether the current action request has its answer or its failure.
-    pub(crate) fn finding_action_settled(&self) -> bool {
-        self.actions.is_settled()
-    }
-
-    /// Invokes an action on one finding.
-    pub(crate) fn invoke_finding_action(
-        &mut self,
-        key: &str,
-        invocation: u64,
-        subject: ActionSubject,
-    ) -> Result<(), String> {
-        self.actions.invoke(key, invocation, subject)
-    }
-
-    /// Forgets the action request and whatever answered it.
-    pub(crate) fn forget_finding_action(&mut self) -> bool {
-        self.actions.forget()
-    }
-
-    /// Stores a validated effect; false when it is not for the current request
-    /// of the load that owns the action.
-    pub(crate) fn store_finding_action(
-        &mut self,
-        token: u64,
-        generation: u64,
-        effect: ActionEffect,
-    ) -> bool {
-        self.actions.store(token, generation, effect)
-    }
-
-    /// Records why the current action request has no effect.
-    pub(crate) fn fail_finding_action(
-        &mut self,
-        token: u64,
-        generation: u64,
-        message: String,
-    ) -> bool {
-        self.actions.fail(token, generation, message)
-    }
-
-    /// Counts an answer dropped for being about an older request.
-    pub(crate) fn note_finding_action_dropped(&mut self) {
-        self.actions.note_dropped();
-    }
-
-    /// How many action answers were dropped as stale.
-    pub(crate) fn finding_action_dropped(&self) -> usize {
-        self.actions.dropped()
-    }
-
-    /// What the action family holds for the invocation last made.
-    pub(crate) fn finding_action_state(&self) -> ActionState {
-        self.actions.state()
+    /// The finding-action family, to change.
+    pub(crate) fn actions_mut(&mut self) -> &mut ActionFamily {
+        &mut self.actions
     }
 
     /// Declares a file filter for the plugin currently loading.
@@ -928,74 +861,14 @@ impl BridgeState {
         self.filters.register(&plugin, session, id, title)
     }
 
-    /// The file filters the loaded plugins declared.
-    pub(crate) fn file_filters(&self) -> Vec<FileFilter> {
-        self.filters.filters()
+    /// The file-filter family: what plugins declared and how requests stand.
+    pub(crate) fn filters(&self) -> &FilterFamily {
+        &self.filters
     }
 
-    /// The filter a surface built with `id` and `token` answers for.
-    pub(crate) fn file_filter_for_surface(&self, id: &str, token: u64) -> Option<&FileFilter> {
-        self.filters.for_surface(id, token)
-    }
-
-    /// The request currently asked of a filter.
-    pub(crate) fn file_filter_ask(&self) -> Option<&FilterAsk> {
-        self.filters.current()
-    }
-
-    /// Whether the current filter request has its answer or its failure.
-    pub(crate) fn file_filter_settled(&self) -> bool {
-        self.filters.is_settled()
-    }
-
-    /// Asks a filter about a comparison's files.
-    pub(crate) fn ask_file_filter(
-        &mut self,
-        key: &str,
-        subject: FilterSubject,
-    ) -> Result<bool, String> {
-        self.filters.ask(key, subject)
-    }
-
-    /// Forgets the filter request and whatever answered it.
-    pub(crate) fn forget_file_filter(&mut self) -> bool {
-        self.filters.forget()
-    }
-
-    /// Stores a validated filter answer; false when it is not for the current
-    /// request of the load that owns the filter.
-    pub(crate) fn store_file_filter(
-        &mut self,
-        token: u64,
-        generation: u64,
-        keep: Vec<String>,
-    ) -> bool {
-        self.filters.store(token, generation, keep)
-    }
-
-    /// Records why the current filter request has no answer.
-    pub(crate) fn fail_file_filter(
-        &mut self,
-        token: u64,
-        generation: u64,
-        message: String,
-    ) -> bool {
-        self.filters.fail(token, generation, message)
-    }
-
-    /// Counts an answer that was dropped for being about an older request.
-    pub(crate) fn note_file_filter_dropped(&mut self) {
-        self.filters.note_dropped();
-    }
-
-    /// How many filter answers were dropped as stale.
-    pub(crate) fn file_filter_dropped(&self) -> usize {
-        self.filters.dropped()
-    }
-
-    /// What the filter family holds for the request last made.
-    pub(crate) fn file_filter_state(&self) -> FilterState {
-        self.filters.state()
+    /// The file-filter family, to change.
+    pub(crate) fn filters_mut(&mut self) -> &mut FilterFamily {
+        &mut self.filters
     }
 
     /// Declares an analyzer for the plugin currently loading.

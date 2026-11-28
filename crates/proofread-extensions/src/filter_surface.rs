@@ -167,14 +167,14 @@ fn render_surface(
     // One coherent snapshot, released before the plugin runs.
     let step = {
         let state = bridge.borrow();
-        match state.file_filter_for_surface(&payload.filter, payload.token) {
-            Some(filter) => match state.file_filter_ask() {
+        match state.filters().for_surface(&payload.filter, payload.token) {
+            Some(filter) => match state.filters().current() {
                 Some(ask) if ask.key() != filter.key() => Step::Message {
                     id: "proofread-plugin-filter-other",
                     text: "Another file filter answers the current request.".to_owned(),
                     alert: false,
                 },
-                Some(ask) if !state.file_filter_settled() => Step::Compute {
+                Some(ask) if !state.filters().is_settled() => Step::Compute {
                     ask: Box::new(ask.clone()),
                     filter: filter.clone(),
                 },
@@ -228,11 +228,12 @@ fn render_surface(
                 Outcome::Answered(keep) => {
                     bridge
                         .borrow_mut()
-                        .store_file_filter(payload.token, generation, keep);
+                        .filters_mut()
+                        .store(payload.token, generation, keep);
                     (format!("The {} filter answered.", filter.title()), true)
                 }
                 Outcome::Failed(failure) => {
-                    bridge.borrow_mut().fail_file_filter(
+                    bridge.borrow_mut().filters_mut().fail(
                         payload.token,
                         generation,
                         failure.clone(),
@@ -240,7 +241,7 @@ fn render_surface(
                     (failure, true)
                 }
                 Outcome::Stale => {
-                    bridge.borrow_mut().note_file_filter_dropped();
+                    bridge.borrow_mut().filters_mut().note_dropped();
                     (
                         "A filter answer for an older request was dropped.".to_owned(),
                         false,

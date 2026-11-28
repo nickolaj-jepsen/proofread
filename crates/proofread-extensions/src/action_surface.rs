@@ -167,14 +167,14 @@ fn render_surface(
     // One coherent snapshot, released before the plugin runs.
     let step = {
         let state = bridge.borrow();
-        match state.finding_action_for_surface(&payload.action, payload.token) {
-            Some(action) => match state.finding_action_ask() {
+        match state.actions().for_surface(&payload.action, payload.token) {
+            Some(action) => match state.actions().current() {
                 Some(ask) if ask.key() != action.key() => Step::Message {
                     id: "proofread-plugin-action-other",
                     text: "Another finding action answers the current request.".to_owned(),
                     alert: false,
                 },
-                Some(ask) if !state.finding_action_settled() => Step::Compute {
+                Some(ask) if !state.actions().is_settled() => Step::Compute {
                     ask: Box::new(ask.clone()),
                     action: action.clone(),
                 },
@@ -229,11 +229,12 @@ fn render_surface(
                 Outcome::Answered(effect) => {
                     bridge
                         .borrow_mut()
-                        .store_finding_action(payload.token, generation, effect);
+                        .actions_mut()
+                        .store(payload.token, generation, effect);
                     (format!("The {} action answered.", action.title()), true)
                 }
                 Outcome::Failed(failure) => {
-                    bridge.borrow_mut().fail_finding_action(
+                    bridge.borrow_mut().actions_mut().fail(
                         payload.token,
                         generation,
                         failure.clone(),
@@ -241,7 +242,7 @@ fn render_surface(
                     (failure, true)
                 }
                 Outcome::Stale => {
-                    bridge.borrow_mut().note_finding_action_dropped();
+                    bridge.borrow_mut().actions_mut().note_dropped();
                     (
                         "An action answer for an older request was dropped.".to_owned(),
                         false,
