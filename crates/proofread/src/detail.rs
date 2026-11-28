@@ -44,8 +44,7 @@ const REMEMBERED_COMPARISONS: usize = 64;
 /// The keys for reading the diff, said where the diff is. It wraps rather than
 /// truncates, and names each key as typed (`p`, not `P`, which reads as Shift).
 const DIFF_KEYS: &str = "Keys: [ previous file · ] next file · p previous change · n next change · \
-     Enter reads the diff · Esc back to the list · Up/Down PgUp/PgDn Home/End scroll · \
-     Shift+Down selects lines · Ctrl+G go to a file";
+     Enter reads · Esc list · Up/Down PgUp/PgDn Home/End scroll · Ctrl+G go to a file";
 
 /// One line the reviewer picked in the diff, by where it is rather than by a
 /// row: the file's displayed path, the side and the one-based line number.
@@ -1201,13 +1200,29 @@ impl Render for ReviewDetail {
         }
         let file_findings = self.render_file_findings(cx);
         root = root.children(file_findings);
+        // The diff stays in the tree, so its scrolling and focus survive; a file
+        // with no text diff is covered by its own notice, so no neighbouring
+        // file's diff is on screen as though it were this one's.
+        let notice = self.selected_no_text_summary();
+        let no_text =
+            notice.map(|summary| self.render_no_text_notice(summary, cx).into_any_element());
+        let background = cx.theme().background;
         root.child(
             div()
+                .relative()
                 .flex()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .child(self.render_diff(cx)),
+                .child(self.render_diff(cx))
+                .children(no_text.map(|notice| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(background)
+                        .child(notice)
+                })),
         )
     }
 }
@@ -1462,6 +1477,15 @@ impl ReviewDetail {
         Some(list.into_any_element())
     }
 
+    /// The summary of the selected file when the text comparison cannot show it.
+    fn selected_no_text_summary(&self) -> Option<String> {
+        let shown = self.shown.as_ref()?;
+        let file = shown.files.get(shown.selected_file)?;
+        // The summary leads with the path; the banner above says the kind of
+        // change and why there is no text.
+        file.unsupported.clone()
+    }
+
     /// The row of the file the region is on, as the list says it.
     fn selected_entry(&self) -> Option<FileEntry> {
         let shown = self.shown.as_ref()?;
@@ -1548,10 +1572,30 @@ impl ReviewDetail {
             )
     }
 
-    /// A bounded band naming each file the built-in text comparison cannot
-    /// show. It is a fact about the artifact, not an empty or unchanged diff.
+    /// A bounded summary of the files the built-in text comparison cannot show.
+    ///
+    /// It describes the comparison, not the file being read: it counts them,
+    /// names them, and each row goes to its file. The selected file's own notice
+    /// is drawn where its diff would be.
     fn render_unsupported(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let path_of = |file: &FileId| {
+            self.shown
+                .as_ref()
+                .and_then(|shown| shown.files.iter().find(|held| &held.file == file))
+                .map_or_else(|| file.as_str().to_owned(), |held| held.path.clone())
+        };
+        let names: Vec<String> = self
+            .unsupported
+            .iter()
+            .map(|unsupported| path_of(&unsupported.file))
+            .collect();
+        let count = names.len();
+        let heading = format!(
+            "Without a text diff · {count} {}: {}",
+            if count == 1 { "file" } else { "files" },
+            names.join(", ")
+        );
         let mut rows = div()
             .flex()
             .flex_col()
@@ -1559,6 +1603,7 @@ impl ReviewDetail {
             .max_h_20()
             .overflow_y_scrollbar();
         for unsupported in &self.unsupported {
+            let file = unsupported.file.clone();
             rows = rows.child(
                 div()
                     .id(format!(
@@ -1568,6 +1613,10 @@ impl ReviewDetail {
                     .role(Role::Status)
                     .test_support()
                     .aria_label(unsupported.summary.clone())
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_file(&file, cx);
+                    }))
                     .child(unsupported.summary.clone()),
             );
         }
@@ -1581,13 +1630,46 @@ impl ReviewDetail {
             .flex()
             .flex_col()
             .flex_shrink_0()
+            .gap_1()
             .px_3()
             .py_2()
             .border_b_1()
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
+            .child(
+                div()
+                    .id("proofread-unsupported-heading")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(heading.clone())
+                    .font_medium()
+                    .text_color(theme.foreground)
+                    .child(heading),
+            )
             .child(rows)
+    }
+
+    /// What replaces the diff when the selected file has none.
+    ///
+    /// The diff under it would be its neighbours', so this covers it: it says
+    /// what the file is, and where to go next.
+    fn render_no_text_notice(&self, summary: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("proofread-selected-no-text")
+            .role(Role::Status)
+            .test_support()
+            .aria_label(summary.clone())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .gap_2()
+            .p_4()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(div().text_color(theme.foreground).child(summary))
+            .child("There is no text diff for this file. ] next file · [ previous file · Ctrl+G go to a file")
     }
 }
 

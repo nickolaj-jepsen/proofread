@@ -544,6 +544,12 @@ fn changing_the_plugin_fixture_data_changes_the_visible_review_on_the_same_host(
 ) {
     let fixtures = Fixtures::new();
     let (handle, view) = open(cx, &fixtures);
+    // Tall enough that the reading chrome (keys, summary of files without a text
+    // diff) leaves the diff room for its lines.
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1104.), gpui_kit::px(900.)),
+    );
     forge_source_on(cx, handle);
 
     cx.update_window(handle, |_, window, cx| {

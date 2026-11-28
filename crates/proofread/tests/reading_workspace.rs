@@ -1375,6 +1375,29 @@ fn on_screen_line(window: &Window, text: &str) -> Option<ElementSnapshot> {
     })
 }
 
+/// Choose a file by name from the picker, letting its search settle between
+/// the keys, as a reviewer's pauses do.
+fn pick_file(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the picker");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.input(name, cx);
+        window.render_frame(cx);
+    })
+    .expect("type the name");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("choose the file");
+    cx.run_until_parked();
+}
+
 /// The vertical position of the on-screen diff line whose text is `text`.
 fn line_top(window: &Window, text: &str) -> Option<gpui_kit::Pixels> {
     on_screen_line(window, text).map(|line| line.bounds().top())
@@ -1585,4 +1608,78 @@ fn the_keys_for_reading_a_review_are_on_screen_without_a_pointer(cx: &mut TestAp
         );
     })
     .expect("the keys at the minimum window");
+}
+
+#[gpui_kit::test]
+fn a_notice_about_a_file_with_no_text_diff_is_about_that_file_and_not_the_others(
+    cx: &mut TestAppContext,
+) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, _| {
+        // Reading a text file: the other file's notice is a summary, with a
+        // count and the name, and no statement stands beside the diff as if it
+        // were about this file.
+        let summary = label_of(window, "proofread-unsupported-heading")
+            .expect("the files without a text diff are summarised");
+        assert!(
+            summary.contains("1 file") && summary.contains("assets/logo.bin"),
+            "the summary counts and names them: {summary}"
+        );
+        assert!(
+            window.try_find("proofread-selected-no-text").is_none(),
+            "a file with a text diff has no 'no text diff' notice"
+        );
+    })
+    .expect("read a text file");
+
+    pick_file(cx, handle, "logo.bin");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let notice = label_of(window, "proofread-selected-no-text").unwrap_or_else(|| {
+            panic!(
+                "the selected file says why it has no text diff: {} {:?}",
+                file_position(window),
+                selected_row(window)
+            )
+        });
+        assert!(
+            notice.starts_with("assets/logo.bin"),
+            "the notice is about the selected file: {notice}"
+        );
+        let cover = window.find("proofread-selected-no-text").bounds();
+        for neighbour in ["line 1", "alpha"] {
+            if let Some(line) = on_screen_line(window, neighbour) {
+                assert!(
+                    cover.contains(&line.bounds().center()),
+                    "a neighbouring file's line `{neighbour}` is not left showing beside this file's notice: {:?} outside {cover:?}",
+                    line.bounds()
+                );
+            }
+        }
+    })
+    .expect("select the binary file");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("]", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-selected-no-text").is_none(),
+            "the notice goes with the file"
+        );
+    })
+    .expect("move on from the binary file");
+
+    pick_file(cx, handle, "src/client.rs");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            line_top(window, "line 1").is_some(),
+            "the diff is drawn again for a file that has one"
+        );
+    })
+    .expect("return to a text file");
 }
