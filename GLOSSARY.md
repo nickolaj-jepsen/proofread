@@ -40,6 +40,12 @@ The list of a review's submission attempts and what became of each: submitted, n
 **Not confirmed**:
 An attempt to submit whose outcome is not known: no answer arrived, or Proofread ended while GitHub held it. It may be on GitHub, so its findings are not treated as sent and are not sent again by themselves. Only the reviewer settles it, after checking the pull request: "It is on GitHub" records it as sent by the reviewer, "It is not on GitHub" records it as not submitted.
 
+**Not-confirmed reply**:
+A reply the reviewer confirmed sending in a thread whose outcome is not known. It is kept with its text across restarts, shown as "sent, not confirmed: it may already be on" the forge, and settled only by the reviewer (it is there, it is not there, or discard); sending it again shows the warning first.
+
+**Private original**:
+The finding as the reviewer wrote it, which stays on this device even after a copy of it was sent. The sent copy is a published copy; editing or removing the original never changes it.
+
 **Verdict**:
 The reviewer’s explicit choice to comment, approve, or request changes when submitting a GitHub review. It is distinct from both file coverage and the findings selected for publication.
 

@@ -43,6 +43,10 @@ pub(crate) const PRIVATE_BASE: &str = "Private finding · on this device only";
 pub(crate) struct Mark {
     pub(crate) phrase: String,
     pub(crate) notes: Vec<String>,
+    /// Whether a copy of the finding was sent, or may have been: the original
+    /// stays private on this device either way, and is called the original
+    /// wherever a copy is also spoken of.
+    pub(crate) has_copy: bool,
 }
 
 /// The marks of every finding of the open draft.
@@ -281,6 +285,7 @@ impl Findings {
                     Mark {
                         phrase: standing.phrase(),
                         notes: standing.notes(finding.text()),
+                        has_copy: standing.was_sent() || !standing.uncertain.is_empty(),
                     },
                 )
             })
@@ -1007,6 +1012,7 @@ pub(crate) fn card(
         .unwrap_or_else(|| Mark {
             phrase: "never sent".to_owned(),
             notes: Vec::new(),
+            has_copy: false,
         });
     let notes: Vec<String> = [
         edited_note(finding),
@@ -1017,6 +1023,10 @@ pub(crate) fn card(
     .flatten()
     .chain(mark.notes.iter().cloned())
     .collect();
+    if mark.has_copy && finding.origin().is_none() {
+        // The words below speak of a copy that was sent: this is its original.
+        label = label.replacen("Private finding on ", "Private original on ", 1);
+    }
     for note in &notes {
         label.push_str(&format!(". {note}"));
     }
@@ -1073,8 +1083,18 @@ pub(crate) fn card(
         .text_sm()
         .child(div().text_xs().text_color(theme.muted_foreground).child(
             match attribution(finding) {
+                Some(from) if mark.has_copy => format!(
+                    "{from} · private original · stays on this device · its copy: {} · {}",
+                    mark.phrase,
+                    place(finding)
+                ),
                 Some(from) => format!(
                     "{from} · private · on this device only · {} · {}",
+                    mark.phrase,
+                    place(finding)
+                ),
+                None if mark.has_copy => format!(
+                    "Private original · stays on this device · its copy: {} · {}",
                     mark.phrase,
                     place(finding)
                 ),

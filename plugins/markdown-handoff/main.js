@@ -172,18 +172,29 @@ function describeRevisions(revisions) {
   };
 }
 
-function sideWords(side) {
+function sideWords(side, finding) {
+  // A finding whose line was not found is quoted as it was on the earlier
+  // revisions, so its side is not the base or head described above.
+  if (finding && finding.standing === "unmatched") {
+    return side === "original"
+      ? "the original side of the earlier revisions"
+      : "the modified side of the earlier revisions";
+  }
   return side === "original"
     ? "the original side (the base of the comparison)"
     : "the modified side (the head of the comparison)";
 }
 
 function heading(index, finding) {
+  // One thing is said about a place: where it is in the revisions described
+  // above, or, when it was not found there, that it is where it was written.
+  const earlier = finding.standing === "unmatched" ? ", as written on earlier revisions" : "";
   if (finding.scope === "comparison") return `### ${index}. The whole comparison`;
-  if (finding.scope === "file") return `### ${index}. File ${inline(finding.path)}`;
+  if (finding.scope === "file") return `### ${index}. File ${inline(finding.path)}${earlier}`;
   return (
     `### ${index}. Line ${Number(finding.line)} of ${inline(finding.path)}, ` +
-    (finding.side === "original" ? "original side" : "modified side")
+    (finding.side === "original" ? "original side" : "modified side") +
+    earlier
   );
 }
 
@@ -201,7 +212,7 @@ function snippetBlock(finding) {
       ? `Line ${snippet.first_line}`
       : `Lines ${snippet.first_line} to ${last}`;
   return [
-    `${shown} of ${inline(finding.path)} on ${sideWords(finding.side)}; ` +
+    `${shown} of ${inline(finding.path)} on ${sideWords(finding.side, finding)}; ` +
       `\`>\` marks line ${Number(finding.line)}:`,
     "",
     block(lines, "text"),

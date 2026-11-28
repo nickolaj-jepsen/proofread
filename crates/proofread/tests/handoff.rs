@@ -1331,6 +1331,22 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
     ] {
         assert!(text.contains(wanted), "{wanted:?} in:\n{text}");
     }
+    // One thing is said about the place: it is where it was written, on the
+    // earlier revisions, not a line of the revisions described above.
+    assert!(
+        text.contains(
+            "### 1. Line 2 of `src/lib.rs`, modified side, as written on earlier revisions"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("on the modified side of the earlier revisions; `>` marks line 2"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("(the head of the comparison)"),
+        "the quoted line is not described as the head being read: {text}"
+    );
     assert!(github.writes().is_empty());
 }
 

@@ -2852,3 +2852,32 @@ fn ctrl_q_does_not_discard_a_finding_that_is_still_being_typed(cx: &mut TestAppC
         "the quit went on once the words were saved"
     );
 }
+
+#[gpui_kit::test]
+fn a_sent_finding_is_called_the_private_original_beside_the_copy_that_was_sent(
+    cx: &mut TestAppContext,
+) {
+    let Reviewer {
+        handle,
+        environment: _environment,
+        ..
+    } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+    press(cx, handle, "escape");
+    press(cx, handle, "[");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finding/finding-1").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let card = label_of(window, "proofread-finding/finding-1").unwrap();
+        assert!(
+            card.starts_with("Private original on line 2 of src/lib.rs"),
+            "{card}"
+        );
+        assert!(card.contains("Sent to GitHub on 20"), "{card}");
+        assert!(
+            !card.contains("Private finding on"),
+            "a finding is not called private beside a note that it was sent: {card}"
+        );
+    })
+    .unwrap();
+}
