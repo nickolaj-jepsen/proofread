@@ -342,6 +342,8 @@ pub struct Proofread {
     _bounds_subscription: Subscription,
     /// The whole workspace: the keyboard is inside it, or it is in a dialog.
     root_focus: FocusHandle,
+    /// Whether the last frame found the keyboard outside the workspace.
+    focus_outside_seen: bool,
     /// Keyboard ownership of the history pane.
     history_focus: FocusHandle,
     /// Keyboard ownership of the detail pane.
@@ -747,6 +749,7 @@ impl Proofread {
             split_viewport_width: window.viewport_size().width,
             _bounds_subscription: bounds_subscription,
             root_focus,
+            focus_outside_seen: false,
             history_focus,
             detail_focus,
             detail,
@@ -5271,16 +5274,25 @@ impl Render for Proofread {
         // of a plugin that was unloaded, a control of a panel that closed):
         // with nothing in the workspace focused, no workspace command can be
         // reached. A dialog or sheet that is open keeps the keyboard it holds.
-        if !window.has_active_dialog(cx)
+        // An element that has only just been drawn is not in the tree of the
+        // frame before, so the focus has to be outside the workspace in two
+        // frames running before it is taken back.
+        let outside = !window.has_active_dialog(cx)
             && !window.has_active_sheet(cx)
             && window.focused(cx).is_some()
-            && !self.root_focus.contains_focused(window, cx)
-        {
+            && !self.root_focus.contains_focused(window, cx);
+        if outside && self.focus_outside_seen {
+            self.focus_outside_seen = false;
             if self.files_navigator(cx) && !self.files_pane_fits(window) {
                 self.detail_focus.focus(window, cx);
             } else {
                 self.history_focus.focus(window, cx);
             }
+        } else if outside {
+            self.focus_outside_seen = true;
+            cx.notify();
+        } else {
+            self.focus_outside_seen = false;
         }
         // Where the file list or the picker is the navigator, each file says
         // for itself that it has no text diff.
