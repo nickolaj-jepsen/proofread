@@ -19,7 +19,7 @@ use gpui_kit::{
 use proofread_review::{ComparisonContext, DraftError, FindingId, FindingTarget};
 
 use super::*;
-use crate::detail::{DetailEvent, LinePick};
+use crate::detail::{DetailEvent, LinePick, LineSpan};
 use crate::findings::{self, FindingHandler, PRIVATE_NOTE, ReviewScope};
 
 /// What the editor is writing.
@@ -137,6 +137,7 @@ impl Proofread {
             DetailEvent::RunAction(id, key) => self.run_finding_action(id, key, cx),
             DetailEvent::PlaceUnmatched(id) => self.place_unmatched(id, cx),
             DetailEvent::KeepUnmatched(id) => self.keep_unmatched(id, cx),
+            DetailEvent::LinesSelected(span) => self.restate_selection(span.as_ref(), cx),
             DetailEvent::ReplyTo(_)
             | DetailEvent::SelectThread(_)
             | DetailEvent::SettleReply(..) => {
@@ -238,6 +239,31 @@ impl Proofread {
         );
     }
 
+    /// The selection in the diff changed: if the notice still holds the words
+    /// said about the selection, say what is selected now, or drop them when
+    /// nothing is.
+    fn restate_selection(&mut self, span: Option<&LineSpan>, cx: &mut Context<Self>) {
+        let Some(said) = self.selection_hint.clone() else {
+            return;
+        };
+        if self.findings.notice() != Some(said.as_str()) {
+            self.selection_hint = None;
+            return;
+        }
+        match span {
+            Some(span) => {
+                let words = selection_words(&span.path, span.first, span.last, span.target);
+                self.selection_hint = Some(words.clone());
+                self.findings.say(words);
+            }
+            None => {
+                self.selection_hint = None;
+                self.findings.clear_notice();
+            }
+        }
+        cx.notify();
+    }
+
     /// Write a finding on a line: the one given, or the one selected in the diff.
     ///
     /// With nothing selected the keyboard goes into the diff, where the line
@@ -259,16 +285,15 @@ impl Proofread {
             let chosen = self
                 .detail
                 .update(cx, |detail, cx| detail.select_current_line(window, cx));
-            self.findings.say(match chosen {
-                Some(pick) => format!(
-                    "Selected line {} of {}. Shift+Up and Shift+Down move the selection; \
-                     press Ctrl+Alt+L again to write the finding on it.",
-                    pick.line, pick.path
-                ),
+            let selected = chosen.is_some();
+            let words = match chosen {
+                Some(pick) => selection_words(&pick.path, pick.line, pick.line, pick.line),
                 None => "This file has no changed line to select. Click a line number to \
                          choose one, or write the finding on the file."
                     .to_owned(),
-            });
+            };
+            self.selection_hint = selected.then(|| words.clone());
+            self.findings.say(words);
             cx.notify();
             return;
         };
@@ -1225,6 +1250,21 @@ impl Proofread {
                     this.close_draft(window, cx);
                 }))
                 .into_any_element(),
+        )
+    }
+}
+
+/// What the reviewer is told about the lines selected for a finding.
+fn selection_words(path: &str, first: usize, last: usize, target: usize) -> String {
+    if first == last {
+        format!(
+            "Selected line {first} of {path}. Shift+Up and Shift+Down move the selection; \
+             press Ctrl+Alt+L again to write the finding on it."
+        )
+    } else {
+        format!(
+            "Selected lines {first} to {last} of {path}. Shift+Up and Shift+Down move the \
+             selection; press Ctrl+Alt+L again to write the finding on line {target}."
         )
     }
 }

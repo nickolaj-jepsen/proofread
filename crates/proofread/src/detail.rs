@@ -64,6 +64,17 @@ pub(crate) struct LinePick {
     pub(crate) line: usize,
 }
 
+/// The lines the reviewer has selected in the diff: a run on one file, from
+/// its first line to its last (the line a finding would be written on).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LineSpan {
+    pub(crate) path: String,
+    pub(crate) first: usize,
+    pub(crate) last: usize,
+    /// The line a finding written now goes on.
+    pub(crate) target: usize,
+}
+
 /// What the detail region asks the workspace to do about private findings.
 ///
 /// The region draws the controls and the findings it is given; the draft
@@ -91,6 +102,8 @@ pub(crate) enum DetailEvent {
     ReplyTo(ThreadId),
     /// The reviewer chose a GitHub thread, which the thread commands act on.
     SelectThread(ThreadId),
+    /// The lines selected in the diff changed, or were cleared.
+    LinesSelected(Option<LineSpan>),
     /// The reviewer settled a reply whose send was never confirmed.
     SettleReply(ThreadId, discussion::ReplySettle),
     /// The reviewer chose how coverage is collected.
@@ -382,14 +395,24 @@ impl ReviewDetail {
                 .with_mode(gpui_kit::component::diff::DiffMode::Split)
         });
         let subscription = cx.observe(&extensions, |_, _, cx| cx.notify());
-        let diff_subscription = cx.subscribe(&diff, |this, _, event: &DiffEvent, _| {
-            if let DiffEvent::SelectionEnded(range) = event {
+        let diff_subscription = cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
+            DiffEvent::SelectionEnded(range) => {
                 this.picked = Some(LinePick {
                     path: range.path().to_string(),
                     side: side_of(range.end_side()),
                     line: range.end(),
                 });
             }
+            DiffEvent::SelectionChanged(range) => {
+                let span = range.as_ref().map(|range| LineSpan {
+                    path: range.path().to_string(),
+                    first: range.start().min(range.end()),
+                    last: range.start().max(range.end()),
+                    target: range.end(),
+                });
+                cx.emit(DetailEvent::LinesSelected(span));
+            }
+            _ => {}
         });
         Self {
             diff,
@@ -789,14 +812,32 @@ impl ReviewDetail {
     /// last line of the run: the diff reports a run as its first and last
     /// lines, and the last is where a selection grown downwards ends.
     pub(crate) fn selected_line(&self, cx: &App) -> Option<LinePick> {
+        // A selection belongs to the file it was made in: one that is left
+        // behind by moving to another file is no selection here.
+        let on_screen = self.shown.as_ref().and_then(|shown| {
+            shown
+                .files
+                .get(shown.selected_file)
+                .map(|file| file.path.as_str())
+        });
         match self.diff.read(cx).selected_lines() {
-            Some(range) => Some(LinePick {
+            Some(range) if on_screen == Some(range.path().as_ref()) => Some(LinePick {
                 path: range.path().to_string(),
                 side: side_of(range.end_side()),
                 line: range.end(),
             }),
+            Some(_) => None,
             None => self.picked.clone(),
         }
+    }
+
+    /// Forget the lines selected in the diff, with the pointer's own memory of
+    /// them: a selection does not outlive the file or change it was made in.
+    fn clear_line_selection(&mut self, cx: &mut Context<Self>) {
+        self.picked = None;
+        self.diff
+            .update(cx, |state, cx| state.set_selected_lines(None, cx));
+        cx.emit(DetailEvent::LinesSelected(None));
     }
 
     /// Show a finding where it belongs: its file, and its line when it has one.
@@ -920,7 +961,7 @@ impl ReviewDetail {
     fn reset(&mut self, why: Leaving<'_>, cx: &mut Context<Self>) {
         self.settle_visit(why, cx);
         self.remember_shown();
-        self.picked = None;
+        self.clear_line_selection(cx);
         self.crossed = None;
         self.shown = None;
         self.comparison = None;
@@ -1156,7 +1197,7 @@ impl ReviewDetail {
         };
         shown.selected_file = index;
         shown.selected_change = 0;
-        self.picked = None;
+        self.clear_line_selection(cx);
         self.reveal_file(cx);
         true
     }
@@ -1193,7 +1234,7 @@ impl ReviewDetail {
         shown.selected_file = first;
         shown.selected_change = 0;
         let path = shown.files[first].path.clone();
-        self.picked = None;
+        self.clear_line_selection(cx);
         self.reveal_file(cx);
         Some(path)
     }
@@ -1349,13 +1390,15 @@ impl ReviewDetail {
             crossed = Some(Crossing::Next);
         }
         self.crossed = crossed;
-        self.picked = None;
+        self.clear_line_selection(cx);
         self.reveal_change(cx);
     }
 
     fn reveal_file(&mut self, cx: &mut Context<Self>) {
         self.settle_visit(Leaving::Selection, cx);
         self.crossed = None;
+        // Whatever line was selected was selected in the file being left.
+        self.clear_line_selection(cx);
         self.sync_diff(cx);
         let Some(shown) = self.shown.as_ref() else {
             return;

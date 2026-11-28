@@ -454,6 +454,10 @@ pub struct Proofread {
     pending_ref_tip: Option<RefTip>,
     /// What the history region last refused to do, if it refused anything.
     history_notice: Option<String>,
+    /// The words last said about the lines selected for a finding, so a later
+    /// change of the selection can restate exactly those words and no other
+    /// notice.
+    selection_hint: Option<String>,
     /// The selected commit's own facts, so its band is shown even while its
     /// comparison is being prepared or after one failed.
     local_description: Option<CommitDescription>,
@@ -784,6 +788,7 @@ impl Proofread {
             inspected_ref: None,
             pending_ref_tip: None,
             history_notice: None,
+            selection_hint: None,
             local_description: None,
             local_outcome: None,
             observed_repository: None,

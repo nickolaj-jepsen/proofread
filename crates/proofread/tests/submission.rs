@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
 
@@ -2630,4 +2630,81 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
         "no request was made by the restart"
     );
     assert_eq!(github.review_posts().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// The line selected for a finding belongs to the file it was made in
+// ---------------------------------------------------------------------------
+
+/// The pull request whose second file adds three lines in one change.
+fn three_line_pull_request() -> PullRequest {
+    let mut pull = pull_request();
+    pull.files[1].new = Some("# Reader notes\nsecond line\nthird line\n");
+    pull
+}
+
+fn finding_notice(window: &gpui_kit::Window) -> Option<String> {
+    label_of(window, "proofread-finding-notice")
+}
+
+#[gpui_kit::test]
+fn a_line_selected_in_one_file_is_not_carried_to_another(cx: &mut TestAppContext) {
+    let Reviewer { handle, .. } = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
+    // Choose a line of the first file by clicking its line number.
+    cx.update_window(handle, |_, window, cx| {
+        let number = window
+            .find_all_by_label("Select Modified line 2")
+            .into_iter()
+            .find(|element| element.visible())
+            .expect("the line number of the changed line");
+        let center = number.bounds().center();
+        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Moving to the next file leaves that selection behind: the same command
+    // selects a line of the file on screen instead of opening an editor about
+    // the file left.
+    press(cx, handle, "]");
+    press(cx, handle, "ctrl-alt-l");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-finding-editor").is_none(),
+            "no finding is being written about the file that was left"
+        );
+        let notice = finding_notice(window).expect("the selection is described");
+        assert!(
+            notice.starts_with("Selected line 1 of docs/notes.md."),
+            "{notice}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_selection_hint_describes_the_lines_that_are_selected_now(cx: &mut TestAppContext) {
+    let Reviewer { handle, .. } = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
+    press(cx, handle, "]");
+    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "shift-down");
+    cx.update_window(handle, |_, window, _| {
+        let notice = finding_notice(window).expect("the selection is described");
+        assert!(
+            notice.starts_with("Selected lines 1 to 2 of docs/notes.md."),
+            "the hint follows the selection: {notice}"
+        );
+        assert!(notice.contains("on line 2"), "{notice}");
+    })
+    .unwrap();
+    press(cx, handle, "shift-up");
+    cx.update_window(handle, |_, window, _| {
+        let notice = finding_notice(window).expect("the selection is described");
+        assert!(
+            notice.starts_with("Selected line 1 of docs/notes.md."),
+            "{notice}"
+        );
+    })
+    .unwrap();
 }
