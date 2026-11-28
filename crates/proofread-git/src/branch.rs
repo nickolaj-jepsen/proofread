@@ -87,6 +87,102 @@ pub fn pin_revision(path: impl AsRef<Path>, revision: &str) -> Result<PinnedRevi
     Ok(PinnedRevision::new(revision, commit.id().to_string()))
 }
 
+/// What became of one pinned side of a branch review since it was pinned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TipMove {
+    /// The name still resolves to the pinned commit.
+    Same,
+    /// The name now resolves to another commit.
+    Moved {
+        /// The full id it resolves to now.
+        to: String,
+        /// How many commits the new tip has that the pinned one did not, when
+        /// the pinned tip is an ancestor of the new one. `None` means history
+        /// was rewritten: the pinned tip is not behind the new one.
+        new_commits: Option<usize>,
+    },
+    /// The name no longer resolves to a commit.
+    Gone,
+}
+
+/// What became of both sides of a branch review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchTips {
+    base: TipMove,
+    head: TipMove,
+}
+
+impl BranchTips {
+    /// What became of the target.
+    pub fn base(&self) -> &TipMove {
+        &self.base
+    }
+
+    /// What became of the feature.
+    pub fn head(&self) -> &TipMove {
+        &self.head
+    }
+
+    /// Whether either side is not what was pinned.
+    pub fn moved(&self) -> bool {
+        self.base != TipMove::Same || self.head != TipMove::Same
+    }
+}
+
+/// Look up where the names a review was pinned from point now.
+///
+/// It reads references and the commit graph only: no ref, index or working
+/// file is written, and nothing is fetched. A name that no longer resolves is
+/// reported as [`TipMove::Gone`], not as an error; an error means the
+/// repository itself could not be read, so nothing is known.
+pub fn check_branch_tips(
+    path: impl AsRef<Path>,
+    base: &PinnedRevision,
+    head: &PinnedRevision,
+) -> Result<BranchTips, Problem> {
+    let repository = open_repository(path.as_ref())?;
+    Ok(BranchTips {
+        base: tip_move(&repository, base),
+        head: tip_move(&repository, head),
+    })
+}
+
+fn tip_move(repository: &git2::Repository, pinned: &PinnedRevision) -> TipMove {
+    let Some(now) = repository
+        .revparse_single(pinned.name())
+        .ok()
+        .and_then(|object| object.peel_to_commit().ok())
+    else {
+        return TipMove::Gone;
+    };
+    let now = now.id();
+    let Ok(was) = git2::Oid::from_str(pinned.id()) else {
+        return TipMove::Gone;
+    };
+    if now == was {
+        return TipMove::Same;
+    }
+    TipMove::Moved {
+        to: now.to_string(),
+        new_commits: new_commits_since(repository, was, now),
+    }
+}
+
+/// How many commits `now` has that `was` does not, when `was` is behind `now`.
+fn new_commits_since(
+    repository: &git2::Repository,
+    was: git2::Oid,
+    now: git2::Oid,
+) -> Option<usize> {
+    if !repository.graph_descendant_of(now, was).unwrap_or(false) {
+        return None;
+    }
+    let mut walk = repository.revwalk().ok()?;
+    walk.push(now).ok()?;
+    walk.hide(was).ok()?;
+    Some(walk.count())
+}
+
 /// Read one branch comparison.
 ///
 /// [`BranchComparisonMode::MergeBase`] compares the feature tip with the merge

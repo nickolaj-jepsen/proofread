@@ -329,3 +329,112 @@ fn the_features_own_commits_are_named_and_the_targets_are_not() {
         assert!(!review.commits_truncated());
     }
 }
+
+#[test]
+fn a_moved_or_deleted_branch_is_noticed_without_touching_anything() {
+    use proofread_git::{TipMove, check_branch_tips};
+
+    let history = diverged();
+    let path = history.fixture.path();
+    let base = pin_revision(path, "main").unwrap();
+    let head = pin_revision(path, "topic").unwrap();
+    let before = (
+        history.fixture.refs(),
+        history.fixture.index_bytes(),
+        history.fixture.worktree_bytes(),
+    );
+
+    let unchanged = check_branch_tips(path, &base, &head).unwrap();
+    assert_eq!(unchanged.base(), &TipMove::Same);
+    assert_eq!(unchanged.head(), &TipMove::Same);
+
+    // Two commits on the feature: the old tip is an ancestor of the new one.
+    let one = history.fixture.commit_tree(
+        "One more",
+        history
+            .fixture
+            .tree(&[("shared.txt", "one\nTWO\n"), ("feature.txt", "v2\n")]),
+        &[history.topic_tip],
+        Some("refs/heads/topic"),
+    );
+    let two = history.fixture.commit_tree(
+        "And another",
+        history
+            .fixture
+            .tree(&[("shared.txt", "one\nTWO\n"), ("feature.txt", "v3\n")]),
+        &[one],
+        Some("refs/heads/topic"),
+    );
+    let moved = check_branch_tips(path, &base, &head).unwrap();
+    assert_eq!(moved.base(), &TipMove::Same);
+    assert_eq!(
+        moved.head(),
+        &TipMove::Moved {
+            to: two.to_string(),
+            new_commits: Some(2)
+        }
+    );
+
+    // History rewritten: the old tip is not an ancestor of the new one.
+    let rewritten = history.fixture.commit_tree(
+        "Amended",
+        history
+            .fixture
+            .tree(&[("shared.txt", "one\nTWO\n"), ("feature.txt", "amended\n")]),
+        &[history.root],
+        None,
+    );
+    history
+        .fixture
+        .repository()
+        .reference("refs/heads/topic", rewritten, true, "force-move")
+        .unwrap();
+    let amended = check_branch_tips(path, &base, &head).unwrap();
+    assert_eq!(
+        amended.head(),
+        &TipMove::Moved {
+            to: rewritten.to_string(),
+            new_commits: None
+        }
+    );
+
+    // The target moved on its own.
+    let landed = history.fixture.commit_tree(
+        "More on main",
+        history
+            .fixture
+            .tree(&[("shared.txt", "one\ntwo\n"), ("more.txt", "x\n")]),
+        &[history.main_tip],
+        Some("refs/heads/main"),
+    );
+    let target = check_branch_tips(path, &base, &head).unwrap();
+    assert_eq!(
+        target.base(),
+        &TipMove::Moved {
+            to: landed.to_string(),
+            new_commits: Some(1)
+        }
+    );
+
+    // A deleted branch is said to be gone, not an error.
+    history
+        .fixture
+        .repository()
+        .find_reference("refs/heads/topic")
+        .unwrap()
+        .delete()
+        .unwrap();
+    let gone = check_branch_tips(path, &base, &head).unwrap();
+    assert_eq!(gone.head(), &TipMove::Gone);
+    assert!(gone.moved());
+
+    // Only refs the test itself moved differ: the check wrote nothing.
+    let after_refs = history.fixture.refs();
+    assert!(
+        after_refs
+            .iter()
+            .all(|(name, _)| name != "refs/heads/topic")
+    );
+    assert_eq!(history.fixture.index_bytes(), before.1);
+    assert_eq!(history.fixture.worktree_bytes(), before.2);
+}

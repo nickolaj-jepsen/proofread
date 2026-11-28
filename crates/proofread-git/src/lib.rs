@@ -101,7 +101,9 @@ mod open;
 mod problem;
 mod time;
 
-pub use branch::{BranchRequest, pin_revision, read_branch_comparison};
+pub use branch::{
+    BranchRequest, BranchTips, TipMove, check_branch_tips, pin_revision, read_branch_comparison,
+};
 pub use checkout::{CheckoutOutcome, CheckoutRequest, checkout_branch};
 pub use commit::{
     CommitDescription, CommitMetadata, CommitReview, ComparisonBase, ComparisonParent,
