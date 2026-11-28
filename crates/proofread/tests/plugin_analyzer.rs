@@ -1245,7 +1245,9 @@ fn items_that_break_the_contract_are_refused_one_by_one_and_the_rest_is_kept(
             "{text}"
         );
         assert!(
-            text.contains("7 items were refused for breaking the analyzer contract ("),
+            text.contains(
+                "7 items were refused for breaking the analyzer contract (the first 5 are listed: "
+            ),
             "{text}"
         );
         assert!(
@@ -1264,7 +1266,19 @@ fn items_that_break_the_contract_are_refused_one_by_one_and_the_rest_is_kept(
             text.contains("withdrawal 1: must be a key string, got a number"),
             "{text}"
         );
-        assert!(text.contains("and 2 more"), "{text}");
+        assert!(!text.contains("and 2 more"), "{text}");
+    })
+    .unwrap();
+    // Inspect says the same: seven refused, the first five reasons listed.
+    inspect(cx, handle, 1);
+    cx.update_window(handle, |_, window, _| {
+        let refused = lines(window, "proofread-inspect-refused");
+        assert!(refused[0].contains("7 items were refused"), "{refused:#?}");
+        assert!(
+            refused[1].contains("Only the first 5 reasons are kept for a run; the other 2"),
+            "{refused:#?}"
+        );
+        assert_eq!(refused.len(), 2 + 5, "{refused:#?}");
     })
     .unwrap();
 }

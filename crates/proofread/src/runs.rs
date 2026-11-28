@@ -494,6 +494,15 @@ pub(crate) fn inspect(run: &RunRecord, world: &World) -> Inspection {
             plural(run.findings_refused, "item was", "items were")
         ));
     }
+    if run.findings_refused > run.notes.len()
+        && run.notes.len() >= proofread_extensions::MAX_REFUSAL_NOTES
+    {
+        refused.push(format!(
+            "Only the first {} reasons are kept for a run; the other {} are counted but not listed",
+            run.notes.len(),
+            run.findings_refused - run.notes.len()
+        ));
+    }
     refused.extend(run.notes.iter().cloned());
     let undone = run
         .undone

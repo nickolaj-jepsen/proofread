@@ -171,13 +171,15 @@ pub(crate) fn applied(title: &str, applied: &Applied) -> String {
         ));
     }
     if applied.refused_total > 0 {
-        let more = applied.refused_total.saturating_sub(applied.refused.len());
-        let mut reasons = applied.refused.join("; ");
-        if more > 0 {
-            reasons.push_str(&format!("; and {more} more"));
-        }
+        let listed = applied.refused.len();
+        let reasons = applied.refused.join("; ");
+        let lead = if applied.refused_total > listed {
+            format!("the first {listed} are listed: ")
+        } else {
+            String::new()
+        };
         extras.push(format!(
-            "{} refused for breaking the analyzer contract ({reasons})",
+            "{} refused for breaking the analyzer contract ({lead}{reasons})",
             plural(applied.refused_total, "item was", "items were")
         ));
     }
@@ -310,7 +312,7 @@ mod tests {
             text.contains("1 finding was not added: the draft holds as many as it can"),
             "{text}"
         );
-        assert!(text.contains("7 items were refused for breaking the analyzer contract (finding 2: no such file; and 6 more)"), "{text}");
+        assert!(text.contains("7 items were refused for breaking the analyzer contract (the first 1 are listed: finding 2: no such file)"), "{text}");
         assert!(!text.contains("marked"), "{text}");
     }
 
