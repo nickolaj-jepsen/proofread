@@ -1,0 +1,181 @@
+//! Marking files reviewed in the workspace.
+//!
+//! Coverage is the reviewer's own record of progress through a review. Only the
+//! commands here change it: choosing a file, reading it, stepping through its
+//! changes, writing a finding and opening the draft are not coverage
+//! operations. Every command is a change to local state and nothing else; no
+//! request is made and nothing is sent to a forge.
+
+use proofread_review::{CoverageError, CoverageMode, CoverageSource, FileId};
+
+use super::*;
+use crate::coverage::FileMark;
+
+impl Proofread {
+    /// Whether what coverage knows is not what the screen shows: another
+    /// review, or another comparison of it.
+    pub(super) fn coverage_is_stale(&self, cx: &App) -> bool {
+        self.coverage.scope() != self.review_scope(cx).as_ref()
+            || self.coverage.comparison() != self.covered_comparison(cx).as_ref().map(|c| c.id())
+    }
+
+    /// The comparison whose files coverage is about: the one on screen, when it
+    /// is a review's. A review being brought back has none yet.
+    fn covered_comparison(&self, cx: &App) -> Option<proofread_review::Comparison> {
+        self.shown_scope(cx)?;
+        self.detail.read(cx).comparison().cloned()
+    }
+
+    /// Open the marks of the review on screen and hand them to the detail
+    /// region. Cheap when nothing changed.
+    pub(super) fn sync_coverage(&mut self, cx: &mut Context<Self>) {
+        let scope = self.review_scope(cx);
+        self.coverage.follow(scope);
+        let comparison = self.detail.read(cx).comparison().cloned();
+        // Only a review that is shown has files to cover; one being brought
+        // back keeps its marks on disk until it is.
+        let shown = self.shown_scope(cx).is_some();
+        self.coverage.learn(comparison.as_ref().filter(|_| shown));
+        self.push_coverage(cx);
+    }
+
+    fn push_coverage(&mut self, cx: &mut Context<Self>) {
+        let selected = self.detail.read(cx).selected_file_id();
+        let view = self.coverage.view(selected.as_ref());
+        self.detail
+            .update(cx, |detail, cx| detail.set_coverage(view, cx));
+        cx.notify();
+    }
+
+    /// Choose between Manual and Off. Automatic is not offered until its rule
+    /// exists, so choosing never promises marks nothing makes.
+    pub(super) fn toggle_coverage(&mut self, cx: &mut Context<Self>) {
+        self.sync_coverage(cx);
+        if !self.coverage.has_review() {
+            return;
+        }
+        let next = match self.coverage.mode() {
+            CoverageMode::Off => CoverageMode::Manual,
+            _ => CoverageMode::Off,
+        };
+        self.coverage.set_mode(next);
+        self.push_coverage(cx);
+    }
+
+    /// Mark the selected file reviewed and go to the next file that is not.
+    ///
+    /// The next file is the next one after this in the list that is not already
+    /// reviewed. The list is never wrapped: at the end the reviewer stays on
+    /// the file and is told so, and told how many earlier files are still not
+    /// reviewed. A file that is already reviewed gets no second mark; the
+    /// command still moves on.
+    pub(super) fn mark_reviewed_and_next(&mut self, cx: &mut Context<Self>) {
+        self.sync_coverage(cx);
+        if !self.coverage.is_active() {
+            return;
+        }
+        let (Some(file), Some(index)) = ({
+            let detail = self.detail.read(cx);
+            (detail.selected_file_id(), detail.selected_file_index())
+        }) else {
+            return;
+        };
+        let path = self
+            .detail
+            .read(cx)
+            .selected_file_path()
+            .unwrap_or_default();
+        let marked = match self.coverage.mark(&file, CoverageSource::Reviewer) {
+            Ok(marked) => marked,
+            Err(CoverageError::Off) => return,
+            Err(_) => {
+                self.coverage.say_about(
+                    file,
+                    "This review holds as many marks as it can; unmark a file first.",
+                );
+                self.push_coverage(cx);
+                return;
+            }
+        };
+        if !matches!(
+            self.coverage.mark_of(&file),
+            Some(FileMark::Reviewed { .. })
+        ) {
+            // The mark could not be made or kept; the notice says why, and the
+            // reviewer stays where they are.
+            self.push_coverage(cx);
+            return;
+        }
+        let (ids, paths): (Vec<FileId>, Vec<String>) = self
+            .detail
+            .read(cx)
+            .file_entries()
+            .iter()
+            .map(|entry| (entry.id().clone(), entry.path().to_owned()))
+            .unzip();
+        let is_reviewed = |coverage: &crate::coverage::Coverage, id: &FileId| {
+            matches!(coverage.mark_of(id), Some(FileMark::Reviewed { .. }))
+        };
+        let next = (index + 1..ids.len()).find(|at| !is_reviewed(&self.coverage, &ids[*at]));
+        let earlier = (0..index.min(ids.len()))
+            .filter(|at| !is_reviewed(&self.coverage, &ids[*at]))
+            .count();
+        let lead = if marked {
+            format!("Marked {path} reviewed.")
+        } else {
+            format!("{path} was already reviewed.")
+        };
+        let target = match next {
+            Some(at) => {
+                let id = ids[at].clone();
+                self.detail.update(cx, |detail, cx| {
+                    detail.select_file(&id, cx);
+                });
+                let text = format!("{lead} Now on {}.", paths[at]);
+                self.coverage.say_about(id, text);
+                self.push_coverage(cx);
+                return;
+            }
+            None => file.clone(),
+        };
+        let text = match earlier {
+            0 => format!(
+                "{lead} No file follows that is not reviewed, and every file is now reviewed."
+            ),
+            1 => format!(
+                "{lead} No file follows that is not reviewed. 1 earlier file is not reviewed yet; \
+                 the list does not wrap."
+            ),
+            count => format!(
+                "{lead} No file follows that is not reviewed. {count} earlier files are not \
+                 reviewed yet; the list does not wrap."
+            ),
+        };
+        self.coverage.say_about(target, text);
+        self.push_coverage(cx);
+    }
+
+    /// Remove the mark of the selected file, without moving.
+    pub(super) fn unmark_reviewed(&mut self, cx: &mut Context<Self>) {
+        self.sync_coverage(cx);
+        if !self.coverage.is_active() {
+            return;
+        }
+        let Some(file) = self.detail.read(cx).selected_file_id() else {
+            return;
+        };
+        let path = self
+            .detail
+            .read(cx)
+            .selected_file_path()
+            .unwrap_or_default();
+        match self.coverage.unmark(&file) {
+            Ok(true) => self
+                .coverage
+                .say_about(file, format!("Unmarked {path}: it is not reviewed.")),
+            Ok(false) => {}
+            Err(_) => return,
+        }
+        self.push_coverage(cx);
+    }
+}

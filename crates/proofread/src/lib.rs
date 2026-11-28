@@ -6,6 +6,7 @@
 
 mod branch;
 mod close_guard;
+mod coverage;
 mod detail;
 mod drafts;
 mod files;
@@ -116,6 +117,12 @@ gpui_kit::actions!(
         ToggleDraft,
         /// Close the private draft and return to the diff.
         CloseDraft,
+        /// Mark the selected file Reviewed and go to the next file that is not.
+        MarkReviewedAndNext,
+        /// Remove the Reviewed mark from the selected file.
+        UnmarkReviewed,
+        /// Switch coverage between Manual and Off.
+        ToggleCoverage,
     ]
 );
 
@@ -230,6 +237,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("]", ShowNextFile, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("p", ShowPreviousChange, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("n", ShowNextChange, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("r", MarkReviewedAndNext, Some(DETAIL_KEY_CONTEXT)),
+        KeyBinding::new("u", UnmarkReviewed, Some(DETAIL_KEY_CONTEXT)),
+        KeyBinding::new("r", MarkReviewedAndNext, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("u", UnmarkReviewed, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-alt-m", ToggleCoverage, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("enter", FocusDiff, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusFileList, Some(DETAIL_KEY_CONTEXT)),
         // `?` is typed as Shift and the slash key on a US layout, and some

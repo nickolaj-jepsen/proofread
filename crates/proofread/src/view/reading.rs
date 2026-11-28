@@ -115,6 +115,11 @@ impl Proofread {
         }
         let row_height = files::row_height(window);
         let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(vec![size(px(0.), row_height); count]);
+        let hint = if self.detail.read(cx).offers_coverage() {
+            format!("{FILES_HINT}{}", crate::detail::COVERAGE_KEYS)
+        } else {
+            FILES_HINT.to_owned()
+        };
         let entity = cx.entity();
         let list = v_virtual_list(
             entity,
@@ -132,9 +137,12 @@ impl Proofread {
                         entries.get(index).map(|entry| {
                             files::file_row(
                                 entry,
-                                detail.finding_count(entry.id()),
-                                selected == Some(index),
-                                keyboard,
+                                files::RowState {
+                                    findings: detail.finding_count(entry.id()),
+                                    mark: detail.file_mark(entry.id()),
+                                    selected: selected == Some(index),
+                                    keyboard,
+                                },
                                 on_select.clone(),
                                 window,
                                 cx,
@@ -162,7 +170,7 @@ impl Proofread {
                     .id("proofread-files-hint")
                     .role(Role::Label)
                     .test_support()
-                    .aria_label(FILES_HINT)
+                    .aria_label(hint.clone())
                     .flex_shrink_0()
                     .px_3()
                     .py_1()
@@ -170,7 +178,7 @@ impl Proofread {
                     .border_color(cx.theme().border)
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(FILES_HINT),
+                    .child(hint),
             )
             .into_any_element()
     }

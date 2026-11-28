@@ -1,0 +1,711 @@
+//! Coverage on this device: the reviewer's marks of each review, and the
+//! personal preference that says whether they are collected.
+//!
+//! Marks are private, device-local state like a draft, and are kept the same
+//! way: one file per review (`coverage/<digest>.json`) beside the workspace
+//! state, written atomically and read back tolerantly. They live beside the
+//! draft rather than inside it so that trouble with one cannot cost the other:
+//! a draft file written before coverage existed is untouched and still loads,
+//! and a coverage file that cannot be read never takes a finding with it.
+//!
+//! The mode is not a property of a review. It is one preference for the
+//! reviewer (`preferences.json` beside the workspace state), and Manual is what
+//! applies when nothing was stored.
+//!
+//! Nothing here makes a request or tells a forge anything: coverage is never
+//! sent.
+
+use std::io::Read as _;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use proofread_review::{
+    ChangeIdentity, ComparisonId, CoverageError, CoverageMode, CoverageSource, FileCoverage,
+    FileId, ReviewCoverage, ReviewId, ReviewSourceId, Reviewed, SideIdentity, SourceCount,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::findings::ReviewScope;
+use crate::state::{StateStore, replace_atomically};
+
+/// The only coverage document version this build writes and understands.
+const COVERAGE_VERSION: u32 = 1;
+
+/// The only preferences document version this build writes and understands.
+const PREFERENCES_VERSION: u32 = 1;
+
+/// The most bytes one coverage or preferences file may hold, read or written.
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// The longest identity, path or token kept for one field.
+const MAX_FIELD: usize = 4096;
+
+/// Where this device keeps the reviewer's marks and coverage preference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CoverageStore {
+    directory: PathBuf,
+    preferences: PathBuf,
+}
+
+impl CoverageStore {
+    /// The coverage locations that belong to the application state at `state`:
+    /// siblings of the workspace file, so one state directory holds them all.
+    pub(crate) fn beside(state: &StateStore) -> Self {
+        let parent = state.path().parent();
+        let sibling = |name: &str| parent.map_or_else(|| PathBuf::from(name), |p| p.join(name));
+        Self {
+            directory: sibling("coverage"),
+            preferences: sibling("preferences.json"),
+        }
+    }
+
+    fn file(&self, source: &ReviewSourceId, review: &ReviewId) -> PathBuf {
+        let key = format!("{}\u{1f}{}", source.as_str(), review.as_str());
+        let high = digest(key.as_bytes(), 0xcbf2_9ce4_8422_2325);
+        let low = digest(key.as_bytes(), 0x8422_2325_cbf2_9ce4);
+        self.directory.join(format!("{high:016x}{low:016x}.json"))
+    }
+
+    /// The marks saved for a review, or an empty record.
+    pub(crate) fn load(&self, source: &ReviewSourceId, review: &ReviewId) -> ReviewCoverage {
+        self.read(source, review)
+            .unwrap_or_else(|| ReviewCoverage::new(source.clone(), review.clone()))
+    }
+
+    fn read(&self, source: &ReviewSourceId, review: &ReviewId) -> Option<ReviewCoverage> {
+        let text = read_bounded(&self.file(source, review))?;
+        let document: Document = serde_json::from_str(&text).ok()?;
+        if document.version != COVERAGE_VERSION
+            || document.source != source.as_str()
+            || document.review != review.as_str()
+        {
+            return None;
+        }
+        let marks = document
+            .marks
+            .into_iter()
+            .filter_map(|value| {
+                serde_json::from_value::<MarkField>(value)
+                    .ok()
+                    .and_then(MarkField::into_mark)
+            })
+            .collect();
+        Some(ReviewCoverage::restore(
+            source.clone(),
+            review.clone(),
+            marks,
+        ))
+    }
+
+    /// Replace the saved record of its review. An error means this change was
+    /// not remembered; the previous file is intact.
+    pub(crate) fn save(&self, record: &ReviewCoverage) -> std::io::Result<()> {
+        let document = Document {
+            version: COVERAGE_VERSION,
+            source: record.source().as_str().to_owned(),
+            review: record.review().as_str().to_owned(),
+            marks: record
+                .marks()
+                .iter()
+                .filter_map(|mark| serde_json::to_value(MarkField::of(mark)).ok())
+                .collect(),
+        };
+        let text = serde_json::to_string_pretty(&document).map_err(std::io::Error::other)?;
+        if text.len() > MAX_BYTES {
+            return Err(std::io::Error::other(
+                "the coverage exceeded its own read bound",
+            ));
+        }
+        replace_atomically(
+            &self.file(record.source(), record.review()),
+            text.as_bytes(),
+        )
+    }
+
+    /// The reviewer's coverage mode: what was saved, else Manual.
+    pub(crate) fn load_mode(&self) -> CoverageMode {
+        read_bounded(&self.preferences)
+            .and_then(|text| serde_json::from_str::<Preferences>(&text).ok())
+            .filter(|saved| saved.version == PREFERENCES_VERSION)
+            .and_then(|saved| CoverageMode::from_token(&saved.coverage))
+            .unwrap_or_default()
+    }
+
+    /// Remember the reviewer's coverage mode.
+    pub(crate) fn save_mode(&self, mode: CoverageMode) -> std::io::Result<()> {
+        let text = serde_json::to_string_pretty(&Preferences {
+            version: PREFERENCES_VERSION,
+            coverage: mode.token().to_owned(),
+        })
+        .map_err(std::io::Error::other)?;
+        replace_atomically(&self.preferences, text.as_bytes())
+    }
+}
+
+fn read_bounded(path: &std::path::Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut text = String::new();
+    let mut bounded = file.take(MAX_BYTES as u64 + 1);
+    bounded.read_to_string(&mut text).ok()?;
+    (text.len() <= MAX_BYTES).then_some(text)
+}
+
+fn digest(bytes: &[u8], seed: u64) -> u64 {
+    bytes.iter().fold(seed, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Preferences {
+    version: u32,
+    coverage: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    version: u32,
+    source: String,
+    review: String,
+    /// Parsed one by one, so one bad mark is dropped alone.
+    marks: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MarkField {
+    file: String,
+    by: String,
+    at: u64,
+    before: Option<SideField>,
+    after: Option<SideField>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SideField {
+    path: String,
+    content: String,
+    mode: Option<String>,
+}
+
+impl MarkField {
+    fn of(mark: &Reviewed) -> Self {
+        let side = |side: &SideIdentity| SideField {
+            path: side.path().to_owned(),
+            content: side.content().to_owned(),
+            mode: side.mode().map(str::to_owned),
+        };
+        Self {
+            file: mark.file().as_str().to_owned(),
+            by: mark.source().token(),
+            at: mark.at(),
+            before: mark.change().before().map(side),
+            after: mark.change().after().map(side),
+        }
+    }
+
+    fn into_mark(self) -> Option<Reviewed> {
+        let bounded = |value: &str| value.len() <= MAX_FIELD;
+        let side = |field: Option<SideField>| -> Option<Option<SideIdentity>> {
+            match field {
+                None => Some(None),
+                Some(field)
+                    if bounded(&field.path)
+                        && bounded(&field.content)
+                        && field.mode.as_deref().is_none_or(bounded) =>
+                {
+                    Some(Some(SideIdentity::new(
+                        field.path,
+                        field.content,
+                        field.mode,
+                    )))
+                }
+                Some(_) => None,
+            }
+        };
+        if self.file.is_empty() || !bounded(&self.file) {
+            return None;
+        }
+        let source = CoverageSource::from_token(&self.by)?;
+        let before = side(self.before)?;
+        let after = side(self.after)?;
+        if before.is_none() && after.is_none() {
+            return None;
+        }
+        Some(Reviewed::restore(
+            FileId::new(self.file),
+            ChangeIdentity::new(before, after),
+            source,
+            self.at,
+        ))
+    }
+}
+
+/// Seconds since the Unix epoch, now.
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// A time as the reviewer reads it: UTC, to the minute.
+pub(crate) fn describe_time(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3_600,
+        rest % 3_600 / 60
+    )
+}
+
+/// What the workspace knows of one file's coverage, for the row and the header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FileMark {
+    /// No mark covers this change.
+    Unreviewed,
+    /// A mark covers this change: who made it, and when.
+    Reviewed { who: String, when: String },
+    /// A mark exists for an earlier change of this file; it covers nothing here.
+    Earlier { who: String, when: String },
+}
+
+/// The progress the reviewer is shown for the files of the comparison.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Progress {
+    pub(crate) reviewed: usize,
+    pub(crate) files: usize,
+    pub(crate) by: Vec<SourceCount>,
+}
+
+impl Progress {
+    /// The total, said with who made the marks.
+    pub(crate) fn phrase(&self) -> String {
+        let noun = if self.files == 1 { "file" } else { "files" };
+        let mut text = format!("{} of {} {noun} reviewed", self.reviewed, self.files);
+        if !self.by.is_empty() {
+            let parts: Vec<String> = self
+                .by
+                .iter()
+                .map(|count| format!("{} by {}", count.files, count.who))
+                .collect();
+            text.push_str(&format!(" ({})", parts.join(", ")));
+        }
+        text
+    }
+}
+
+/// Everything the detail region draws about coverage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CoverageView {
+    pub(crate) mode: CoverageMode,
+    /// Each file's state, by identity. Empty while coverage is off.
+    pub(crate) marks: std::collections::HashMap<FileId, FileMark>,
+    pub(crate) progress: Option<Progress>,
+    pub(crate) notice: Option<String>,
+}
+
+impl CoverageView {
+    /// Whether the mark and unmark commands are on offer.
+    pub(crate) fn offers_marks(&self) -> bool {
+        self.mode.is_shown() && self.progress.is_some()
+    }
+}
+
+/// The marks of the review on screen, the mode, and what the reviewer last
+/// learned about keeping them.
+pub(crate) struct Coverage {
+    store: Option<CoverageStore>,
+    mode: CoverageMode,
+    scope: Option<ReviewScope>,
+    record: Option<ReviewCoverage>,
+    comparison: Option<ComparisonId>,
+    changes: Vec<(FileId, ChangeIdentity)>,
+    /// What the reviewer was last told, and the file it is about: said about a
+    /// file it stops being shown once another file is selected, while a
+    /// problem with keeping (no file) stays until the next change.
+    notice: Option<(Option<FileId>, String)>,
+}
+
+impl Default for Coverage {
+    fn default() -> Self {
+        Self::with_store(None)
+    }
+}
+
+impl Coverage {
+    pub(crate) fn with_store(store: Option<CoverageStore>) -> Self {
+        let mode = store
+            .as_ref()
+            .map(CoverageStore::load_mode)
+            .unwrap_or_default();
+        Self {
+            store,
+            mode,
+            scope: None,
+            record: None,
+            comparison: None,
+            changes: Vec::new(),
+            notice: None,
+        }
+    }
+
+    pub(crate) fn mode(&self) -> CoverageMode {
+        self.mode
+    }
+
+    /// What to tell the reviewer now, given the file they are on.
+    pub(crate) fn notice_for(&self, selected: Option<&FileId>) -> Option<&str> {
+        let (about, text) = self.notice.as_ref()?;
+        about
+            .as_ref()
+            .is_none_or(|file| Some(file) == selected)
+            .then_some(text.as_str())
+    }
+
+    /// Say something about `file`, until another file is selected.
+    pub(crate) fn say_about(&mut self, file: FileId, notice: impl Into<String>) {
+        self.notice = Some((Some(file), notice.into()));
+    }
+
+    pub(crate) fn scope(&self) -> Option<&ReviewScope> {
+        self.scope.as_ref()
+    }
+
+    /// The comparison whose changes are known.
+    pub(crate) fn comparison(&self) -> Option<&ComparisonId> {
+        self.comparison.as_ref()
+    }
+
+    /// Open the record of the review `scope` names, or close it. Returns
+    /// whether the open record changed.
+    pub(crate) fn follow(&mut self, scope: Option<ReviewScope>) -> bool {
+        let same = match (&self.scope, &scope) {
+            (Some(open), Some(wanted)) => {
+                open.source == wanted.source && open.review == wanted.review
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            self.scope = scope;
+            return false;
+        }
+        self.notice = None;
+        self.comparison = None;
+        self.changes.clear();
+        self.record = scope.as_ref().map(|scope| match &self.store {
+            Some(store) => store.load(&scope.source, &scope.review),
+            None => ReviewCoverage::new(scope.source.clone(), scope.review.clone()),
+        });
+        self.scope = scope;
+        true
+    }
+
+    /// Learn the identity of each file change of the comparison on screen.
+    pub(crate) fn learn(&mut self, comparison: Option<&proofread_review::Comparison>) -> bool {
+        let id = comparison.map(|comparison| comparison.id().clone());
+        if self.comparison == id {
+            return false;
+        }
+        self.changes = comparison
+            .map(|comparison| {
+                comparison
+                    .files()
+                    .iter()
+                    .map(|file| (file.id().clone(), ChangeIdentity::of(file)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.comparison = id;
+        true
+    }
+
+    /// Whether a review with files is on screen, so coverage has something to
+    /// show: the mode control is offered, whatever the mode.
+    pub(crate) fn has_review(&self) -> bool {
+        self.record.is_some() && !self.changes.is_empty()
+    }
+
+    /// Whether marks are on screen and can be made.
+    pub(crate) fn is_active(&self) -> bool {
+        self.mode.is_shown() && self.has_review()
+    }
+
+    /// What the detail region should draw, with `selected` being read.
+    pub(crate) fn view(&self, selected: Option<&FileId>) -> Option<CoverageView> {
+        if !self.has_review() {
+            return None;
+        }
+        let marks = self
+            .changes
+            .iter()
+            .filter_map(|(file, _)| self.mark_of(file).map(|mark| (file.clone(), mark)))
+            .collect();
+        Some(CoverageView {
+            mode: self.mode,
+            marks,
+            progress: self.progress(),
+            notice: self.notice_for(selected).map(str::to_owned),
+        })
+    }
+
+    /// Choose how coverage is collected. Marks already made are untouched.
+    pub(crate) fn set_mode(&mut self, mode: CoverageMode) {
+        self.mode = mode;
+        self.notice = match &self.store {
+            Some(store) => store.save_mode(mode).err().map(|_| {
+                (
+                    None,
+                    "The coverage setting could not be saved on this device. It applies for this \
+                     session."
+                        .to_owned(),
+                )
+            }),
+            None => None,
+        };
+    }
+
+    fn change_of(&self, file: &FileId) -> Option<&ChangeIdentity> {
+        self.changes
+            .iter()
+            .find(|(held, _)| held == file)
+            .map(|(_, change)| change)
+    }
+
+    /// What is known of one file's coverage; `None` when coverage is not shown.
+    pub(crate) fn mark_of(&self, file: &FileId) -> Option<FileMark> {
+        if !self.mode.is_shown() {
+            return None;
+        }
+        let record = self.record.as_ref()?;
+        let change = self.change_of(file)?;
+        let describe = |mark: &Reviewed| (mark.source().who(), describe_time(mark.at()));
+        Some(match record.coverage_of(file, change) {
+            FileCoverage::Unreviewed => FileMark::Unreviewed,
+            FileCoverage::Reviewed(mark) => {
+                let (who, when) = describe(mark);
+                FileMark::Reviewed { who, when }
+            }
+            FileCoverage::Earlier(mark) => {
+                let (who, when) = describe(mark);
+                FileMark::Earlier { who, when }
+            }
+        })
+    }
+
+    /// The total over the files of the comparison, when coverage is shown.
+    pub(crate) fn progress(&self) -> Option<Progress> {
+        if !self.mode.is_shown() {
+            return None;
+        }
+        let record = self.record.as_ref()?;
+        if self.changes.is_empty() {
+            return None;
+        }
+        let (reviewed, by) = record.total(self.changes.iter().map(|(file, change)| (file, change)));
+        Some(Progress {
+            reviewed,
+            files: self.changes.len(),
+            by,
+        })
+    }
+
+    /// Mark one file reviewed by the reviewer. Returns whether a mark was made;
+    /// a save that fails undoes the mark and says so, so nothing is shown as
+    /// kept that was not.
+    pub(crate) fn mark(
+        &mut self,
+        file: &FileId,
+        source: CoverageSource,
+    ) -> Result<bool, CoverageError> {
+        let Some(change) = self.change_of(file).cloned() else {
+            return Ok(false);
+        };
+        let Some(record) = self.record.as_mut() else {
+            return Ok(false);
+        };
+        let mut next = record.clone();
+        let added = next.mark(self.mode, file.clone(), change, source, now())?;
+        if added && !self.keep(&next) {
+            return Ok(false);
+        }
+        self.record = Some(next);
+        Ok(added)
+    }
+
+    /// Remove the mark that covers one file's current change.
+    pub(crate) fn unmark(&mut self, file: &FileId) -> Result<bool, CoverageError> {
+        let Some(change) = self.change_of(file).cloned() else {
+            return Ok(false);
+        };
+        let Some(record) = self.record.as_ref() else {
+            return Ok(false);
+        };
+        let mut next = record.clone();
+        let removed = next.unmark(self.mode, file, &change)?.is_some();
+        if removed && !self.keep(&next) {
+            return Ok(false);
+        }
+        self.record = Some(next);
+        Ok(removed)
+    }
+
+    /// Save `record`; on failure say so and report that it was not kept.
+    fn keep(&mut self, record: &ReviewCoverage) -> bool {
+        self.notice = None;
+        let Some(store) = &self.store else {
+            return true;
+        };
+        match store.save(record) {
+            Ok(()) => true,
+            Err(_) => {
+                self.notice = Some((
+                    None,
+                    "Coverage could not be saved on this device, so nothing was changed. \
+                     Try again."
+                        .to_owned(),
+                ));
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofread_review::{ChangedFile, Content, FileSide};
+    use tempfile::TempDir;
+
+    fn store(dir: &TempDir) -> CoverageStore {
+        CoverageStore::beside(&StateStore::at(dir.path().join("workspace.json")))
+    }
+
+    fn record(review: &str) -> ReviewCoverage {
+        let file = ChangedFile::new(
+            FileId::new("a.txt"),
+            FileSide::present("old.txt", Content::text("a\n")),
+            FileSide::present("a.txt", Content::text("b\n")),
+        );
+        let gone = ChangedFile::new(
+            FileId::new("gone.txt"),
+            FileSide::present("gone.txt", Content::text("x\n")),
+            FileSide::Missing,
+        );
+        let mut record =
+            ReviewCoverage::new(ReviewSourceId::new("git/repo"), ReviewId::new(review));
+        for (changed, at) in [(file, 1_700_000_000), (gone, 1_700_000_100)] {
+            record
+                .mark(
+                    CoverageMode::Manual,
+                    changed.id().clone(),
+                    ChangeIdentity::of(&changed),
+                    CoverageSource::Reviewer,
+                    at,
+                )
+                .unwrap();
+        }
+        record
+    }
+
+    #[test]
+    fn saved_marks_read_back_exactly() {
+        let dir = TempDir::new().unwrap();
+        let saved = record("main..topic");
+        store(&dir).save(&saved).unwrap();
+        assert_eq!(store(&dir).load(saved.source(), saved.review()), saved);
+    }
+
+    #[test]
+    fn marks_of_separate_reviews_are_kept_apart() {
+        let dir = TempDir::new().unwrap();
+        let first = record("main..one");
+        let second =
+            ReviewCoverage::new(ReviewSourceId::new("git/repo"), ReviewId::new("main..two"));
+        store(&dir).save(&first).unwrap();
+        store(&dir).save(&second).unwrap();
+        assert_eq!(store(&dir).load(first.source(), first.review()), first);
+        assert!(
+            store(&dir)
+                .load(second.source(), second.review())
+                .marks()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_corrupt_or_foreign_file_is_no_marks_and_one_bad_mark_costs_only_itself() {
+        let dir = TempDir::new().unwrap();
+        let saved = record("main..topic");
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let file = std::fs::read_dir(dir.path().join("coverage"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let good = std::fs::read_to_string(&file).unwrap();
+        for garbage in ["{ nope", "", "{\"version\":99}"] {
+            std::fs::write(&file, garbage).unwrap();
+            assert!(
+                store
+                    .load(saved.source(), saved.review())
+                    .marks()
+                    .is_empty()
+            );
+        }
+        std::fs::write(&file, good.replace("main..topic", "main..other")).unwrap();
+        assert!(
+            store
+                .load(saved.source(), saved.review())
+                .marks()
+                .is_empty()
+        );
+        std::fs::write(&file, good.replace("\"reviewer\"", "\"somebody-new\"")).unwrap();
+        assert!(
+            store
+                .load(saved.source(), saved.review())
+                .marks()
+                .is_empty()
+        );
+        let one_bad = good.replacen("\"reviewer\"", "\"somebody-new\"", 1);
+        std::fs::write(&file, one_bad).unwrap();
+        assert_eq!(store.load(saved.source(), saved.review()).marks().len(), 1);
+    }
+
+    #[test]
+    fn the_mode_is_manual_until_chosen_and_then_what_was_chosen() {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(store(&dir).load_mode(), CoverageMode::Manual);
+        store(&dir).save_mode(CoverageMode::Off).unwrap();
+        assert_eq!(store(&dir).load_mode(), CoverageMode::Off);
+        std::fs::write(dir.path().join("preferences.json"), "{ garbage").unwrap();
+        assert_eq!(store(&dir).load_mode(), CoverageMode::Manual);
+    }
+
+    #[test]
+    fn times_are_told_in_utc() {
+        assert_eq!(describe_time(0), "1970-01-01 00:00 UTC");
+        assert_eq!(describe_time(1_709_543_520), "2024-03-04 09:12 UTC");
+    }
+}

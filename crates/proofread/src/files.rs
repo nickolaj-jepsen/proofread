@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 use proofread_review::{ChangedFile, Content, FileId, FileSide, FileStatus};
 
+use crate::coverage::FileMark;
 use crate::identity;
 
 /// The height one file row occupies, in rems.
@@ -354,6 +355,18 @@ impl FileEntry {
     }
 }
 
+/// What a row says besides its file's change.
+pub(crate) struct RowState<'a> {
+    /// How many private findings are about the file.
+    pub(crate) findings: usize,
+    /// Its coverage, while coverage is shown.
+    pub(crate) mark: Option<&'a FileMark>,
+    /// Whether it is the file on show.
+    pub(crate) selected: bool,
+    /// Whether the list holds the keyboard.
+    pub(crate) keyboard: bool,
+}
+
 /// A request from a row to select one file.
 pub(crate) type SelectHandler = Rc<dyn Fn(&FileId, &mut Window, &mut App)>;
 
@@ -367,29 +380,41 @@ pub(crate) type SelectHandler = Rc<dyn Fn(&FileId, &mut Window, &mut App)>;
 /// there, so it can appear without moving the name.
 pub(crate) fn file_row(
     entry: &FileEntry,
-    findings: usize,
-    selected: bool,
-    keyboard: bool,
+    state: RowState<'_>,
     on_select: SelectHandler,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
+    let RowState {
+        findings,
+        mark,
+        selected,
+        keyboard,
+    } = state;
     let theme = cx.theme();
     let row_height = window.rem_size() * ROW_HEIGHT_REMS;
     let id = entry.id.clone();
-    let tooltip = entry.tooltip();
+    let mut tooltip = entry.tooltip();
+    let coverage = mark.map(coverage_lane);
+    if let Some(lane) = &coverage {
+        tooltip.push('\n');
+        tooltip.push_str(&lane.name);
+    }
     let directory = entry.directory().to_owned();
     div()
         .id(identity::file_row(&entry.id))
         .role(Role::ListItem)
         .test_support()
-        .aria_label(match findings {
-            0 => entry.label(),
-            count => format!(
-                "{}, {}",
-                entry.label(),
-                crate::findings::count_phrase(count)
-            ),
+        .aria_label({
+            let mut label = entry.label();
+            if findings > 0 {
+                label = format!("{label}, {}", crate::findings::count_phrase(findings));
+            }
+            match mark {
+                Some(FileMark::Reviewed { .. }) => format!("{label}, reviewed"),
+                Some(FileMark::Earlier { .. }) => format!("{label}, marked for an earlier change"),
+                _ => label,
+            }
         })
         .aria_selected(selected)
         .relative()
@@ -511,11 +536,69 @@ pub(crate) fn file_row(
                     .child(format!("✎ {findings}")),
             )
         })
-        .child(div().flex_shrink_0().w(rems(1.)))
+        .child(coverage_cell(&entry.id, coverage, theme))
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             on_select(&id, window, cx);
         })
         .into_any_element()
+}
+
+/// What a row's coverage lane shows: a symbol, so the state is never colour
+/// alone, and its name in words.
+struct Lane {
+    symbol: &'static str,
+    name: String,
+    reviewed: bool,
+}
+
+fn coverage_lane(mark: &FileMark) -> Lane {
+    match mark {
+        FileMark::Unreviewed => Lane {
+            symbol: "○",
+            name: "Not reviewed".to_owned(),
+            reviewed: false,
+        },
+        FileMark::Reviewed { who, when } => Lane {
+            symbol: "✓",
+            name: format!("Reviewed by {who} · {when}"),
+            reviewed: true,
+        },
+        FileMark::Earlier { who, when } => Lane {
+            symbol: "△",
+            name: format!(
+                "Not reviewed: this change differs from the one marked by {who} · {when}"
+            ),
+            reviewed: false,
+        },
+    }
+}
+
+/// The trailing lane: empty while coverage is off, so the name never moves.
+fn coverage_cell(
+    id: &FileId,
+    lane: Option<Lane>,
+    theme: &gpui_kit::component::Theme,
+) -> AnyElement {
+    let cell = div().flex_shrink_0().w(rems(1.)).text_center().text_xs();
+    match lane {
+        None => cell.into_any_element(),
+        Some(lane) => cell
+            .id(SharedString::from(format!(
+                "proofread-file-coverage/{}",
+                id.as_str()
+            )))
+            .role(Role::Label)
+            .test_support()
+            .aria_label(lane.name)
+            .font_semibold()
+            .text_color(if lane.reviewed {
+                theme.success
+            } else {
+                theme.muted_foreground
+            })
+            .child(lane.symbol)
+            .into_any_element(),
+    }
 }
 
 /// The pixel height a row of the list occupies at the window's current zoom.

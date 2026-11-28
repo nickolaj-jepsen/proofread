@@ -24,13 +24,15 @@ use gpui_kit::{
 };
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
-    Comparison, ComparisonId, ComparisonTools, FileId, Finding, FindingId, FindingTarget, Side,
+    Comparison, ComparisonId, ComparisonTools, CoverageMode, FileId, Finding, FindingId,
+    FindingTarget, Side,
 };
 
-use crate::GoToFile;
+use crate::coverage::{CoverageView, FileMark};
 use crate::files::FileEntry;
 use crate::findings::{self, FindingHandler, PRIVATE_NOTE};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
+use crate::{GoToFile, MarkReviewedAndNext, ToggleCoverage, UnmarkReviewed};
 use gpui_kit::Action as _;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
@@ -46,6 +48,11 @@ const REMEMBERED_COMPARISONS: usize = 64;
 /// truncates, and names each key as typed (`p`, not `P`, which reads as Shift).
 const DIFF_KEYS: &str = "Keys: [ previous file · ] next file · p previous change · n next change · \
      Enter reads · Esc list · Up/Down PgUp/PgDn Home/End scroll · Ctrl+G go to a file";
+
+/// The keys for coverage, named only while coverage is collected: with it off
+/// the keys do nothing and are not advertised.
+pub(crate) const COVERAGE_KEYS: &str =
+    " · r mark reviewed and go to the next file · u unmark · Ctrl+Alt+M coverage on or off";
 
 /// One line the reviewer picked in the diff, by where it is rather than by a
 /// row: the file's displayed path, the side and the one-based line number.
@@ -239,6 +246,9 @@ pub struct ReviewDetail {
     crossed: Option<Crossing>,
     /// Whether the keys are shown in a window too narrow to keep them there.
     keys_open: bool,
+    /// The reviewer's coverage of the comparison, or `None` where there is no
+    /// review to cover.
+    coverage: Option<CoverageView>,
     /// Whether the workspace's file list or file picker already tells which
     /// files have no text diff, so no comparison-wide band need.
     files_listed: bool,
@@ -300,6 +310,7 @@ impl ReviewDetail {
             picked: None,
             crossed: None,
             keys_open: false,
+            coverage: None,
             files_listed: false,
             _diff_subscription: diff_subscription,
         }
@@ -330,6 +341,26 @@ impl ReviewDetail {
             self.findings = findings;
             cx.notify();
         }
+    }
+
+    /// Show the reviewer's coverage, or none where there is no review to cover.
+    pub(crate) fn set_coverage(&mut self, coverage: Option<CoverageView>, cx: &mut Context<Self>) {
+        if self.coverage != coverage {
+            self.coverage = coverage;
+            cx.notify();
+        }
+    }
+
+    /// One file's coverage state, for its row; `None` while coverage is off.
+    pub(crate) fn file_mark(&self, file: &FileId) -> Option<&FileMark> {
+        self.coverage.as_ref()?.marks.get(file)
+    }
+
+    /// Whether the commands that mark and unmark are on offer.
+    pub(crate) fn offers_coverage(&self) -> bool {
+        self.coverage
+            .as_ref()
+            .is_some_and(CoverageView::offers_marks)
     }
 
     /// How many private findings are about one file, for its row.
@@ -1262,12 +1293,17 @@ impl Render for ReviewDetail {
             root = root.child(self.render_unsupported(cx));
         }
         root = root.child(self.render_nav(nav, !roomy, cx));
+        let keys_text = if self.offers_coverage() {
+            format!("{DIFF_KEYS}{COVERAGE_KEYS}")
+        } else {
+            DIFF_KEYS.to_owned()
+        };
         root = root.children((roomy || self.keys_open).then(|| {
             div()
                 .id("proofread-keys-hint")
                 .role(Role::Label)
                 .test_support()
-                .aria_label(DIFF_KEYS)
+                .aria_label(keys_text.clone())
                 .flex_shrink_0()
                 .px_3()
                 .py_1()
@@ -1275,10 +1311,13 @@ impl Render for ReviewDetail {
                 .border_color(cx.theme().border)
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(DIFF_KEYS)
+                .child(keys_text.clone())
         }));
         if self.findings.is_some() {
             root = root.child(self.render_finding_strip(cx));
+        }
+        if self.coverage.is_some() {
+            root = root.child(self.render_coverage_strip(cx));
         }
         // A change the diff's own header cannot be trusted to make plain — a
         // rename, a mode change, a file with no text — is named above it, so a
@@ -1484,6 +1523,171 @@ impl ReviewDetail {
             }
         }
         markers
+    }
+
+    /// The coverage strip: the mode, the total and who made it, the selected
+    /// file's own state, and the commands that mark and unmark it.
+    ///
+    /// Coverage is the reviewer's private progress and says nothing about
+    /// whether the change is good, so the strip says it is not approval. With
+    /// coverage off only the mode control is left.
+    fn render_coverage_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let Some(view) = self.coverage.as_ref() else {
+            return div().into_any_element();
+        };
+        let mode = view.mode;
+        let toggle = |id: &'static str,
+                      label: &'static str,
+                      name: &'static str,
+                      tip: &'static str,
+                      selected: bool| {
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .label(label)
+                .accessibility_label(name)
+                .tooltip(tip)
+                .selected(selected)
+                .on_click(move |_, window, cx| {
+                    if !selected {
+                        window.dispatch_action(ToggleCoverage.boxed_clone(), cx);
+                    }
+                })
+        };
+        let selected = self.selected_file_id();
+        let state = selected
+            .as_ref()
+            .and_then(|file| view.marks.get(file))
+            .cloned();
+        let mut strip = div()
+            .id("proofread-coverage-strip")
+            .role(Role::Group)
+            .test_support()
+            .aria_label("File coverage")
+            .flex_shrink_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(
+                div()
+                    .id("proofread-coverage-label")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label("Coverage is your private progress, not approval")
+                    .child("Coverage (private, not approval):"),
+            )
+            .child(toggle(
+                "proofread-coverage-manual",
+                "Manual",
+                if mode == CoverageMode::Manual {
+                    "Coverage is Manual: you mark each file reviewed yourself"
+                } else {
+                    "Switch coverage to Manual"
+                },
+                "You mark each file reviewed · Ctrl+Alt+M switches coverage on or off",
+                mode == CoverageMode::Manual,
+            ))
+            .child(toggle(
+                "proofread-coverage-off",
+                "Off",
+                if mode == CoverageMode::Off {
+                    "Coverage is Off: nothing is shown or collected"
+                } else {
+                    "Switch coverage off"
+                },
+                "Show and collect no coverage. Marks already made are kept · Ctrl+Alt+M",
+                mode == CoverageMode::Off,
+            ));
+        if !mode.is_shown() {
+            strip = strip.child(
+                div()
+                    .id("proofread-coverage-off-note")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label("Coverage is off. Marks you made are kept.")
+                    .child("Coverage is off. Marks you made are kept."),
+            );
+            return strip.into_any_element();
+        }
+        if let Some(progress) = &view.progress {
+            let phrase = progress.phrase();
+            strip = strip.child(
+                div()
+                    .id("proofread-coverage-total")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(phrase.clone())
+                    .font_semibold()
+                    .text_color(theme.foreground)
+                    .child(phrase),
+            );
+        }
+        if let Some(state) = state {
+            let (text, reviewed) = match &state {
+                FileMark::Unreviewed => ("This file: not reviewed".to_owned(), false),
+                FileMark::Reviewed { who, when } => {
+                    (format!("This file: reviewed by {who} · {when}"), true)
+                }
+                FileMark::Earlier { who, when } => (
+                    format!(
+                        "This file: not reviewed. Its change differs from the one marked by \
+                         {who} · {when}"
+                    ),
+                    false,
+                ),
+            };
+            strip = strip.child(
+                div()
+                    .id("proofread-coverage-file")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(text.clone())
+                    .child(text),
+            );
+            strip = strip.child(if reviewed {
+                Button::new("proofread-unmark-reviewed")
+                    .xsmall()
+                    .ghost()
+                    .label("Unmark")
+                    .accessibility_label("Unmark this file: it is no longer reviewed")
+                    .tooltip("Remove the reviewed mark from this file · press u")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(UnmarkReviewed.boxed_clone(), cx);
+                    })
+            } else {
+                Button::new("proofread-mark-reviewed")
+                    .xsmall()
+                    .ghost()
+                    .label("Mark reviewed and go to next file")
+                    .accessibility_label("Mark this file reviewed and go to the next file")
+                    .tooltip(
+                        "Mark this file reviewed, then go to the next file that is not · press r",
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(MarkReviewedAndNext.boxed_clone(), cx);
+                    })
+            });
+        }
+        if let Some(notice) = &view.notice {
+            strip = strip.child(
+                div()
+                    .id("proofread-coverage-notice")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(notice.clone())
+                    .text_color(theme.foreground)
+                    .child(notice.clone()),
+            );
+        }
+        strip.into_any_element()
     }
 
     /// The finding commands, with the reminder that findings are private.

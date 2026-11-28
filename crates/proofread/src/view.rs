@@ -46,6 +46,7 @@ use proofread_sample::{SampleCommit, SampleReview};
 
 use crate::branch::{self, BranchReview};
 use crate::close_guard::CloseGuard;
+use crate::coverage::{Coverage, CoverageStore};
 use crate::detail::{DetailPosition, ReviewDetail};
 use crate::drafts::DraftStore;
 use crate::files;
@@ -59,6 +60,7 @@ use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::state::{SavedRepository, SavedReview, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
 
+mod coverage;
 mod findings;
 mod pull_request;
 mod reading;
@@ -67,13 +69,14 @@ use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, CloseDraft, CompareBranches,
     DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT,
     FILES_PANE_MIN_VIEWPORT, FollowFile, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
-    HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory, OpenPullRequest, OpenRepository,
-    ReturnToReview, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
-    SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip, SelectPreviousCommit,
-    SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip, ShowNextChange, ShowNextFile,
-    ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
-    ToggleBranchMode, ToggleDraft, ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
-    WriteComparisonFinding, WriteFileFinding, WriteLineFinding,
+    HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory, MarkReviewedAndNext, OpenPullRequest,
+    OpenRepository, ReturnToReview, SelectFirstCommit, SelectFirstGroup, SelectLastCommit,
+    SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip,
+    SelectPreviousCommit, SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip,
+    ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile,
+    ShowPreviousGroupMember, ToggleBranchMode, ToggleCoverage, ToggleDraft, ToggleReviewContext,
+    UnmarkReviewed, WORKSPACE_KEY_CONTEXT, WriteComparisonFinding, WriteFileFinding,
+    WriteLineFinding,
 };
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, ToggleKeys};
 use findings::FindingEditor;
@@ -276,6 +279,9 @@ pub struct Proofread {
     /// The reviewer's private draft of the review on screen, and what its last
     /// change said. It is local to this device and never sent.
     findings: Findings,
+    /// The reviewer's private coverage marks of the review on screen and the
+    /// coverage mode. Local to this device and never sent.
+    coverage: Coverage,
     /// The finding editor, while one is open.
     finding_editor: Option<FindingEditor>,
     /// Keyboard ownership of the private draft panel.
@@ -562,6 +568,7 @@ impl Proofread {
             detail_focus,
             detail,
             findings: Findings::default(),
+            coverage: Coverage::default(),
             finding_editor: None,
             draft_focus,
             _detail_subscription: detail_subscription,
@@ -632,6 +639,7 @@ impl Proofread {
         let saved = store.load();
         // Private drafts live beside the workspace state, one file per review.
         self.findings = Findings::with_store(Some(DraftStore::beside(&store)));
+        self.coverage = Coverage::with_store(Some(CoverageStore::beside(&store)));
         self.state_store = Some(store);
         let recents: Vec<KnownRepository> = saved
             .recents()
@@ -4145,6 +4153,10 @@ impl Proofread {
             this.detail
                 .update(cx, |detail, cx| detail.show_next_change(cx))
         }))
+        .on_action(cx.listener(|this, _: &MarkReviewedAndNext, _, cx| {
+            this.mark_reviewed_and_next(cx);
+        }))
+        .on_action(cx.listener(|this, _: &UnmarkReviewed, _, cx| this.unmark_reviewed(cx)))
         .on_action(cx.listener(|this, _: &ToggleKeys, _, cx| {
             this.detail.update(cx, |detail, cx| detail.toggle_keys(cx))
         }))
@@ -4272,6 +4284,10 @@ impl Proofread {
             this.detail
                 .update(cx, |detail, cx| detail.show_next_change(cx))
         }))
+        .on_action(cx.listener(|this, _: &MarkReviewedAndNext, _, cx| {
+            this.mark_reviewed_and_next(cx);
+        }))
+        .on_action(cx.listener(|this, _: &UnmarkReviewed, _, cx| this.unmark_reviewed(cx)))
         .on_action(cx.listener(|this, _: &ToggleKeys, _, cx| {
             this.detail.update(cx, |detail, cx| detail.toggle_keys(cx))
         }))
@@ -4734,6 +4750,10 @@ impl Render for Proofread {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, |this, cx| this.sync_findings(cx)));
         }
+        if self.coverage_is_stale(cx) {
+            let this = cx.entity();
+            cx.defer(move |cx| this.update(cx, |this, cx| this.sync_coverage(cx)));
+        }
         let theme = cx.theme();
         div()
             .id("proofread-window")
@@ -4782,6 +4802,9 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &WriteComparisonFinding, window, cx| {
                 this.write_on_comparison(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleCoverage, _, cx| {
+                this.toggle_coverage(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleDraft, window, cx| {
                 this.toggle_draft(window, cx);
