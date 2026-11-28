@@ -43,6 +43,9 @@ use gpui_kit::{
 gpui_kit::actions!(
     proofread,
     [
+        /// Quit, as closing every window would: a finding still being typed
+        /// holds it back.
+        QuitProofread,
         /// Move the history selection to the previous comparison.
         SelectPreviousCommit,
         /// Move the history selection to the next comparison.
@@ -289,7 +292,20 @@ pub fn init(cx: &mut App) {
     // One command per action, reachable by pointer and keyboard. The keys are
     // contextual, so the Diff component keeps its own arrow, page and Home/End
     // bindings while the panes own the review commands.
+    // Quitting asks every window to close through its own close guard, so the
+    // rule that holds a close back for a finding still being typed holds here
+    // too. It is an application command, so it is bound everywhere.
+    cx.on_action(|_: &QuitProofread, cx| close_guard::request_close_of_every_window(cx));
     cx.bind_keys([
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-q"
+            } else {
+                "ctrl-q"
+            },
+            QuitProofread,
+            None,
+        ),
         KeyBinding::new("up", SelectPreviousCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("home", SelectFirstCommit, Some(HISTORY_KEY_CONTEXT)),

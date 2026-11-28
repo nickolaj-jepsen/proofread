@@ -2789,3 +2789,49 @@ fn a_server_error_on_submit_is_said_in_one_clear_sentence_with_its_status(cx: &m
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn ctrl_q_does_not_discard_a_finding_that_is_still_being_typed(cx: &mut TestAppContext) {
+    let Reviewer {
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, GitHub::serving([pull_request()]), None);
+    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "ctrl-alt-l");
+    type_text(cx, handle, "Half a thought");
+    press(cx, handle, "ctrl-q");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.windows().len(),
+        1,
+        "quitting is held back by words nothing has saved"
+    );
+    cx.update_window(handle, |_, window, _| {
+        let input = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Finding text"))
+            .expect("the finding editor is still open");
+        assert_eq!(input.value(), Some("Half a thought"));
+        assert!(
+            label_of(window, "proofread-finding-problem")
+                .expect("the editor says why the close waits")
+                .contains("not saved yet")
+        );
+    })
+    .unwrap();
+    // Saving the words lets the quit go on, without asking again.
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-enter", cx))
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !cx.windows().is_empty() && std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        let _ = cx.update_window(handle, |_, window, cx| window.render_frame(cx));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        cx.windows().is_empty(),
+        "the quit went on once the words were saved"
+    );
+}

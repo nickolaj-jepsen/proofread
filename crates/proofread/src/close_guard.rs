@@ -32,6 +32,30 @@ use gpui_kit::{AnyWindowHandle, App, Window};
 /// own owner so the workspace can show a truthful reason.
 pub(crate) type CloseDelay = Box<dyn FnMut(&mut App) -> bool>;
 
+/// The guards of every window that has one, so an application command can ask
+/// each window to close the way its own close button would.
+#[derive(Default)]
+struct Guards(Vec<CloseGuard>);
+
+impl gpui_kit::Global for Guards {}
+
+/// Ask every window to close through its guard, as its close button does: a
+/// window a participant must hold back stays, and goes once that participant is
+/// done.
+pub(crate) fn request_close_of_every_window(cx: &mut App) {
+    let guards = std::mem::take(&mut cx.default_global::<Guards>().0);
+    let open: Vec<CloseGuard> = guards
+        .into_iter()
+        .filter(|guard| cx.windows().contains(&guard.window))
+        .collect();
+    cx.default_global::<Guards>().0 = open.clone();
+    // After the key's own dispatch ends: the window is being updated now, and a
+    // participant answering for it must be able to read it.
+    for guard in open {
+        cx.defer(move |cx| guard.request_close(cx));
+    }
+}
+
 /// The installed guard, held by whoever may finish a participant's work.
 #[derive(Clone)]
 pub(crate) struct CloseGuard {
@@ -41,6 +65,25 @@ pub(crate) struct CloseGuard {
 }
 
 impl CloseGuard {
+    /// Ask for the window to close, as its close button would: every participant
+    /// is asked, a refusal is remembered and completed later, and a close
+    /// nobody refuses removes the window.
+    pub(crate) fn request_close(&self, cx: &mut App) {
+        let mut wait = false;
+        {
+            let mut delays = self.delays.borrow_mut();
+            for delay in delays.iter_mut() {
+                wait |= delay(cx);
+            }
+        }
+        self.deferred.set(wait);
+        if !wait {
+            let _ = self
+                .window
+                .update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
     /// Whether a close the reviewer asked for is waiting for a participant.
     pub(crate) fn deferred(&self) -> bool {
         self.deferred.get()
@@ -86,7 +129,7 @@ impl CloseGuard {
 /// working must not hide the fact that another also is. A participant that
 /// finishes while the close is deferred completes it through the returned
 /// [`CloseGuard`].
-pub(crate) fn install(window: &mut Window, delays: Vec<CloseDelay>, cx: &App) -> CloseGuard {
+pub(crate) fn install(window: &mut Window, delays: Vec<CloseDelay>, cx: &mut App) -> CloseGuard {
     // The public close callback is an `Fn`, and it always runs on the UI
     // thread, so the participants are kept behind interior mutability rather
     // than requiring a second registration.
@@ -98,6 +141,7 @@ pub(crate) fn install(window: &mut Window, delays: Vec<CloseDelay>, cx: &App) ->
         deferred: Rc::clone(&deferred),
         window: window_handle,
     };
+    cx.default_global::<Guards>().0.push(guard.clone());
     window.on_window_should_close(cx, move |_, cx| {
         let mut wait = false;
         let mut delays = delays.borrow_mut();

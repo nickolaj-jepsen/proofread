@@ -164,3 +164,15 @@ fn a_host_with_no_state_directory_says_the_work_will_not_be_kept(cx: &mut TestAp
     })
     .expect("render the Proofread window");
 }
+
+#[gpui_kit::test]
+fn ctrl_q_closes_the_window_as_its_close_button_would(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-q", cx);
+    })
+    .expect("press the quit key");
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty(), "the window closed");
+}
