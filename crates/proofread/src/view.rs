@@ -80,6 +80,10 @@ use findings::FindingEditor;
 use pull_request::{AccountDialog, PullRequestDialog};
 
 /// The workspace context shown while no review source is open.
+/// What the checkout crumb says when the checkout folder carries the repository's
+/// own name.
+const THIS_CHECKOUT: &str = "this checkout";
+
 const NO_REPOSITORY: &str = "No repository";
 
 /// The one production action in an empty workspace.
@@ -2712,6 +2716,13 @@ impl Proofread {
                     )
                 },
             );
+            // A checkout folder named like the repository would only repeat it:
+            // the crumb then says what it is, and still opens the checkouts.
+            let worktree = if worktree == repository {
+                THIS_CHECKOUT.to_owned()
+            } else {
+                worktree
+            };
             // The inspection intent is explicit state, not a guess about the
             // selected commit. When it names the same commit as the checked-out
             // branch it is still shown, because the reviewer asked for it.
@@ -2784,10 +2795,21 @@ impl Proofread {
                     .aria_label(actual.clone())
                     .flex_shrink(1.)
                     // The actual branch is the fact that must stay legible even
-                    // when the inspected ref beside it is long.
+                    // when the inspected ref beside it is long. Where it still
+                    // does not fit, the middle gives way — `feature/…-alerts` —
+                    // and the full name is in the tooltip.
                     .min_w(rems(4.))
-                    .max_w(rems(12.))
-                    .truncate()
+                    .max_w(rems(24.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle()
+                    .tooltip({
+                        let full = actual.clone();
+                        move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                .build(window, cx)
+                        }
+                    })
                     .child(actual),
             );
         match inspected {
@@ -3307,12 +3329,33 @@ impl Proofread {
                         .child(reason),
                 );
             }
-            content = content.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Enter chooses the highlighted repository. Open reads the typed path."),
-            );
+            // Enter reads the path as typed when no visited repository matches
+            // it, so typing a path and pressing Enter does what the Open
+            // button beside it does.
+            let typed = command.clone();
+            let opener = this.clone();
+            content = content
+                .capture_action(move |_: &gpui_kit::base::actions::Confirm, window, cx| {
+                    let (matched, path) = {
+                        let state = typed.read(cx);
+                        (state.matched_count(), state.query(cx).trim().to_owned())
+                    };
+                    if matched > 0 || path.is_empty() {
+                        cx.propagate();
+                        return;
+                    }
+                    window.close_dialog(cx);
+                    opener.update(cx, |view, cx| view.open_repository(path, cx));
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            "Enter opens the highlighted repository, or the path you typed. \
+                             Open does the same.",
+                        ),
+                );
         } else if let Some(problem) = self.local.read(cx).catalog_problem() {
             // A checkout the catalog could not attribute to this repository,
             // or a main checkout it cannot identify, is stated here rather than
@@ -4353,9 +4396,12 @@ impl Proofread {
             .gap_2()
             .child(
                 div()
+                    .id("proofread-comparison-tool-label")
+                    .test_support()
+                    .aria_label("Show as")
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Tool"),
+                    .child("Show as"),
             )
             .child(group)
             .into_any_element()

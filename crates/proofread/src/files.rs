@@ -18,8 +18,8 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    div, prelude::FluentBuilder as _, px, rems,
 };
 use proofread_review::{ChangedFile, Content, FileId, FileSide, FileStatus};
 
@@ -129,6 +129,11 @@ impl FileChange {
                     ""
                 };
                 brief = Some(format!("Renamed{what}"));
+                // A rename with nothing else changed has no line to read: its
+                // block leads with the word, not with "+0 −0".
+                if unchanged {
+                    header_note = brief.clone();
+                }
                 ("R", format!("Renamed from {from}{what}"))
             }
             FileStatus::ModeChanged => {
@@ -374,11 +379,6 @@ pub(crate) fn file_row(
     let id = entry.id.clone();
     let tooltip = entry.tooltip();
     let directory = entry.directory().to_owned();
-    let second = if directory.is_empty() {
-        entry.change.brief().to_owned()
-    } else {
-        format!("{} · {directory}", entry.change.brief())
-    };
     div()
         .id(identity::file_row(&entry.id))
         .role(Role::ListItem)
@@ -446,13 +446,47 @@ pub(crate) fn file_row(
                 .flex()
                 .flex_col()
                 .child(
+                    // The name and the folder it lives in share the first line:
+                    // two files called `config.rs` are told apart by reading it,
+                    // never by hovering.
                     div()
                         .min_w_0()
+                        .flex()
+                        .items_baseline()
+                        .gap_1()
                         .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis_middle()
                         .text_xs()
-                        .child(entry.name().to_owned()),
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "proofread-file-name/{}",
+                                    entry.id.as_str()
+                                )))
+                                .test_support()
+                                .aria_label(entry.name().to_owned())
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis_middle()
+                                .child(entry.name().to_owned()),
+                        )
+                        .when(!directory.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "proofread-file-folder/{}",
+                                        entry.id.as_str()
+                                    )))
+                                    .test_support()
+                                    .aria_label(directory.clone())
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis_middle()
+                                    .text_color(theme.muted_foreground)
+                                    .child(directory.clone()),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -462,7 +496,7 @@ pub(crate) fn file_row(
                         .text_ellipsis_middle()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(second),
+                        .child(entry.change.brief().to_owned()),
                 ),
         )
         // A file with private findings says so in text, beside the lane a

@@ -2241,7 +2241,7 @@ fn a_late_occupied_answer_explains_itself_without_navigating_away(cx: &mut TestA
         );
         assert_eq!(
             window.find("proofread-crumb-worktree").label(),
-            Some(fixture.display_name().as_str()),
+            Some("this checkout"),
             "the reviewer was not navigated away from what they chose"
         );
         assert_eq!(

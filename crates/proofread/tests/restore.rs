@@ -1077,7 +1077,7 @@ fn a_restart_states_the_branch_that_is_actually_checked_out(cx: &mut TestAppCont
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some(fixture.display_name().as_str())
+        window.find("proofread-crumb-worktree").label() == Some("this checkout")
     });
     settle_until(&mut restarted, handle, |window| row_count(window) == 3);
     restarted

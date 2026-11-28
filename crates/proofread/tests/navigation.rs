@@ -345,8 +345,8 @@ fn the_breadcrumb_names_the_repository_worktree_and_checked_out_branch(cx: &mut 
         );
         assert_eq!(
             window.find("proofread-crumb-worktree").label(),
-            Some(fixture.display_name().as_str()),
-            "the second crumb names the active worktree"
+            Some("this checkout"),
+            "the second crumb stands for the active worktree and does not repeat the repository's name"
         );
         assert_eq!(
             window.find("proofread-repository-head").label(),
@@ -361,8 +361,7 @@ fn the_breadcrumb_names_the_repository_worktree_and_checked_out_branch(cx: &mut 
             window.find("proofread-context").label(),
             Some(
                 format!(
-                    "{} · {} · branch main",
-                    fixture.display_name(),
+                    "{} · this checkout · branch main",
                     fixture.display_name()
                 )
                 .as_str()
@@ -635,7 +634,8 @@ fn a_missing_worktree_is_reported_and_the_current_checkout_stays_usable(cx: &mut
         );
         assert_eq!(
             window.find("proofread-crumb-worktree").label(),
-            Some(fixture.display_name().as_str())
+            Some("this checkout"),
+            "the active worktree is still the same one"
         );
     })
     .expect("the preserved context");

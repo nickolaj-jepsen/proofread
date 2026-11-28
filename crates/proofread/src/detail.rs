@@ -250,6 +250,10 @@ pub struct ReviewDetail {
 enum Crossing {
     Next,
     Previous,
+    /// The step found no change after the review's last one.
+    PastLast,
+    /// The step found no change before the review's first one.
+    BeforeFirst,
 }
 
 impl EventEmitter<DetailEvent> for ReviewDetail {}
@@ -863,6 +867,8 @@ impl ReviewDetail {
             shown.selected_change = target as usize;
         } else if target < 0 {
             if shown.selected_file == 0 {
+                self.crossed = Some(Crossing::BeforeFirst);
+                cx.notify();
                 return;
             }
             shown.selected_file -= 1;
@@ -871,6 +877,8 @@ impl ReviewDetail {
             crossed = Some(Crossing::Previous);
         } else {
             if shown.selected_file + 1 >= shown.files.len() {
+                self.crossed = Some(Crossing::PastLast);
+                cx.notify();
                 return;
             }
             shown.selected_file += 1;
@@ -973,7 +981,7 @@ impl ReviewDetail {
         } else if nav.change_count == 0 {
             summary
                 .clone()
-                .unwrap_or_else(|| "No text changes".to_owned())
+                .unwrap_or_else(|| "No lines changed".to_owned())
         } else {
             format!("Change {} of {}", nav.change, nav.change_count)
         };
@@ -982,6 +990,10 @@ impl ReviewDetail {
         let note = match self.crossed {
             Some(Crossing::Next) => Some("Moved to the next file".to_owned()),
             Some(Crossing::Previous) => Some("Moved to the previous file".to_owned()),
+            Some(Crossing::PastLast) => Some("This is the last change of the review".to_owned()),
+            Some(Crossing::BeforeFirst) => {
+                Some("This is the first change of the review".to_owned())
+            }
             None if !selected_unsupported
                 && nav.change_count > 0
                 && nav.change == nav.change_count
@@ -1052,6 +1064,22 @@ impl ReviewDetail {
                     .selected(self.keys_open)
                     .tooltip("Show or hide the keys for reading a review · press ?")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_keys(cx)))
+            }))
+            // Which file the header is about, by name: the diff is one stream of
+            // every file, and a viewport scrolled into another file's block
+            // must never be mistaken for the selected one.
+            .children(selected.map(|file| {
+                div()
+                    .id("proofread-selected-path")
+                    .test_support()
+                    .aria_label(file.path.clone())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle()
+                    .font_medium()
+                    .text_color(cx.theme().foreground)
+                    .child(file.path.clone())
             }))
             .child(div().flex_1())
             .children(note.map(|note| {

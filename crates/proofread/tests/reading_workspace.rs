@@ -2411,3 +2411,274 @@ fn where_a_band_about_files_without_text_remains_it_sits_above_the_file_being_re
     })
     .expect("the band at the minimum window");
 }
+
+#[gpui_kit::test]
+fn stepping_past_either_end_of_the_review_says_so_instead_of_repeating_an_old_status(
+    cx: &mut TestAppContext,
+) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        // Go to the last file and step through its changes to the end.
+        window.press("end", cx);
+        window.render_frame(cx);
+        let last_file = file_position(window);
+        for _ in 0..10 {
+            window.press("n", cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(
+            file_position(window),
+            last_file,
+            "there is no file past the last"
+        );
+        // Pressing again changes nothing, and says why: it is not 'Moved to the
+        // next file' left over from an earlier step.
+        for _ in 0..2 {
+            window.press("n", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                change_note(window),
+                "This is the last change of the review",
+                "n at the end of the review says so"
+            );
+        }
+        window.press("home", cx);
+        window.render_frame(cx);
+        window.press("p", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            change_note(window),
+            "This is the first change of the review",
+            "p at the start of the review says so"
+        );
+    })
+    .expect("step past both ends");
+}
+
+/// `main` holds a README; `feature` adds two files with the same name in
+/// different folders.
+fn twin_repo() -> Kinds {
+    let dir = TempDir::new().expect("a temporary directory");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .expect("a signature");
+    let base: Vec<(&str, Vec<u8>, u32)> = vec![("README.md", b"hello\n".to_vec(), 0o100_644)];
+    let base_tree = tree(&repository, &base);
+    let root = repository
+        .commit(
+            Some("refs/heads/main"),
+            &signature,
+            &signature,
+            "Start",
+            &base_tree,
+            &[],
+        )
+        .expect("the root");
+    let root = repository.find_commit(root).expect("root commit");
+    let mut feature = base.clone();
+    feature.push(("billing/retry/config.rs", b"a\n".to_vec(), 0o100_644));
+    feature.push(("shipping/queue/config.rs", b"b\n".to_vec(), 0o100_644));
+    let feature_tree = tree(&repository, &feature);
+    let tip = repository
+        .commit(
+            Some("refs/heads/feature"),
+            &signature,
+            &signature,
+            "Add configs",
+            &feature_tree,
+            &[&root],
+        )
+        .expect("the feature commit");
+    drop(feature_tree);
+    drop(base_tree);
+    drop(root);
+    Kinds {
+        dir,
+        topic_tip: tip,
+    }
+}
+
+#[gpui_kit::test]
+fn two_files_with_the_same_name_are_told_apart_by_their_folders_on_the_row_itself(
+    cx: &mut TestAppContext,
+) {
+    let fixture = twin_repo();
+    let handle = review_branches(cx, &fixture, "main", "feature");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let names = window.find_all_by_role(Role::ListItem);
+        let rows: Vec<_> = names
+            .iter()
+            .filter(|row| {
+                row.visible() && row.label().is_some_and(|label| label.contains("config.rs"))
+            })
+            .collect();
+        assert_eq!(rows.len(), 2, "both twins are listed");
+        let mut folders = Vec::new();
+        for row in rows {
+            let inside: Vec<_> = window
+                .elements()
+                .into_iter()
+                .filter(|element| {
+                    element.visible()
+                        && element.path().starts_with(row.path())
+                        && element.path().len() > row.path().len()
+                        && element
+                            .label()
+                            .is_some_and(|label| label.contains('/') || label == "config.rs")
+                })
+                .collect();
+            let folder = inside
+                .iter()
+                .find(|element| element.label().is_some_and(|label| label.contains('/')))
+                .unwrap_or_else(|| panic!("the row names its folder as visible text: {inside:?}"));
+            let name = inside
+                .iter()
+                .find(|element| element.label() == Some("config.rs"))
+                .expect("the row names the file");
+            assert!(
+                (folder.bounds().top() - name.bounds().top()).abs() < px(3.),
+                "the folder is on the same line as the name, so it is read with it: \
+                 {:?} vs {:?}",
+                folder.bounds(),
+                name.bounds()
+            );
+            assert!(folder.bounds().size.width > px(20.));
+            folders.push(folder.label().unwrap_or_default().to_owned());
+        }
+        folders.sort();
+        assert_eq!(folders, ["billing/retry", "shipping/queue"]);
+    })
+    .expect("list the twins");
+}
+
+#[gpui_kit::test]
+fn the_breadcrumb_names_the_repository_once_and_keeps_the_branch_name_readable(
+    cx: &mut TestAppContext,
+) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let repository = window
+            .find("proofread-crumb-repository")
+            .label()
+            .map(str::to_owned);
+        let checkout = window
+            .find("proofread-crumb-worktree")
+            .label()
+            .map(str::to_owned);
+        assert_ne!(
+            repository, checkout,
+            "the repository's name is shown once: the checkout beside it is not a second copy"
+        );
+        let head = window.find("proofread-repository-head");
+        assert!(
+            head.label()
+                .unwrap_or_default()
+                .contains("feature/retry-policy"),
+            "the branch is named in full: {:?}",
+            head.label()
+        );
+        // Room enough that the name is not cut to a stub at laptop width.
+        assert!(
+            head.bounds().size.width >= px(220.),
+            "the branch name has room at 1366 px: {:?}",
+            head.bounds()
+        );
+        let context = window.find("proofread-context").bounds();
+        assert!(context.right() <= window.viewport_size().width);
+    })
+    .expect("read the breadcrumb");
+}
+
+#[gpui_kit::test]
+fn a_rename_without_edits_leads_its_block_with_the_word_renamed_beside_the_path(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        select_row(
+            window,
+            "Renamed from guide.txt, no content change: docs/guide.txt",
+            cx,
+        );
+        window.render_frame(cx);
+        let note = label_of(window, "proofread-header-note/docs/guide.txt")
+            .expect("the block's own header carries the meaning of the change");
+        assert!(
+            note.starts_with("Renamed"),
+            "the status word leads, so a block of +0 −0 never reads as nothing changed: {note}"
+        );
+    })
+    .expect("read the rename-only file");
+}
+
+#[gpui_kit::test]
+fn the_comparison_tool_control_says_in_plain_words_what_it_chooses(cx: &mut TestAppContext) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, "proofread-comparison-tool-label").as_deref(),
+            Some("Show as"),
+            "the segment is introduced by what it decides, not by a bare 'Tool'"
+        );
+        assert!(window.find("proofread-comparison-tool-label").visible());
+    })
+    .expect("read the tool control");
+}
+
+#[gpui_kit::test]
+fn pressing_enter_after_typing_a_repository_path_opens_it(cx: &mut TestAppContext) {
+    let fixture = kinds();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-open-repository", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(fixture.path().to_string_lossy().as_ref(), cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .expect("type the path and press Enter");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-compare-branches").is_some()
+            && window.find_all_by_role(Role::ListItem).len() >= 2
+    });
+}
+
+#[gpui_kit::test]
+fn the_header_names_the_selected_file_so_a_scrolled_viewport_is_not_mistaken_for_it(
+    cx: &mut TestAppContext,
+) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, "proofread-selected-path").as_deref(),
+            Some("src/client.rs"),
+            "the header says which file it is about"
+        );
+        assert!(window.find("proofread-selected-path").visible());
+        window.press("]", cx);
+        window.render_frame(cx);
+        assert_ne!(
+            label_of(window, "proofread-selected-path").as_deref(),
+            Some("src/client.rs"),
+            "and follows the selection"
+        );
+    })
+    .expect("read the header");
+}
