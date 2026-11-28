@@ -141,6 +141,10 @@ gpui_kit::actions!(
         UpdateReview,
         /// Look for a newer revision of the review on screen.
         CheckForNewRevisions,
+        /// Submit the findings selected for GitHub, with a verdict, as a review.
+        SubmitReview,
+        /// Send the review the confirmation shows, once.
+        SendReview,
     ]
 );
 
@@ -182,6 +186,9 @@ const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
 /// The key context of the private draft panel.
 const DRAFT_KEY_CONTEXT: &str = "ProofreadDraft";
 const REPLY_CONFIRM_KEY_CONTEXT: &str = "ProofreadReplyConfirm";
+
+/// The key context of the confirmation that shows a review before it is sent.
+const SUBMIT_CONFIRM_KEY_CONTEXT: &str = "ProofreadSubmitConfirm";
 
 /// The key context in which the changed-file list's navigation is bound.
 const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
@@ -329,6 +336,15 @@ pub fn init(cx: &mut App) {
             "ctrl-shift-enter",
             PostReply,
             Some(REPLY_CONFIRM_KEY_CONTEXT),
+        ),
+        // Submitting a review is its own command, and sending it is a different
+        // chord from reviewing it, so a second press of the one cannot become
+        // the other.
+        KeyBinding::new("ctrl-alt-s", SubmitReview, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            "ctrl-shift-enter",
+            SendReview,
+            Some(SUBMIT_CONFIRM_KEY_CONTEXT),
         ),
         // Following a file is a workspace command because the file it acts on is
         // the one the detail pane shows, whichever pane owns focus.

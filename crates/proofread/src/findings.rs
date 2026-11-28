@@ -20,8 +20,8 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder as _,
 };
 use proofread_review::{
-    Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, DraftError, FileId, Finding,
-    FindingId, FindingTarget, ReviewDraft, ReviewId, ReviewSourceId, Shown, Side,
+    Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, Destination, DraftError,
+    FileId, Finding, FindingId, FindingTarget, ReviewDraft, ReviewId, ReviewSourceId, Shown, Side,
 };
 
 use crate::drafts::DraftStore;
@@ -44,7 +44,7 @@ pub(crate) struct ReviewScope {
 }
 
 impl ReviewScope {
-    fn same_review(&self, other: &Self) -> bool {
+    pub(crate) fn same_review(&self, other: &Self) -> bool {
         self.source == other.source && self.review == other.review
     }
 }
@@ -167,6 +167,31 @@ impl Findings {
         let removed = self.draft.as_mut()?.remove(id)?;
         self.keep();
         Some(removed)
+    }
+
+    /// Choose or release a finding for the forge, and keep the draft.
+    pub(crate) fn select(&mut self, id: &FindingId, chosen: bool) -> Result<(), DraftError> {
+        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
+        draft.select(Destination::Forge, id, chosen)?;
+        self.keep();
+        Ok(())
+    }
+
+    /// Release the findings that were sent, and keep the draft. The findings
+    /// themselves are not changed.
+    pub(crate) fn release(&mut self, ids: &[FindingId]) {
+        if let Some(draft) = self.draft.as_mut() {
+            draft.release(Destination::Forge, ids);
+            self.keep();
+        }
+    }
+
+    /// Keep the summary being written for the forge, and keep the draft.
+    pub(crate) fn set_summary(&mut self, text: &str) -> Result<(), DraftError> {
+        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
+        draft.set_summary(Destination::Forge, text)?;
+        self.keep();
+        Ok(())
     }
 
     /// Carry every finding to the comparison an update moved the review to, and

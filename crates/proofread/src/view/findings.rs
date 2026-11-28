@@ -768,6 +768,7 @@ impl Proofread {
         let draft = self.findings.draft()?;
         let theme = cx.theme();
         let count = draft.findings().len();
+        let forge = self.is_forge_review();
         let on_edit: FindingHandler = {
             let view = cx.entity();
             std::rc::Rc::new(move |id, window, cx| {
@@ -822,7 +823,28 @@ impl Proofread {
             {
                 provenance.push_str(&format!(" · {note}"));
             }
+            // Whether it goes to GitHub, in words: selection is never colour alone.
+            let selection = forge.then(|| {
+                if draft.is_selected(proofread_review::Destination::Forge, finding.id()) {
+                    "Selected for GitHub".to_owned()
+                } else if finding.is_unmatched() {
+                    "Not selected: it cannot be sent, because its line was not found in the \
+                     updated review. Place it on a line, keep it as it is, or remove it."
+                        .to_owned()
+                } else {
+                    "Not selected for GitHub".to_owned()
+                }
+            });
+            if let Some(selection) = &selection {
+                provenance = format!("{selection} · {provenance}");
+            }
             let described = format!("{label}. {provenance}");
+            let chosen = selection.as_deref() == Some("Selected for GitHub");
+            let selectable = !finding.is_unmatched();
+            let toggle = {
+                let id = id.clone();
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_selection(&id, cx))
+            };
             let has_place = finding.shown_file().is_some();
             let unmatched = finding.is_unmatched() && !finding.is_kept_unmatched();
             let can_place = unmatched && matches!(finding.target(), FindingTarget::Line(..));
@@ -865,6 +887,28 @@ impl Proofread {
                                     .child(provenance),
                             ),
                     )
+                    .when(forge, |this| {
+                        this.child(
+                            Button::new(ElementId::Name(
+                                format!("proofread-draft-select/{}", id.as_str()).into(),
+                            ))
+                            .xsmall()
+                            .ghost()
+                            .selected(chosen)
+                            .disabled(!selectable)
+                            .label(if chosen { "Selected" } else { "Select" })
+                            .accessibility_label(if chosen {
+                                "This private finding is selected for the GitHub review. Remove \
+                                 it from the selection"
+                            } else if selectable {
+                                "Select this private finding for the GitHub review"
+                            } else {
+                                "This private finding cannot be selected: its line was not found \
+                                 in the updated review"
+                            })
+                            .on_click(toggle),
+                        )
+                    })
                     .when(has_place, |this| {
                         this.child(
                             Button::new(ElementId::Name(
@@ -927,10 +971,19 @@ impl Proofread {
                     ),
             );
         }
-        let heading = format!(
-            "Private draft · {} · on this device only, not sent · Esc closes",
-            findings::count_phrase(count)
-        );
+        let chosen_count = self.selected_for_github();
+        let heading = if forge {
+            format!(
+                "Private draft · {} · {chosen_count} selected for GitHub · on this device only, \
+                 not sent · Esc closes",
+                findings::count_phrase(count)
+            )
+        } else {
+            format!(
+                "Private draft · {} · on this device only, not sent · Esc closes",
+                findings::count_phrase(count)
+            )
+        };
         Some(
             div()
                 .id("proofread-draft-panel")
@@ -976,7 +1029,25 @@ impl Proofread {
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.write_on_comparison(window, cx)
                                 })),
-                        ),
+                        )
+                        .when(forge, |this| {
+                            this.child(
+                                Button::new("proofread-draft-submit")
+                                    .xsmall()
+                                    .ghost()
+                                    .label("Submit review…")
+                                    .accessibility_label(
+                                        "Submit the selected findings and a verdict to GitHub",
+                                    )
+                                    .tooltip(
+                                        "Submit the selected findings and a verdict as a GitHub \
+                                     review. Ctrl+Alt+S",
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.open_submission(window, cx)
+                                    })),
+                            )
+                        }),
                 )
                 .child(rows)
                 .on_action(cx.listener(|this, _: &crate::CloseDraft, window, cx| {

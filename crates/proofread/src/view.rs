@@ -67,6 +67,7 @@ mod pull_request;
 mod reading;
 mod resume;
 mod revisions;
+mod submission;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, CloseDraft, CompareBranches,
     DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT,
@@ -85,6 +86,7 @@ use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, Tog
 use discussion::DiscussionState;
 use findings::FindingEditor;
 use pull_request::{AccountDialog, PullRequestDialog};
+use submission::SubmissionState;
 
 /// The workspace context shown while no review source is open.
 /// What the checkout crumb says when the checkout folder carries the repository's
@@ -297,6 +299,13 @@ pub struct Proofread {
     reply_focus: FocusHandle,
     /// Takes what the host learned about a reply in flight.
     _reply_observer: Subscription,
+    /// The review being submitted to GitHub: the verdict chosen, the dialog,
+    /// and what GitHub last accepted.
+    submission: SubmissionState,
+    /// Keyboard ownership of the preview that precedes a submission.
+    submit_focus: FocusHandle,
+    /// Takes what the host learned about a review in flight.
+    _submit_observer: Subscription,
     /// What the detail region asks for about findings.
     _detail_subscription: Subscription,
     /// Where the reviewer is reading is written as it moves.
@@ -512,6 +521,7 @@ impl Proofread {
         let detail_observer = cx.observe(&detail, |this, _, cx| this.note_review(cx));
         let draft_focus = cx.focus_handle().tab_stop(true);
         let reply_focus = cx.focus_handle().tab_stop(true);
+        let submit_focus = cx.focus_handle().tab_stop(true);
         let local = cx.new(|cx| LocalGit::new(tools, cx));
         // Owners may have to finish something before this window goes away: a
         // checkout that has started writing a repository must not lose the window
@@ -569,6 +579,9 @@ impl Proofread {
         let reply_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
             this.advance_reply(window, cx);
         });
+        let submit_observer = cx.observe_in(&extensions, window, |this, _, window, cx| {
+            this.advance_submission(window, cx);
+        });
         let local_subscription = cx.subscribe(&local, |this, _, event, cx| {
             this.on_local_event(event.clone(), cx);
             this.note_review(cx);
@@ -623,6 +636,9 @@ impl Proofread {
             discussion: DiscussionState::default(),
             reply_focus,
             _reply_observer: reply_observer,
+            submission: SubmissionState::default(),
+            submit_focus,
+            _submit_observer: submit_observer,
             _detail_subscription: detail_subscription,
             _detail_observer: detail_observer,
             sample: None,
@@ -4912,6 +4928,9 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &CheckForNewRevisions, _, cx| {
                 this.check_for_revisions(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::SubmitReview, window, cx| {
+                this.open_submission(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleDraft, window, cx| {
                 this.toggle_draft(window, cx);

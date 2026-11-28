@@ -1,0 +1,1172 @@
+//! Submitting the selected findings and a verdict as a review on GitHub.
+//!
+//! The extension host prepares and sends; this module is where the reviewer
+//! chooses and decides. Everything here is explicit:
+//!
+//! - Which findings go to GitHub is the reviewer's selection, kept in the
+//!   private draft. A new finding is not selected. A line finding that has no
+//!   place in the updated review cannot be selected.
+//! - The verdict is chosen, never defaulted. It is independent of coverage and
+//!   of how many findings are selected: Approve needs no text, and Comment or
+//!   Request changes with nothing selected needs a summary.
+//! - Nothing is sent until the reviewer has read the preview, which is drawn
+//!   from the prepared request itself, and confirmed. The host reads where the
+//!   pull request is now before the preview is offered and again when it is
+//!   confirmed; a moved pull request pauses the submission.
+//! - What came of it is said as it is: submitted, not published and why, or not
+//!   known. A failure keeps the draft, the summary, the verdict and the
+//!   selection, and is never shown as success.
+//!
+//! None of this touches coverage: a finding, a summary and a verdict mark no
+//! file.
+
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    dialog::Dialog,
+    input::{InputEvent, Textarea, TextareaState},
+};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, rems,
+};
+use proofread_extensions::{
+    ForgeFailureKind, ForgeSubmission, PreparedSubmission, SentReview, SubmitRefusal,
+};
+use proofread_review::{
+    Destination, FindingId, Side, Submission, SubmissionProblem, SubmittedPlace, Verdict,
+};
+
+use super::*;
+use crate::findings::ReviewScope;
+
+/// The submission dialog: the summary field, and the review it belongs to.
+pub(super) struct SubmissionDialog {
+    summary: Entity<TextareaState>,
+    scope: ReviewScope,
+    _subscription: Subscription,
+}
+
+/// What the workspace remembers about submitting a review.
+#[derive(Default)]
+pub(super) struct SubmissionState {
+    dialog: Option<SubmissionDialog>,
+    /// The reviewer's explicit choice. Nothing is chosen until they choose.
+    verdict: Option<Verdict>,
+    /// Why the last attempt did not start, in words.
+    problem: Option<String>,
+    /// The draft whose findings are in a review that was confirmed and is on
+    /// its way, so an answer is applied to the draft that sent it and no other.
+    in_flight: Option<ReviewScope>,
+    /// The review GitHub last accepted from this window, with what it carried.
+    pub(super) accepted: Option<SentReview>,
+    /// Which stage of a submission the keyboard was last handed over for, so a
+    /// stage takes the keyboard once and not on every change after it.
+    focused_for: u8,
+}
+
+/// Where the preview says a finding on a file goes.
+fn file_note(title: &str, path: &str) -> String {
+    format!(
+        "{title} reviews have no file-level comments; this is sent in the summary, naming the \
+         file {path}."
+    )
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        count => format!("{count} {many}"),
+    }
+}
+
+fn side_words(side: Side) -> &'static str {
+    match side {
+        Side::Original => "original side",
+        Side::Modified => "modified side",
+    }
+}
+
+impl Proofread {
+    /// Whether the review on screen is a pull request, whose forge a review can
+    /// be submitted to.
+    pub(super) fn is_forge_review(&self) -> bool {
+        self.branch.is_none() && matches!(self.active, Some(ActiveSource::Forge { .. }))
+    }
+
+    /// How many findings are selected for GitHub.
+    pub(super) fn selected_for_github(&self) -> usize {
+        self.findings
+            .draft()
+            .map_or(0, |draft| draft.selected(Destination::Forge).len())
+    }
+
+    /// Choose or release a finding for the GitHub review.
+    pub(super) fn toggle_selection(&mut self, id: &FindingId, cx: &mut Context<Self>) {
+        let Some(draft) = self.findings.draft() else {
+            return;
+        };
+        let chosen = !draft.is_selected(Destination::Forge, id);
+        match self.findings.select(id, chosen) {
+            Ok(()) => {
+                if self.findings.notice().is_none() {
+                    self.findings.say(if chosen {
+                        "Selected for the GitHub review. Nothing is sent until you submit and \
+                         confirm."
+                    } else {
+                        "No longer selected for the GitHub review."
+                    });
+                }
+            }
+            Err(_) => self.findings.say(
+                "This finding cannot be selected: its line was not found in the updated \
+                 review. Place it on a line, keep it as it is, or remove it.",
+            ),
+        }
+        cx.notify();
+    }
+
+    /// Open the submission dialog, or say why there is nothing to submit to.
+    pub(super) fn open_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_findings(cx);
+        let say = |this: &mut Self, words: &str, cx: &mut Context<Self>| {
+            this.findings.say(words);
+            cx.notify();
+        };
+        if self.branch.is_some() {
+            return say(
+                self,
+                "A local branch review has no pull request to submit to. Your findings stay \
+                 private.",
+                cx,
+            );
+        }
+        if !self.is_forge_review() || self.findings.draft().is_none() {
+            return say(
+                self,
+                "Open a pull request first: a review is submitted to the pull request on screen.",
+                cx,
+            );
+        }
+        if let Err(why) = self.extensions.read(cx).forge_submit_support() {
+            return say(self, &why, cx);
+        }
+        if self.finding_editor.is_some() || self.discussion_editor_open() {
+            return say(
+                self,
+                "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \
+                 cancel it first; nothing is lost either way.",
+                cx,
+            );
+        }
+        let Some(scope) = self.findings.scope().cloned() else {
+            return;
+        };
+        self.findings.clear_notice();
+        self.submission.accepted = None;
+        self.submission.problem = None;
+        self.extensions
+            .update(cx, |host, cx| host.cancel_forge_submission(cx));
+        let summary = self
+            .findings
+            .draft()
+            .map(|draft| draft.summary(Destination::Forge).to_owned())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("A summary of your review (optional when findings are selected)")
+                .default_value(summary)
+        });
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, input, event, window, cx| match event {
+                    // Ctrl+Enter asks to review the submission; plain Enter is a new
+                    // line, and neither sends anything.
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } => this.review_submission(window, cx),
+                    InputEvent::Change => {
+                        let typed = input.read(cx).value().to_string();
+                        if this.findings.set_summary(&typed).is_err() {
+                            this.submission.problem =
+                                Some("This summary is too long to keep or send.".to_owned());
+                        } else {
+                            this.submission.problem = None;
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            );
+        let focus = input.read(cx).focus_handle(cx);
+        self.submission.dialog = Some(SubmissionDialog {
+            summary: input,
+            scope,
+            _subscription: subscription,
+        });
+        let this = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let view = this.clone();
+            this.update(cx, |this, cx| this.render_submission(view, dialog, cx))
+        });
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Choose a verdict.
+    fn choose_verdict(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
+        self.submission.verdict = Some(verdict);
+        self.submission.problem = None;
+        cx.notify();
+    }
+
+    /// The submission as the draft, the verdict and the pinned revisions say
+    /// it, or what stops it.
+    fn plan_submission(&self) -> Result<Submission, Vec<String>> {
+        let Some(verdict) = self.submission.verdict else {
+            return Err(vec!["Choose a verdict first.".to_owned()]);
+        };
+        let (Some(draft), Some(scope)) = (self.findings.draft(), self.findings.scope()) else {
+            return Err(vec!["There is no draft to submit.".to_owned()]);
+        };
+        Submission::of_draft(
+            draft,
+            Destination::Forge,
+            verdict,
+            &scope.base_revision,
+            &scope.head_revision,
+        )
+        .map_err(|problems| problems.iter().map(SubmissionProblem::message).collect())
+    }
+
+    /// Ask for the review to be prepared, so the reviewer can read it before
+    /// anything is sent.
+    fn review_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = &self.submission.dialog else {
+            return;
+        };
+        // What is in the box is what is kept and sent.
+        let typed = dialog.summary.read(cx).value().to_string();
+        if self.findings.set_summary(&typed).is_err() {
+            self.submission.problem = Some("This summary is too long to keep or send.".to_owned());
+            window.refresh();
+            cx.notify();
+            return;
+        }
+        let submission = match self.plan_submission() {
+            Ok(submission) => submission,
+            Err(problems) => {
+                self.submission.problem = Some(problems.join(" "));
+                window.refresh();
+                cx.notify();
+                return;
+            }
+        };
+        let asked = self
+            .extensions
+            .update(cx, |host, cx| host.prepare_forge_submission(submission, cx));
+        match asked {
+            Ok(()) => {
+                self.submission.problem = None;
+                self.submission.in_flight = self.findings.scope().cloned();
+            }
+            Err(SubmitRefusal::AccountRequired) => {
+                self.submission.problem = Some(
+                    "A review is posted as your GitHub account, and none is connected on this \
+                     device. Connect one, then review the submission again. Your summary, \
+                     verdict and selection are kept."
+                        .to_owned(),
+                );
+            }
+            Err(SubmitRefusal::Unavailable(why)) => self.submission.problem = Some(why),
+        }
+        window.refresh();
+        cx.notify();
+    }
+
+    /// Go back from the preview to the form, sending nothing.
+    fn back_to_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.extensions
+            .update(cx, |host, cx| host.cancel_forge_submission(cx));
+        if let Some(dialog) = &self.submission.dialog {
+            dialog.summary.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        window.refresh();
+        cx.notify();
+    }
+
+    /// The reviewer confirmed: the host reads the head once more and, if the
+    /// pull request has not moved, sends the review once.
+    fn send_review(&mut self, cx: &mut Context<Self>) {
+        self.extensions
+            .update(cx, |host, cx| host.confirm_forge_submission(cx));
+    }
+
+    /// Close the dialog. The summary, the verdict and the selection stay;
+    /// nothing is sent.
+    fn close_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submission.dialog = None;
+        window.close_dialog(cx);
+        self.extensions
+            .update(cx, |host, cx| host.cancel_forge_submission(cx));
+        self.detail_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Open the account dialog from the submission, which is closed first.
+    fn connect_from_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let provider = self
+            .extensions
+            .read(cx)
+            .forge_opened_address()
+            .map(|(provider, _)| provider);
+        self.close_submission(window, cx);
+        if let Some(provider) = provider {
+            self.open_account_dialog(provider, window, cx);
+        }
+    }
+
+    /// Take what the host learned about the review in flight.
+    pub(super) fn advance_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.extensions.read(cx).forge_submission() else {
+            return;
+        };
+        let stage = match state {
+            ForgeSubmission::Confirm(_) => 1,
+            ForgeSubmission::Checking { .. }
+            | ForgeSubmission::Preparing
+            | ForgeSubmission::Sending => 2,
+            _ => 3,
+        };
+        if stage != self.submission.focused_for {
+            self.submission.focused_for = stage;
+            if let Some(dialog) = &self.submission.dialog {
+                match stage {
+                    // The preview owns the keyboard, so Ctrl+Shift+Enter
+                    // submits and Escape closes.
+                    1 => self.submit_focus.focus(window, cx),
+                    // What came of it takes the keyboard back to the form.
+                    3 => dialog.summary.read(cx).focus_handle(cx).focus(window, cx),
+                    _ => {}
+                }
+            }
+        }
+        match state {
+            ForgeSubmission::Confirm(_) => {}
+            ForgeSubmission::Accepted(sent) => {
+                let ids: Vec<FindingId> = sent
+                    .findings()
+                    .iter()
+                    .map(|found| found.id().clone())
+                    .collect();
+                let same_draft = self
+                    .submission
+                    .in_flight
+                    .as_ref()
+                    .zip(self.findings.scope())
+                    .is_some_and(|(sent_from, open)| sent_from.same_review(open));
+                if same_draft {
+                    // The private originals stay as they are; only the choice of
+                    // them for this review is released, so a second submission
+                    // does not send them again by default.
+                    self.findings.release(&ids);
+                    let _ = self.findings.set_summary("");
+                    if let Some(dialog) = &self.submission.dialog {
+                        dialog
+                            .summary
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    self.push_findings(cx);
+                }
+                self.submission.in_flight = None;
+                self.submission.verdict = None;
+                self.submission.focused_for = 0;
+                if self.submission.dialog.is_some() {
+                    // The result is read where the reviewer is, and Escape or
+                    // Close ends it.
+                    self.submit_focus.focus(window, cx);
+                }
+                let words = accepted_words(&sent);
+                self.submission.accepted = Some(*sent);
+                if self.submission.dialog.is_none() {
+                    self.findings.say(words);
+                }
+                self.extensions
+                    .update(cx, |host, cx| host.cancel_forge_submission(cx));
+            }
+            ForgeSubmission::NotSubmitted { .. }
+            | ForgeSubmission::Unknown { .. }
+            | ForgeSubmission::Paused(_)
+            | ForgeSubmission::Failed(_) => {
+                if self.submission.dialog.is_none() {
+                    // The dialog was closed while the review was on its way:
+                    // say what came of it where the reviewer is looking.
+                    if let Some(words) = self.outcome_words(&state, cx) {
+                        self.findings.say(words);
+                    }
+                    self.extensions
+                        .update(cx, |host, cx| host.cancel_forge_submission(cx));
+                }
+            }
+            ForgeSubmission::Checking { .. }
+            | ForgeSubmission::Preparing
+            | ForgeSubmission::Sending => {}
+        }
+    }
+
+    /// What came of a submission that did not end in one, in words, with what
+    /// the reviewer can do next.
+    fn outcome_words(&self, state: &ForgeSubmission, cx: &App) -> Option<String> {
+        let address = self
+            .extensions
+            .read(cx)
+            .forge_opened_address()
+            .map(|(_, url)| url);
+        Some(match state {
+            ForgeSubmission::Paused(moved) => {
+                let now = moved.now();
+                let was = moved.pinned();
+                let mut changed = Vec::new();
+                if was.1 != now.1 {
+                    changed.push(format!("head {} → {}", was.1, now.1));
+                }
+                if was.0 != now.0 {
+                    changed.push(format!("base {} → {}", was.0, now.0));
+                }
+                format!(
+                    "The pull request moved since you started reading it ({}). Nothing was sent. \
+                     Update the review (Ctrl+Shift+U), then submit again; your summary, verdict \
+                     and selection are kept.",
+                    changed.join("; ")
+                )
+            }
+            ForgeSubmission::Failed(failure) => {
+                let next = match failure.kind() {
+                    ForgeFailureKind::AccountRequired | ForgeFailureKind::AccountRejected => {
+                        " Connect the account again (Ctrl+Shift+P)."
+                    }
+                    _ => "",
+                };
+                format!(
+                    "The review was not prepared, and nothing was sent. {}{next} Your summary, \
+                     verdict and selection are kept.",
+                    failure.message()
+                )
+            }
+            ForgeSubmission::NotSubmitted { why } => format!(
+                "The review was not submitted and nothing was published. {why} Your summary, \
+                 verdict and selection are kept."
+            ),
+            ForgeSubmission::Unknown { why } => {
+                let check = address
+                    .map(|url| format!(" Check the pull request before trying again: {url}."))
+                    .unwrap_or_default();
+                format!(
+                    "{why}{check} Proofread does not send it again by itself. Your summary, \
+                     verdict and selection are kept."
+                )
+            }
+            _ => return None,
+        })
+    }
+
+    /// The submission dialog: the form, the preview that replaces it once the
+    /// review is prepared, and what came of it.
+    fn render_submission(&self, this: Entity<Proofread>, dialog: Dialog, cx: &mut App) -> Dialog {
+        let Some(open) = &self.submission.dialog else {
+            return dialog;
+        };
+        let owner = open.summary.entity_id();
+        let host = self.extensions.read(cx);
+        let state = host.forge_submission();
+        let (repository, title) = host
+            .forge_reviews()
+            .and_then(|reviews| {
+                reviews.reviews().first().map(|review| {
+                    (
+                        review.metadata().id().as_str().to_owned(),
+                        review.metadata().title().to_owned(),
+                    )
+                })
+            })
+            .unwrap_or_default();
+        let provider_title = host
+            .forge_opened_address()
+            .and_then(|(provider, _)| {
+                host.forge_providers()
+                    .into_iter()
+                    .find(|entry| entry.id() == provider)
+            })
+            .map_or_else(|| "GitHub".to_owned(), |entry| entry.title().to_owned());
+        let theme = cx.theme();
+        let mut content = div()
+            .id("proofread-submission")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0();
+        let close = {
+            let this = this.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                this.update(cx, |view, cx| view.close_submission(window, cx));
+            }
+        };
+        let (dialog_title, footer) = if let Some(sent) = &self.submission.accepted {
+            content = content.child(self.render_accepted(sent, cx));
+            (
+                format!("Review submitted to {provider_title}"),
+                gpui_kit::base::h_flex().justify_end().gap_2().child(
+                    Button::new("proofread-submission-done")
+                        .small()
+                        .outline()
+                        .label("Close")
+                        .accessibility_label("Close; the review is submitted")
+                        .on_click(close),
+                ),
+            )
+        } else {
+            match &state {
+                Some(ForgeSubmission::Confirm(prepared)) => {
+                    content = content.child(self.render_preview(
+                        this.clone(),
+                        prepared,
+                        &repository,
+                        &title,
+                        cx,
+                    ));
+                    (
+                        format!("Submit this review to {provider_title}?"),
+                        gpui_kit::base::h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("proofread-submission-back")
+                                    .small()
+                                    .ghost()
+                                    .label("Back to editing")
+                                    .accessibility_label(
+                                        "Go back to editing the review; nothing is sent",
+                                    )
+                                    .on_click({
+                                        let this = this.clone();
+                                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                            this.update(cx, |view, cx| {
+                                                view.back_to_submission(window, cx)
+                                            });
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new("proofread-submission-send")
+                                    .small()
+                                    .outline()
+                                    .label(format!(
+                                        "Submit {} to {provider_title}",
+                                        prepared.verdict().words()
+                                    ))
+                                    .accessibility_label(format!(
+                                        "Submit this review to {provider_title} with the verdict \
+                                         {}. Ctrl+Shift+Enter",
+                                        prepared.verdict().words()
+                                    ))
+                                    .on_click({
+                                        let this = this.clone();
+                                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                            this.update(cx, |view, cx| view.send_review(cx));
+                                        }
+                                    }),
+                            ),
+                    )
+                }
+                Some(
+                    ForgeSubmission::Checking { .. }
+                    | ForgeSubmission::Preparing
+                    | ForgeSubmission::Sending,
+                ) => {
+                    let sending = matches!(state, Some(ForgeSubmission::Sending));
+                    let words = match &state {
+                        Some(ForgeSubmission::Sending) => format!(
+                            "Submitting the review to {provider_title}… do not close the window."
+                        ),
+                        Some(ForgeSubmission::Checking {
+                            before_send: true, ..
+                        }) => format!(
+                            "Checking that the pull request has not moved before submitting. \
+                             Nothing has been sent yet."
+                        ),
+                        Some(ForgeSubmission::Checking { .. }) => format!(
+                            "Checking where the pull request is now on {provider_title}. Nothing \
+                             has been sent."
+                        ),
+                        _ => format!(
+                            "Preparing the review with {provider_title}. Nothing has been sent."
+                        ),
+                    };
+                    content = content.child(
+                        div()
+                            .id("proofread-submission-working")
+                            .role(Role::Status)
+                            .test_support()
+                            .aria_label(words.clone())
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(words),
+                    );
+                    (
+                        format!("Submit a review to {provider_title}"),
+                        gpui_kit::base::h_flex().justify_end().gap_2().child(
+                            Button::new("proofread-submission-cancel")
+                                .small()
+                                .ghost()
+                                .label("Close")
+                                .disabled(sending)
+                                .on_click(close),
+                        ),
+                    )
+                }
+                _ => {
+                    content = content.child(self.render_submission_form(
+                        this.clone(),
+                        &repository,
+                        &title,
+                        &provider_title,
+                        state.as_ref(),
+                        cx,
+                    ));
+                    let ready = self.plan_submission().is_ok();
+                    (
+                        format!("Submit a review to {provider_title}"),
+                        gpui_kit::base::h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("proofread-submission-cancel")
+                                    .small()
+                                    .ghost()
+                                    .label("Close")
+                                    .accessibility_label(
+                                        "Close and keep the summary, the verdict and the selection",
+                                    )
+                                    .on_click(close),
+                            )
+                            .child(
+                                Button::new("proofread-submission-review")
+                                    .small()
+                                    .outline()
+                                    .label("Review submission…")
+                                    .disabled(!ready)
+                                    .accessibility_label(if ready {
+                                        "Review this submission before sending it to GitHub"
+                                    } else {
+                                        "Review submission, not available yet; the reason is \
+                                         shown above"
+                                    })
+                                    .on_click({
+                                        let this = this.clone();
+                                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                            this.update(cx, |view, cx| {
+                                                view.review_submission(window, cx)
+                                            });
+                                        }
+                                    }),
+                            ),
+                    )
+                }
+            }
+        };
+        dialog
+            .title(dialog_title)
+            .child(
+                div()
+                    .max_h(rems(24.))
+                    .overflow_y_scrollbar()
+                    .min_w_0()
+                    .child(content),
+            )
+            .footer(footer)
+            .on_close(move |_, _, cx| {
+                this.update(cx, |view, cx| {
+                    if view
+                        .submission
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|open| open.summary.entity_id() == owner)
+                    {
+                        view.submission.dialog = None;
+                        view.extensions
+                            .update(cx, |host, cx| host.cancel_forge_submission(cx));
+                    }
+                    view.complete_deferred_close(cx);
+                });
+            })
+    }
+
+    /// The form: where the review goes, what is selected, the verdict, the
+    /// summary, and why it cannot be reviewed yet when it cannot.
+    fn render_submission_form(
+        &self,
+        this: Entity<Proofread>,
+        repository: &str,
+        title: &str,
+        provider_title: &str,
+        state: Option<&ForgeSubmission>,
+        cx: &mut App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let content = div().flex().flex_col().gap_2().min_w_0();
+        let Some(open) = &self.submission.dialog else {
+            return content.into_any_element();
+        };
+        let scope = &open.scope;
+        let (draft, verdict) = (self.findings.draft(), self.submission.verdict);
+        let line = |id: &'static str, text: String| {
+            div()
+                .id(id)
+                .role(Role::Label)
+                .test_support()
+                .aria_label(text.clone())
+                .min_w_0()
+                .whitespace_normal()
+                .text_sm()
+                .child(text)
+        };
+        let selected: Vec<_> =
+            draft.map_or_else(Vec::new, |draft| draft.selected(Destination::Forge));
+        let mut content = content
+            .child(
+                div().text_xs().text_color(theme.muted_foreground).child(format!(
+                    "Nothing is sent until you have read the preview and confirmed it. Only the \
+                     findings selected for {provider_title} are in it; the rest of your private \
+                     draft stays on this device."
+                )),
+            )
+            .child(line(
+                "proofread-submission-destination",
+                format!("Review on {provider_title}: {repository} “{title}”"),
+            ))
+            .child(line(
+                "proofread-submission-revision",
+                format!(
+                    "Revision: comments are attached to head {} (base {})",
+                    scope.head_revision, scope.base_revision
+                ),
+            ));
+        // Which findings are selected.
+        let selected_label = if selected.is_empty() {
+            "No findings selected. A verdict can be submitted on its own.".to_owned()
+        } else {
+            format!(
+                "{} selected for {provider_title}:",
+                plural(selected.len(), "finding", "findings")
+            )
+        };
+        content = content.child(
+            div()
+                .id("proofread-submission-selected")
+                .role(Role::Label)
+                .test_support()
+                .aria_label(selected_label.clone())
+                .text_sm()
+                .font_medium()
+                .child(selected_label),
+        );
+        for finding in &selected {
+            let words = format!(
+                "{}: {}",
+                crate::findings::place(finding),
+                crate::discussion::first_words(finding.text(), 80)
+            );
+            content = content.child(
+                div()
+                    .id(ElementId::Name(
+                        format!("proofread-submission-finding/{}", finding.id().as_str()).into(),
+                    ))
+                    .role(Role::ListItem)
+                    .test_support()
+                    .aria_label(words.clone())
+                    .min_w_0()
+                    .px_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(words),
+            );
+        }
+        // The verdict: three explicit choices, none preselected.
+        let choices = Verdict::ALL.map(|choice| {
+            let chosen = verdict == Some(choice);
+            Button::new(ElementId::Name(
+                format!("proofread-submission-verdict/{}", choice.token()).into(),
+            ))
+            .small()
+            .outline()
+            .selected(chosen)
+            .label(if chosen {
+                format!("{} (chosen)", choice.words())
+            } else {
+                choice.words().to_owned()
+            })
+            .accessibility_label(format!(
+                "Verdict: {}, {}",
+                choice.words(),
+                if chosen { "chosen" } else { "not chosen" }
+            ))
+            .on_click({
+                let this = this.clone();
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |view, cx| view.choose_verdict(choice, cx));
+                }
+            })
+        });
+        let verdict_label = match verdict {
+            Some(chosen) => format!("Verdict: {}", chosen.words()),
+            None => "Verdict: none chosen yet".to_owned(),
+        };
+        content = content
+            .child(
+                div()
+                    .id("proofread-submission-verdict-label")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(verdict_label.clone())
+                    .text_sm()
+                    .font_medium()
+                    .child(verdict_label),
+            )
+            .child(
+                div()
+                    .id("proofread-submission-verdicts")
+                    .role(Role::Group)
+                    .test_support()
+                    .aria_label("Verdict")
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(choices),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Your verdict is your decision: it does not depend on which files are \
+                         marked reviewed or how many findings are selected.",
+            ))
+            .child(div().text_sm().font_medium().child("Summary"))
+            .child(
+                Textarea::new(&open.summary)
+                    .accessibility_id("proofread-submission-summary")
+                    .aria_label("Summary of the review")
+                    .h(rems(7.)),
+            );
+        // Why it cannot be reviewed yet, or what the last attempt said.
+        let blocked = self.plan_submission().err();
+        let outcome = state.and_then(|state| self.outcome_words(state, cx));
+        let mut alerts: Vec<(&'static str, String, bool)> = Vec::new();
+        if let Some(problem) = &self.submission.problem {
+            alerts.push(("proofread-submission-problem", problem.clone(), true));
+        }
+        if let Some(outcome) = outcome {
+            alerts.push(("proofread-submission-outcome", outcome, true));
+        }
+        if let Some(blocked) = blocked {
+            alerts.push(("proofread-submission-blocked", blocked.join(" "), false));
+        }
+        for (id, text, alert) in alerts {
+            content = content.child(
+                div()
+                    .id(id)
+                    .role(if alert { Role::Alert } else { Role::Status })
+                    .test_support()
+                    .aria_label(text.clone())
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_xs()
+                    .text_color(if alert {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(text),
+            );
+        }
+        if self
+            .submission
+            .problem
+            .as_deref()
+            .is_some_and(|text| text.contains("none is connected"))
+        {
+            content = content.child(
+                Button::new("proofread-submission-connect")
+                    .small()
+                    .outline()
+                    .label("Connect account…")
+                    .accessibility_label("Connect your GitHub account")
+                    .on_click({
+                        let this = this.clone();
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            this.update(cx, |view, cx| view.connect_from_submission(window, cx));
+                        }
+                    }),
+            );
+        }
+        content
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Ctrl+Enter reviews the submission before anything is sent · Esc closes and \
+                 keeps everything",
+            ))
+            .into_any_element()
+    }
+
+    /// What the reviewer reads before the review is sent: where it goes, as
+    /// which account, at which revision, with which verdict, and every word.
+    ///
+    /// All of it is read from the prepared request, so the preview and what is
+    /// sent cannot differ.
+    fn render_preview(
+        &self,
+        view: Entity<Proofread>,
+        prepared: &PreparedSubmission,
+        repository: &str,
+        title: &str,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let provider = prepared.provider_title().to_owned();
+        let line = |id: &'static str, text: String| {
+            div()
+                .id(id)
+                .role(Role::Label)
+                .test_support()
+                .aria_label(text.clone())
+                .min_w_0()
+                .whitespace_normal()
+                .text_sm()
+                .child(text)
+        };
+        let boxed = |id: ElementId, label: String, text: String| {
+            div()
+                .min_w_0()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .child(
+                    div()
+                        .id(id)
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(label)
+                        .min_w_0()
+                        .whitespace_normal()
+                        .px_2()
+                        .py_1()
+                        .text_sm()
+                        .child(text),
+                )
+        };
+        let account = match prepared.account() {
+            Some(login) => format!("Submitted as: {login} (the account connected on this device)"),
+            None => "Submitted as: the account connected on this device".to_owned(),
+        };
+        let verdict = prepared.verdict();
+        let mut preview = div()
+            .id("proofread-submission-confirmation")
+            .role(Role::Group)
+            .test_support()
+            .aria_label("Confirm the review before it is submitted")
+            .track_focus(&self.submit_focus)
+            .tab_stop(true)
+            .key_context(crate::SUBMIT_CONFIRM_KEY_CONTEXT)
+            .on_action(move |_: &crate::SendReview, _, cx| {
+                view.update(cx, |view, cx| view.send_review(cx));
+            })
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "Nothing has been sent yet. Submitting is public to the pull request's \
+                         participants. Ctrl+Shift+Enter submits · Esc closes and keeps your draft."
+                    )),
+            )
+            .child(line(
+                "proofread-submission-confirm-destination",
+                format!("Submitting to {provider}: {repository} “{title}”"),
+            ))
+            .child(line("proofread-submission-confirm-account", account))
+            .child(line(
+                "proofread-submission-confirm-revision",
+                format!(
+                    "Revision: comments are attached to head {} · base {}",
+                    prepared.commit_id(),
+                    prepared.base()
+                ),
+            ))
+            .child(line(
+                "proofread-submission-confirm-verdict",
+                format!("Verdict: {}", verdict.words()),
+            ))
+            .child(line(
+                "proofread-submission-confirm-request",
+                format!(
+                    "Request: POST {}{} — {}",
+                    prepared.api(),
+                    prepared.path(),
+                    prepared.destination()
+                ),
+            ));
+        // The review's body, exactly as it is sent.
+        preview = preview.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("The review's summary, exactly as sent:"),
+        );
+        preview = if prepared.body().is_empty() {
+            preview.child(line(
+                "proofread-submission-confirm-body",
+                "No summary: the review carries only its verdict and comments.".to_owned(),
+            ))
+        } else {
+            preview.child(boxed(
+                ElementId::Name("proofread-submission-confirm-body".into()),
+                prepared.body().to_owned(),
+                prepared.body().to_owned(),
+            ))
+        };
+        // Findings that GitHub has no way to place on a file.
+        for found in prepared.submission().findings() {
+            if let SubmittedPlace::File { path } = found.place() {
+                let note = file_note(&provider, path);
+                preview = preview.child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("proofread-submission-confirm-note/{}", found.id().as_str())
+                                .into(),
+                        ))
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(note.clone())
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child(note),
+                );
+            }
+        }
+        // Each comment on a line, exactly as sent.
+        let comments = prepared.comments();
+        preview = preview.child(
+            div()
+                .id("proofread-submission-confirm-comments")
+                .role(Role::Label)
+                .test_support()
+                .aria_label(if comments.is_empty() {
+                    "No comments on lines.".to_owned()
+                } else {
+                    format!(
+                        "{}:",
+                        plural(comments.len(), "comment on a line", "comments on lines")
+                    )
+                })
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(if comments.is_empty() {
+                    "No comments on lines.".to_owned()
+                } else {
+                    format!(
+                        "{}, exactly as sent:",
+                        plural(comments.len(), "comment on a line", "comments on lines")
+                    )
+                }),
+        );
+        for (index, comment) in comments.iter().enumerate() {
+            let mut place = format!(
+                "{} · line {} · {}",
+                comment.path(),
+                comment.line(),
+                side_words(comment.side())
+            );
+            if let Some(from) = comment.moved_from() {
+                place.push_str(&format!(" · moved from line {from}"));
+            }
+            preview = preview.child(
+                div()
+                    .id(ElementId::Name(
+                        format!("proofread-submission-confirm-comment/{index}").into(),
+                    ))
+                    .role(Role::ListItem)
+                    .test_support()
+                    .aria_label(format!("{place}: {}", comment.body()))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme.muted_foreground)
+                            .child(place),
+                    )
+                    .child(boxed(
+                        ElementId::Name(
+                            format!("proofread-submission-confirm-comment-text/{index}").into(),
+                        ),
+                        comment.body().to_owned(),
+                        comment.body().to_owned(),
+                    )),
+            );
+        }
+        preview.into_any_element()
+    }
+
+    /// What GitHub accepted.
+    fn render_accepted(&self, sent: &SentReview, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let words = accepted_words(sent);
+        div()
+            .id("proofread-submission-accepted")
+            .track_focus(&self.submit_focus)
+            .tab_stop(true)
+            .role(Role::Status)
+            .test_support()
+            .aria_label(words.clone())
+            .min_w_0()
+            .whitespace_normal()
+            .text_sm()
+            .text_color(theme.foreground)
+            .child(words)
+            .into_any_element()
+    }
+}
+
+/// The words that say GitHub accepted the review.
+fn accepted_words(sent: &SentReview) -> String {
+    let comments = sent
+        .findings()
+        .iter()
+        .filter(|found| matches!(found.place(), SubmittedPlace::Line { .. }))
+        .count();
+    let others = sent.findings().len() - comments;
+    let link = match (sent.url(), sent.review_id()) {
+        (Some(url), _) => format!(" It is at {url}."),
+        (None, Some(id)) => format!(" GitHub numbered it {id}."),
+        (None, None) => String::new(),
+    };
+    format!(
+        "Review submitted to GitHub with the verdict {}, attached to head {}: {} on lines and {} \
+         in the summary.{link} The private findings are still in your draft, unchanged; the ones \
+         that were sent are no longer selected, so a new submission does not send them again.",
+        sent.verdict().words(),
+        sent.commit_id(),
+        plural(comments, "comment", "comments"),
+        plural(others, "finding", "findings"),
+    )
+}

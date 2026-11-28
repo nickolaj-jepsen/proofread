@@ -141,10 +141,19 @@ struct Inner {
     /// How many items one page of a list holds.
     page_size: usize,
     reply: ReplyBehavior,
+    /// What the endpoint does when a review is submitted.
+    review: ReplyBehavior,
+    /// The message a rejected review carries, when it is not the default.
+    review_message: Option<String>,
+    /// The diff each file has in a comparison, by path. A file with no entry
+    /// has no `patch`, as a large or binary file has none on GitHub.
+    patches: BTreeMap<String, String>,
     /// The login the authenticated user has.
     login: &'static str,
     /// Comments created by accepted replies, as `(owner, repo, comment)`.
     created: Vec<serde_json::Value>,
+    /// How many reviews were accepted.
+    created_reviews: u64,
     /// Every list of the discussion answers with this status when set.
     discussion_failure: Option<u16>,
     /// How long a pull request's discussion lists take to answer.
@@ -178,8 +187,12 @@ impl GitHub {
             discussions: BTreeMap::new(),
             page_size: 100,
             reply: ReplyBehavior::Accept,
+            review: ReplyBehavior::Accept,
+            review_message: None,
+            patches: BTreeMap::new(),
             login: "grace",
             created: Vec::new(),
+            created_reviews: 0,
             discussion_failure: None,
             delays: BTreeMap::new(),
         }));
@@ -266,6 +279,46 @@ impl GitHub {
     /// Choose what a posted reply does.
     pub fn on_reply(&self, behavior: ReplyBehavior) {
         self.inner.lock().unwrap().reply = behavior;
+    }
+
+    /// Choose what a submitted review does.
+    pub fn on_review(&self, behavior: ReplyBehavior) {
+        self.inner.lock().unwrap().review = behavior;
+    }
+
+    /// Make a rejected review carry this message, as GitHub's own do.
+    pub fn reject_reviews_with(&self, status: u16, message: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.review = ReplyBehavior::Reject(status);
+        inner.review_message = Some(message.to_owned());
+    }
+
+    /// Give `path` the diff `patch` in comparisons, as GitHub does for a file
+    /// whose diff it shows.
+    pub fn with_patch(self, path: &str, patch: &str) -> Self {
+        self.inner
+            .lock()
+            .unwrap()
+            .patches
+            .insert(path.to_owned(), patch.to_owned());
+        self
+    }
+
+    /// Change the diff `path` has in comparisons, or give it none.
+    pub fn set_patch(&self, path: &str, patch: Option<&str>) {
+        let mut inner = self.inner.lock().unwrap();
+        match patch {
+            Some(patch) => inner.patches.insert(path.to_owned(), patch.to_owned()),
+            None => inner.patches.remove(path),
+        };
+    }
+
+    /// The reviews that were submitted, in order.
+    pub fn review_posts(&self) -> Vec<Received> {
+        self.writes()
+            .into_iter()
+            .filter(|request| request.target.ends_with("/reviews"))
+            .collect()
     }
 
     /// The login `GET /user` answers with.
@@ -558,6 +611,9 @@ fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>)
                     if let Some(previous) = file.previous {
                         value["previous_filename"] = previous.into();
                     }
+                    if let Some(patch) = inner.patches.get(file.path) {
+                        value["patch"] = patch.as_str().into();
+                    }
                     value
                 })
                 .collect();
@@ -715,6 +771,7 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
             ("GET", "pulls", ["comments" | "reviews"])
                 | ("GET", "issues", ["comments"])
                 | ("POST", "pulls", ["comments", _, "replies"])
+                | ("POST", "pulls", ["reviews"])
         )
     {
         if !unlocked {
@@ -812,6 +869,59 @@ fn route_discussion(
                     })
                     .collect();
                 return page(inner, request, host, items);
+            }
+            ("POST", "pulls", ["reviews"]) => {
+                if !authorized {
+                    return json_answer(
+                        401,
+                        serde_json::json!({"message": "Requires authentication"}),
+                    );
+                }
+                match inner.review {
+                    ReplyBehavior::Drop => {
+                        return Answer {
+                            hang_up: true,
+                            ..(404, "application/json", Vec::new()).into()
+                        };
+                    }
+                    ReplyBehavior::Reject(status) => {
+                        let message = inner.review_message.clone().unwrap_or_else(|| {
+                            match status {
+                                403 => "Resource not accessible by personal access token",
+                                404 => "Not Found",
+                                422 => "Unprocessable Entity",
+                                _ => "Server Error",
+                            }
+                            .to_owned()
+                        });
+                        return json_answer(status, serde_json::json!({"message": message}));
+                    }
+                    ReplyBehavior::Accept => {}
+                }
+                let sent: serde_json::Value = request
+                    .body
+                    .as_deref()
+                    .and_then(|body| serde_json::from_str(body).ok())
+                    .unwrap_or_default();
+                let id = 7_000 + inner.created_reviews;
+                inner.created_reviews += 1;
+                return json_answer(
+                    200,
+                    serde_json::json!({
+                        "id": id,
+                        "user": {"login": inner.login},
+                        "body": sent["body"],
+                        "state": match sent["event"].as_str() {
+                            Some("APPROVE") => "APPROVED",
+                            Some("REQUEST_CHANGES") => "CHANGES_REQUESTED",
+                            _ => "COMMENTED",
+                        },
+                        "commit_id": sent["commit_id"],
+                        "html_url": format!(
+                            "https://github.com/{owner}/{repo}/pull/{number}#pullrequestreview-{id}"
+                        ),
+                    }),
+                );
             }
             ("POST", "pulls", ["comments", root, "replies"]) => {
                 if !authorized {
