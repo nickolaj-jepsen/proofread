@@ -125,12 +125,25 @@ fn unsupported_summary(file: &ChangedFile) -> String {
         _ => String::new(),
     };
     format!(
-        "{}{moved} · original: {} · modified: {} — the built-in text comparison does not \
-         present this artifact",
+        "{}{moved} · original: {} · modified: {} — cannot be shown as text",
         file.path(),
         describe_side(file.original()),
         describe_side(file.modified())
     )
+}
+
+/// A content type and size, with the storage schema only where it says
+/// something a reader can use: Git's own blob schema is bookkeeping.
+fn kind_and_size(media_type: &str, schema: &str, size: Option<u64>) -> String {
+    let size = size.map_or_else(
+        || "size not reported".to_owned(),
+        |size| format!("{size} bytes"),
+    );
+    if schema.starts_with("git/") {
+        format!("{media_type} ({size})")
+    } else {
+        format!("{media_type} ({schema}, {size})")
+    }
 }
 
 fn describe_side(side: &FileSide) -> String {
@@ -139,26 +152,16 @@ fn describe_side(side: &FileSide) -> String {
     };
     let content = version.content();
     if let Some(unloaded) = content.as_unloaded() {
-        return match unloaded.size() {
-            Some(size) => format!(
-                "{} ({}, {} bytes), content not loaded",
-                unloaded.media_type(),
-                unloaded.schema(),
-                size
-            ),
-            None => format!(
-                "{} ({}, size not reported), content not loaded",
-                unloaded.media_type(),
-                unloaded.schema()
-            ),
-        };
+        return format!(
+            "{}, content not loaded",
+            kind_and_size(unloaded.media_type(), unloaded.schema(), unloaded.size())
+        );
     }
     match content.as_artifact() {
-        Some(artifact) => format!(
-            "{} ({}, {} bytes)",
+        Some(artifact) => kind_and_size(
             artifact.media_type(),
             artifact.schema(),
-            artifact.len()
+            Some(artifact.len() as u64),
         ),
         None => format!("text, {} bytes", content.bytes().len()),
     }
@@ -755,7 +758,7 @@ mod tests {
             "application/vnd.test.record",
             "test.record/1",
             "4 bytes",
-            "does not present this artifact",
+            "cannot be shown as text",
         ] {
             assert!(
                 summary.contains(expected),
@@ -898,7 +901,6 @@ mod tests {
         for expected in [
             "image.bin",
             "application/octet-stream",
-            "git/blob",
             "2097152 bytes",
             "not loaded",
         ] {
@@ -907,6 +909,10 @@ mod tests {
                 "the summary names `{expected}`: {summary}"
             );
         }
+        assert!(
+            !summary.contains("git/blob"),
+            "Git's storage schema is bookkeeping, not something to read: {summary}"
+        );
     }
 
     #[test]

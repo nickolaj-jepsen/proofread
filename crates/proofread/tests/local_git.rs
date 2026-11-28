@@ -2333,7 +2333,7 @@ fn a_large_file_is_summarised_with_its_real_size_not_shown_as_empty(cx: &mut Tes
             "the band names what it is: {label}"
         );
         let row = window.find_by_label(&format!(
-            "big.txt · original: absent · modified: application/octet-stream (git/blob, {} bytes), content not loaded — the built-in text comparison does not present this artifact",
+            "big.txt · original: absent · modified: application/octet-stream ({} bytes), content not loaded — cannot be shown as text",
             big.len()
         ));
         assert!(row.visible(), "the file is summarised with its real size");
@@ -3323,15 +3323,18 @@ fn a_binary_change_is_summarised_with_its_media_instead_of_looking_empty(cx: &mu
         for expected in [
             "image.bin",
             "application/octet-stream",
-            "git/blob",
             "6 bytes",
-            "does not present this artifact",
+            "cannot be shown as text",
         ] {
             assert!(
                 summary.contains(expected),
                 "the summary names `{expected}`: {summary}"
             );
         }
+        assert!(
+            !summary.contains("git/blob"),
+            "Git's storage schema is not something to read: {summary}"
+        );
         assert!(
             !summary.contains("content not loaded"),
             "a small binary is carried as approved bytes, not described as unloaded: {summary}"

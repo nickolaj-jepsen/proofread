@@ -387,7 +387,7 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
             RECORD_MEDIA,
             RECORD_SCHEMA,
             "bytes",
-            "built-in text comparison does not present",
+            "cannot be shown as text",
         ] {
             assert!(
                 summary.contains(expected),

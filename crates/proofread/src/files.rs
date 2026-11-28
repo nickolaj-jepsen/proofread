@@ -223,7 +223,7 @@ fn reason(file: &ChangedFile, opaque: Option<Opaque>) -> String {
         Some(Opaque::TooLarge) => "This file is too large to load",
         Some(Opaque::Submodule) => "This is a submodule pointer",
         Some(Opaque::NotLoaded) => "This file's content could not be loaded",
-        None => "The comparison tool in use does not present this file as text",
+        None => "This file cannot be shown as text here",
     };
     format!(
         "{why}, so there is no text diff to show. The file did change: original {}, modified {}.",
