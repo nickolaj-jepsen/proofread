@@ -1,0 +1,628 @@
+//! A review that fell behind its source, and updating it on request.
+//!
+//! The review on screen is pinned: nothing that happens in the repository or on
+//! the forge afterwards moves what the reviewer reads. This module notices that
+//! it happened, says so in a notice that takes nothing from the reviewer, and
+//! — only when asked — replaces the review in one step with the newer one,
+//! carrying every private finding and the reading position along.
+//!
+//! Noticing never writes anything: a local check reads references and the
+//! commit graph, and a pull request check is one GET through the host.
+
+use std::time::Duration;
+
+use gpui_kit::SharedString;
+
+use proofread_git::{BranchRequest, TipMove};
+use proofread_review::{
+    BranchComparison, ComparisonContext, FileId, PinnedRevision, Review, ReviewSet,
+};
+
+use super::*;
+use crate::detail::DetailPosition;
+use crate::local_git::LocalGitEvent;
+use crate::presentation::ComparisonPresentation;
+use crate::revisions::{Applied, Behind, Move, MoveKind, Origin, Progress, Revisions, plan_update};
+
+/// How often the workspace looks at the branches of the review on screen.
+///
+/// The look is two reference lookups, so a branch that moves is announced
+/// within this interval, or at once when the window is activated or the
+/// reviewer asks.
+pub(crate) const LOCAL_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How many local intervals pass between looks at a pull request. A pull
+/// request is a request to the forge, so it is asked about far less often: one
+/// GET per minute while it is on screen.
+pub(crate) const FORGE_CHECK_EVERY: u32 = 12;
+
+/// An update that has been asked for and has not been read yet.
+pub(crate) enum PendingUpdate {
+    /// A local branch review at its new pins.
+    Branch {
+        request: BranchRequest,
+        from: (String, String),
+    },
+    /// A pull request at the revisions the forge now has.
+    #[allow(dead_code)] // until pull requests are updated
+    Forge,
+}
+
+impl Proofread {
+    /// The workspace's slow clock: called every [`LOCAL_CHECK_INTERVAL`].
+    pub(super) fn on_revision_tick(&mut self, cx: &mut Context<Self>) {
+        self.revision_ticks = self.revision_ticks.wrapping_add(1);
+        if self.branch.is_some() || self.revision_ticks.is_multiple_of(FORGE_CHECK_EVERY) {
+            self.check_for_revisions(false, cx);
+        }
+    }
+
+    /// Whether a review is on screen that can be behind its source.
+    fn reviewing_a_moving_source(&self, cx: &App) -> bool {
+        if self.resume.is_some() {
+            return false;
+        }
+        if let Some(branch) = &self.branch {
+            return branch.ready_comparison().is_some();
+        }
+        matches!(self.active, Some(ActiveSource::Forge { .. }))
+            && self.extensions.read(cx).forge_is_opening()
+            && self.extensions.read(cx).forge_reviews().is_some()
+    }
+
+    /// Look for a newer revision of the review on screen.
+    ///
+    /// `explicit` is the reviewer's own command: it answers even when nothing
+    /// is newer. A check never changes what is on screen.
+    pub(super) fn check_for_revisions(&mut self, explicit: bool, cx: &mut Context<Self>) {
+        if !self.reviewing_a_moving_source(cx) || self.pending_update.is_some() {
+            return;
+        }
+        if explicit {
+            self.revisions.explicit = true;
+            self.revisions.checked = None;
+        }
+        if let Some(branch) = &self.branch {
+            let (base, head) = (
+                branch.request().base().clone(),
+                branch.request().head().clone(),
+            );
+            if explicit {
+                self.revisions.check = Progress::Working;
+            }
+            let started = self
+                .local
+                .update(cx, |local, cx| local.check_tips(base, head, cx));
+            if let Err(problem) = started {
+                self.revisions.check =
+                    Progress::Failed(format!("Could not check for new revisions: {problem}"));
+                self.revisions.explicit = false;
+            }
+        } else {
+            self.check_forge_revisions(explicit, cx);
+        }
+        cx.notify();
+    }
+
+    /// What a local look found.
+    pub(super) fn on_tips_checked(
+        &mut self,
+        base: &PinnedRevision,
+        head: &PinnedRevision,
+        result: Result<proofread_git::BranchTips, String>,
+        cx: &mut Context<Self>,
+    ) {
+        // Only the review that was looked up still counts.
+        let Some(branch) = &self.branch else {
+            return;
+        };
+        if branch.request().base() != base || branch.request().head() != head {
+            return;
+        }
+        if self.pending_update.is_some() {
+            return;
+        }
+        let explicit = std::mem::take(&mut self.revisions.explicit);
+        let tips = match result {
+            Ok(tips) => tips,
+            Err(problem) => {
+                self.revisions.check =
+                    Progress::Failed(format!("Could not check for new revisions: {problem}"));
+                cx.notify();
+                return;
+            }
+        };
+        let mut moves = Vec::new();
+        for (role, pinned, tip) in [
+            ("feature branch", head, tips.head()),
+            ("target branch", base, tips.base()),
+        ] {
+            let (to, kind) = match tip {
+                TipMove::Same => continue,
+                TipMove::Moved { to, new_commits } => (
+                    Some(to.clone()),
+                    match new_commits {
+                        Some(count) => MoveKind::Commits(*count),
+                        None => MoveKind::Rewritten,
+                    },
+                ),
+                TipMove::Gone => (None, MoveKind::Deleted),
+            };
+            moves.push(Move {
+                role,
+                name: pinned.name().to_owned(),
+                from: pinned.id().to_owned(),
+                to,
+                kind,
+            });
+        }
+        if moves.is_empty() {
+            self.revisions.found(None);
+            if explicit {
+                self.revisions.checked = Some(
+                    "Checked just now: the branches are where this review is pinned.".to_owned(),
+                );
+            }
+        } else {
+            self.revisions.found(Some(Behind {
+                origin: Origin::Local,
+                moves,
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Put the gap aside until it changes.
+    pub(super) fn dismiss_revision_notice(&mut self, cx: &mut Context<Self>) {
+        self.revisions.dismiss();
+        self.revisions.checked = None;
+        cx.notify();
+    }
+
+    /// Bring a put-aside gap back into the notice.
+    pub(super) fn restore_revision_notice(&mut self, cx: &mut Context<Self>) {
+        self.revisions.restore();
+        cx.notify();
+    }
+
+    /// Forget what the last update marked: the markers are about that update
+    /// alone.
+    pub(super) fn clear_update_marks(&mut self, cx: &mut Context<Self>) {
+        self.revisions.applied = None;
+        self.detail.update(cx, |detail, cx| {
+            detail.set_updated_paths(Default::default(), cx)
+        });
+        self.note_review(cx);
+        cx.notify();
+    }
+
+    /// Why an update cannot start while words are being written, if it cannot.
+    ///
+    /// The decision: an update never takes an editor away or rewrites what it
+    /// holds, so it waits until the reviewer has saved or cancelled it. The
+    /// words stay exactly where they are.
+    fn unsaved_words(&self) -> Option<&'static str> {
+        if self.finding_editor.is_some() {
+            return Some(
+                "Save or cancel the private finding you are writing before updating the review. \
+                 Nothing you typed is lost.",
+            );
+        }
+        if self.discussion_editor_open() {
+            return Some(
+                "Close the reply you are writing before updating the review. Your reply is kept \
+                 on this device.",
+            );
+        }
+        None
+    }
+
+    /// The Update review command.
+    pub(super) fn update_review(&mut self, cx: &mut Context<Self>) {
+        let Some(behind) = self.revisions.behind().cloned() else {
+            self.revisions.refused =
+                Some("This review is up to date: there is nothing to update to.".to_owned());
+            cx.notify();
+            return;
+        };
+        if !behind.can_update() {
+            self.revisions.refused = Some(
+                "A branch of this review was deleted, so there is nothing to update to.".to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        if self.pending_update.is_some() {
+            return;
+        }
+        if let Some(why) = self.unsaved_words() {
+            self.revisions.refused = Some(why.to_owned());
+            cx.notify();
+            return;
+        }
+        self.revisions.refused = None;
+        match behind.origin {
+            Origin::Local => self.start_local_update(&behind, cx),
+            Origin::Forge => self.start_forge_update(&behind, cx),
+        }
+        cx.notify();
+    }
+
+    fn start_local_update(&mut self, behind: &Behind, cx: &mut Context<Self>) {
+        let Some(branch) = &self.branch else {
+            return;
+        };
+        let current = branch.request().clone();
+        let moved = |role: &str, pinned: &PinnedRevision| {
+            behind
+                .moves
+                .iter()
+                .find(|moved| moved.role == role)
+                .and_then(|moved| moved.to.as_deref())
+                .map_or_else(
+                    || pinned.clone(),
+                    |to| PinnedRevision::new(pinned.name(), to),
+                )
+        };
+        let request = BranchRequest::new(
+            moved("target branch", current.base()),
+            moved("feature branch", current.head()),
+            current.mode(),
+        );
+        self.pending_update = Some(PendingUpdate::Branch {
+            request: request.clone(),
+            from: (
+                current.base().id().to_owned(),
+                current.head().id().to_owned(),
+            ),
+        });
+        self.revisions.update = Progress::Working;
+        let started = self
+            .local
+            .update(cx, |local, cx| local.request_branch(request, cx));
+        if let Err(problem) = started {
+            self.fail_update(format!("The review could not be updated: {problem}"));
+        }
+    }
+
+    /// Give up an update that was asked for and has not been applied.
+    pub(super) fn fail_update(&mut self, message: String) {
+        self.pending_update = None;
+        self.revisions.update = Progress::Failed(message);
+    }
+
+    /// Forget an update that a newer request made moot.
+    pub(super) fn cancel_update(&mut self) {
+        if self.pending_update.take().is_some() {
+            self.revisions.update = Progress::Idle;
+        }
+    }
+
+    /// The local capability answered an update's read, or failed it.
+    ///
+    /// Returns whether the answer was the update's own.
+    pub(super) fn on_update_read(&mut self, event: &LocalGitEvent, cx: &mut Context<Self>) -> bool {
+        let Some(PendingUpdate::Branch {
+            request: pending,
+            from,
+        }) = &self.pending_update
+        else {
+            return false;
+        };
+        let (pending, from) = (pending.clone(), from.clone());
+        match event {
+            LocalGitEvent::BranchPrepared {
+                request,
+                review,
+                presentation,
+            } if request == &pending => {
+                self.apply_branch_update(
+                    pending,
+                    from,
+                    (**review).clone(),
+                    (**presentation).clone(),
+                    cx,
+                );
+                true
+            }
+            LocalGitEvent::BranchPreparationFailed { request, message } if request == &pending => {
+                self.fail_update(format!(
+                    "The review could not be updated: {message} It is still at the revisions you were reading."
+                ));
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Replace the review on screen with the updated one, in one step.
+    fn apply_branch_update(
+        &mut self,
+        request: BranchRequest,
+        from: (String, String),
+        review: BranchComparison,
+        presentation: ComparisonPresentation,
+        cx: &mut Context<Self>,
+    ) {
+        let comparison = review.comparison().clone();
+        let (old, place) = {
+            let detail = self.detail.read(cx);
+            (detail.comparison().cloned(), detail.position())
+        };
+        let plan = {
+            let place = place
+                .as_ref()
+                .and_then(|place| Some((place.file()?, place.path()?, place.change())));
+            plan_update(old.as_ref(), place, &comparison)
+        };
+        let against = ComparisonContext::new(&comparison, request.base().id(), request.head().id());
+        self.findings.carry_forward(&comparison, &against);
+
+        let mut next = BranchReview::preparing(request.clone());
+        if let Some(earlier) = self.branch.as_ref() {
+            next.keep_disclosure_of(earlier);
+        }
+        next.ready(review);
+        self.branch = Some(next);
+        self.selected = Some(request.comparison_id());
+        self.pending_update = None;
+        self.revisions.updated(Applied {
+            roles: ("target", "feature"),
+            from,
+            to: (
+                request.base().id().to_owned(),
+                request.head().id().to_owned(),
+            ),
+            changed: plan.changed.clone(),
+            left: plan.left,
+            notes: plan.notes.clone(),
+        });
+        let landing = plan
+            .landing
+            .map(|(file, path, change)| DetailPosition::restored(Some(file), Some(path), change));
+        let changed = plan.changed;
+        self.detail.update(cx, |detail, cx| {
+            if let Some(landing) = landing {
+                detail.land_next_on(landing);
+            }
+            detail.show_prepared(&comparison, presentation, cx);
+            detail.set_updated_paths(changed, cx);
+        });
+        self.push_findings(cx);
+        self.note_review(cx);
+        cx.notify();
+    }
+
+    /// What the header says about revisions: the announcement, the quiet
+    /// indication that the review is behind, and what the last update did.
+    pub(super) fn render_revision_notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        if let Some(applied) = &self.revisions.applied {
+            rows.push(self.render_applied(applied, cx));
+        }
+        if let Some(row) = self.render_gap(cx) {
+            rows.push(row);
+        }
+        rows
+    }
+
+    fn notice_row(
+        id: &'static str,
+        text: String,
+        full: Option<String>,
+        alert: bool,
+        cx: &App,
+    ) -> impl gpui_kit::ParentElement + gpui_kit::IntoElement + use<> {
+        let theme = cx.theme();
+        div()
+            .id(id)
+            .role(if alert { Role::Alert } else { Role::Status })
+            .test_support()
+            .aria_label(text.clone())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .text_xs()
+            .text_color(theme.foreground)
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-text")))
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .when_some(full, |this, full| {
+                        this.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                .build(window, cx)
+                        })
+                    })
+                    .child(text),
+            )
+    }
+
+    fn render_applied(&self, applied: &Applied, cx: &mut Context<Self>) -> AnyElement {
+        let mut text = applied.summary();
+        for note in &applied.notes {
+            text.push_str(" · ");
+            text.push_str(note);
+        }
+        Self::notice_row(
+            "proofread-update-summary",
+            text,
+            Some(applied.full()),
+            false,
+            cx,
+        )
+        .child(
+            Button::new("proofread-update-clear")
+                .xsmall()
+                .ghost()
+                .flex_shrink_0()
+                .label("Clear markers")
+                .accessibility_label("Clear the changed-since-your-last-read markers")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_update_marks(cx))),
+        )
+        .into_any_element()
+    }
+
+    fn render_gap(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let revisions = &self.revisions;
+        if self.pending_update.is_some() || revisions.update == Progress::Working {
+            return Some(
+                Self::notice_row(
+                    "proofread-revision-notice",
+                    "Updating the review… what you are reading stays until the new one is ready."
+                        .to_owned(),
+                    None,
+                    false,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        if let Progress::Failed(message) = &revisions.update {
+            return Some(
+                Self::notice_row("proofread-revision-notice", message.clone(), None, true, cx)
+                    .child(self.update_button("Try again", cx))
+                    .child(self.dismiss_button(cx))
+                    .into_any_element(),
+            );
+        }
+        if let Some(refused) = &revisions.refused {
+            return Some(
+                Self::notice_row("proofread-revision-notice", refused.clone(), None, true, cx)
+                    .child(self.dismiss_refusal_button(cx))
+                    .into_any_element(),
+            );
+        }
+        if let Some(behind) = revisions.announced() {
+            let row = Self::notice_row(
+                "proofread-revision-notice",
+                behind.text(),
+                Some(behind.full()),
+                false,
+                cx,
+            );
+            let row = if behind.can_update() {
+                row.child(self.update_button("Update review", cx))
+            } else {
+                row
+            };
+            return Some(row.child(self.dismiss_button(cx)).into_any_element());
+        }
+        if revisions.is_dismissed() {
+            let full = revisions.behind().map(Behind::full);
+            return Some(
+                Self::notice_row(
+                    "proofread-revision-behind",
+                    "This review is behind: a newer revision exists.".to_owned(),
+                    full,
+                    false,
+                    cx,
+                )
+                .child(
+                    Button::new("proofread-revision-show")
+                        .xsmall()
+                        .ghost()
+                        .flex_shrink_0()
+                        .label("Show")
+                        .accessibility_label("Show the notice about the newer revision")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.restore_revision_notice(cx)
+                        })),
+                )
+                .into_any_element(),
+            );
+        }
+        if let Progress::Failed(message) = &revisions.check {
+            return Some(
+                Self::notice_row(
+                    "proofread-revision-check-failed",
+                    message.clone(),
+                    None,
+                    false,
+                    cx,
+                )
+                .child(
+                    Button::new("proofread-revision-retry")
+                        .xsmall()
+                        .ghost()
+                        .flex_shrink_0()
+                        .label("Check again")
+                        .accessibility_label("Check for new revisions again")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.check_for_revisions(true, cx)
+                        })),
+                )
+                .into_any_element(),
+            );
+        }
+        if let Some(checked) = &revisions.checked {
+            return Some(
+                Self::notice_row(
+                    "proofread-revision-checked",
+                    checked.clone(),
+                    None,
+                    false,
+                    cx,
+                )
+                .child(self.dismiss_button(cx))
+                .into_any_element(),
+            );
+        }
+        None
+    }
+
+    fn update_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
+        Button::new("proofread-revision-update")
+            .xsmall()
+            .outline()
+            .flex_shrink_0()
+            .label(label)
+            .accessibility_label("Update review to the newer revision")
+            .tooltip_with_action(
+                "Replace this review with the newer revision. Your findings are kept.",
+                &crate::UpdateReview,
+                Some(crate::WORKSPACE_KEY_CONTEXT),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.update_review(cx)))
+    }
+
+    fn dismiss_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("proofread-revision-dismiss")
+            .xsmall()
+            .ghost()
+            .flex_shrink_0()
+            .label("Not now")
+            .accessibility_label("Not now: hide this notice until the revision moves again")
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss_revision_notice(cx)))
+    }
+
+    fn dismiss_refusal_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("proofread-revision-dismiss")
+            .xsmall()
+            .ghost()
+            .flex_shrink_0()
+            .label("Dismiss")
+            .accessibility_label("Dismiss this message")
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.revisions.refused = None;
+                cx.notify();
+            }))
+    }
+
+    /// The pull request check, which the forge host answers.
+    pub(super) fn check_forge_revisions(&mut self, _explicit: bool, _cx: &mut Context<Self>) {}
+
+    fn start_forge_update(&mut self, _behind: &Behind, _cx: &mut Context<Self>) {}
+}
+
+#[allow(dead_code)]
+fn unused(_: &Review, _: &ReviewSet, _: &FileId, _: &Revisions) {}

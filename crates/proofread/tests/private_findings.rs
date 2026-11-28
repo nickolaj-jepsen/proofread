@@ -1122,3 +1122,594 @@ fn the_draft_leads_to_each_finding_where_it_was_written(cx: &mut TestAppContext)
             )
     });
 }
+
+// ---------------------------------------------------------------------------
+// Updating a review that moved
+// ---------------------------------------------------------------------------
+
+/// The files `topic` has in the fixture, as the update tests change them.
+const TOPIC_FILES: [(&str, &[u8]); 3] = [
+    ("src/lib.rs", LIB_AFTER.as_bytes()),
+    ("moved.txt", b"same words\n"),
+    ("assets/logo.bin", &[0, 1, 2, 3, 4, 255]),
+];
+
+/// Someone else's work while the review is open: a commit on top of `topic`,
+/// made in the repository with the app's window still showing the old tip.
+fn push_to_topic(fixture: &Fixture, files: &[(&str, &[u8])], message: &str) -> git2::Oid {
+    let repository = git2::Repository::open(fixture.path()).expect("the repository");
+    let signature = git2::Signature::new(
+        "Grace",
+        "grace@example.com",
+        &git2::Time::new(1_709_550_000, 0),
+    )
+    .expect("a signature");
+    let parent = repository
+        .find_reference("refs/heads/topic")
+        .and_then(|reference| reference.peel_to_commit())
+        .expect("topic");
+    let tree = tree(&repository, files);
+    repository
+        .commit(
+            Some("refs/heads/topic"),
+            &signature,
+            &signature,
+            message,
+            &tree,
+            &[&parent],
+        )
+        .expect("the pushed commit")
+}
+
+fn short_id(id: impl std::fmt::Display) -> String {
+    id.to_string().chars().take(7).collect()
+}
+
+/// Let the window's slow clock look again, as it does while the app runs.
+fn tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+fn label_for(window: &Window, id: String) -> Option<String> {
+    window
+        .try_find(id)
+        .and_then(|element| element.label().map(str::to_owned))
+}
+
+fn notice_of(window: &Window) -> Option<String> {
+    label_of(window, "proofread-revision-notice")
+}
+
+/// What the workspace shows that is not the notice itself, so two moments can
+/// be compared.
+fn on_screen(window: &Window) -> Vec<String> {
+    let mut labels = visible_labels(window);
+    labels.retain(|label| {
+        !label.starts_with("The feature branch")
+            && !label.starts_with("The target branch")
+            && !label.contains("Update review")
+            && !label.starts_with("Not now")
+    });
+    labels.sort();
+    labels
+}
+
+#[gpui_kit::test]
+fn a_push_while_a_finding_is_being_written_is_announced_and_changes_nothing_on_screen(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "enter");
+    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "ctrl-alt-l");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(finding_input(window).is_some(), "the editor is open");
+        window.input("half a thought", cx);
+    })
+    .expect("type");
+    cx.run_until_parked();
+
+    let before = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(notice_of(window).is_none(), "nothing is announced yet");
+            (
+                on_screen(window),
+                finding_input(window).and_then(|input| input.value().map(str::to_owned)),
+                label_of(window, "proofread-branch-feature"),
+                label_of(window, "proofread-file-indicator"),
+                label_of(window, "proofread-change-indicator"),
+                window
+                    .find("proofread-comparison-target")
+                    .label()
+                    .map(str::to_owned),
+            )
+        })
+        .expect("before");
+    let old_tip = fixture.topic_tip.clone();
+    let mut files = TOPIC_FILES.to_vec();
+    files[0] = ("src/lib.rs", b"changed by someone else\n");
+    let pushed = push_to_topic(&fixture, &files, "A newer commit");
+
+    tick(cx, handle);
+    let expected = format!(
+        "The feature branch moved: {} → {} (1 new commit)",
+        short_id(&old_tip),
+        short_id(pushed)
+    );
+    settle_until(cx, handle, |window, _| {
+        notice_of(window).as_deref() == Some(expected.as_str())
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            finding_input(window).is_some_and(|input| input.focused() == Some(true)),
+            "the finding editor keeps the keyboard"
+        );
+        let after = (
+            on_screen(window),
+            finding_input(window).and_then(|input| input.value().map(str::to_owned)),
+            label_of(window, "proofread-branch-feature"),
+            label_of(window, "proofread-file-indicator"),
+            label_of(window, "proofread-change-indicator"),
+            window
+                .find("proofread-comparison-target")
+                .label()
+                .map(str::to_owned),
+        );
+        assert_eq!(
+            after.1.as_deref(),
+            Some("half a thought"),
+            "the words are untouched"
+        );
+        assert_eq!(
+            after.2, before.2,
+            "the pinned feature id on screen did not change"
+        );
+        assert_eq!(after.3, before.3, "the selected file did not change");
+        assert_eq!(after.4, before.4, "the current change did not change");
+        assert_eq!(
+            after.5, before.5,
+            "the comparison still names the pinned revisions"
+        );
+        assert_eq!(after.0, before.0, "no text of the review changed");
+        assert!(
+            window.try_find("proofread-revision-update").is_some(),
+            "Update review is offered"
+        );
+        assert!(
+            sees_part(window, "fn three() -> u8 { 3 }"),
+            "the diff still shows the old content"
+        );
+    })
+    .expect("after");
+}
+
+/// The index and every working file of the fixture, which a review must never
+/// touch, and the commit its checkout stands on.
+type CheckoutState = (Vec<u8>, Vec<(PathBuf, Vec<u8>)>, String);
+
+fn checkout_state(fixture: &Fixture) -> CheckoutState {
+    fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in std::fs::read_dir(directory).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.file_name().is_some_and(|name| name == ".git") {
+                continue;
+            }
+            if path.is_dir() {
+                collect(root, &path, files);
+            } else {
+                files.push((
+                    path.strip_prefix(root).expect("relative").to_path_buf(),
+                    std::fs::read(&path).expect("a file"),
+                ));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect(fixture.path(), fixture.path(), &mut files);
+    files.sort();
+    let repository = git2::Repository::open(fixture.path()).expect("the repository");
+    let head = repository
+        .head()
+        .expect("a head")
+        .target()
+        .expect("a target");
+    (
+        std::fs::read(fixture.path().join(".git").join("index")).unwrap_or_default(),
+        files,
+        head.to_string(),
+    )
+}
+
+/// The library as someone else pushes it: two lines above, and `three` edited.
+const LIB_PUSHED: &str = "// header\n// more header\nfn one() {}\nfn two() {}\nfn three() -> u16 { 3 }\nfn four() {}\nfn five() {}\nfn six() {}\n";
+
+/// Press a key as the reviewer does, without waiting for anything.
+fn press_key(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
+    press(cx, handle, key);
+}
+
+#[gpui_kit::test]
+fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+
+    write_with_keys(cx, handle, "ctrl-alt-c", "Overall: a clear change.");
+    open_file(
+        cx,
+        handle,
+        "Modified, binary file, no text diff: assets/logo.bin",
+    );
+    write_with_keys(cx, handle, "ctrl-alt-f", "Who regenerated the logo?");
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "enter");
+    // The line the push will edit, and the last line, which only moves.
+    press(cx, handle, "ctrl-alt-l");
+    write_with_keys(cx, handle, "ctrl-alt-l", "Why this return type?");
+    click_label(cx, handle, "Select Modified line 6");
+    write_with_keys(cx, handle, "ctrl-alt-l", "Is six needed?");
+    let state_before = checkout_state(&fixture);
+    let old_tip = fixture.topic_tip.clone();
+
+    let pushed = push_to_topic(
+        &fixture,
+        &[
+            ("src/lib.rs", LIB_PUSHED.as_bytes()),
+            ("moved.txt", b"same words\n"),
+            // The logo goes back to what main has, so it leaves the review.
+            ("assets/logo.bin", &[0, 1, 2, 3, 255]),
+        ],
+        "Edit the library, drop the logo change",
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice_of(window).is_some());
+    // Update from the keyboard, with the file list holding the keyboard.
+    press_key(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-update-summary").is_some()
+            && window.try_find("proofread-revision-notice").is_none()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let expected = format!(
+            "Updated · feature {} → {} · 1 file changed since your last read · 1 file left the review · src/lib.rs changed in this update, so you are at the top of the file.",
+            short_id(&old_tip),
+            short_id(pushed)
+        );
+        assert_eq!(
+            label_of(window, "proofread-update-summary").as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(
+            label_of(window, "proofread-branch-feature").as_deref(),
+            Some(format!("Feature topic · {}", short_id(pushed)).as_str()),
+            "the review is pinned to the new revision"
+        );
+        assert!(
+            window
+                .find_all_by_label("Modified: src/lib.rs, 2 private findings, changed since your last read")
+                .iter()
+                .any(|row| row.visible()),
+            "the changed file's row says so"
+        );
+        assert!(
+            sees_part(window, "fn three() -> u16 { 3 }"),
+            "the diff shows the pushed text"
+        );
+    })
+    .expect("after the update");
+
+    // Every finding is still in the draft, each saying where it went.
+    press(cx, handle, "ctrl-alt-d");
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees(window, "Private draft, 4 private findings"));
+        let rows = visible_labels(window);
+        let row = |part: &str| {
+            rows.iter()
+                .find(|row| row.contains(part))
+                .unwrap_or_else(|| panic!("a draft row with {part}: {rows:#?}"))
+                .clone()
+        };
+        assert!(row("Overall: a clear change.").starts_with("the whole comparison: "));
+        assert!(
+            row("Who regenerated the logo?")
+                .contains("file assets/logo.bin, no longer in this review")
+        );
+        assert!(
+            row("Why this return type?")
+                .contains("line 3 of src/lib.rs (modified side), not found in the updated review")
+        );
+        assert!(
+            row("Why this return type?")
+                .contains("The line this was written on changed or is gone in the updated review.")
+        );
+        assert!(row("Why this return type?").contains("It said: fn three() -> u8 { 3 }"));
+        assert!(
+            row("Is six needed?")
+                .contains("line 8 of src/lib.rs (modified side), moved from line 6")
+        );
+    })
+    .expect("the draft");
+
+    // The moved line's finding is under its new line; the edited one is not
+    // under any line.
+    // Show leads to the moved line, then the draft is put away.
+    click(cx, handle, "proofread-draft-go/finding-4");
+    press(cx, handle, "ctrl-alt-d");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-draft-panel").is_none() && sees_part(window, "Is six needed?")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees_part(
+            window,
+            "Private finding on line 8 of src/lib.rs (modified side), moved from line 6: Is six needed?"
+        ));
+        assert!(!sees_part(
+            window,
+            "Private finding on line 3 of src/lib.rs (modified side): Why this return type?"
+        ));
+    })
+    .expect("cards");
+
+    // Nothing was written to the checkout, and the draft file holds the
+    // original context beside where each finding went.
+    assert_eq!(checkout_state(&fixture), state_before);
+    let drafts = data.drafts();
+    assert_eq!(drafts.len(), 1, "the review kept its one draft");
+    let saved = std::fs::read_to_string(&drafts[0]).expect("the draft");
+    assert!(saved.contains("Why this return type?"));
+    assert!(saved.contains("\"state\": \"unmatched\""));
+    assert!(
+        saved.contains("fn three() -> u8 { 3 }"),
+        "the original line text is kept"
+    );
+}
+
+/// Review `topic`, write line findings on lines 3, 4 and 5 of the library, and
+/// let someone push an edit to line 3 that breaks all three anchors.
+fn with_three_anchors_broken(
+    cx: &mut TestAppContext,
+    data: &Data,
+    fixture: &Fixture,
+) -> (AnyWindowHandle, git2::Oid) {
+    let handle = data.open(cx);
+    // Tall enough that every line stays on screen under its neighbours' cards.
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(1600.)),
+    );
+    review_topic(cx, handle, fixture);
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "enter");
+    press(cx, handle, "ctrl-alt-l");
+    write_with_keys(cx, handle, "ctrl-alt-l", "About three");
+    for (line, words) in [(4, "About four"), (5, "About five")] {
+        click_label(cx, handle, &format!("Select Modified line {line}"));
+        write_with_keys(cx, handle, "ctrl-alt-l", words);
+    }
+    let pushed = push_to_topic(
+        fixture,
+        &[
+            ("src/lib.rs", LIB_PUSHED_IN_PLACE.as_bytes()),
+            ("moved.txt", b"same words\n"),
+            ("assets/logo.bin", &[0, 1, 2, 3, 4, 255]),
+        ],
+        "Edit line three",
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice_of(window).is_some());
+    press_key(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-update-summary").is_some()
+    });
+    (handle, pushed)
+}
+
+/// The library with only line three edited, so no line moves.
+const LIB_PUSHED_IN_PLACE: &str =
+    "fn one() {}\nfn two() {}\nfn three() -> u16 { 3 }\nfn four() {}\nfn five() {}\nfn six() {}\n";
+
+#[gpui_kit::test]
+fn the_reviewer_decides_what_becomes_of_a_finding_whose_line_was_not_found(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let (handle, _) = with_three_anchors_broken(cx, &data, &fixture);
+
+    press(cx, handle, "ctrl-alt-d");
+    cx.update_window(handle, |_, window, _| {
+        for (id, words) in [
+            ("finding-1", "About three"),
+            ("finding-2", "About four"),
+            ("finding-3", "About five"),
+        ] {
+            let row = label_for(window, format!("proofread-draft-row/{id}"))
+                .unwrap_or_else(|| panic!("a draft row for {id}"));
+            assert!(row.contains(words), "{row}");
+            assert!(
+                row.contains("not found in the updated review"),
+                "nothing was silently placed: {row}"
+            );
+            assert!(
+                !row.starts_with("file "),
+                "it was not turned into a file finding: {row}"
+            );
+        }
+    })
+    .expect("all three are unmatched");
+
+    // Nothing is chosen for the reviewer: the line is selected and Place is
+    // asked for by them.
+    press(cx, handle, "ctrl-alt-d");
+    click_label(cx, handle, "Select Modified line 3");
+    press(cx, handle, "ctrl-alt-d");
+    click(cx, handle, "proofread-draft-place/finding-1");
+    // Keep one as it is, and remove another.
+    click(cx, handle, "proofread-draft-keep/finding-2");
+    click(cx, handle, "proofread-draft-remove/finding-3");
+    cx.update_window(handle, |_, window, _| {
+        let row = |id: &str| label_for(window, format!("proofread-draft-row/{id}"));
+        let placed = row("finding-1").expect("the placed finding");
+        assert!(
+            placed.starts_with("line 3 of src/lib.rs (modified side): About three"),
+            "{placed}"
+        );
+        assert!(!placed.contains("not found"), "{placed}");
+        assert!(
+            placed.contains("It said") || placed.contains("the line said: fn three() -> u8 { 3 }"),
+            "what it was written on is kept as history: {placed}"
+        );
+        let kept = row("finding-2").expect("the kept finding");
+        assert!(kept.contains("not found in the updated review"), "{kept}");
+        assert!(kept.contains("You kept it as it is."), "{kept}");
+        assert!(
+            window.try_find("proofread-draft-keep/finding-2").is_none(),
+            "a kept finding is not offered Keep again"
+        );
+        assert!(row("finding-3").is_none(), "the removed finding is gone");
+    })
+    .expect("the three choices");
+
+    // The choices are saved: the draft names the placed line and keeps the
+    // original anchor.
+    let saved = std::fs::read_to_string(&data.drafts()[0]).expect("the draft");
+    assert!(saved.contains("\"placed\": true"), "{saved}");
+    assert!(saved.contains("fn three() -> u8 { 3 }"), "{saved}");
+    assert!(saved.contains("\"kept\": true"), "{saved}");
+    assert!(!saved.contains("About five"), "{saved}");
+}
+
+#[gpui_kit::test]
+fn a_file_the_new_comparison_records_as_renamed_keeps_its_findings(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "enter");
+    press(cx, handle, "ctrl-alt-l");
+    click_label(cx, handle, "Select Modified line 4");
+    write_with_keys(cx, handle, "ctrl-alt-l", "About four");
+    write_with_keys(cx, handle, "ctrl-alt-f", "About the library as a whole");
+
+    push_to_topic(
+        &fixture,
+        &[
+            ("src/library.rs", LIB_AFTER.as_bytes()),
+            ("moved.txt", b"same words\n"),
+            ("assets/logo.bin", &[0, 1, 2, 3, 4, 255]),
+        ],
+        "Rename the library",
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice_of(window).is_some());
+    press_key(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-update-summary").is_some()
+    });
+    press(cx, handle, "ctrl-alt-d");
+    cx.update_window(handle, |_, window, _| {
+        let rows = visible_labels(window);
+        for (words, place) in [
+            ("About the library as a whole", "file src/library.rs"),
+            ("About four", "line 4 of src/library.rs (modified side)"),
+        ] {
+            let row = rows
+                .iter()
+                .find(|row| row.contains(words))
+                .unwrap_or_else(|| panic!("a row for {words}: {rows:#?}"));
+            assert!(row.starts_with(place), "{row}");
+            assert!(!row.contains("not found"), "{row}");
+        }
+    })
+    .expect("followed the rename");
+}
+
+#[gpui_kit::test]
+fn a_restart_after_an_update_shows_the_updated_review_with_the_same_findings_and_flags(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let (handle, pushed) = with_three_anchors_broken(cx, &data, &fixture);
+    let summary = cx
+        .update_window(handle, |_, window, _| {
+            label_of(window, "proofread-update-summary")
+        })
+        .expect("the summary")
+        .expect("an update summary");
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-alt-d", cx))
+        .expect("open the draft");
+    cx.run_until_parked();
+    let rows_before = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (1..=3)
+                .map(|n| label_for(window, format!("proofread-draft-row/finding-{n}")))
+                .collect::<Vec<_>>()
+        })
+        .expect("rows");
+
+    // The app is killed right after the update: a new window on the same data.
+    let mut restarted = cx.new_app();
+    let reopened = data.open(&mut restarted);
+    settle_until(&mut restarted, reopened, |window, _| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
+    cx.run_until_parked();
+    restarted
+        .update_window(reopened, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                label_of(window, "proofread-branch-feature").as_deref(),
+                Some(format!("Feature topic · {}", short_id(pushed)).as_str()),
+                "the updated pins, not the old ones"
+            );
+            assert!(
+                notice_of(window).is_none(),
+                "the revision already updated to is not announced again"
+            );
+            assert_eq!(
+                label_of(window, "proofread-update-summary").as_deref(),
+                Some(summary.as_str()),
+                "the same markers and notes"
+            );
+            assert!(
+                window
+                    .find_all_by_label(
+                        "Modified: src/lib.rs, 3 private findings, changed since your last read"
+                    )
+                    .iter()
+                    .any(|row| row.visible())
+            );
+            window.press("ctrl-alt-d", cx);
+        })
+        .expect("the reopened review");
+    restarted.run_until_parked();
+    restarted
+        .update_window(reopened, |_, window, cx| {
+            window.render_frame(cx);
+            let rows_after: Vec<_> = (1..=3)
+                .map(|n| label_for(window, format!("proofread-draft-row/finding-{n}")))
+                .collect();
+            assert_eq!(
+                rows_after, rows_before,
+                "the same findings with the same flags"
+            );
+        })
+        .expect("the draft");
+}

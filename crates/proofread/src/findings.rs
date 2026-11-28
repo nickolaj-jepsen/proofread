@@ -17,11 +17,11 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, div,
+    Window, div, prelude::FluentBuilder as _,
 };
 use proofread_review::{
-    ComparisonContext, DraftError, FileId, Finding, FindingId, FindingTarget, ReviewDraft,
-    ReviewId, ReviewSourceId, Side,
+    Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, DraftError, FileId, Finding,
+    FindingId, FindingTarget, ReviewDraft, ReviewId, ReviewSourceId, Shown, Side,
 };
 
 use crate::drafts::DraftStore;
@@ -169,6 +169,43 @@ impl Findings {
         Some(removed)
     }
 
+    /// Carry every finding to the comparison an update moved the review to, and
+    /// keep the draft. No finding is removed or reworded.
+    pub(crate) fn carry_forward(
+        &mut self,
+        comparison: &Comparison,
+        against: &ComparisonContext,
+    ) -> Option<CarryReport> {
+        let report = self.draft.as_mut()?.carry_forward(comparison, against);
+        self.keep();
+        Some(report)
+    }
+
+    /// Keep an unmatched finding as it is, and keep the draft.
+    pub(crate) fn keep_unmatched(&mut self, id: &FindingId) -> Result<(), DraftError> {
+        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
+        draft.keep_unmatched(id)?;
+        self.keep();
+        Ok(())
+    }
+
+    /// Place an unmatched finding on a line the reviewer chose, and keep the
+    /// draft.
+    pub(crate) fn place_on_line(
+        &mut self,
+        id: &FindingId,
+        comparison: &Comparison,
+        against: &ComparisonContext,
+        file: &FileId,
+        side: Side,
+        line: usize,
+    ) -> Result<(), DraftError> {
+        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
+        draft.place_on_line(id, comparison, against, file, side, line)?;
+        self.keep();
+        Ok(())
+    }
+
     /// Save the draft to this device.
     ///
     /// A save that fails is said out loud, because the reviewer would
@@ -187,19 +224,75 @@ impl Findings {
 }
 
 /// Where a finding is, in words: the same phrase the card, the draft list and
-/// the editor use.
+/// the editor use. After an update it says where the finding is in the review
+/// now, or what it was written on when that place could not be found.
 pub(crate) fn place(finding: &Finding) -> String {
-    match finding.target() {
-        FindingTarget::Comparison => "the whole comparison".to_owned(),
-        FindingTarget::File(file) => format!("file {}", file.path()),
-        FindingTarget::Line(file, line) => format!(
-            "line {} of {} ({} side)",
-            line.line(),
-            file.path(),
-            side_word(line.side())
-        ),
-        _ => "an unknown place".to_owned(),
+    match finding.shown() {
+        Shown::Comparison => "the whole comparison".to_owned(),
+        Shown::File(file) => format!("file {}", file.path()),
+        Shown::Line(file, line) => {
+            let mut text = format!(
+                "line {} of {} ({} side)",
+                line.line(),
+                file.path(),
+                side_word(line.side())
+            );
+            if let Some(CarriedPlace::Line {
+                moved_from: Some(from),
+                ..
+            }) = finding.carried().map(Carried::place)
+            {
+                text.push_str(&format!(", moved from line {from}"));
+            }
+            text
+        }
+        Shown::Unmatched(_) => match finding.target() {
+            FindingTarget::Line(file, line) => format!(
+                "line {} of {} ({} side), not found in the updated review",
+                line.line(),
+                file.path(),
+                side_word(line.side())
+            ),
+            FindingTarget::File(file) => {
+                format!("file {}, no longer in this review", file.path())
+            }
+            _ => "an unknown place".to_owned(),
+        },
     }
+}
+
+/// What an update did to a finding, in plain words, when it did anything a
+/// reader must know: where the line went, or why it could not be found, with
+/// what the line said when it was written.
+pub(crate) fn update_note(finding: &Finding) -> Option<String> {
+    let reason = finding.unmatched_reason()?;
+    let mut text = reason.explanation().to_owned();
+    if let FindingTarget::Line(_, line) = finding.target() {
+        text.push_str(&format!(" It said: {}", line.text()));
+    }
+    if finding.is_kept_unmatched() {
+        text.push_str(" You kept it as it is.");
+    }
+    Some(text)
+}
+
+/// The revisions a finding was written on, when they are not the ones the
+/// review stands on now.
+pub(crate) fn written_on_note(finding: &Finding) -> Option<String> {
+    let carried = finding.carried()?;
+    let was = finding.written_against();
+    let now = carried.against();
+    if was.base_revision() == now.base_revision() && was.head_revision() == now.head_revision() {
+        return None;
+    }
+    let short = |revision: &str| revision.chars().take(7).collect::<String>();
+    Some(format!(
+        "Written on {} → {}, the review is now at {} → {}",
+        short(was.base_revision()),
+        short(was.head_revision()),
+        short(now.base_revision()),
+        short(now.head_revision())
+    ))
 }
 
 /// What a finding was written against, in words: the pinned revisions, and for
@@ -237,22 +330,63 @@ pub(crate) fn count_phrase(count: usize) -> String {
 /// What a card's buttons ask for, by finding.
 pub(crate) type FindingHandler = Rc<dyn Fn(&FindingId, &mut Window, &mut App)>;
 
+/// What each button of a finding's card does.
+#[derive(Clone)]
+pub(crate) struct CardHandlers {
+    pub(crate) edit: FindingHandler,
+    pub(crate) remove: FindingHandler,
+    /// Place an unmatched line finding on the line selected in the diff.
+    pub(crate) place: FindingHandler,
+    /// Keep an unmatched finding as it is.
+    pub(crate) keep: FindingHandler,
+}
+
 /// One finding as a card: the note that it is private, where it is, the
-/// reviewer's words, and the two things to do with it.
+/// reviewer's words, and the things to do with it.
 ///
 /// `scope` keeps the element identities of one place's cards distinct from
 /// another's: the same finding is shown in the diff and in the draft list.
 pub(crate) fn card(
     scope: &'static str,
     finding: &Finding,
-    on_edit: FindingHandler,
-    on_remove: FindingHandler,
+    handlers: &CardHandlers,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let label = format!("Private finding on {}: {}", place(finding), finding.text());
-    let edit_id = finding.id().clone();
-    let remove_id = finding.id().clone();
+    let mut label = format!("Private finding on {}: {}", place(finding), finding.text());
+    let notes: Vec<String> = [update_note(finding), written_on_note(finding)]
+        .into_iter()
+        .flatten()
+        .collect();
+    for note in &notes {
+        label.push_str(&format!(". {note}"));
+    }
+    let unmatched = finding.is_unmatched();
+    let can_place = unmatched
+        && matches!(finding.target(), FindingTarget::Line(..))
+        && !finding.is_kept_unmatched();
+    let can_keep = unmatched && !finding.is_kept_unmatched();
+    let (edit, remove, place_here, keep) = (
+        handlers.edit.clone(),
+        handlers.remove.clone(),
+        handlers.place.clone(),
+        handlers.keep.clone(),
+    );
+    let ids = (
+        finding.id().clone(),
+        finding.id().clone(),
+        finding.id().clone(),
+        finding.id().clone(),
+    );
+    let button = |kind: &str, label: &'static str, name: &'static str| {
+        Button::new(ElementId::Name(
+            format!("proofread-{scope}-{kind}/{}", finding.id().as_str()).into(),
+        ))
+        .xsmall()
+        .ghost()
+        .label(label)
+        .accessibility_label(name)
+    };
     div()
         .id(ElementId::Name(
             format!("proofread-{scope}/{}", finding.id().as_str()).into(),
@@ -270,7 +404,11 @@ pub(crate) fn card(
         .py_2()
         .rounded(theme.radius)
         .border_1()
-        .border_color(theme.border)
+        .border_color(if unmatched {
+            theme.warning
+        } else {
+            theme.border
+        })
         .bg(theme.muted)
         .text_color(theme.foreground)
         .text_sm()
@@ -280,32 +418,53 @@ pub(crate) fn card(
                 .text_color(theme.muted_foreground)
                 .child(format!("{PRIVATE_NOTE} · {}", place(finding))),
         )
+        .children(notes.into_iter().enumerate().map(|(index, note)| {
+            div()
+                .id(ElementId::Name(
+                    format!("proofread-{scope}-note{index}/{}", finding.id().as_str()).into(),
+                ))
+                .role(Role::Label)
+                .test_support()
+                .aria_label(note.clone())
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(note)
+        }))
         .child(div().min_w_0().child(finding.text().to_owned()))
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .child(
-                    Button::new(ElementId::Name(
-                        format!("proofread-{scope}-edit/{}", finding.id().as_str()).into(),
-                    ))
-                    .xsmall()
-                    .ghost()
-                    .label("Edit")
-                    .accessibility_label("Edit this private finding")
-                    .on_click(move |_: &ClickEvent, window, cx| on_edit(&edit_id, window, cx)),
+                    button("edit", "Edit", "Edit this private finding")
+                        .on_click(move |_: &ClickEvent, window, cx| edit(&ids.0, window, cx)),
                 )
                 .child(
-                    Button::new(ElementId::Name(
-                        format!("proofread-{scope}-remove/{}", finding.id().as_str()).into(),
-                    ))
-                    .xsmall()
-                    .ghost()
-                    .label("Remove")
-                    .accessibility_label("Remove this private finding")
-                    .on_click(move |_: &ClickEvent, window, cx| on_remove(&remove_id, window, cx)),
-                ),
+                    button("remove", "Remove", "Remove this private finding")
+                        .on_click(move |_: &ClickEvent, window, cx| remove(&ids.1, window, cx)),
+                )
+                .when(can_place, |this| {
+                    this.child(
+                        button(
+                            "place",
+                            "Place on selected line",
+                            "Place this private finding on the line selected in the diff",
+                        )
+                        .on_click(move |_: &ClickEvent, window, cx| place_here(&ids.2, window, cx)),
+                    )
+                })
+                .when(can_keep, |this| {
+                    this.child(
+                        button(
+                            "keep",
+                            "Keep as it is",
+                            "Keep this private finding as it is, not placed on any line",
+                        )
+                        .on_click(move |_: &ClickEvent, window, cx| keep(&ids.3, window, cx)),
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -316,8 +475,7 @@ pub(crate) fn count_in_file(findings: &[Finding], file: &FileId) -> usize {
         .iter()
         .filter(|finding| {
             finding
-                .target()
-                .file_context()
+                .shown_file()
                 .is_some_and(|context| context.file() == file)
         })
         .count()

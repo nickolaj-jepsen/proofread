@@ -32,7 +32,7 @@ use proofread_git::{
     ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog, RefKind, RefTip,
     RepositoryId, RepositoryOpen, RepositorySummary,
 };
-use proofread_review::{BranchComparison, ComparisonId, ComparisonTools};
+use proofread_review::{BranchComparison, ComparisonId, ComparisonTools, PinnedRevision};
 
 use crate::graph::{GraphLanes, GraphRow};
 use crate::presentation::ComparisonPresentation;
@@ -363,6 +363,15 @@ pub(crate) enum LocalGitEvent {
     /// as it was before the attempt, so the owner discards it and re-reads the
     /// actual repository instead of labelling it optimistically.
     CheckoutFinished,
+    /// Where the branches a review was pinned from point now.
+    TipsChecked {
+        /// The pinned target the lookup started from.
+        base: PinnedRevision,
+        /// The pinned feature the lookup started from.
+        head: PinnedRevision,
+        /// What became of both, or why it could not be read.
+        result: Result<proofread_git::BranchTips, String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -458,6 +467,8 @@ pub(crate) struct LocalGit {
     /// slot with the commit the reviewer last selected.
     preparing_branch: Option<BranchRequest>,
     branch_task: Option<Task<()>>,
+    /// The lookup of where a branch review's names point now.
+    tips_task: Option<Task<()>>,
     catalog_task: Option<Task<()>>,
 }
 
@@ -490,6 +501,7 @@ impl LocalGit {
             commit_task: None,
             preparing_branch: None,
             branch_task: None,
+            tips_task: None,
             catalog_task: None,
         }
     }
@@ -1464,6 +1476,45 @@ impl LocalGit {
                 .await;
             this.update(cx, |this, cx| {
                 this.finish_branch(generation, requested, prepared, cx)
+            })
+            .ok();
+        }));
+        Ok(())
+    }
+
+    /// Look up where the names a branch review was pinned from point now.
+    ///
+    /// It reads references and the commit graph on the background executor and
+    /// writes nothing: no ref, index or working file is touched. A lookup that
+    /// is still running when another starts is replaced, and an answer for an
+    /// older repository context is dropped.
+    pub(crate) fn check_tips(
+        &mut self,
+        base: PinnedRevision,
+        head: PinnedRevision,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
+            return Err("No repository is open, so the branches cannot be looked up.".to_owned());
+        };
+        let generation = self.generation;
+        let (asked_base, asked_head) = (base.clone(), head.clone());
+        self.tips_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    proofread_git::check_branch_tips(&path, &base, &head)
+                        .map_err(|problem| problem.message().to_owned())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if generation != this.generation {
+                    return;
+                }
+                cx.emit(LocalGitEvent::TipsChecked {
+                    base: asked_base,
+                    head: asked_head,
+                    result,
+                });
             })
             .ok();
         }));

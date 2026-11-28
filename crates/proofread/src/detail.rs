@@ -25,7 +25,7 @@ use gpui_kit::{
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
     ChangeIdentity, Comparison, ComparisonId, ComparisonTools, CoverageMode, FileId, Finding,
-    FindingId, FindingTarget, Placement, ReviewId, ReviewSourceId, Side, ThreadId,
+    FindingId, Placement, ReviewId, ReviewSourceId, Shown, Side, ThreadId,
 };
 
 use crate::coverage::{CoverageView, FileMark};
@@ -80,6 +80,10 @@ pub(crate) enum DetailEvent {
     Edit(FindingId),
     /// Remove an existing finding.
     Remove(FindingId),
+    /// Place an unmatched finding on the line selected in the diff.
+    PlaceUnmatched(FindingId),
+    /// Keep an unmatched finding as it is.
+    KeepUnmatched(FindingId),
     /// Start or continue a reply in a GitHub thread. It is not a finding.
     ReplyTo(ThreadId),
     /// The reviewer chose a GitHub thread, which the thread commands act on.
@@ -311,6 +315,8 @@ pub struct ReviewDetail {
     /// Whether the workspace's file list or file picker already tells which
     /// files have no text diff, so no comparison-wide band need.
     files_listed: bool,
+    /// The paths whose change differs from before the last update.
+    updated_paths: std::collections::BTreeSet<String>,
     _diff_subscription: Subscription,
 }
 
@@ -390,6 +396,7 @@ impl ReviewDetail {
             coverage: None,
             visit: None,
             files_listed: false,
+            updated_paths: Default::default(),
             _diff_subscription: diff_subscription,
         }
     }
@@ -603,6 +610,23 @@ impl ReviewDetail {
             .is_some_and(CoverageView::offers_marks)
     }
 
+    /// Mark the files whose change differs from before the last update.
+    pub(crate) fn set_updated_paths(
+        &mut self,
+        paths: std::collections::BTreeSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.updated_paths != paths {
+            self.updated_paths = paths;
+            cx.notify();
+        }
+    }
+
+    /// Whether the file at `path` changed in the update just made.
+    pub(crate) fn changed_in_update(&self, path: &str) -> bool {
+        self.updated_paths.contains(path)
+    }
+
     /// How many private findings are about one file, for its row.
     pub(crate) fn finding_count(&self, file: &FileId) -> usize {
         self.findings
@@ -709,13 +733,15 @@ impl ReviewDetail {
     ///
     /// Returns whether the finding's file is part of the comparison on screen.
     pub(crate) fn reveal_finding(&mut self, finding: &Finding, cx: &mut Context<Self>) -> bool {
-        let Some(file) = finding.target().file_context() else {
-            return true;
+        let Some(file) = finding.shown_file() else {
+            // A comparison finding is everywhere; a finding whose file left the
+            // review is nowhere on screen.
+            return !finding.is_unmatched();
         };
         if !self.select_file(file.file(), cx) {
             return false;
         }
-        if let FindingTarget::Line(file, line) = finding.target() {
+        if let Shown::Line(file, line) = finding.shown() {
             let position =
                 DiffLinePosition::new(file.path().to_owned(), diff_side(line.side()), line.line());
             self.diff
@@ -1701,6 +1727,23 @@ fn remove_handler(detail: &Entity<ReviewDetail>) -> FindingHandler {
     })
 }
 
+fn card_handlers(detail: &Entity<ReviewDetail>) -> findings::CardHandlers {
+    let emit = |detail: &Entity<ReviewDetail>, event: fn(FindingId) -> DetailEvent| {
+        let detail = detail.clone();
+        let handler: FindingHandler = std::rc::Rc::new(move |id, _, cx| {
+            let id = id.clone();
+            detail.update(cx, |_, cx| cx.emit(event(id)));
+        });
+        handler
+    };
+    findings::CardHandlers {
+        edit: edit_handler(detail),
+        remove: remove_handler(detail),
+        place: emit(detail, DetailEvent::PlaceUnmatched),
+        keep: emit(detail, DetailEvent::KeepUnmatched),
+    }
+}
+
 /// A diff side as the review model names it.
 fn side_of(side: DiffSide) -> Side {
     match side {
@@ -1855,13 +1898,13 @@ impl ReviewDetail {
             .findings
             .iter()
             .flatten()
-            .filter(|finding| matches!(finding.target(), FindingTarget::Line(..)))
+            .filter(|finding| matches!(finding.shown(), Shown::Line(..)))
             .cloned()
             .collect();
         let mut annotations: Vec<DiffAnnotation> = lines
             .iter()
-            .filter_map(|finding| match finding.target() {
-                FindingTarget::Line(file, line) => Some(DiffAnnotation::line(
+            .filter_map(|finding| match finding.shown() {
+                Shown::Line(file, line) => Some(DiffAnnotation::line(
                     line_card_id(finding.id()),
                     DiffLinePosition::new(
                         file.path().to_owned(),
@@ -1906,6 +1949,7 @@ impl ReviewDetail {
         let thread_cards = std::rc::Rc::new(shown_threads);
         let reply = reply_handler(&detail);
         let choose = select_handler(&detail);
+        let handlers = card_handlers(&detail);
         let diff = diff
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
@@ -1922,13 +1966,7 @@ impl ReviewDetail {
                     .iter()
                     .find(|finding| &line_card_id(finding.id()) == annotation.id());
                 match found {
-                    Some(finding) => findings::card(
-                        "finding",
-                        finding,
-                        edit_handler(&detail),
-                        remove_handler(&detail),
-                        cx,
-                    ),
+                    Some(finding) => findings::card("finding", finding, &handlers, cx),
                     None => div().into_any_element(),
                 }
             });
@@ -2264,8 +2302,9 @@ impl ReviewDetail {
         let file = self.selected_file_id()?;
         let here: Vec<&Finding> = all
             .iter()
-            .filter(|finding| {
-                matches!(finding.target(), FindingTarget::File(context) if context.file() == &file)
+            .filter(|finding| match finding.shown() {
+                Shown::File(context) | Shown::Unmatched(Some(context)) => context.file() == &file,
+                _ => false,
             })
             .collect();
         if here.is_empty() {
@@ -2282,14 +2321,9 @@ impl ReviewDetail {
             .flex_col()
             .max_h(rems(14.))
             .overflow_y_scrollbar();
+        let handlers = card_handlers(&detail);
         for finding in here {
-            list = list.child(findings::card(
-                "file-finding",
-                finding,
-                edit_handler(&detail),
-                remove_handler(&detail),
-                cx,
-            ));
+            list = list.child(findings::card("file-finding", finding, &handlers, cx));
         }
         Some(list.into_any_element())
     }

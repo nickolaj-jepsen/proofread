@@ -20,6 +20,7 @@ pub mod identity;
 mod local_git;
 mod presentation;
 mod review_source;
+mod revisions;
 pub mod state;
 mod tools;
 mod view;
@@ -136,6 +137,10 @@ gpui_kit::actions!(
         RefreshDiscussion,
         /// Post the reply the confirmation shows, once.
         PostReply,
+        /// Replace the review with the newer revision a check found.
+        UpdateReview,
+        /// Look for a newer revision of the review on screen.
+        CheckForNewRevisions,
     ]
 );
 
@@ -329,6 +334,14 @@ pub fn init(cx: &mut App) {
         // the one the detail pane shows, whichever pane owns focus.
         KeyBinding::new("ctrl-shift-f", FollowFile, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-r", ReturnToReview, Some(WORKSPACE_KEY_CONTEXT)),
+        // Keeping up with a branch or pull request that moved is a workspace
+        // command: it acts on the review on screen, whichever pane has focus.
+        KeyBinding::new("ctrl-shift-u", UpdateReview, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            "ctrl-alt-u",
+            CheckForNewRevisions,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
     ]);
 }
 

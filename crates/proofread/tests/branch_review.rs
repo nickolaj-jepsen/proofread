@@ -703,3 +703,396 @@ fn unrelated_histories_explain_why_there_is_no_merge_base_and_tip_to_tip_still_w
                 .is_some_and(|label| label.contains("no commit") || label.contains("No merge base"))
     });
 }
+
+// ---------------------------------------------------------------------------
+// A branch that moves while the review is open
+// ---------------------------------------------------------------------------
+
+/// Commit `files` on `reference` with `parents`, as another process does.
+fn commit_to(
+    fixture: &Diverged,
+    reference: &str,
+    parents: &[git2::Oid],
+    files: &[(&str, &str)],
+) -> git2::Oid {
+    let repository = &fixture.repository;
+    let signature = git2::Signature::new(
+        "Grace",
+        "grace@example.com",
+        &git2::Time::new(1_709_550_000, 0),
+    )
+    .expect("a signature");
+    let mut builder = repository.treebuilder(None).expect("a tree builder");
+    for (path, content) in files {
+        let blob = repository.blob(content.as_bytes()).expect("a blob");
+        builder.insert(path, blob, 0o100644).expect("an entry");
+    }
+    let tree = repository
+        .find_tree(builder.write().expect("a tree"))
+        .expect("the tree");
+    let parents: Vec<git2::Commit<'_>> = parents
+        .iter()
+        .map(|oid| repository.find_commit(*oid).expect("a parent"))
+        .collect();
+    let parents: Vec<&git2::Commit<'_>> = parents.iter().collect();
+    let id = repository
+        .commit(None, &signature, &signature, "Pushed", &tree, &parents)
+        .expect("the commit");
+    repository
+        .reference(reference, id, true, "pushed")
+        .expect("move the ref");
+    id
+}
+
+/// The slow clock the window runs while it is open.
+fn tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+fn notice(window: &gpui_kit::Window) -> Option<String> {
+    label_of(window, "proofread-revision-notice")
+}
+
+fn reviewing_topic(cx: &mut TestAppContext, fixture: &Diverged) -> AnyWindowHandle {
+    let handle = open_and_settle(cx, fixture);
+    compare(cx, handle, "main", "topic");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
+    });
+    handle
+}
+
+#[gpui_kit::test]
+fn a_rewritten_feature_and_a_moved_target_are_announced_in_their_own_words(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            notice(window).is_none(),
+            "a review that has not moved says nothing"
+        );
+    })
+    .expect("quiet");
+
+    let rewritten = commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[fixture.root],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "amended\n"),
+        ],
+    );
+    let landed = commit_to(
+        &fixture,
+        "refs/heads/main",
+        &[fixture.main_tip],
+        &[
+            ("shared.txt", "one\ntwo\n"),
+            ("base.txt", "base\n"),
+            ("target-only.txt", "landed on main\n"),
+            ("more.txt", "x\n"),
+        ],
+    );
+    tick(cx, handle);
+    let expected = format!(
+        "The feature branch was rewritten: {} → {} · The target branch moved: {} → {} (1 new commit)",
+        short(&fixture.topic_tip),
+        short(&rewritten),
+        short(&fixture.main_tip),
+        short(&landed)
+    );
+    settle_until(cx, handle, |window, _| {
+        notice(window).as_deref() == Some(expected.as_str())
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            !notice(window).unwrap().contains("new commits"),
+            "a rewrite is not called new commits"
+        );
+        assert_eq!(
+            label_of(window, "proofread-branch-target").as_deref(),
+            Some(format!("Target main · {}", short(&fixture.main_tip)).as_str()),
+            "the review is still pinned to the target it was read at"
+        );
+    })
+    .expect("announced");
+}
+
+#[gpui_kit::test]
+fn a_deleted_branch_is_said_and_offers_no_update(cx: &mut TestAppContext) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    fixture
+        .repository
+        .find_reference("refs/heads/topic")
+        .expect("topic")
+        .delete()
+        .expect("delete the branch");
+    tick(cx, handle);
+    let expected = format!(
+        "The feature branch topic was deleted: this review stays at {} and has nothing to update to.",
+        short(&fixture.topic_tip)
+    );
+    settle_until(cx, handle, |window, _| {
+        notice(window).as_deref() == Some(expected.as_str())
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("proofread-revision-update").is_none());
+        window.press("ctrl-shift-u", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            notice(window).as_deref(),
+            Some("A branch of this review was deleted, so there is nothing to update to."),
+            "the key says plainly why nothing happens"
+        );
+        assert_eq!(
+            label_of(window, "proofread-branch-feature").as_deref(),
+            Some(format!("Feature topic · {}", short(&fixture.topic_tip)).as_str()),
+            "the review stays where it was"
+        );
+    })
+    .expect("deleted");
+}
+
+#[gpui_kit::test]
+fn not_now_hides_the_notice_until_the_branch_moves_again(cx: &mut TestAppContext) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    let first = commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[fixture.topic_tip],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "v2\n"),
+        ],
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-revision-dismiss", cx);
+        window.render_frame(cx);
+        assert!(notice(window).is_none(), "Not now hides the notice");
+        assert_eq!(
+            label_of(window, "proofread-revision-behind").as_deref(),
+            Some("This review is behind: a newer revision exists."),
+            "a quiet indication stays"
+        );
+    })
+    .expect("dismissed");
+    // The same revision found again stays put aside.
+    tick(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(notice(window).is_none());
+    })
+    .expect("still dismissed");
+
+    let second = commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[first],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "v3\n"),
+        ],
+    );
+    tick(cx, handle);
+    let expected = format!(
+        "The feature branch moved: {} → {} (2 new commits)",
+        short(&fixture.topic_tip),
+        short(&second)
+    );
+    settle_until(cx, handle, |window, _| {
+        notice(window).as_deref() == Some(expected.as_str())
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-revision-behind").is_none());
+    })
+    .expect("announced again with the newest revision");
+}
+
+#[gpui_kit::test]
+fn an_update_that_cannot_be_read_leaves_the_old_review_untouched_and_can_be_tried_again(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    let pushed = commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[fixture.topic_tip],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "v2\n"),
+        ],
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice(window).is_some());
+
+    // The new commit is not readable when the update asks for it.
+    let hex = pushed.to_string();
+    let object = fixture
+        .path()
+        .join(".git/objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    let bytes = std::fs::read(&object).expect("the loose commit");
+    std::fs::remove_file(&object).expect("remove it");
+
+    let before = cx
+        .update_window(handle, |_, window, _| {
+            (
+                label_of(window, "proofread-comparison-target"),
+                label_of(window, "proofread-file-indicator"),
+                visible_label(window, "the proposal"),
+            )
+        })
+        .expect("before");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-revision-update", cx)
+    })
+    .expect("update");
+    settle_until(cx, handle, |window, _| {
+        notice(window).is_some_and(|text| text.starts_with("The review could not be updated:"))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            notice(window)
+                .unwrap()
+                .ends_with("It is still at the revisions you were reading.")
+        );
+        assert_eq!(
+            (
+                label_of(window, "proofread-comparison-target"),
+                label_of(window, "proofread-file-indicator"),
+                visible_label(window, "the proposal"),
+            ),
+            before,
+            "the old comparison is on screen, untouched"
+        );
+        assert_eq!(
+            label_of(window, "proofread-branch-feature").as_deref(),
+            Some(format!("Feature topic · {}", short(&fixture.topic_tip)).as_str())
+        );
+        assert!(window.try_find("proofread-update-summary").is_none());
+    })
+    .expect("failed");
+
+    // Once the commit is readable again, trying again updates.
+    std::fs::write(&object, bytes).expect("restore the object");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-revision-update", cx)
+    })
+    .expect("try again");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-update-summary").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-branch-feature").as_deref(),
+            Some(format!("Feature topic · {}", short(&pushed)).as_str())
+        );
+        assert!(notice(window).is_none());
+    })
+    .expect("updated");
+}
+
+#[gpui_kit::test]
+fn the_update_is_reached_and_chosen_from_the_keyboard_alone(cx: &mut TestAppContext) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    let pushed = commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[fixture.topic_tip],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "v2\n"),
+        ],
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        let mut reached = false;
+        for _ in 0..80 {
+            window.render_frame(cx);
+            if window
+                .try_find("proofread-revision-update")
+                .is_some_and(|button| button.focused() == Some(true))
+            {
+                reached = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(
+            reached,
+            "Update review is reachable with Tab and shows focus"
+        );
+        window.press("enter", cx);
+    })
+    .expect("choose Update review");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-branch-feature").as_deref()
+            == Some(format!("Feature topic · {}", short(&pushed)).as_str())
+    });
+}
+
+#[gpui_kit::test]
+fn an_update_still_being_read_never_lands_on_a_review_the_reviewer_moved_on_from(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[fixture.topic_tip],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "v2\n"),
+        ],
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice(window).is_some());
+    // Ask for the update, and in the same moment switch the review's mode: the
+    // read the update started is no longer wanted.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-revision-update", cx);
+        window.click("proofread-branch-mode/tip-to-tip", cx);
+    })
+    .expect("both commands");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
+    });
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, "proofread-branch-feature").as_deref(),
+            Some(format!("Feature topic · {}", short(&fixture.topic_tip)).as_str()),
+            "the review is still at the pinned revision, in the mode just chosen"
+        );
+        assert!(window.try_find("proofread-update-summary").is_none());
+        assert_eq!(
+            window.find("proofread-branch-mode/tip-to-tip").checked(),
+            Some(true)
+        );
+    })
+    .expect("the old update did not land");
+}

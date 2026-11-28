@@ -427,11 +427,57 @@ pub(crate) struct SavedPlace {
     pub(crate) change: usize,
 }
 
+/// What the last update of the review did, so a restart shows the same
+/// markers and notes the update left.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SavedUpdate {
+    /// The pinned base and head before the update.
+    pub(crate) from: (String, String),
+    /// The paths whose change differed from before, or were new.
+    pub(crate) changed: Vec<String>,
+    /// How many files of the earlier review left it.
+    pub(crate) left: usize,
+    /// What the update did to the reading position, in words.
+    pub(crate) notes: Vec<String>,
+}
+
+/// The most changed paths, and the longest path or note, one update keeps.
+const MAX_UPDATE_PATHS: usize = 50;
+const MAX_UPDATE_TEXT: usize = 512;
+const MAX_UPDATE_NOTES: usize = 4;
+
+impl SavedUpdate {
+    /// The update as the file can hold it: what does not fit is left out, never
+    /// cut.
+    fn bounded(self) -> Option<Self> {
+        let fits = |value: &String| !value.is_empty() && value.len() <= MAX_UPDATE_TEXT;
+        if !bounded(&self.from.0) || !bounded(&self.from.1) {
+            return None;
+        }
+        Some(Self {
+            changed: self
+                .changed
+                .into_iter()
+                .filter(|path| fits(path))
+                .take(MAX_UPDATE_PATHS)
+                .collect(),
+            notes: self
+                .notes
+                .into_iter()
+                .filter(|note| fits(note))
+                .take(MAX_UPDATE_NOTES)
+                .collect(),
+            ..self
+        })
+    }
+}
+
 /// The review that was being read, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SavedReview {
     subject: SavedSubject,
     place: SavedPlace,
+    update: Option<SavedUpdate>,
 }
 
 impl SavedReview {
@@ -467,7 +513,22 @@ impl SavedReview {
         } else {
             SavedPlace::default()
         };
-        Some(Self { subject, place })
+        Some(Self {
+            subject,
+            place,
+            update: None,
+        })
+    }
+
+    /// The same review with what its last update did.
+    pub(crate) fn with_update(mut self, update: Option<SavedUpdate>) -> Self {
+        self.update = update.and_then(SavedUpdate::bounded);
+        self
+    }
+
+    /// What the review's last update did, when it left markers.
+    pub(crate) fn update(&self) -> Option<&SavedUpdate> {
+        self.update.as_ref()
     }
 
     pub(crate) fn subject(&self) -> &SavedSubject {
@@ -504,6 +565,22 @@ struct ReviewField {
     pull_request: Option<PullRequestField>,
     #[serde(default)]
     place: Option<PlaceField>,
+    /// What the last update did. Absent in a state no update has touched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    update: Option<UpdateField>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateField {
+    from_base: String,
+    from_head: String,
+    #[serde(default)]
+    changed: Vec<String>,
+    #[serde(default)]
+    left: usize,
+    #[serde(default)]
+    notes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -659,6 +736,13 @@ impl ReviewField {
                 path: review.place.path.clone(),
                 change: review.place.change,
             }),
+            update: review.update.as_ref().map(|update| UpdateField {
+                from_base: update.from.0.clone(),
+                from_head: update.from.1.clone(),
+                changed: update.changed.clone(),
+                left: update.left,
+                notes: update.notes.clone(),
+            }),
         }
     }
 
@@ -699,7 +783,13 @@ impl ReviewField {
                 change: place.change,
             })
             .unwrap_or_default();
-        SavedReview::new(subject, place)
+        let update = self.update.map(|update| SavedUpdate {
+            from: (update.from_base, update.from_head),
+            changed: update.changed,
+            left: update.left,
+            notes: update.notes,
+        });
+        Some(SavedReview::new(subject, place)?.with_update(update))
     }
 }
 
@@ -1004,6 +1094,35 @@ mod tests {
             store.save(&state).expect("the state is written");
             assert_eq!(store.load(), state);
         }
+    }
+
+    /// What an update did comes back with the review it moved, and a state
+    /// written before updates existed has none.
+    #[test]
+    fn what_the_last_update_did_is_kept_with_the_review() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let store = StateStore::at(directory.path().join("workspace.json"));
+        let update = SavedUpdate {
+            from: ("1111".to_owned(), "2222".to_owned()),
+            changed: vec!["src/a.rs".to_owned(), "b.txt".to_owned()],
+            left: 1,
+            notes: vec![
+                "src/a.rs changed in this update, so you are at the top of the file.".to_owned(),
+            ],
+        };
+        for review in [branch_review(), pull_request_review()] {
+            let state = saved().with_review(Some(review.with_update(Some(update.clone()))));
+            store.save(&state).expect("the state is written");
+            let loaded = store.load();
+            assert_eq!(loaded, state);
+            assert_eq!(loaded.review().and_then(SavedReview::update), Some(&update));
+        }
+        // Without an update the key is not written at all.
+        store
+            .save(&saved().with_review(Some(branch_review())))
+            .expect("saved");
+        let text = std::fs::read_to_string(store.path()).expect("the file");
+        assert!(!text.contains("\"update\""), "{text}");
     }
 
     /// Supplemental: a file written before reviews were remembered still loads,

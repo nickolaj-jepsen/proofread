@@ -1,0 +1,536 @@
+//! A review that has fallen behind its source, and the update that catches it up.
+//!
+//! The review on screen is pinned: a branch or a pull request that moves
+//! afterwards does not change what the reviewer reads. This module holds what
+//! the workspace knows about that gap — which revision moved, how, and what the
+//! reviewer has said about it — and the words it is announced in. It makes no
+//! request and touches no repository; checking and updating are the workspace's
+//! commands, and this is only their record.
+
+use std::collections::BTreeSet;
+
+use proofread_review::{ChangeIdentity, Comparison, FileId};
+
+/// One side of a review that moved, by the names a reviewer reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Move {
+    /// What the side is called: `feature branch`, `target branch`, `head`,
+    /// `base`.
+    pub(crate) role: &'static str,
+    /// The name it was pinned by (a branch name; empty when the forge gave none).
+    pub(crate) name: String,
+    /// The full id it is pinned to.
+    pub(crate) from: String,
+    /// The full id it is now, or nothing when it is gone.
+    pub(crate) to: Option<String>,
+    pub(crate) kind: MoveKind,
+}
+
+/// How a side moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MoveKind {
+    /// The pinned commit is behind the new tip by this many commits.
+    Commits(usize),
+    /// The pinned commit is not behind the new tip: history was rewritten.
+    Rewritten,
+    /// Only the forge's word that it moved: it says nothing about how.
+    #[allow(dead_code)] // until pull requests are checked
+    Newer,
+    /// The branch no longer exists.
+    Deleted,
+}
+
+fn short(id: &str) -> String {
+    id.chars().take(7).collect()
+}
+
+/// Where a gap was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// Branches of a local repository.
+    Local,
+    /// A pull request on a forge, named by the provider's title.
+    #[allow(dead_code)] // until pull requests are checked
+    Forge,
+}
+
+/// What a check found newer than what the review is pinned to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Behind {
+    pub(crate) origin: Origin,
+    /// The side or sides that moved, the feature or head first.
+    pub(crate) moves: Vec<Move>,
+}
+
+impl Behind {
+    /// Whether there is anything to update to: a deleted branch has no newer
+    /// revision, so the review can only stay where it is.
+    pub(crate) fn can_update(&self) -> bool {
+        !self.moves.iter().any(|m| m.kind == MoveKind::Deleted)
+    }
+
+    /// The sentence the notice says.
+    pub(crate) fn text(&self) -> String {
+        match self.origin {
+            Origin::Local => self
+                .moves
+                .iter()
+                .map(local_sentence)
+                .collect::<Vec<_>>()
+                .join(" · "),
+            Origin::Forge => forge_sentence(&self.moves),
+        }
+    }
+
+    /// The same facts with every id in full, for the tooltip and the accessible
+    /// name.
+    pub(crate) fn full(&self) -> String {
+        self.moves
+            .iter()
+            .map(|m| match &m.to {
+                Some(to) => format!("{} {}: {} → {}", m.role, m.name, m.from, to),
+                None => format!("{} {}: {} → gone", m.role, m.name, m.from),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn plural(count: usize) -> String {
+    match count {
+        1 => "1 new commit".to_owned(),
+        count => format!("{count} new commits"),
+    }
+}
+
+fn local_sentence(m: &Move) -> String {
+    let capital = {
+        let mut chars = m.role.chars();
+        chars
+            .next()
+            .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+            .unwrap_or_default()
+    };
+    let arrow =
+        m.to.as_deref()
+            .map(|to| format!("{} → {}", short(&m.from), short(to)));
+    match (&m.kind, arrow) {
+        (MoveKind::Deleted, _) => format!(
+            "The {} {} was deleted: this review stays at {} and has nothing to update to.",
+            m.role,
+            m.name,
+            short(&m.from)
+        ),
+        (MoveKind::Commits(count), Some(arrow)) => {
+            format!("The {} moved: {arrow} ({})", m.role, plural(*count))
+        }
+        (MoveKind::Rewritten, Some(arrow)) => {
+            format!("The {} was rewritten: {arrow}", m.role)
+        }
+        (_, Some(arrow)) => format!("{capital} moved: {arrow}"),
+        (_, None) => format!("{capital} moved"),
+    }
+}
+
+fn forge_sentence(moves: &[Move]) -> String {
+    let arrow = |m: &Move| match &m.to {
+        Some(to) => format!("{} → {}", short(&m.from), short(to)),
+        None => short(&m.from),
+    };
+    match moves {
+        [only] => format!("GitHub has a newer {}: {}", only.role, arrow(only)),
+        many => {
+            let roles = many
+                .iter()
+                .map(|m| m.role)
+                .collect::<Vec<_>>()
+                .join(" and ");
+            let each = many
+                .iter()
+                .map(|m| format!("{} {}", m.role, arrow(m)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("GitHub has a newer {roles}: {each}")
+        }
+    }
+}
+
+/// Where a check or an update stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Progress {
+    #[default]
+    Idle,
+    Working,
+    /// It failed, in the words shown to the reviewer.
+    Failed(String),
+}
+
+/// What an update did, kept so the reviewer can see where to look.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Applied {
+    /// What the two sides are called: `target`/`feature`, or `base`/`head`.
+    pub(crate) roles: (&'static str, &'static str),
+    /// The pinned base and head before.
+    pub(crate) from: (String, String),
+    /// The pinned base and head now.
+    pub(crate) to: (String, String),
+    /// The paths whose change differs from before, or is new.
+    pub(crate) changed: BTreeSet<String>,
+    /// How many files of the earlier review are no longer in it.
+    pub(crate) left: usize,
+    /// What the update did to where the reviewer was reading.
+    pub(crate) notes: Vec<String>,
+}
+
+impl Applied {
+    /// The line the header carries after an update: what the review moved from
+    /// and to, and how many files differ from before.
+    pub(crate) fn summary(&self) -> String {
+        let count = match self.changed.len() {
+            0 => "no file's changes differ from before".to_owned(),
+            1 => "1 file changed since your last read".to_owned(),
+            count => format!("{count} files changed since your last read"),
+        };
+        let mut sides = Vec::new();
+        for (role, from, to) in [
+            (self.roles.0, &self.from.0, &self.to.0),
+            (self.roles.1, &self.from.1, &self.to.1),
+        ] {
+            if from != to {
+                sides.push(format!("{role} {} → {}", short(from), short(to)));
+            }
+        }
+        let mut text = format!("Updated · {} · {count}", sides.join(", "));
+        if self.left > 0 {
+            text.push_str(&format!(
+                " · {} left the review",
+                match self.left {
+                    1 => "1 file".to_owned(),
+                    left => format!("{left} files"),
+                }
+            ));
+        }
+        text
+    }
+
+    /// The same facts with every id in full.
+    pub(crate) fn full(&self) -> String {
+        format!(
+            "{} {} → {}\n{} {} → {}",
+            self.roles.0, self.from.0, self.to.0, self.roles.1, self.from.1, self.to.1
+        )
+    }
+}
+
+/// What an update does to where the reviewer is, and which files to look at.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UpdatePlan {
+    /// The file, its path and the change to land on, when the reviewer's file is
+    /// still in the review. `None` means the first file.
+    pub(crate) landing: Option<(FileId, String, usize)>,
+    /// What the update did to the reading position, in words, when it did
+    /// anything.
+    pub(crate) notes: Vec<String>,
+    /// The paths whose change differs from before, or is new.
+    pub(crate) changed: BTreeSet<String>,
+    /// How many files of the earlier review are no longer in it.
+    pub(crate) left: usize,
+}
+
+/// Decide where the reviewer lands in `new`, and which files differ from `old`.
+///
+/// `place` is the file (identity and path) and the change the reviewer was on.
+/// A file is the same file when its identity or its path is still in the
+/// comparison; its change is the same when before/after paths, contents and
+/// modes all match. A reviewer is never moved silently: every move says why.
+pub(crate) fn plan_update(
+    old: Option<&Comparison>,
+    place: Option<(&FileId, &str, usize)>,
+    new: &Comparison,
+) -> UpdatePlan {
+    let counterpart = |id: &FileId, path: &str| {
+        new.file(id)
+            .or_else(|| new.files().iter().find(|file| file.path() == path))
+    };
+    let mut changed = BTreeSet::new();
+    let mut left = 0;
+    if let Some(old) = old {
+        for file in new.files() {
+            let before = old.file(file.id()).or_else(|| {
+                old.files()
+                    .iter()
+                    .find(|earlier| earlier.path() == file.path())
+            });
+            let same =
+                before.is_some_and(|before| ChangeIdentity::of(before) == ChangeIdentity::of(file));
+            if !same {
+                changed.insert(file.path().to_owned());
+            }
+        }
+        left = old
+            .files()
+            .iter()
+            .filter(|earlier| counterpart(earlier.id(), earlier.path()).is_none())
+            .count();
+    }
+    let mut notes = Vec::new();
+    let mut landing = None;
+    if let (Some(old), Some((id, path, change))) = (old, place) {
+        match counterpart(id, path) {
+            Some(file) => {
+                let identical = old
+                    .file(id)
+                    .or_else(|| old.files().iter().find(|earlier| earlier.path() == path))
+                    .is_some_and(|before| ChangeIdentity::of(before) == ChangeIdentity::of(file));
+                if identical {
+                    landing = Some((file.id().clone(), file.path().to_owned(), change));
+                } else {
+                    landing = Some((file.id().clone(), file.path().to_owned(), 0));
+                    notes.push(format!(
+                        "{} changed in this update, so you are at the top of the file.",
+                        file.path()
+                    ));
+                }
+            }
+            None => notes.push(format!(
+                "{path} is no longer in this review, so you are on the first file."
+            )),
+        }
+    }
+    UpdatePlan {
+        landing,
+        notes,
+        changed,
+        left,
+    }
+}
+
+/// Everything the workspace knows about a review being behind.
+#[derive(Default)]
+pub(crate) struct Revisions {
+    behind: Option<Behind>,
+    /// The gap the reviewer said "Not now" to.
+    dismissed: Option<Behind>,
+    pub(crate) check: Progress,
+    pub(crate) update: Progress,
+    /// A plain refusal of the last update command, such as unsaved words.
+    pub(crate) refused: Option<String>,
+    pub(crate) applied: Option<Applied>,
+    /// Whether the check under way was asked for, so it answers even when it
+    /// finds nothing.
+    pub(crate) explicit: bool,
+    /// What the last asked-for check found when there was nothing to update to.
+    pub(crate) checked: Option<String>,
+}
+
+impl Revisions {
+    /// The gap found, whether or not the reviewer has put it aside.
+    pub(crate) fn behind(&self) -> Option<&Behind> {
+        self.behind.as_ref()
+    }
+
+    /// The gap the notice announces: found and not put aside.
+    pub(crate) fn announced(&self) -> Option<&Behind> {
+        self.behind
+            .as_ref()
+            .filter(|behind| self.dismissed.as_ref() != Some(*behind))
+    }
+
+    /// Whether the reviewer put the gap aside.
+    pub(crate) fn is_dismissed(&self) -> bool {
+        self.behind.is_some() && self.behind == self.dismissed
+    }
+
+    /// Record what a check found: a gap, or none. A gap that differs from the
+    /// one put aside is announced again.
+    pub(crate) fn found(&mut self, behind: Option<Behind>) {
+        self.behind = behind;
+        self.check = Progress::Idle;
+        if self.behind.is_none() {
+            self.dismissed = None;
+        }
+    }
+
+    /// Put the current gap aside until it changes.
+    pub(crate) fn dismiss(&mut self) {
+        self.dismissed = self.behind.clone();
+    }
+
+    /// Bring a put-aside gap back into the notice.
+    pub(crate) fn restore(&mut self) {
+        self.dismissed = None;
+    }
+
+    /// Forget everything about the review that was on screen.
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// An update has been applied: the gap is closed.
+    pub(crate) fn updated(&mut self, applied: Applied) {
+        self.behind = None;
+        self.dismissed = None;
+        self.update = Progress::Idle;
+        self.check = Progress::Idle;
+        self.refused = None;
+        self.applied = Some(applied);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofread_review::{ChangedFile, ComparisonId, Content, FileSide, Snapshot, SnapshotId};
+
+    fn comparison(files: Vec<(&str, &str)>) -> Comparison {
+        Comparison::new(
+            ComparisonId::new("c"),
+            Snapshot::new(SnapshotId::new("o"), "base"),
+            Snapshot::new(SnapshotId::new("m"), "head"),
+            files.into_iter().map(|(path, text)| {
+                ChangedFile::new(
+                    FileId::new(path),
+                    FileSide::present(path, Content::text("old\n")),
+                    FileSide::present(path, Content::text(text)),
+                )
+            }),
+        )
+    }
+
+    #[test]
+    fn an_identical_change_keeps_the_place_and_a_changed_one_goes_to_the_top() {
+        let old = comparison(vec![("a.rs", "a\n"), ("b.rs", "b\n")]);
+        let new = comparison(vec![("a.rs", "a\n"), ("b.rs", "B\n"), ("c.rs", "c\n")]);
+        let plan = plan_update(Some(&old), Some((&FileId::new("a.rs"), "a.rs", 2)), &new);
+        assert_eq!(
+            plan.landing,
+            Some((FileId::new("a.rs"), "a.rs".to_owned(), 2))
+        );
+        assert!(plan.notes.is_empty());
+        assert_eq!(
+            plan.changed,
+            BTreeSet::from(["b.rs".to_owned(), "c.rs".to_owned()])
+        );
+
+        let plan = plan_update(Some(&old), Some((&FileId::new("b.rs"), "b.rs", 1)), &new);
+        assert_eq!(
+            plan.landing,
+            Some((FileId::new("b.rs"), "b.rs".to_owned(), 0))
+        );
+        assert_eq!(
+            plan.notes,
+            vec!["b.rs changed in this update, so you are at the top of the file.".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_file_that_left_the_review_says_so_and_lands_on_the_first_file() {
+        let old = comparison(vec![("a.rs", "a\n"), ("b.rs", "b\n")]);
+        let new = comparison(vec![("a.rs", "a\n")]);
+        let plan = plan_update(Some(&old), Some((&FileId::new("b.rs"), "b.rs", 0)), &new);
+        assert_eq!(plan.landing, None);
+        assert_eq!(plan.left, 1);
+        assert_eq!(
+            plan.notes,
+            vec!["b.rs is no longer in this review, so you are on the first file.".to_owned()]
+        );
+    }
+
+    fn moved(role: &'static str, kind: MoveKind) -> Move {
+        Move {
+            role,
+            name: "topic".to_owned(),
+            from: "abc1234000000000000000000000000000000000".to_owned(),
+            to: Some("def5678000000000000000000000000000000000".to_owned()),
+            kind,
+        }
+    }
+
+    #[test]
+    fn a_branch_that_gained_commits_says_how_many() {
+        let behind = Behind {
+            origin: Origin::Local,
+            moves: vec![moved("feature branch", MoveKind::Commits(2))],
+        };
+        assert_eq!(
+            behind.text(),
+            "The feature branch moved: abc1234 → def5678 (2 new commits)"
+        );
+        let one = Behind {
+            origin: Origin::Local,
+            moves: vec![moved("target branch", MoveKind::Commits(1))],
+        };
+        assert_eq!(
+            one.text(),
+            "The target branch moved: abc1234 → def5678 (1 new commit)"
+        );
+    }
+
+    #[test]
+    fn rewritten_history_is_not_called_new_commits() {
+        let behind = Behind {
+            origin: Origin::Local,
+            moves: vec![moved("feature branch", MoveKind::Rewritten)],
+        };
+        let text = behind.text();
+        assert_eq!(text, "The feature branch was rewritten: abc1234 → def5678");
+        assert!(!text.contains("new commit"));
+        assert!(behind.can_update());
+    }
+
+    #[test]
+    fn a_deleted_branch_offers_no_update() {
+        let mut gone = moved("feature branch", MoveKind::Deleted);
+        gone.to = None;
+        let behind = Behind {
+            origin: Origin::Local,
+            moves: vec![gone],
+        };
+        assert!(!behind.can_update());
+        assert!(behind.text().contains("was deleted"));
+        assert!(behind.text().contains("nothing to update to"));
+    }
+
+    #[test]
+    fn a_pull_request_says_which_of_head_and_base_the_forge_moved() {
+        let head = Behind {
+            origin: Origin::Forge,
+            moves: vec![moved("head", MoveKind::Newer)],
+        };
+        assert_eq!(head.text(), "GitHub has a newer head: abc1234 → def5678");
+        let both = Behind {
+            origin: Origin::Forge,
+            moves: vec![
+                moved("base", MoveKind::Newer),
+                moved("head", MoveKind::Newer),
+            ],
+        };
+        assert_eq!(
+            both.text(),
+            "GitHub has a newer base and head: base abc1234 → def5678, head abc1234 → def5678"
+        );
+    }
+
+    #[test]
+    fn putting_a_gap_aside_lasts_until_it_changes() {
+        let mut revisions = Revisions::default();
+        let first = Behind {
+            origin: Origin::Local,
+            moves: vec![moved("feature branch", MoveKind::Commits(1))],
+        };
+        revisions.found(Some(first.clone()));
+        assert!(revisions.announced().is_some());
+        revisions.dismiss();
+        assert!(revisions.announced().is_none());
+        assert!(revisions.is_dismissed());
+        // The same gap found again stays put aside.
+        revisions.found(Some(first));
+        assert!(revisions.announced().is_none());
+        // A further move is announced again.
+        revisions.found(Some(Behind {
+            origin: Origin::Local,
+            moves: vec![moved("feature branch", MoveKind::Commits(2))],
+        }));
+        assert!(revisions.announced().is_some());
+    }
+}

@@ -363,6 +363,8 @@ pub(crate) struct RowState<'a> {
     pub(crate) threads: usize,
     /// Its coverage, while coverage is shown.
     pub(crate) mark: Option<&'a FileMark>,
+    /// Whether its change differs from before the last review update.
+    pub(crate) updated: bool,
     /// Whether it is the file on show.
     pub(crate) selected: bool,
     /// Whether the list holds the keyboard.
@@ -391,6 +393,7 @@ pub(crate) fn file_row(
         findings,
         threads,
         mark,
+        updated,
         selected,
         keyboard,
     } = state;
@@ -415,6 +418,9 @@ pub(crate) fn file_row(
             }
             if threads > 0 {
                 label = format!("{label}, {}", crate::discussion::count_phrase(threads));
+            }
+            if updated {
+                label = format!("{label}, changed since your last read");
             }
             match mark {
                 Some(FileMark::Reviewed {
@@ -547,6 +553,22 @@ pub(crate) fn file_row(
         })
         // A file with GitHub threads says so in text too. Those are other
         // people's words, so the mark differs from the private pencil.
+        .when(updated, |this| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "proofread-file-updated/{}",
+                        entry.id.as_str()
+                    )))
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label("Changed since your last read")
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.primary)
+                    .child("Δ updated"),
+            )
+        })
         .when(threads > 0, |this| {
             this.child(
                 div()

@@ -193,6 +193,11 @@ impl Proofread {
         cx.notify();
     }
 
+    /// Whether a reply is being written.
+    pub(super) fn discussion_editor_open(&self) -> bool {
+        self.discussion.editor.is_some()
+    }
+
     fn touch_discussion(&mut self, cx: &mut Context<Self>) {
         self.discussion.local += 1;
         self.sync_discussion(cx);

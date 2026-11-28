@@ -100,7 +100,7 @@ impl Proofread {
         self.push_findings(cx);
     }
 
-    fn push_findings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn push_findings(&mut self, cx: &mut Context<Self>) {
         let shown = self.findings.draft().map(|draft| draft.findings().to_vec());
         self.detail
             .update(cx, |detail, cx| detail.set_findings(shown, cx));
@@ -125,6 +125,8 @@ impl Proofread {
             DetailEvent::WriteOnComparison => self.write_on_comparison(window, cx),
             DetailEvent::Edit(id) => self.edit_finding(id, window, cx),
             DetailEvent::Remove(id) => self.remove_finding(id, cx),
+            DetailEvent::PlaceUnmatched(id) => self.place_unmatched(id, cx),
+            DetailEvent::KeepUnmatched(id) => self.keep_unmatched(id, cx),
             DetailEvent::ReplyTo(_) | DetailEvent::SelectThread(_) => {
                 self.on_thread_event(event, window, cx);
             }
@@ -315,6 +317,76 @@ impl Proofread {
             window,
             cx,
         );
+    }
+
+    /// Place an unmatched finding on the line the reviewer selected in the diff.
+    ///
+    /// The reviewer chooses; nothing is guessed. The finding keeps what it was
+    /// written on as history, and the new place is a new anchor.
+    pub(super) fn place_unmatched(&mut self, id: &FindingId, cx: &mut Context<Self>) {
+        let Some(against) = self.current_context(cx) else {
+            return;
+        };
+        let pick = self.detail.read(cx).selected_line(cx);
+        let Some(pick) = pick else {
+            self.findings.say(
+                "Select the line first: click its line number in the diff, then choose Place on                  selected line again.",
+            );
+            cx.notify();
+            return;
+        };
+        let target = {
+            let detail = self.detail.read(cx);
+            detail
+                .file_at_path(&pick.path)
+                .zip(detail.comparison().cloned())
+        };
+        let Some((file, comparison)) = target else {
+            self.findings
+                .say("That line is not in a file of this review.");
+            cx.notify();
+            return;
+        };
+        match self
+            .findings
+            .place_on_line(id, &comparison, &against, &file, pick.side, pick.line)
+        {
+            Ok(()) => {
+                if self.findings.notice().is_none() {
+                    self.findings.say(format!(
+                        "The private finding is now on line {} of {}. What it was written on is \
+                         kept with it.",
+                        pick.line, pick.path
+                    ));
+                }
+            }
+            Err(_) => self.findings.say(
+                "That line has no text to place a finding on, or the finding is not waiting for \
+                 a place. Choose another line.",
+            ),
+        }
+        self.push_findings(cx);
+    }
+
+    /// Keep an unmatched finding as it is: still a line finding, labelled, and
+    /// not placed anywhere.
+    pub(super) fn keep_unmatched(&mut self, id: &FindingId, cx: &mut Context<Self>) {
+        if self.findings.keep_unmatched(id).is_ok() && self.findings.notice().is_none() {
+            self.findings
+                .say("The private finding is kept as it is, not placed on any line.");
+        }
+        self.push_findings(cx);
+    }
+
+    /// The comparison on screen as the findings now stand on it.
+    fn current_context(&self, cx: &App) -> Option<ComparisonContext> {
+        let scope = self.shown_scope(cx)?;
+        let comparison = self.detail.read(cx).comparison()?;
+        Some(ComparisonContext::new(
+            comparison,
+            scope.base_revision,
+            scope.head_revision,
+        ))
     }
 
     fn remove_finding(&mut self, id: &FindingId, cx: &mut Context<Self>) {
@@ -740,9 +812,28 @@ impl Proofread {
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_finding(&id, cx))
             };
             let label = format!("{}: {}", findings::place(finding), finding.text());
-            let provenance = findings::written_against(finding);
+            let mut provenance = findings::written_against(finding);
+            for note in [
+                findings::update_note(finding),
+                findings::written_on_note(finding),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                provenance.push_str(&format!(" · {note}"));
+            }
             let described = format!("{label}. {provenance}");
-            let has_place = finding.target().file_context().is_some();
+            let has_place = finding.shown_file().is_some();
+            let unmatched = finding.is_unmatched() && !finding.is_kept_unmatched();
+            let can_place = unmatched && matches!(finding.target(), FindingTarget::Line(..));
+            let keep = {
+                let id = id.clone();
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.keep_unmatched(&id, cx))
+            };
+            let place_selected = {
+                let id = id.clone();
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.place_unmatched(&id, cx))
+            };
             rows = rows.child(
                 div()
                     .id(ElementId::Name(
@@ -784,6 +875,34 @@ impl Proofread {
                             .label("Show")
                             .accessibility_label("Show where this private finding is")
                             .on_click(go),
+                        )
+                    })
+                    .when(can_place, |this| {
+                        this.child(
+                            Button::new(ElementId::Name(
+                                format!("proofread-draft-place/{}", id.as_str()).into(),
+                            ))
+                            .xsmall()
+                            .ghost()
+                            .label("Place on selected line")
+                            .accessibility_label(
+                                "Place this private finding on the line selected in the diff",
+                            )
+                            .on_click(place_selected),
+                        )
+                    })
+                    .when(unmatched, |this| {
+                        this.child(
+                            Button::new(ElementId::Name(
+                                format!("proofread-draft-keep/{}", id.as_str()).into(),
+                            ))
+                            .xsmall()
+                            .ghost()
+                            .label("Keep as it is")
+                            .accessibility_label(
+                                "Keep this private finding as it is, not placed on any line",
+                            )
+                            .on_click(keep),
                         )
                     })
                     .child(

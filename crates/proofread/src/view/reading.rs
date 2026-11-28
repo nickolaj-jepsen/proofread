@@ -141,6 +141,7 @@ impl Proofread {
                                     findings: detail.finding_count(entry.id()),
                                     threads: detail.thread_count(entry.path()),
                                     mark: detail.file_mark(entry.id()),
+                                    updated: detail.changed_in_update(entry.path()),
                                     selected: selected == Some(index),
                                     keyboard,
                                 },

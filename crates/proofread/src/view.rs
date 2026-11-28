@@ -66,6 +66,7 @@ mod findings;
 mod pull_request;
 mod reading;
 mod resume;
+mod revisions;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, CloseDraft, CompareBranches,
     DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT,
@@ -79,6 +80,7 @@ use crate::{
     UnmarkReviewed, WORKSPACE_KEY_CONTEXT, WriteComparisonFinding, WriteFileFinding,
     WriteLineFinding,
 };
+use crate::{CheckForNewRevisions, UpdateReview};
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, ToggleKeys};
 use discussion::DiscussionState;
 use findings::FindingEditor;
@@ -445,6 +447,16 @@ pub struct Proofread {
     /// Whether the checkout that is being reopened must leave a resumed pull
     /// request on screen when it arrives.
     keep_forge_through_restore: bool,
+    /// What the workspace knows about the review being behind its source.
+    revisions: crate::revisions::Revisions,
+    /// The update that was asked for and has not been applied yet.
+    pending_update: Option<revisions::PendingUpdate>,
+    /// How many slow-clock ticks have passed.
+    revision_ticks: u32,
+    /// The slow clock that looks for newer revisions.
+    _revision_clock: Task<()>,
+    /// Looks again when the window is activated.
+    _activation: Subscription,
 }
 
 impl Proofread {
@@ -575,6 +587,26 @@ impl Proofread {
                 cx.notify();
             }
         });
+        // A review is pinned, so a branch or pull request that moves is noticed
+        // here and announced, never applied.
+        let revision_clock = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(revisions::LOCAL_CHECK_INTERVAL)
+                    .await;
+                if this
+                    .update(cx, |this, cx| this.on_revision_tick(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.check_for_revisions(false, cx);
+            }
+        });
         let mut this = Self {
             split: cx.new(|_| ResizableState::default()),
             split_viewport_width: window.viewport_size().width,
@@ -636,6 +668,11 @@ impl Proofread {
             resume: None,
             committed_review: None,
             keep_forge_through_restore: false,
+            revisions: crate::revisions::Revisions::default(),
+            pending_update: None,
+            revision_ticks: 0,
+            _revision_clock: revision_clock,
+            _activation: activation,
         };
         // Applied before the first frame, so a saved width can never arrive late
         // and overwrite a layout the reviewer has already chosen here.
@@ -923,7 +960,7 @@ impl Proofread {
                 return;
             }
             self.select_comparison(first, cx);
-            self.finish_forge_resume();
+            self.finish_forge_resume(cx);
             self.note_review(cx);
         }
     }
@@ -972,6 +1009,8 @@ impl Proofread {
         self.selected = None;
         self.description_open = false;
         self.branch = None;
+        self.pending_update = None;
+        self.revisions.clear();
         self.branch_target = None;
         self.before_branch = None;
         self.selected_group = None;
@@ -1075,7 +1114,15 @@ impl Proofread {
 
     /// React to the local capability: an opened repository, a page, or a commit.
     fn on_local_event(&mut self, event: LocalGitEvent, cx: &mut Context<Self>) {
+        // An update's own read is applied or failed as one step; it is never
+        // the review's own read.
+        if self.on_update_read(&event, cx) {
+            return;
+        }
         match event {
+            LocalGitEvent::TipsChecked { base, head, result } => {
+                self.on_tips_checked(&base, &head, result, cx);
+            }
             LocalGitEvent::RepositoryChanged => {
                 self.advance_pending_ref_tip(cx);
                 self.advance_pending_follow(cx);
@@ -1181,7 +1228,7 @@ impl Proofread {
                 self.detail.update(cx, |detail, cx| {
                     detail.show_prepared(&shown, *presentation, cx)
                 });
-                self.finish_branch_resume(&request);
+                self.finish_branch_resume(&request, cx);
                 self.note_review(cx);
                 cx.notify();
             }
@@ -1550,6 +1597,8 @@ impl Proofread {
 
     /// Read the branch comparison again, whatever was on screen.
     fn start_branch(&mut self, request: BranchRequest, cx: &mut Context<Self>) {
+        // A read of the review itself supersedes an update still being read.
+        self.cancel_update();
         let id = request.comparison_id();
         self.selected = Some(id.clone());
         self.selected_group = None;
@@ -1642,6 +1691,11 @@ impl Proofread {
         if self.branch.take().is_none() {
             return false;
         }
+        self.pending_update = None;
+        self.revisions.clear();
+        self.detail.update(cx, |detail, cx| {
+            detail.set_updated_paths(Default::default(), cx)
+        });
         self.local.update(cx, |local, _| local.cancel_branch());
         self.selected = None;
         self.selected_group = None;
@@ -4230,6 +4284,7 @@ impl Proofread {
                 .min_h_0()
                 .children(self.render_resume_notice(cx))
                 .child(self.render_metadata(&entry, cx))
+                .children(self.render_revision_notices(cx))
                 .children(self.render_finding_notice(cx))
                 .children(self.render_draft_panel(window, cx))
                 .children(self.render_discussion_notice(cx))
@@ -4849,6 +4904,12 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &crate::RefreshDiscussion, _, cx| {
                 this.refresh_discussion(cx);
+            }))
+            .on_action(cx.listener(|this, _: &UpdateReview, _, cx| {
+                this.update_review(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CheckForNewRevisions, _, cx| {
+                this.check_for_revisions(true, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleDraft, window, cx| {
                 this.toggle_draft(window, cx);

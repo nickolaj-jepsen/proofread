@@ -23,8 +23,10 @@ use proofread_review::{ReviewId, ReviewSourceId};
 use super::*;
 use crate::detail::DetailPosition;
 use crate::findings::{ReviewScope, branch_draft_key};
+use crate::revisions::Applied;
 use crate::state::{
     SavedBranch, SavedPlace, SavedPullRequest, SavedReview, SavedRevision, SavedSubject,
+    SavedUpdate,
 };
 
 /// A review being brought back, and where that stands.
@@ -134,7 +136,8 @@ impl Proofread {
                     mode: request.mode(),
                 }),
                 place,
-            );
+            )
+            .map(|review| review.with_update(self.saved_update()));
         }
         if matches!(self.active, Some(ActiveSource::Forge { .. })) {
             let host = self.extensions.read(cx);
@@ -165,9 +168,52 @@ impl Proofread {
                     draft_review: scope.review.as_str().to_owned(),
                 }),
                 place,
-            );
+            )
+            .map(|review| review.with_update(self.saved_update()));
         }
         None
+    }
+
+    /// What the last update did, as the state file keeps it.
+    fn saved_update(&self) -> Option<SavedUpdate> {
+        let applied = self.revisions.applied.as_ref()?;
+        Some(SavedUpdate {
+            from: applied.from.clone(),
+            changed: applied.changed.iter().cloned().collect(),
+            left: applied.left,
+            notes: applied.notes.clone(),
+        })
+    }
+
+    /// Bring back the markers and notes the last update of a resumed review
+    /// left, so the review reads as it did when it was closed.
+    pub(super) fn restore_update_record(&mut self, review: &SavedReview, cx: &mut Context<Self>) {
+        let Some(update) = review.update() else {
+            return;
+        };
+        let (roles, to) = match review.subject() {
+            SavedSubject::Branch(branch) => (
+                ("target", "feature"),
+                (
+                    branch.target.id().to_owned(),
+                    branch.feature.id().to_owned(),
+                ),
+            ),
+            SavedSubject::PullRequest(pull) => {
+                (("base", "head"), (pull.base.clone(), pull.head.clone()))
+            }
+        };
+        let changed: std::collections::BTreeSet<String> = update.changed.iter().cloned().collect();
+        self.revisions.applied = Some(Applied {
+            roles,
+            from: update.from.clone(),
+            to,
+            changed: changed.clone(),
+            left: update.left,
+            notes: update.notes.clone(),
+        });
+        self.detail
+            .update(cx, |detail, cx| detail.set_updated_paths(changed, cx));
     }
 
     /// Where the detail region is in `comparison`, when it shows it.
@@ -262,7 +308,7 @@ impl Proofread {
     }
 
     /// The resumed branch comparison is on screen: the review is back.
-    pub(super) fn finish_branch_resume(&mut self, request: &BranchRequest) {
+    pub(super) fn finish_branch_resume(&mut self, request: &BranchRequest, cx: &mut Context<Self>) {
         let Some(resume) = &self.resume else {
             return;
         };
@@ -273,7 +319,11 @@ impl Proofread {
             && branch.feature.id() == request.head().id()
             && branch.mode == request.mode();
         if same {
+            let review = resume.review.clone();
             self.resume = None;
+            self.restore_update_record(&review, cx);
+            // The branch may have moved while the application was closed.
+            self.check_for_revisions(false, cx);
         }
     }
 
@@ -392,13 +442,17 @@ impl Proofread {
     }
 
     /// The pull request is on screen at the revisions that were read.
-    pub(super) fn finish_forge_resume(&mut self) {
-        if self
+    pub(super) fn finish_forge_resume(&mut self, cx: &mut Context<Self>) {
+        let review = self
             .resume
             .as_ref()
-            .is_some_and(|resume| matches!(resume.review.subject(), SavedSubject::PullRequest(_)))
-        {
+            .filter(|resume| matches!(resume.review.subject(), SavedSubject::PullRequest(_)))
+            .map(|resume| resume.review.clone());
+        if let Some(review) = review {
             self.resume = None;
+            self.restore_update_record(&review, cx);
+            // The pull request may have moved while the application was closed.
+            self.check_for_revisions(false, cx);
         }
     }
 
