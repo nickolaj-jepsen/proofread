@@ -1,11 +1,14 @@
 //! The application-owned workspace state kept between runs.
 //!
 //! What a restart may bring back is deliberately narrow: the repositories the
-//! reviewer visited, the worktree they were last in, and the width they gave the
-//! history pane. Nothing here describes a review — no selected commit, parent,
-//! tool, plugin approval, comment, or checkout request is written, because those
-//! belong to the session that produced them and to owners that outlive a
-//! restart only by being read again.
+//! reviewer visited, the worktree they were last in, the width they gave the
+//! history pane, and the one review they were reading — which comparison, at
+//! which pinned revisions, in which mode, and the file and change they were on.
+//! No selected commit, parent, tool, plugin approval, comment, or checkout
+//! request is written, because those belong to the session that produced them
+//! and to owners that outlive a restart only by being read again. The findings
+//! of a review are not here either: they live in the review's own draft file
+//! (`drafts.rs`), which this record only points at.
 //!
 //! The file lives in the standard per-user state directory, outside every
 //! repository, and is written atomically: a torn write can lose the latest
@@ -18,15 +21,23 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use proofread_review::BranchComparisonMode;
 use serde::{Deserialize, Serialize};
 
-/// The only document version this build writes and understands.
-const STATE_VERSION: u32 = 1;
+/// The document version this build writes.
+const STATE_VERSION: u32 = 2;
+
+/// The oldest document version this build still reads. Version 1 is the same
+/// document without a review.
+const OLDEST_STATE_VERSION: u32 = 1;
+
+/// The furthest change index kept: a position beyond any real file is noise.
+const MAX_SAVED_CHANGE: usize = 1_000_000;
 
 /// The most bytes this owner will read or write.
 ///
-/// The largest document the field bounds below allow is under half of this, so
-/// everything this build writes can be read back; the cap exists so a corrupted
+/// The largest document the field bounds below allow is under three quarters of
+/// this, so everything this build writes can be read back; the cap exists so a corrupted
 /// or hostile file is refused before it is parsed, not so that normal state can
 /// approach it.
 const MAX_STATE_BYTES: usize = 256 * 1024;
@@ -109,7 +120,7 @@ impl StateStore {
         let Ok(document) = serde_json::from_str::<Document>(&text) else {
             return SavedWorkspace::default();
         };
-        if document.version != STATE_VERSION {
+        if !(OLDEST_STATE_VERSION..=STATE_VERSION).contains(&document.version) {
             return SavedWorkspace::default();
         }
         document.into_saved()
@@ -201,6 +212,7 @@ pub(crate) struct SavedWorkspace {
     recents: Vec<SavedRepository>,
     active: Option<SavedWorktree>,
     history_width_rem: Option<f32>,
+    review: Option<SavedReview>,
 }
 
 impl SavedWorkspace {
@@ -238,7 +250,19 @@ impl SavedWorkspace {
             history_width_rem: history_width_rem
                 .filter(|width| width.is_finite())
                 .map(|width| width.clamp(MIN_SANE_HISTORY_WIDTH_REM, MAX_SANE_HISTORY_WIDTH_REM)),
+            review: None,
         }
+    }
+
+    /// The same state remembering the review that was being read.
+    pub(crate) fn with_review(mut self, review: Option<SavedReview>) -> Self {
+        self.review = review;
+        self
+    }
+
+    /// The review the last run was reading, when it was reading one.
+    pub(crate) fn review(&self) -> Option<&SavedReview> {
+        self.review.as_ref()
     }
 
     /// Visited repositories, most recent first.
@@ -329,6 +353,134 @@ impl SavedWorktree {
     }
 }
 
+/// One revision a review is pinned to: the name the reviewer knew it by and
+/// the full identity it meant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedRevision {
+    name: String,
+    id: String,
+}
+
+impl SavedRevision {
+    pub(crate) fn new(name: impl Into<String>, id: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            id: id.into(),
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn fits(&self) -> bool {
+        bounded(&self.name) && bounded(&self.id)
+    }
+}
+
+/// A local branch comparison: both sides pinned, and how they are compared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedBranch {
+    /// The shared identity of the repository the comparison was read from.
+    pub(crate) repository: String,
+    pub(crate) target: SavedRevision,
+    pub(crate) feature: SavedRevision,
+    pub(crate) mode: BranchComparisonMode,
+}
+
+/// A pull request opened by its address, at the revisions that were read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedPullRequest {
+    pub(crate) provider: String,
+    /// The address the reviewer opened, which is what opens it again.
+    pub(crate) address: String,
+    pub(crate) title: String,
+    pub(crate) base: String,
+    pub(crate) head: String,
+    /// The identity of the review's private draft, so the findings can be
+    /// reached even when the pull request itself cannot be fetched.
+    pub(crate) draft_source: String,
+    pub(crate) draft_review: String,
+}
+
+/// What a review is: the thing a restart opens again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SavedSubject {
+    Branch(SavedBranch),
+    PullRequest(SavedPullRequest),
+}
+
+/// Where in the review the reviewer was reading.
+///
+/// It is stated in terms of the comparison rather than of the screen: the file
+/// by its stable identity (and the path it showed, for a file whose identity
+/// changed), and the ordinal of the change in that file. Both mean the same
+/// place at any window size or zoom.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SavedPlace {
+    pub(crate) file: Option<String>,
+    pub(crate) path: Option<String>,
+    pub(crate) change: usize,
+}
+
+/// The review that was being read, and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedReview {
+    subject: SavedSubject,
+    place: SavedPlace,
+}
+
+impl SavedReview {
+    /// A review to remember, or nothing when a field is too large to write
+    /// back: the file must always be readable by the build that wrote it.
+    pub(crate) fn new(subject: SavedSubject, place: SavedPlace) -> Option<Self> {
+        let fits = match &subject {
+            SavedSubject::Branch(branch) => {
+                bounded(&branch.repository)
+                    && branch.target.fits()
+                    && branch.feature.fits()
+            }
+            SavedSubject::PullRequest(pull) => {
+                bounded(&pull.provider)
+                    && bounded(&pull.address)
+                    && pull.title.len() <= MAX_STATE_TEXT
+                    && bounded(&pull.base)
+                    && bounded(&pull.head)
+                    && bounded(&pull.draft_source)
+                    && bounded(&pull.draft_review)
+            }
+        };
+        if !fits {
+            return None;
+        }
+        // A place that cannot be kept loses only itself: the review reopens at
+        // its first file.
+        let place_fits = place.file.as_deref().is_none_or(bounded)
+            && place.path.as_deref().is_none_or(bounded);
+        let place = if place_fits {
+            SavedPlace {
+                change: place.change.min(MAX_SAVED_CHANGE),
+                ..place
+            }
+        } else {
+            SavedPlace::default()
+        };
+        Some(Self { subject, place })
+    }
+
+    pub(crate) fn subject(&self) -> &SavedSubject {
+        &self.subject
+    }
+
+    pub(crate) fn place(&self) -> &SavedPlace {
+        &self.place
+    }
+}
+
 /// The on-disk shape. It is a private wire format; `SavedWorkspace` is the
 /// model the rest of the application uses.
 #[derive(Debug, Deserialize, Serialize)]
@@ -341,6 +493,59 @@ struct Document {
     active: Option<WorktreeField>,
     #[serde(default)]
     layout: Option<LayoutField>,
+    #[serde(default)]
+    review: Option<ReviewField>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewField {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<BranchField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pull_request: Option<PullRequestField>,
+    #[serde(default)]
+    place: Option<PlaceField>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RevisionField {
+    name: String,
+    id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BranchField {
+    repository: String,
+    target: RevisionField,
+    feature: RevisionField,
+    mode: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PullRequestField {
+    provider: String,
+    address: String,
+    #[serde(default)]
+    title: String,
+    base: String,
+    head: String,
+    draft_source: String,
+    draft_review: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceField {
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    change: usize,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -384,6 +589,7 @@ impl Document {
             layout: saved
                 .history_width_rem
                 .map(|history_width_rem| LayoutField { history_width_rem }),
+            review: saved.review.as_ref().map(ReviewField::of),
         }
     }
 
@@ -408,11 +614,91 @@ impl Document {
         let history_width_rem = self
             .layout
             .and_then(|layout| valid_width(Some(layout.history_width_rem)));
+        let review = self.review.and_then(ReviewField::into_review);
         SavedWorkspace {
             recents,
             active,
             history_width_rem,
+            review,
         }
+    }
+}
+
+impl ReviewField {
+    fn of(review: &SavedReview) -> Self {
+        let revision = |revision: &SavedRevision| RevisionField {
+            name: revision.name.clone(),
+            id: revision.id.clone(),
+        };
+        let (branch, pull_request) = match &review.subject {
+            SavedSubject::Branch(branch) => (
+                Some(BranchField {
+                    repository: branch.repository.clone(),
+                    target: revision(&branch.target),
+                    feature: revision(&branch.feature),
+                    mode: branch.mode.token().to_owned(),
+                }),
+                None,
+            ),
+            SavedSubject::PullRequest(pull) => (
+                None,
+                Some(PullRequestField {
+                    provider: pull.provider.clone(),
+                    address: pull.address.clone(),
+                    title: pull.title.clone(),
+                    base: pull.base.clone(),
+                    head: pull.head.clone(),
+                    draft_source: pull.draft_source.clone(),
+                    draft_review: pull.draft_review.clone(),
+                }),
+            ),
+        };
+        Self {
+            branch,
+            pull_request,
+            place: Some(PlaceField {
+                file: review.place.file.clone(),
+                path: review.place.path.clone(),
+                change: review.place.change,
+            }),
+        }
+    }
+
+    /// The review this field describes, or nothing when it is not exactly one
+    /// review this build can open.
+    fn into_review(self) -> Option<SavedReview> {
+        let subject = match (self.branch, self.pull_request) {
+            (Some(branch), None) => {
+                let mode = [BranchComparisonMode::MergeBase, BranchComparisonMode::TipToTip]
+                    .into_iter()
+                    .find(|mode| mode.token() == branch.mode)?;
+                SavedSubject::Branch(SavedBranch {
+                    repository: branch.repository,
+                    target: SavedRevision::new(branch.target.name, branch.target.id),
+                    feature: SavedRevision::new(branch.feature.name, branch.feature.id),
+                    mode,
+                })
+            }
+            (None, Some(pull)) => SavedSubject::PullRequest(SavedPullRequest {
+                provider: pull.provider,
+                address: pull.address,
+                title: pull.title,
+                base: pull.base,
+                head: pull.head,
+                draft_source: pull.draft_source,
+                draft_review: pull.draft_review,
+            }),
+            _ => return None,
+        };
+        let place = self
+            .place
+            .map(|place| SavedPlace {
+                file: place.file,
+                path: place.path,
+                change: place.change,
+            })
+            .unwrap_or_default();
+        SavedReview::new(subject, place)
     }
 }
 
@@ -580,7 +866,7 @@ mod tests {
         assert_eq!(StateStore::at(&path).load(), SavedWorkspace::default());
         std::fs::write(
             &path,
-            "{\"version\":2,\"layout\":{\"history_width_rem\":22}}",
+            "{\"version\":3,\"layout\":{\"history_width_rem\":22}}",
         )
         .expect("a newer file");
         assert_eq!(StateStore::at(&path).load(), SavedWorkspace::default());
@@ -671,5 +957,119 @@ mod tests {
             "a path below a file cannot be written"
         );
         assert_eq!(store.load(), saved(), "the earlier state is still there");
+    }
+
+    fn branch_review() -> SavedReview {
+        SavedReview::new(
+            SavedSubject::Branch(SavedBranch {
+                repository: "/work/project/.git".to_owned(),
+                target: SavedRevision::new("main", "a".repeat(40)),
+                feature: SavedRevision::new("topic", "b".repeat(40)),
+                mode: BranchComparisonMode::TipToTip,
+            }),
+            SavedPlace {
+                file: Some("git/file/src/lib.rs".to_owned()),
+                path: Some("src/lib.rs".to_owned()),
+                change: 3,
+            },
+        )
+        .expect("a review that fits")
+    }
+
+    fn pull_request_review() -> SavedReview {
+        SavedReview::new(
+            SavedSubject::PullRequest(SavedPullRequest {
+                provider: "github".to_owned(),
+                address: "https://github.com/octo/proofread/pull/12".to_owned(),
+                title: "Add the pull request reader".to_owned(),
+                base: "c".repeat(40),
+                head: "d".repeat(40),
+                draft_source: "github/octo/proofread".to_owned(),
+                draft_review: "octo/proofread#12".to_owned(),
+            }),
+            SavedPlace::default(),
+        )
+        .expect("a review that fits")
+    }
+
+    /// Supplemental codec invariant: the review the reviewer was reading, its
+    /// pinned revisions, its mode and its place come back exactly.
+    #[test]
+    fn the_review_being_read_round_trips_through_its_file() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let store = StateStore::at(directory.path().join("workspace.json"));
+        for review in [branch_review(), pull_request_review()] {
+            let state = saved().with_review(Some(review));
+            store.save(&state).expect("the state is written");
+            assert_eq!(store.load(), state);
+        }
+    }
+
+    /// Supplemental: a file written before reviews were remembered still loads,
+    /// and a file that names no single review this build can open drops only
+    /// the review.
+    #[test]
+    fn an_older_file_loads_and_an_unusable_review_costs_only_the_review() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let path = directory.path().join("workspace.json");
+        std::fs::write(
+            &path,
+            "{\"version\":1,\"active\":{\"repository\":\"/w/.git\",\"worktree\":\"/w\"},\
+             \"layout\":{\"history_width_rem\":30}}",
+        )
+        .expect("a version 1 file");
+        let loaded = StateStore::at(&path).load();
+        assert_eq!(loaded.active_worktree(), Some(Path::new("/w")));
+        assert_eq!(loaded.history_width_rem(), Some(30.));
+        assert_eq!(loaded.review(), None);
+
+        let both = |branch: &str, pull: &str| {
+            format!(
+                "{{\"version\":2,\"layout\":{{\"history_width_rem\":30}},\"review\":{{{branch}{pull}}}}}"
+            )
+        };
+        let branch = "\"branch\":{\"repository\":\"r\",\"target\":{\"name\":\"main\",\"id\":\"1\"},\
+                      \"feature\":{\"name\":\"t\",\"id\":\"2\"},\"mode\":\"tip-to-tip\"}";
+        let pull = ",\"pull_request\":{\"provider\":\"g\",\"address\":\"u\",\"base\":\"1\",\
+                     \"head\":\"2\",\"draft_source\":\"s\",\"draft_review\":\"r\"}";
+        let unusable = [
+            both(branch, pull),
+            both(&branch.replace("tip-to-tip", "sideways"), ""),
+            both("", ""),
+            both(&branch.replace("\"id\":\"1\"", "\"id\":\"\""), ""),
+        ];
+        for document in unusable {
+            std::fs::write(&path, &document).expect("a file");
+            let loaded = StateStore::at(&path).load();
+            assert_eq!(loaded.review(), None, "no review in {document}");
+            assert_eq!(
+                loaded.history_width_rem(),
+                Some(30.),
+                "the rest of the state survives {document}"
+            );
+        }
+        std::fs::write(&path, both(branch, "")).expect("a usable file");
+        assert!(StateStore::at(&path).load().review().is_some());
+    }
+
+    /// Supplemental: a review whose text could not be read back is not written
+    /// at all, so the write path never produces a file this build refuses.
+    #[test]
+    fn a_review_too_large_to_read_back_is_not_remembered() {
+        let huge = "x".repeat(MAX_STATE_TEXT + 1);
+        let subject = SavedSubject::Branch(SavedBranch {
+            repository: huge,
+            target: SavedRevision::new("main", "1"),
+            feature: SavedRevision::new("topic", "2"),
+            mode: BranchComparisonMode::MergeBase,
+        });
+        assert_eq!(SavedReview::new(subject, SavedPlace::default()), None);
+        let place = SavedPlace {
+            file: Some("y".repeat(MAX_STATE_TEXT + 1)),
+            path: None,
+            change: usize::MAX,
+        };
+        let kept = SavedReview::new(branch_review().subject, place).expect("the review fits");
+        assert_eq!(kept.place(), &SavedPlace::default());
     }
 }
