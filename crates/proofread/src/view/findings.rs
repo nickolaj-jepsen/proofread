@@ -101,7 +101,13 @@ impl Proofread {
     /// detail region. Cheap when nothing changed.
     pub(super) fn sync_findings(&mut self, cx: &mut Context<Self>) {
         let scope = self.review_scope(cx);
-        self.findings.follow(scope);
+        if self.findings.follow(scope) {
+            // What was said about the review that was closed or replaced is not
+            // said about this one: the draft's and the coverage's own notices
+            // are dropped by their `follow`, and these are the window's.
+            self.analyzers.clear_status();
+            self.file_filter.note = None;
+        }
         self.push_findings(cx);
     }
 

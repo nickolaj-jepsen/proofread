@@ -58,6 +58,11 @@ impl AnalyzerUi {
         self.status = Some((text, alert));
     }
 
+    /// Forget what the last run said, because its review is gone.
+    pub(super) fn clear_status(&mut self) {
+        self.status = None;
+    }
+
     pub(super) fn new() -> Self {
         Self {
             runs: Vec::new(),

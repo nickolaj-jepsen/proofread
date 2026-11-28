@@ -1125,6 +1125,32 @@ fn a_result_that_arrives_after_another_review_was_opened_writes_nothing_into_it(
 }
 
 #[gpui_kit::test]
+fn reopening_the_repository_clears_what_the_last_run_said_about_the_closed_review(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added");
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-o", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(repository.path().to_string_lossy().as_ref(), cx);
+        window.click("proofread-repository-open", cx);
+    })
+    .unwrap();
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(status(window), None, "the status described a closed review");
+        assert!(window.try_find("proofread-branch-review").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
     cx: &mut TestAppContext,
 ) {
