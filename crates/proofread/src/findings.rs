@@ -677,9 +677,13 @@ impl Findings {
                     // Already gone: the reviewer removed it.
                     tally.left += 1;
                 } else {
+                    let why = self
+                        .draft
+                        .as_ref()
+                        .map(|draft| absent_key(draft, &who.plugin, key));
                     tally.refuse(format!(
-                        "withdrawal of {key:?}: this analyzer never contributed a finding with \
-                         that key"
+                        "withdrawal of {key:?}: {}",
+                        why.unwrap_or_else(|| "no draft is open".to_owned())
                     ));
                 }
                 continue;
@@ -1212,6 +1216,63 @@ pub(crate) fn released_words(released: &[String]) -> Option<String> {
     ))
 }
 
+/// Why a plugin has no finding under `key` in the draft, said truthfully from
+/// what the draft remembers: another plugin's, withdrawn, undone with its run,
+/// never contributed, or (when old runs are no longer itemized) not known.
+fn absent_key(draft: &proofread_review::ReviewDraft, plugin: &str, key: &str) -> String {
+    use proofread_review::RunEffect;
+    let mine = |run: &&proofread_review::RunRecord| run.plugin == plugin;
+    for run in draft.runs().iter().rev().filter(mine) {
+        let Some(effects) = &run.effects else {
+            continue;
+        };
+        for effect in effects {
+            match effect {
+                RunEffect::Withdrew { before }
+                    if before.origin().is_some_and(|o| o.key() == key) && run.undone.is_none() =>
+                {
+                    return format!(
+                        "this analyzer contributed that finding but has since withdrawn it \
+                         (run {})",
+                        run.number
+                    );
+                }
+                RunEffect::Added { key: added, .. } if added == key && run.undone.is_some() => {
+                    return format!(
+                        "that finding was contributed by run {}, which was undone, so it is gone",
+                        run.number
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some((other, _)) = draft
+        .saved_contributions()
+        .find(|(held, held_key)| *held != plugin && *held_key == key)
+    {
+        return format!(
+            "that finding was contributed by another plugin ({other}), not by this one"
+        );
+    }
+    let itemized = draft
+        .runs()
+        .iter()
+        .filter(mine)
+        .all(|run| run.effects.is_some())
+        && draft
+            .runs()
+            .first()
+            .is_none_or(|run| run.number == 1 || run.plugin != plugin);
+    if itemized {
+        "this analyzer never contributed a finding with that key".to_owned()
+    } else {
+        "this analyzer has no finding with that key now (its earlier runs are no longer \
+         itemized, so it is not known whether it contributed one)"
+            .to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1372,6 +1433,119 @@ mod tests {
         };
         let tally = findings.contribute(&[], &["a".into()], &context(), &other);
         assert_eq!((tally.withdrawn, tally.refused_items.len()), (0, 1));
+    }
+
+    fn record_of(
+        number: u64,
+        plugin: &str,
+        effects: Option<Vec<RunEffect>>,
+        undone: bool,
+    ) -> RunRecord {
+        RunRecord {
+            number,
+            plugin: plugin.into(),
+            title: plugin.into(),
+            analyzer: "lint".into(),
+            started: 1,
+            finished: 2,
+            comparison: proofread_review::ComparisonId::new("c"),
+            base_revision: "a".into(),
+            head_revision: "b".into(),
+            outcome: proofread_review::RunOutcome::Applied,
+            findings_added: 0,
+            findings_kept: 0,
+            findings_refused: 0,
+            marks_recorded: 0,
+            marks_present: 0,
+            marks_refused_off: 0,
+            notes: Vec::new(),
+            findings_updated: 0,
+            findings_withdrawn: 0,
+            findings_left: 0,
+            marks_held: 0,
+            effects,
+            effects_omitted: 0,
+            undone: undone.then(|| proofread_review::RunUndone {
+                at: 3,
+                done: Vec::new(),
+                kept: Vec::new(),
+                not_done: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn each_reason_a_withdrawal_is_refused_is_true_for_its_case() {
+        let mut findings = open();
+        let other = |run| Contributor {
+            plugin: "q".into(),
+            ..who(run)
+        };
+        // Contributed, then withdrawn by a later run.
+        let first = findings.contribute(
+            &[item("gone", "x"), item("undone", "y"), item("mine", "z")],
+            &[],
+            &context(),
+            &who(1),
+        );
+        findings.record_run_in(
+            &scope(),
+            record_of(1, "p", Some(first.effects.clone()), false),
+        );
+        let second = findings.contribute(&[], &["gone".into()], &context(), &who(2));
+        findings.record_run_in(&scope(), record_of(2, "p", Some(second.effects), false));
+        // Contributed by a run that was then undone.
+        let third = findings.contribute(&[item("late", "w")], &[], &context(), &who(3));
+        let late = findings
+            .draft()
+            .unwrap()
+            .findings()
+            .last()
+            .unwrap()
+            .id()
+            .clone();
+        findings.undo_steps(&[(Step::RemoveFinding(late), String::new())], None);
+        findings.record_run_in(&scope(), record_of(3, "p", Some(third.effects), true));
+        // Another plugin's key.
+        findings.contribute(&[item("theirs", "t")], &[], &context(), &other(4));
+        // Removed by the reviewer.
+        let mine = findings
+            .draft()
+            .unwrap()
+            .findings()
+            .iter()
+            .find(|f| f.text() == "z")
+            .unwrap()
+            .id()
+            .clone();
+        findings.remove(&mine);
+
+        let tally = findings.contribute(
+            &[],
+            &[
+                "gone".into(),
+                "late".into(),
+                "theirs".into(),
+                "ghost".into(),
+                "mine".into(),
+            ],
+            &context(),
+            &who(5),
+        );
+        let reasons = &tally.refused_items;
+        assert_eq!(reasons.len(), 4, "{reasons:?}");
+        assert!(reasons[0].contains("since withdrawn"), "{}", reasons[0]);
+        assert!(reasons[1].contains("was undone"), "{}", reasons[1]);
+        assert!(reasons[2].contains("another plugin"), "{}", reasons[2]);
+        assert!(reasons[3].contains("never contributed"), "{}", reasons[3]);
+        assert_eq!(tally.left, 1, "the reviewer's removal is left, not refused");
+        for reason in &reasons[..3] {
+            assert!(!reason.contains("never contributed"), "{reason}");
+        }
+        // Old runs that are no longer itemized cannot support "never".
+        findings.record_run_in(&scope(), record_of(1, "p", None, false));
+        let tally = findings.contribute(&[], &["ghost".into()], &context(), &who(6));
+        assert!(!tally.refused_items[0].contains("never contributed"));
     }
 
     #[test]
