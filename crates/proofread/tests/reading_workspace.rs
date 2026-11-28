@@ -66,6 +66,12 @@ fn tree<'repo>(
 }
 
 fn kinds() -> Kinds {
+    kinds_with_bulk(0)
+}
+
+/// The same history, and `bulk` more added files of forty lines each: enough
+/// for the list and the diff to need their own scrolling.
+fn kinds_with_bulk(bulk: usize) -> Kinds {
     let dir = TempDir::new().expect("a temporary directory");
     let mut options = git2::RepositoryInitOptions::new();
     options.initial_head("main");
@@ -112,27 +118,45 @@ fn kinds() -> Kinds {
         .expect("the root commit");
     let root_commit = repository.find_commit(root).expect("the root");
 
-    let topic_tree = tree(
-        &repository,
-        &[
-            (
-                "src/lib.rs",
-                b"fn one() {}\nfn two() {}\n".to_vec(),
-                regular,
-            ),
-            ("docs/added.md", b"# Added\n".to_vec(), regular),
-            ("docs/guide.txt", GUIDE.as_bytes().to_vec(), regular),
-            ("notes-final.txt", NOTES_EDITED.as_bytes().to_vec(), regular),
-            ("script.sh", b"#!/bin/sh\necho hi\n".to_vec(), executable),
-            ("assets/logo.bin", vec![0, 1, 2, 3, 4, 255], regular),
-            ("big.txt", huge, regular),
-            (
-                LONG_PATH,
-                b"fn long() {}\nfn longer() {}\n".to_vec(),
-                regular,
-            ),
-        ],
-    );
+    let mut topic_files: Vec<(String, Vec<u8>, u32)> = vec![
+        (
+            "src/lib.rs".to_owned(),
+            b"fn one() {}\nfn two() {}\n".to_vec(),
+            regular,
+        ),
+        ("docs/added.md".to_owned(), b"# Added\n".to_vec(), regular),
+        ("docs/guide.txt".to_owned(), GUIDE.as_bytes().to_vec(), regular),
+        (
+            "notes-final.txt".to_owned(),
+            NOTES_EDITED.as_bytes().to_vec(),
+            regular,
+        ),
+        (
+            "script.sh".to_owned(),
+            b"#!/bin/sh\necho hi\n".to_vec(),
+            executable,
+        ),
+        (
+            "assets/logo.bin".to_owned(),
+            vec![0, 1, 2, 3, 4, 255],
+            regular,
+        ),
+        ("big.txt".to_owned(), huge, regular),
+        (
+            LONG_PATH.to_owned(),
+            b"fn long() {}\nfn longer() {}\n".to_vec(),
+            regular,
+        ),
+    ];
+    for index in 0..bulk {
+        let lines: String = (0..40).map(|line| format!("bulk {index} line {line}\n")).collect();
+        topic_files.push((format!("bulk/file-{index:02}.txt"), lines.into_bytes(), regular));
+    }
+    let topic_entries: Vec<(&str, Vec<u8>, u32)> = topic_files
+        .iter()
+        .map(|(path, bytes, mode)| (path.as_str(), bytes.clone(), *mode))
+        .collect();
+    let topic_tree = tree(&repository, &topic_entries);
     let topic_tip = repository
         .commit(
             Some("refs/heads/topic"),
@@ -674,4 +698,154 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
         );
     })
     .expect("read the files with no text diff");
+}
+
+#[gpui_kit::test]
+fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds_with_bulk(30);
+    let handle = review_topic(cx, &fixture);
+    let laptop = size(px(1280.), px(720.));
+    cx.simulate_window_resize(handle, laptop);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let rem = window.rem_size();
+        let list = window.find("proofread-history-pane").bounds();
+        let diff = window.find("proofread-detail-pane").bounds();
+        assert!(
+            diff.size.width >= px(36.) * rem.as_f32() / 16.,
+            "the diff keeps at least 36rem at laptop width: {diff:?}"
+        );
+        assert!(
+            diff.size.width > list.size.width,
+            "surplus width goes to the diff: {diff:?} against {list:?}"
+        );
+
+        // The very long path is a row like any other: it stays inside the list
+        // and keeps the row's height, and selecting it leaves the diff its width.
+        let long_label = format!("Modified: {LONG_PATH}");
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        window.input("remarkably", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .expect("choose the long path from the picker");
+    settle_until(cx, handle, |window, _| support::picker_input(window).is_none());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let rem = window.rem_size();
+        let list = window.find("proofread-history-pane").bounds();
+        let diff = window.find("proofread-detail-pane").bounds();
+        let long_label = format!("Modified: {LONG_PATH}");
+        let row = window
+            .find_all_by_label(&long_label)
+            .into_iter()
+            .find(|row| row.role() == Some(Role::ListItem))
+            .expect("the long path's row");
+        assert!(
+            row.bounds().right() <= list.right() && row.bounds().left() >= list.left(),
+            "the long path stays inside the list: {:?} in {list:?}",
+            row.bounds()
+        );
+        assert!(
+            row.bounds().size.height <= rem * 3.,
+            "the row does not grow to hold the path: {:?}",
+            row.bounds()
+        );
+        assert_eq!(
+            window.find("proofread-detail-pane").bounds().size.width,
+            diff.size.width,
+            "the path does not move the divider"
+        );
+        assert!(window.find("proofread-detail-pane").bounds().right() <= window.viewport_size().width);
+    })
+    .expect("the laptop window");
+
+    // Scrolling the list moves the list and nothing else.
+    cx.update_window(handle, |_, window, cx| {
+        select_row_first(window, cx);
+    })
+    .expect("choose the first bulk file");
+    settle_until(cx, handle, |window, _| support::picker_input(window).is_none());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let first_row = file_row_top(window, 0);
+        let header = diff_header_top(window, "bulk/file-00.txt");
+        window.scroll(
+            "proofread-files-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_ne!(file_row_top(window, 0), first_row, "the list scrolled");
+        assert_eq!(
+            diff_header_top(window, "bulk/file-00.txt"),
+            header,
+            "the diff did not move with the list"
+        );
+        assert!(
+            file_position(window).ends_with(" of 39"),
+            "the selection did not change"
+        );
+    })
+    .expect("scroll the list");
+
+    // And scrolling the diff moves the diff and nothing else.
+    cx.update_window(handle, |_, window, cx| {
+        let list_top = file_row_top(window, 0);
+        let header = diff_header_top(window, "bulk/file-00.txt");
+        window.scroll(
+            "proofread-comparison-region",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-300.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_ne!(
+            try_diff_header_top(window, "bulk/file-00.txt"),
+            Some(header),
+            "the diff scrolled: its header moved or left the viewport"
+        );
+        assert_eq!(file_row_top(window, 0), list_top, "the list did not move with the diff");
+    })
+    .expect("scroll the diff");
+}
+
+/// Select the first file of the list by key, from wherever the list has focus.
+fn select_row_first(window: &mut Window, cx: &mut gpui_kit::App) {
+    window.press("ctrl-g", cx);
+    window.render_frame(cx);
+    window.input("bulk/file-00", cx);
+    window.render_frame(cx);
+    window.press("enter", cx);
+}
+
+/// The top edge of the nth visible file row, or of the nearest one above the
+/// viewport if the list has scrolled past it.
+fn file_row_top(window: &Window, index: usize) -> gpui_kit::Pixels {
+    let rows: Vec<ElementSnapshot> = window
+        .find_all_by_role(Role::ListItem)
+        .into_iter()
+        .filter(|row| row.label().is_some_and(|label| label.contains(": ")))
+        .collect();
+    rows.get(index).expect("a file row").bounds().top()
+}
+
+/// The top edge of a file's header in the diff, while it is on screen.
+fn try_diff_header_top(window: &Window, path: &str) -> Option<gpui_kit::Pixels> {
+    window
+        .find_all_by_label(&format!("Collapse {path}"))
+        .first()
+        .map(|header| header.bounds().top())
+}
+
+/// The top edge of a file's header in the diff.
+fn diff_header_top(window: &Window, path: &str) -> gpui_kit::Pixels {
+    try_diff_header_top(window, path)
+        .unwrap_or_else(|| panic!("the diff has a header for {path}"))
 }

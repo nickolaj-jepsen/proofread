@@ -136,6 +136,7 @@ impl Proofread {
         .track_scroll(&self.files_scroll);
         div()
             .id("proofread-files-body")
+            .test_support()
             .flex()
             .flex_col()
             .flex_1()

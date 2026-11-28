@@ -341,6 +341,10 @@ pub(crate) fn file_row(
         .aria_label(entry.label())
         .aria_selected(selected)
         .flex_shrink_0()
+        // The list gives a row the width of its viewport only if the row asks
+        // for it: otherwise a long path is measured at its natural width and the
+        // row grows past the list instead of shortening the path.
+        .w_full()
         .h(row_height)
         .flex()
         .items_center()
