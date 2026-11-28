@@ -3270,15 +3270,9 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(
-            kind,
-            PickerKind::BranchTarget
-                | PickerKind::BranchFeature
-                | PickerKind::Checkout
-                | PickerKind::Ref
-                | PickerKind::Worktree
-        ) {
-            // A branch made since the repository was opened is listed.
+        if kind == PickerKind::BranchTarget {
+            // The Compare chooser lists a branch made since the repository was
+            // opened. The checkout picker keeps the list it was opened with.
             self.local.update(cx, |local, cx| local.refresh_catalog(cx));
         }
         let command = cx.new(|cx| CommandState::new(window, cx));
