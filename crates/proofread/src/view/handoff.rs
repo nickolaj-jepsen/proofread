@@ -332,6 +332,9 @@ impl Proofread {
         self.findings.clear_notice();
         self.handoff.note = None;
         self.handoff.saving = false;
+        // Opening again asks afresh, which is how a failed format is retried.
+        self.extensions
+            .update(cx, |host, cx| host.release_handoff(cx));
         let outcome_text = self
             .findings
             .draft()

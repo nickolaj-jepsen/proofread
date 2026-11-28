@@ -444,3 +444,338 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     assert!(body.contains(FIRST), "{body}");
     assert!(!body.contains(SECOND), "{body}");
 }
+
+/// A reviewer who wrote FIRST and SECOND, chose only SECOND for the handoff,
+/// and has the dialog open on its preview.
+fn second_in_the_dialog(cx: &mut TestAppContext, reviewer: &Reviewer) {
+    let handle = reviewer.handle;
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "]");
+    write_line(cx, handle, SECOND);
+    show_draft(cx, handle);
+    click(cx, handle, "proofread-draft-handoff/finding-2");
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, SECOND);
+}
+
+/// Answer the save prompt with `path`.
+fn choose_save_path(cx: &mut TestAppContext, handle: AnyWindowHandle, path: PathBuf) {
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(move |_| Some(path));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+fn note_of(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
+    cx.update_window(handle, |_, window, _| {
+        label_of(window, "proofread-handoff-note")
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded_as_sent(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    second_in_the_dialog(cx, &reviewer);
+    type_text(cx, handle, OUTCOME);
+    preview_holds(cx, handle, OUTCOME);
+    let shown = preview(cx, handle);
+    let before = reviewer.github.received().len();
+
+    click(cx, handle, "proofread-handoff-copy");
+    assert_eq!(clipboard(cx).as_deref(), Some(shown.as_str()));
+    assert_eq!(
+        note_of(cx, handle).as_deref(),
+        Some("Copied to the clipboard.")
+    );
+
+    // Save asks the platform where, proposes nothing it was not asked, and
+    // writes exactly the previewed text.
+    let target = reviewer.environment.directory.path().join("task.md");
+    click(cx, handle, "proofread-handoff-save");
+    choose_save_path(cx, handle, target.clone());
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-handoff-note").is_some_and(|note| note.starts_with("Saved to"))
+    });
+    assert_eq!(
+        note_of(cx, handle),
+        Some(format!("Saved to {}.", target.display()))
+    );
+    assert_eq!(
+        std::fs::read(&target).expect("the saved file"),
+        shown.as_bytes(),
+        "the file holds exactly the previewed text, as UTF-8"
+    );
+    assert_eq!(clipboard(cx).as_deref(), Some(shown.as_str()));
+
+    // Copying again is allowed: nothing was used up, nothing delivered.
+    click(cx, handle, "proofread-handoff-copy");
+    assert_eq!(preview(cx, handle), shown, "the preview did not change");
+    assert_eq!(
+        reviewer.github.received().len(),
+        before,
+        "exporting contacts nothing"
+    );
+
+    // Nothing says it was sent: no marker, no publication record.
+    press(cx, handle, "escape");
+    cx.update_window(handle, |_, window, _| {
+        let second = row_with(window, SECOND);
+        assert!(second.contains("Private: never sent"), "{second}");
+        assert!(second.contains("Selected for the handoff"), "{second}");
+        assert!(second.contains("Not selected for GitHub"), "{second}");
+    })
+    .unwrap();
+    let records = reviewer
+        .environment
+        .directory
+        .path()
+        .join("state/publications");
+    assert!(
+        std::fs::read_dir(&records).map_or(true, |mut entries| entries.next().is_none()),
+        "no publication record exists"
+    );
+    assert!(reviewer.github.writes().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    second_in_the_dialog(cx, &reviewer);
+    let shown = preview(cx, handle);
+
+    // The reviewer closes the save prompt.
+    press(cx, handle, "ctrl-shift-s");
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    assert_eq!(
+        note_of(cx, handle).as_deref(),
+        Some("Save cancelled. Nothing was written.")
+    );
+
+    // A destination that cannot be written.
+    let missing = reviewer
+        .environment
+        .directory
+        .path()
+        .join("no-such-directory/task.md");
+    click(cx, handle, "proofread-handoff-save");
+    choose_save_path(cx, handle, missing.clone());
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-handoff-note").is_some_and(|note| note.starts_with("Could not"))
+    });
+    let note = note_of(cx, handle).unwrap();
+    assert!(note.contains(&missing.display().to_string()), "{note}");
+    assert!(note.ends_with("Nothing was written."), "{note}");
+    assert!(!missing.exists());
+
+    // A failed save leaves everything as it was, and the reviewer may try again.
+    assert_eq!(preview(cx, handle), shown);
+    let target = reviewer.environment.directory.path().join("again.md");
+    click(cx, handle, "proofread-handoff-save");
+    choose_save_path(cx, handle, target.clone());
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-handoff-note").is_some_and(|note| note.starts_with("Saved"))
+    });
+    assert_eq!(std::fs::read(&target).unwrap(), shown.as_bytes());
+    assert!(
+        std::fs::read_dir(reviewer.environment.directory.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|entry| !entry.file_name().to_string_lossy().ends_with(".tmp")),
+        "no temporary file is left behind"
+    );
+}
+
+#[gpui_kit::test]
+fn nothing_selected_means_nothing_to_copy_or_save_and_the_dialog_says_why(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    write_line(cx, handle, FIRST);
+    click_when_shown(cx, handle);
+    begin_handoff(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let selected = label_of(window, "proofread-handoff-selected").unwrap();
+        assert!(
+            selected.starts_with("No findings are selected"),
+            "{selected}"
+        );
+        assert!(label_of(window, "proofread-handoff-blocked").is_some());
+        assert_eq!(window.find("proofread-handoff-copy").disabled(), Some(true));
+        assert_eq!(window.find("proofread-handoff-save").disabled(), Some(true));
+        assert_eq!(preview_of(window), "");
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-enter");
+    assert_eq!(clipboard(cx), None, "nothing reached the clipboard");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            label_of(window, "proofread-handoff-note")
+                .is_some_and(|note| note.contains("No finding")),
+            "pressing copy says why it did nothing"
+        );
+    })
+    .unwrap();
+}
+
+/// Show the draft, as a reviewer who has not yet chosen anything does.
+fn click_when_shown(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    show_draft(cx, handle);
+}
+
+/// A reviewer whose bundled plugins were changed, with SECOND chosen.
+fn with_changed_formatter(cx: &mut TestAppContext, change: impl FnOnce(&Path)) -> Reviewer {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url()).with_plugins(change);
+    let reviewer = reviewer(cx, github, Some(environment));
+    let handle = reviewer.handle;
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    click(cx, handle, "proofread-draft-handoff/finding-1");
+    reviewer
+}
+
+fn formatter_source(bundled: &Path) -> (PathBuf, String) {
+    let main = bundled.join("markdown-handoff/main.js");
+    let source = std::fs::read_to_string(&main).expect("the formatter's source");
+    (main, source)
+}
+
+#[gpui_kit::test]
+fn without_a_handoff_format_the_commands_say_so_and_the_draft_is_untouched(
+    cx: &mut TestAppContext,
+) {
+    let reviewer = with_changed_formatter(cx, |bundled| {
+        std::fs::remove_dir_all(bundled.join("markdown-handoff")).expect("remove the formatter");
+    });
+    let handle = reviewer.handle;
+    begin_handoff(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let format = label_of(window, "proofread-handoff-format").unwrap();
+        assert!(
+            format.starts_with("No handoff format is available"),
+            "{format}"
+        );
+        assert_eq!(window.find("proofread-handoff-copy").disabled(), Some(true));
+        assert_eq!(window.find("proofread-handoff-save").disabled(), Some(true));
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-enter");
+    assert_eq!(clipboard(cx), None);
+    press(cx, handle, "escape");
+    cx.update_window(handle, |_, window, _| {
+        let row = row_with(window, FIRST);
+        assert!(
+            row.contains("Selected for the handoff"),
+            "the selection is kept: {row}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_formatter_that_is_turned_off_takes_its_format_away_without_touching_the_draft(
+    cx: &mut TestAppContext,
+) {
+    let reviewer = with_changed_formatter(cx, |_| {});
+    let handle = reviewer.handle;
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, FIRST);
+    press(cx, handle, "escape");
+    cx.update(|cx| {
+        let host = reviewer.view.read(cx).extensions().clone();
+        host.update(cx, |host, cx| {
+            host.unload("dev.proofread.markdown-handoff", cx)
+        });
+    });
+    cx.run_until_parked();
+    begin_handoff(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            label_of(window, "proofread-handoff-format")
+                .unwrap()
+                .starts_with("No handoff format is available")
+        );
+        assert_eq!(preview_of(window), "", "nothing stale is shown");
+        let selected = label_of(window, "proofread-handoff-selected").unwrap();
+        assert!(selected.starts_with("1 finding selected"), "{selected}");
+    })
+    .unwrap();
+    // The GitHub provider, which is another package, is still there.
+    cx.update(|cx| {
+        let host = reviewer.view.read(cx).extensions().read(cx);
+        assert!(host.forge_account_connected("github"));
+        assert!(!host.forge_providers().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn a_formatter_that_fails_is_reported_and_exports_nothing(cx: &mut TestAppContext) {
+    let reviewer = with_changed_formatter(cx, |bundled| {
+        let (main, source) = formatter_source(bundled);
+        let broken = source.replace(
+            "function format(request, contract, document) {",
+            "function format(request, contract, document) {\n  throw new Error(\"the formatter broke\");",
+        );
+        assert_ne!(broken, source);
+        std::fs::write(main, broken).unwrap();
+    });
+    let handle = reviewer.handle;
+    begin_handoff(cx, handle);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-handoff-failed").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let failure = label_of(window, "proofread-handoff-failed").unwrap();
+        assert!(failure.contains("the formatter broke"), "{failure}");
+        assert!(failure.contains("untouched"), "{failure}");
+        assert_eq!(preview_of(window), "");
+        assert_eq!(window.find("proofread-handoff-copy").disabled(), Some(true));
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-enter");
+    assert_eq!(clipboard(cx), None);
+}
+
+#[gpui_kit::test]
+fn an_answer_for_another_request_is_never_previewed_or_exported(cx: &mut TestAppContext) {
+    let reviewer = with_changed_formatter(cx, |bundled| {
+        let (main, source) = formatter_source(bundled);
+        let late = source.replace(
+            "    request,\n    media_type",
+            "    request: request - 1,\n    media_type",
+        );
+        assert_ne!(late, source);
+        std::fs::write(main, late).unwrap();
+    });
+    let handle = reviewer.handle;
+    begin_handoff(cx, handle);
+    for _ in 0..5 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            preview_of(window),
+            "",
+            "a late answer is not the current preview"
+        );
+        assert_eq!(window.find("proofread-handoff-copy").disabled(), Some(true));
+        assert!(label_of(window, "proofread-handoff-preparing").is_some());
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-enter");
+    assert_eq!(clipboard(cx), None, "it is never exported");
+}

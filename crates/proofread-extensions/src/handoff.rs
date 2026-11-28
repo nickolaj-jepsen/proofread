@@ -338,17 +338,17 @@ impl HandoffFamily {
     }
 
     /// Asks `format` for a document. Returns whether anything changed: asking
-    /// again for what is already asked (or answered) changes nothing, unless
-    /// the last attempt failed.
+    /// again for what is already asked, answered or failed changes nothing, so
+    /// a failing formatter is not called in a loop; the request is forgotten
+    /// (and so asked afresh) when the reviewer opens the handoff again.
     pub(crate) fn ask(&mut self, format: &str, request: HandoffRequest) -> Result<bool, String> {
         if self.format(format).is_none() {
             return Err(format!("there is no handoff format `{format}`"));
         }
-        if self.error.is_none()
-            && self
-                .ask
-                .as_ref()
-                .is_some_and(|ask| ask.format == format && ask.request == request)
+        if self
+            .ask
+            .as_ref()
+            .is_some_and(|ask| ask.format == format && ask.request == request)
         {
             return Ok(false);
         }
@@ -970,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_shown_and_asking_again_retries() {
+    fn a_failure_is_shown_and_only_forgetting_it_asks_again() {
         let mut family = family();
         family.ask("markdown", request(&["a"], &[0])).unwrap();
         let generation = family.current().unwrap().generation();
@@ -981,8 +981,10 @@ mod tests {
         ));
         assert_eq!(
             family.ask("markdown", request(&["a"], &[0])),
-            Ok(true),
-            "the same request is asked again after a failure"
+            Ok(false),
+            "a failure is not retried in a loop"
         );
+        family.forget();
+        assert_eq!(family.ask("markdown", request(&["a"], &[0])), Ok(true));
     }
 }
