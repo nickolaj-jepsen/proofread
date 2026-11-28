@@ -1142,7 +1142,7 @@ fn a_checkout_finishing_during_a_branch_review_leaves_the_review_where_it_was(
     })
     .expect("choose the branch to check out");
     settle_until(cx, handle, |window, _| {
-        label_of(window, "proofread-repository-head").as_deref() == Some("branch side")
+        label_of(window, "proofread-repository-head").as_deref() == Some("checked out branch side")
             && window.try_find("proofread-checkout-busy").is_none()
             && label_of(window, "proofread-file-banner").is_some()
     });
@@ -1816,4 +1816,38 @@ fn a_mode_only_change_says_in_its_diff_header_that_the_file_became_executable(
         );
     })
     .expect("read the mode-only file");
+}
+
+#[gpui_kit::test]
+fn the_full_revision_ids_of_a_review_can_be_copied(cx: &mut TestAppContext) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    let (main_tip, merge_base) = {
+        let repository = git2::Repository::open(fixture.path()).expect("the repository");
+        let main = repository.revparse_single("main").expect("main").id();
+        let base = repository
+            .merge_base(main, fixture.topic_tip)
+            .expect("a merge base");
+        (main.to_string(), base.to_string())
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-branch-copy-ids", cx);
+        window.render_frame(cx);
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("the ids were copied");
+        for (what, id) in [
+            ("target", main_tip.as_str()),
+            ("feature", fixture.topic_tip.to_string().as_str()),
+            ("merge base", merge_base.as_str()),
+        ] {
+            assert!(
+                copied.contains(id),
+                "the copy holds the full {what} id {id}: {copied}"
+            );
+        }
+        assert!(copied.contains("feature/retry-policy") && copied.contains("main"));
+    })
+    .expect("copy the ids");
 }

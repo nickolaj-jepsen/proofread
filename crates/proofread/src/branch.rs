@@ -122,9 +122,22 @@ fn mode_choice(
 }
 
 /// One labelled fact of the band, readable as a single accessible line.
-fn fact(id: &'static str, text: String, cx: &Context<Proofread>) -> AnyElement {
+///
+/// `full` is the longer form hovering reveals: a revision shown by its short id
+/// has its whole id there.
+fn fact(
+    id: &'static str,
+    text: String,
+    full: Option<String>,
+    cx: &Context<Proofread>,
+) -> AnyElement {
     div()
         .id(id)
+        .when_some(full, |this, full| {
+            this.tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+            })
+        })
         .role(Role::Label)
         .test_support()
         .flex_shrink_0()
@@ -251,6 +264,20 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
         _ => None,
     };
     let commits_open = review.commits_open;
+    // The full ids behind the short ones the band shows, whole and in one piece
+    // to copy.
+    let full_merge_base = match &review.state {
+        BranchState::Ready(ready) => ready.merge_base().map(str::to_owned),
+        _ => None,
+    };
+    let copyable_ids = format!(
+        "Target {}: {}\nFeature {}: {}\nMerge base: {}",
+        request.base().name(),
+        request.base().id(),
+        request.head().name(),
+        request.head().id(),
+        full_merge_base.as_deref().unwrap_or("none"),
+    );
     div()
         .id("proofread-branch-review")
         .role(Role::Group)
@@ -332,6 +359,11 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                         request.base().name(),
                         request.base().short_id()
                     ),
+                    Some(format!(
+                        "Target {}: {}",
+                        request.base().name(),
+                        request.base().id()
+                    )),
                     cx,
                 ))
                 .child(fact(
@@ -341,14 +373,39 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                         request.head().name(),
                         request.head().short_id()
                     ),
+                    Some(format!(
+                        "Feature {}: {}",
+                        request.head().name(),
+                        request.head().id()
+                    )),
                     cx,
                 ))
                 .when_some(merge_base, |this, text| {
-                    this.child(fact("proofread-branch-merge-base", text, cx))
+                    this.child(fact(
+                        "proofread-branch-merge-base",
+                        text,
+                        full_merge_base
+                            .clone()
+                            .map(|id| format!("Merge base: {id}")),
+                        cx,
+                    ))
                 })
                 .when_some(files, |this, text| {
-                    this.child(fact("proofread-branch-files", text, cx))
-                }),
+                    this.child(fact("proofread-branch-files", text, None, cx))
+                })
+                .child(
+                    Button::new("proofread-branch-copy-ids")
+                        .xsmall()
+                        .ghost()
+                        .label("Copy ids")
+                        .accessibility_label("Copy the full revision ids")
+                        .tooltip("Copy the full target, feature and merge base ids")
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                copyable_ids.clone(),
+                            ));
+                        })),
+                ),
         )
         .child(
             div()
@@ -382,7 +439,7 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                         .gap_2()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(div().flex_shrink_0().child("Compare"))
+                        .child(div().flex_shrink_0().child("Changes from"))
                         .child(
                             ButtonGroup::new("proofread-branch-mode-choices")
                                 .compact()

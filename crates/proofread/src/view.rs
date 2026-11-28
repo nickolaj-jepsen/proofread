@@ -175,8 +175,8 @@ impl PickerKind {
             Self::Worktree => "Search existing worktrees",
             Self::Ref => "Search local branches and cached remote refs",
             Self::Checkout => "Search the local branches of this checkout",
-            Self::BranchTarget => "Search branches for the target the feature merges into",
-            Self::BranchFeature => "Search branches for the feature to review",
+            Self::BranchTarget => "Search for the target branch",
+            Self::BranchFeature => "Search for the feature branch",
             Self::File => "Search the changed files by name or path",
         }
     }
@@ -2658,6 +2658,14 @@ impl Proofread {
                 can_inspect,
             )
         };
+        // The crumb names the checkout, which a review leaves where it was; while
+        // one is open the crumb says so, so "branch main" is not read as the
+        // review's branch.
+        let actual = if self.branch.is_some() {
+            format!("checked out {actual}")
+        } else {
+            actual
+        };
         let label = format!("{repository} · {worktree} · {actual}");
         let mut context = div()
             .id("proofread-context")
@@ -4212,6 +4220,7 @@ impl Proofread {
                 Button::new("proofread-comparison-tool-text")
                     .xsmall()
                     .label("Text")
+                    .tooltip("Show the changes as text, with the built-in comparison tool")
                     .selected(selection == ComparisonToolSelection::Text)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.extensions.update(cx, |host, cx| {
@@ -4226,6 +4235,10 @@ impl Proofread {
                 Button::new(format!("proofread-comparison-tool/{id}"))
                     .xsmall()
                     .label(tool.title().to_owned())
+                    .tooltip(format!(
+                        "Show the changes with the {} comparison tool",
+                        tool.title()
+                    ))
                     .selected(selected)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let id = id.clone();
@@ -4250,7 +4263,7 @@ impl Proofread {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Compare"),
+                    .child("Tool"),
             )
             .child(group)
             .into_any_element()

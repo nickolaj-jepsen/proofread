@@ -28,8 +28,10 @@ Proofread, not the GitHub plugin, keeps the access token you connect for a priva
 | Keys | Action |
 | --- | --- |
 | Up, Down, Home, End | Choose a file in the list; the diff follows |
-| `[` `]` / `p` `n` | Previous or next file / change, from the list or the diff |
+| `[` `]` / `p` `n` | Previous or next file / change, from the list or the diff. A change is one run of added or removed lines; at a file's last (first) change, `n` (`p`) moves to the next (previous) file and says so |
 | Enter / Esc | List to diff / diff back to the list (the file picker when the list has no column) |
+| Up, Down, PgUp, PgDn, Home, End | Scroll the diff once Enter has handed it the keyboard; Shift-Up and Shift-Down select lines. Long lines wrap, so nothing is cut off sideways |
+| `?` | Show or hide the keys on screen in a window too narrow to keep them there (they are always shown at laptop width) |
 | Ctrl-G | Go to a changed file by name |
 | Ctrl-Shift-H | Show or hide the feature's commits, or the pull request's description |
 | Ctrl-Shift-T | Switch between the merge base and tip to tip |
