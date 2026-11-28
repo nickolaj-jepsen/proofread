@@ -575,7 +575,10 @@ impl Proofread {
 
 /// The reason a pull request could not be opened again, in the words the
 /// history region uses, and the account it asks to connect.
-fn forge_reason(provider: &str, failure: &proofread_extensions::ForgeFailure) -> (String, Option<String>) {
+fn forge_reason(
+    provider: &str,
+    failure: &proofread_extensions::ForgeFailure,
+) -> (String, Option<String>) {
     let message = failure.message();
     match failure.kind() {
         ForgeFailureKind::AccountRequired => (

@@ -2266,7 +2266,10 @@ fn reading() -> Reading {
     reading.topic_tip = reading.commit_on(
         "topic",
         "Propose changes",
-        &[("src/lib.rs", LIB_AFTER), ("src/extra.rs", "pub fn extra() {}\n")],
+        &[
+            ("src/lib.rs", LIB_AFTER),
+            ("src/extra.rs", "pub fn extra() {}\n"),
+        ],
     );
     // Another feature of the same target: another review.
     branch_at(&reading.fixture, "extra", main_tip);
@@ -2293,10 +2296,17 @@ fn sees(window: &gpui_kit::Window, label: &str) -> bool {
 }
 
 fn sees_part(window: &gpui_kit::Window, part: &str) -> bool {
-    [Role::Group, Role::ListItem, Role::Button, Role::Status, Role::Label, Role::Alert]
-        .into_iter()
-        .flat_map(|role| window.find_all_by_role(role))
-        .any(|element| element.visible() && element.label().is_some_and(|label| label.contains(part)))
+    [
+        Role::Group,
+        Role::ListItem,
+        Role::Button,
+        Role::Status,
+        Role::Label,
+        Role::Alert,
+    ]
+    .into_iter()
+    .flat_map(|role| window.find_all_by_role(role))
+    .any(|element| element.visible() && element.label().is_some_and(|label| label.contains(part)))
 }
 
 fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
@@ -2316,16 +2326,22 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
     })
     .expect("open the target picker");
     let target_row = format!("proofread-branch-target/refs/heads/{target}");
-    settle_until(cx, handle, |window| window.try_find(target_row.clone()).is_some());
+    settle_until(cx, handle, |window| {
+        window.try_find(target_row.clone()).is_some()
+    });
     cx.update_window(handle, |_, window, cx| {
         window.click(target_row.clone(), cx);
         window.render_frame(cx);
     })
     .expect("choose the target");
     let feature_row = format!("proofread-branch-feature/refs/heads/{feature}");
-    settle_until(cx, handle, |window| window.try_find(feature_row.clone()).is_some());
-    cx.update_window(handle, |_, window, cx| window.click(feature_row.clone(), cx))
-        .expect("choose the feature");
+    settle_until(cx, handle, |window| {
+        window.try_find(feature_row.clone()).is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click(feature_row.clone(), cx)
+    })
+    .expect("choose the feature");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-file-indicator").is_some()
             && window.try_find("proofread-branch-review").is_some()
@@ -2513,7 +2529,10 @@ fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revi
     let moved = reading.commit_on(
         "topic",
         "Rewrite the library",
-        &[("src/lib.rs", "fn rewritten() {}\n"), ("src/new.rs", "pub fn n() {}\n")],
+        &[
+            ("src/lib.rs", "fn rewritten() {}\n"),
+            ("src/new.rs", "pub fn n() {}\n"),
+        ],
     );
     reading.commit_on("main", "Move the target", &[("notes.md", "three\n")]);
 
@@ -2563,7 +2582,10 @@ fn a_clean_close_resumes_the_same_place_in_a_smaller_window(cx: &mut TestAppCont
     settle_on_second_change(&mut restarted, handle);
     restarted
         .update_window(handle, |_, window, _| {
-            assert_eq!(label_of(window, "proofread-file-indicator").as_deref(), Some("File 2 of 2"));
+            assert_eq!(
+                label_of(window, "proofread-file-indicator").as_deref(),
+                Some("File 2 of 2")
+            );
             assert!(
                 window
                     .find_all_by_label("Current change")
@@ -2607,7 +2629,10 @@ fn assert_cannot_reopen(window: &gpui_kit::Window, reason: &str) {
         alert.contains("Your private findings for it are still saved on this device."),
         "the draft is said to be safe: {alert}"
     );
-    assert!(window.try_find("proofread-resume-retry").is_some(), "a retry");
+    assert!(
+        window.try_find("proofread-resume-retry").is_some(),
+        "a retry"
+    );
     assert!(
         sees(window, "Private draft, 1 private finding"),
         "the draft is one control away"
@@ -2686,7 +2711,10 @@ fn a_revision_that_no_longer_exists_is_said_and_trying_again_reads_it_once_it_is
     });
     restarted
         .update_window(handle, |_, window, _| {
-            assert_cannot_reopen(window, &format!("({}) could not be read", short(&reading.topic_tip)));
+            assert_cannot_reopen(
+                window,
+                &format!("({}) could not be read", short(&reading.topic_tip)),
+            );
             assert!(
                 label_of(window, "proofread-resume-problem")
                     .unwrap_or_default()
@@ -2700,7 +2728,9 @@ fn a_revision_that_no_longer_exists_is_said_and_trying_again_reads_it_once_it_is
     // The revision is back; trying again reads the same review at the same place.
     std::fs::rename(&aside, &object).expect("restore the commit");
     restarted
-        .update_window(handle, |_, window, cx| window.click("proofread-resume-retry", cx))
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-resume-retry", cx)
+        })
         .expect("try again");
     settle_on_second_change(&mut restarted, handle);
     restarted
@@ -2721,7 +2751,9 @@ fn a_torn_write_or_stray_partial_file_never_costs_the_state_that_was_saved(
 
     // A write that died half way leaves a partial sibling; the file that was
     // renamed into place earlier is untouched.
-    let torn = root.state_file().with_file_name(".workspace.json.4242.0.tmp");
+    let torn = root
+        .state_file()
+        .with_file_name(".workspace.json.4242.0.tmp");
     std::fs::write(&torn, b"{\"version\":2,\"review\":{\"bra").expect("a torn temporary file");
     let drafts = root.dir.path().join("state/drafts/.stray.4242.1.tmp");
     std::fs::write(&drafts, b"{\"version\":1,\"fi").expect("a torn draft temporary file");
@@ -2736,9 +2768,7 @@ fn a_torn_write_or_stray_partial_file_never_costs_the_state_that_was_saved(
 }
 
 #[gpui_kit::test]
-fn a_damaged_state_file_starts_empty_and_the_draft_is_still_found_again(
-    cx: &mut TestAppContext,
-) {
+fn a_damaged_state_file_starts_empty_and_the_draft_is_still_found_again(cx: &mut TestAppContext) {
     let reading = reading();
     let root = Root::new();
     read_topic(cx, &root, &reading);
@@ -2952,11 +2982,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 /// Read the pull request to its second change and write a finding.
-fn read_pull_request(
-    cx: &mut TestAppContext,
-    root: &Root,
-    github: &GitHub,
-) -> AnyWindowHandle {
+fn read_pull_request(cx: &mut TestAppContext, root: &Root, github: &GitHub) -> AnyWindowHandle {
     let handle = open_app_with(cx, root, root.github_sources(&github.url()));
     open_pull_request(cx, handle);
     open_file(cx, handle, "Modified: src/lib.rs");
@@ -3039,7 +3065,10 @@ fn a_pull_request_that_moved_while_closed_is_still_read_at_the_pinned_revisions(
     restarted
         .update_window(handle, |_, window, _| {
             assert!(sees(window, "Private draft, 1 private finding"));
-            assert!(!visible_text(window, "fn rewritten() {}"), "the moved head is not shown");
+            assert!(
+                !visible_text(window, "fn rewritten() {}"),
+                "the moved head is not shown"
+            );
         })
         .expect("the resumed pull request");
     let received = github.received();
@@ -3088,7 +3117,10 @@ fn a_pull_request_that_cannot_be_fetched_is_said_and_the_draft_stays_readable(
                 ),
                 "what was being reviewed: {alert}"
             );
-            assert!(alert.contains("Check your connection and try again."), "{alert}");
+            assert!(
+                alert.contains("Check your connection and try again."),
+                "{alert}"
+            );
             assert!(window.try_find("proofread-resume-retry").is_some());
             assert!(sees(window, "Private draft, 1 private finding"));
             assert!(
@@ -3104,13 +3136,19 @@ fn a_pull_request_that_cannot_be_fetched_is_said_and_the_draft_stays_readable(
     let address = offline.trim_start_matches("http://").to_owned();
     let back = GitHub::serving_at(&address, [pull_request()]);
     restarted
-        .update_window(handle, |_, window, cx| window.click("proofread-resume-retry", cx))
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-resume-retry", cx)
+        })
         .expect("try again");
     settle_until(&mut restarted, handle, |window| {
         change_position(window).starts_with("Change 2 of 3")
             && window.try_find("proofread-resume-problem").is_none()
     });
-    assert!(back.received().iter().all(|request| request.method == "GET"));
+    assert!(
+        back.received()
+            .iter()
+            .all(|request| request.method == "GET")
+    );
 }
 
 #[gpui_kit::test]
@@ -3166,4 +3204,46 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
             assert!(sees(window, "Private draft, 1 private finding"));
         })
         .expect("the notice");
+}
+
+#[gpui_kit::test]
+fn the_drafts_of_two_pull_requests_stay_apart_across_restarts(cx: &mut TestAppContext) {
+    let mut second = pull_request_at(MOVED_HEAD_SHA, LIB_AFTER);
+    second.number = 13;
+    let github = GitHub::serving([pull_request(), second]);
+    let root = Root::new();
+    let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
+    let open_by_address = |cx: &mut TestAppContext, url: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-shift-p", cx);
+            window.render_frame(cx);
+            window.input(url, cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+        })
+        .expect("open the pull request");
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-file-indicator").is_some()
+        });
+    };
+    cx.run_until_parked();
+    open_by_address(cx, PR_URL);
+    write_with_keys(cx, handle, "ctrl-alt-c", "About twelve");
+    open_by_address(cx, "https://github.com/octo/proofread/pull/13");
+    write_with_keys(cx, handle, "ctrl-alt-c", "About thirteen");
+    cx.run_until_parked();
+
+    // The next run is in the second one, and only its finding is there.
+    let (mut restarted, handle) = restart_pull_request(cx, &root, &github.url());
+    settle_until(&mut restarted, handle, |window| {
+        sees(window, "Private draft, 1 private finding")
+    });
+    open_draft(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(sees_part(window, "About thirteen"));
+            assert!(!sees_part(window, "About twelve"));
+        })
+        .expect("the second pull request");
 }

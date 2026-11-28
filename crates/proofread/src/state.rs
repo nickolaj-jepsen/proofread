@@ -440,9 +440,7 @@ impl SavedReview {
     pub(crate) fn new(subject: SavedSubject, place: SavedPlace) -> Option<Self> {
         let fits = match &subject {
             SavedSubject::Branch(branch) => {
-                bounded(&branch.repository)
-                    && branch.target.fits()
-                    && branch.feature.fits()
+                bounded(&branch.repository) && branch.target.fits() && branch.feature.fits()
             }
             SavedSubject::PullRequest(pull) => {
                 bounded(&pull.provider)
@@ -459,8 +457,8 @@ impl SavedReview {
         }
         // A place that cannot be kept loses only itself: the review reopens at
         // its first file.
-        let place_fits = place.file.as_deref().is_none_or(bounded)
-            && place.path.as_deref().is_none_or(bounded);
+        let place_fits =
+            place.file.as_deref().is_none_or(bounded) && place.path.as_deref().is_none_or(bounded);
         let place = if place_fits {
             SavedPlace {
                 change: place.change.min(MAX_SAVED_CHANGE),
@@ -669,9 +667,12 @@ impl ReviewField {
     fn into_review(self) -> Option<SavedReview> {
         let subject = match (self.branch, self.pull_request) {
             (Some(branch), None) => {
-                let mode = [BranchComparisonMode::MergeBase, BranchComparisonMode::TipToTip]
-                    .into_iter()
-                    .find(|mode| mode.token() == branch.mode)?;
+                let mode = [
+                    BranchComparisonMode::MergeBase,
+                    BranchComparisonMode::TipToTip,
+                ]
+                .into_iter()
+                .find(|mode| mode.token() == branch.mode)?;
                 SavedSubject::Branch(SavedBranch {
                     repository: branch.repository,
                     target: SavedRevision::new(branch.target.name, branch.target.id),

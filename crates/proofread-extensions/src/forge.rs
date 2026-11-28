@@ -297,7 +297,10 @@ impl PinnedRevisions {
     /// The revisions, or nothing when either is not an identity this contract
     /// carries.
     pub fn new(base: &str, head: &str) -> Option<Self> {
-        (is_identity(base) && is_identity(head) && base.len() <= MAX_REVISION_ID && head.len() <= MAX_REVISION_ID)
+        (is_identity(base)
+            && is_identity(head)
+            && base.len() <= MAX_REVISION_ID
+            && head.len() <= MAX_REVISION_ID)
             .then(|| Self {
                 base: base.to_owned(),
                 head: head.to_owned(),
