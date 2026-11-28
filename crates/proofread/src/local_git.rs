@@ -1714,6 +1714,16 @@ impl LocalGit {
         }
     }
 
+    /// Read the branches and worktrees again, because a chooser is about to
+    /// list them and the repository may have gained some since it was opened.
+    /// What is listed meanwhile stays until the read answers. The read only
+    /// looks refs up: it touches no working tree, index or ref.
+    pub(crate) fn refresh_catalog(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, LocalRepositoryState::Open { .. }) {
+            self.load_catalog(cx);
+        }
+    }
+
     /// Read the open repository's existing worktrees and refs.
     fn load_catalog(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {

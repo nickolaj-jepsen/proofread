@@ -744,6 +744,30 @@ fn commit_to(
     id
 }
 
+#[gpui_kit::test]
+fn a_branch_made_after_the_repository_was_opened_is_offered_by_the_chooser(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let handle = open_and_settle(cx, &fixture);
+    fixture
+        .repository
+        .reference("refs/heads/made-later", fixture.topic_tip, true, "made")
+        .expect("a branch made while Proofread is open");
+    let before = fixture.durable_state();
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-compare-branches", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target picker");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-branch-target/refs/heads/made-later")
+            .is_some()
+    });
+    assert_eq!(fixture.durable_state(), before, "a lookup changes nothing");
+}
+
 /// The slow clock the window runs while it is open.
 fn tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.executor()

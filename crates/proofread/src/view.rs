@@ -3266,6 +3266,17 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            kind,
+            PickerKind::BranchTarget
+                | PickerKind::BranchFeature
+                | PickerKind::Checkout
+                | PickerKind::Ref
+                | PickerKind::Worktree
+        ) {
+            // A branch made since the repository was opened is listed.
+            self.local.update(cx, |local, cx| local.refresh_catalog(cx));
+        }
         let command = cx.new(|cx| CommandState::new(window, cx));
         self.picker = Some(Picker {
             command: command.clone(),
