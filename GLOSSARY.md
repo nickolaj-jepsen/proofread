@@ -20,7 +20,7 @@ The reviewer's explicit move of a review from the revisions it is pinned to, to 
 A line finding whose line could not be found with certainty in the updated review. It stays a line finding, labelled, with the revisions, path, line and text it was written on; the reviewer keeps it, places it on a line they choose, or removes it. It is never turned into a file or comparison finding on its own.
 
 **Reviewed**:
-A file-level coverage mark for the particular change shown to the reviewer. Its source is the reviewer, Proofread’s automatic navigation rule, or a named plugin; the total includes all three and implies neither personal inspection nor approval. A mark is carried across a review update only for an identical change (before and after paths, contents and modes); otherwise it is an earlier mark.
+A file-level coverage mark for the particular change shown to the reviewer. Its source is the reviewer, Proofread’s automatic navigation rule, or a named plugin's run; the total includes all three and says which made each mark, and implies neither personal inspection nor approval. Coverage that is Off records no mark from any source. A mark is carried across a review update only for an identical change (before and after paths, contents and modes); otherwise it is an earlier mark.
 
 **Needs another look**:
 A file the reviewer or the automatic rule had marked Reviewed whose change after a review update is different from the marked one: a rename, a changed final content, a changed baseline under an identical final file, or a changed mode. It counts as not reviewed, keeps the earlier mark inspectable, and counts again if the change returns to the marked one.
@@ -45,6 +45,12 @@ The reviewer’s explicit choice to comment, approve, or request changes when su
 
 **Plugin run**:
 One execution of a plugin’s task. Its contributions can be inspected and undone together without reversing later human edits or retracting published feedback.
+
+**Analyzer**:
+A trusted plugin contribution that reads the review on screen and, in the background, adds findings and coverage marks to it. The reviewer starts it; it never selects, sends or chooses a verdict. What it adds is private to the reviewer, attributed to it and its run, and selected for nothing. A result for a comparison the review has moved past is discarded.
+
+**Contributed finding**:
+A finding an analyzer added, as opposed to one the reviewer wrote. It says which plugin (by the name it had then) and which run, and keeps that when the reviewer edits its words, which it then says too.
 
 **Agent handoff**:
 A self-contained set of selected findings and the context an agent needs to act on them. Preparing a handoff is distinct from dispatching work to an agent: copying or saving one launches nothing and records no delivery. It has its own selection and its own requested outcome, and is formatted by a handoff-format plugin from the selected findings only.

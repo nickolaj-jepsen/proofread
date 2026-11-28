@@ -2006,3 +2006,36 @@ fn findings_from_an_analyzer_are_selected_and_sent_like_any_other_when_the_revie
     .unwrap();
     assert!(github.writes().is_empty(), "selecting is not sending");
 }
+
+#[gpui_kit::test]
+fn a_run_nothing_answers_ends_as_failed_and_a_later_answer_writes_nothing(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    hold(cx, handle);
+    run(cx, handle, ANALYZER);
+    settle_frames(cx, handle);
+
+    cx.executor()
+        .advance_clock(proofread_extensions::ANALYSIS_TIMEOUT + std::time::Duration::from_secs(1));
+    wait_for_status(cx, handle, "failed");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            status(window).as_deref(),
+            Some(
+                "Example analyzer: failed: it did not answer within 120 s. Your draft and the \
+                 other plugins are untouched."
+            )
+        );
+    })
+    .unwrap();
+    // The analyzer finally answers: the run is over, so nothing is written.
+    toggle_hold(cx, handle);
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(status(window).unwrap().contains("did not answer"));
+        assert_eq!(draft_count(window), "Private draft, 0 private findings");
+    })
+    .unwrap();
+}
