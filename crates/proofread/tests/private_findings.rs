@@ -9,7 +9,9 @@
 
 mod support;
 
-use std::path::Path;
+use support::github::{GitHub, PrFile, PullRequest};
+
+use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, Window};
@@ -105,12 +107,32 @@ fn fixture() -> Fixture {
             &[&root_commit],
         )
         .expect("the topic commit");
+    // A second feature from the same root: another review of the same target.
+    let extra_tree = tree(
+        &repository,
+        &[
+            ("src/lib.rs", b"fn one() {}\nfn extra() {}\n"),
+            ("moved-from.txt", b"same words\n"),
+            ("assets/logo.bin", &[0, 1, 2, 3, 255]),
+        ],
+    );
+    repository
+        .commit(
+            Some("refs/heads/extra"),
+            &signature,
+            &signature,
+            "Propose something else",
+            &extra_tree,
+            &[&root_commit],
+        )
+        .expect("the extra commit");
     repository
         .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
         .expect("populate the working tree");
     drop(root_commit);
     drop(root_tree);
     drop(topic_tree);
+    drop(extra_tree);
     Fixture {
         dir,
         main_tip: root.to_string(),
@@ -137,9 +159,17 @@ impl Data {
     }
 
     fn open(&self, cx: &mut TestAppContext) -> AnyWindowHandle {
+        let root = self.dir.path();
+        self.open_with(
+            ExtensionSources::at(root.join("plugins"), root.join("data")),
+            cx,
+        )
+    }
+
+    /// Open a window on this state directory with these extension sources.
+    fn open_with(&self, sources: ExtensionSources, cx: &mut TestAppContext) -> AnyWindowHandle {
         cx.update(proofread::init);
         let root = self.dir.path();
-        let sources = ExtensionSources::at(root.join("plugins"), root.join("data"));
         let store = StateStore::at(root.join("state").join("workspace.json"));
         let (handle, _view) = cx
             .update(|cx| proofread::open_with_state(sources, Some(store), cx))
@@ -148,7 +178,7 @@ impl Data {
     }
 
     /// Every draft file on this device.
-    fn drafts(&self) -> Vec<std::path::PathBuf> {
+    fn drafts(&self) -> Vec<PathBuf> {
         let directory = self.dir.path().join("state").join("drafts");
         std::fs::read_dir(directory)
             .map(|entries| {
@@ -180,7 +210,11 @@ fn settle_until(
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let seen = cx
-        .update_window(handle, |_, window, _| visible_labels(window))
+        .update_window(handle, |_, window, _| {
+            let mut labels = visible_labels(window);
+            labels.extend(label_of(window, "proofread-plugin-error-message"));
+            labels
+        })
         .unwrap_or_default();
     panic!("the workspace did not reach the expected state within 30 s; it shows {seen:#?}");
 }
@@ -415,15 +449,26 @@ fn a_saved_finding_is_there_when_a_fresh_workspace_opens_the_same_review(cx: &mu
         sees_part(window, "Remember to ask about the return type")
     });
     assert_eq!(data.drafts().len(), 1, "one draft file for the one review");
+    let workspace = std::fs::read_to_string(data.dir.path().join("state").join("workspace.json"))
+        .unwrap_or_default();
+    assert!(
+        !workspace.contains("Remember to ask"),
+        "the draft is kept apart from the workspace's own state"
+    );
 
-    // A freshly constructed workspace on the same data directory.
-    let reopened = data.open(cx);
-    settle_until(cx, reopened, |window, _| {
+    // A restart: a second application context on the same data directory.
+    let mut restarted = cx.new_app();
+    let reopened = data.open(&mut restarted);
+    settle_until(&mut restarted, reopened, |window, _| {
         window.try_find("proofread-compare-branches").is_some()
     });
-    compare(cx, reopened, "main", "topic");
-    open_file(cx, reopened, "Modified: src/lib.rs, 1 private finding");
-    settle_until(cx, reopened, |window, _| {
+    compare(&mut restarted, reopened, "main", "topic");
+    open_file(
+        &mut restarted,
+        reopened,
+        "Modified: src/lib.rs, 1 private finding",
+    );
+    settle_until(&mut restarted, reopened, |window, _| {
         sees(
             window,
             "Private finding on line 1 of src/lib.rs (modified side): Remember to ask about the return type",
@@ -781,5 +826,293 @@ fn findings_on_a_file_and_the_comparison_are_written_edited_and_removed_with_the
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-draft-empty").is_some()
             && !sees_part(window, "Private finding on ")
+    });
+}
+
+#[gpui_kit::test]
+fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, "Modified: src/lib.rs");
+
+    press(cx, handle, "enter");
+    press(cx, handle, "ctrl-alt-l");
+    write_with_keys(cx, handle, "ctrl-alt-l", "Nice use of a default here.");
+    press(cx, handle, "ctrl-alt-d");
+
+    cx.update_window(handle, |_, window, _| {
+        let labels = visible_labels(window);
+        let row = labels
+            .iter()
+            .find(|label| {
+                label.contains("Nice use of a default here.") && label.contains("Written against")
+            })
+            .expect("the observation is in the draft");
+        // What it was written against: the pinned revisions, and the line as
+        // it then read.
+        let expected = format!(
+            "Written against {} → {} · the line said: fn one() {{}}",
+            &fixture.main_tip[..7],
+            &fixture.topic_tip[..7]
+        );
+        assert!(row.contains(&expected), "{row}");
+        // Its words never call it a defect.
+        for label in &labels {
+            let lower = label.to_lowercase();
+            assert!(
+                !lower.contains("issue") && !lower.contains("bug"),
+                "findings are not issues or bugs: {label}"
+            );
+        }
+        assert!(
+            label_of(window, "proofread-draft-heading")
+                .expect("a heading")
+                .contains("not sent"),
+            "the draft says it is private and unsent"
+        );
+        // Writing it marked nothing: the file's row only says it has a finding.
+        assert!(sees(window, "Modified: src/lib.rs, 1 private finding"));
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label.to_lowercase().contains("reviewed")),
+            "writing a finding does not mark anything reviewed"
+        );
+    })
+    .expect("the draft");
+}
+
+#[gpui_kit::test]
+fn drafts_of_two_reviews_stay_apart_and_a_corrupt_draft_loses_nothing_else(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    open_repository(cx, handle, &fixture);
+
+    compare(cx, handle, "main", "topic");
+    write_with_keys(cx, handle, "ctrl-alt-c", "About topic into main");
+    // Another feature of the same target is another review.
+    compare(cx, handle, "main", "extra");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            sees(window, "Private draft, 0 private findings"),
+            "another review starts with a draft of its own"
+        );
+    })
+    .expect("a fresh draft");
+    write_with_keys(cx, handle, "ctrl-alt-c", "About main into extra");
+    assert_eq!(data.drafts().len(), 2, "one saved draft for each review");
+
+    // Back in the first review its own finding is there, and only that one.
+    compare(cx, handle, "main", "topic");
+    press(cx, handle, "ctrl-alt-d");
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees_part(
+            window,
+            "the whole comparison: About topic into main"
+        ));
+        assert!(!sees_part(window, "About main into extra"));
+    })
+    .expect("the first review's draft");
+
+    // One draft file is spoiled. A fresh workspace still opens, and the other
+    // review keeps its finding.
+    let spoiled = data
+        .drafts()
+        .into_iter()
+        .find(|path| {
+            std::fs::read_to_string(path)
+                .map(|text| text.contains("About topic into main"))
+                .unwrap_or(false)
+        })
+        .expect("the first review's draft file");
+    std::fs::write(&spoiled, b"{ this is not a draft").expect("spoil the file");
+    let mut restarted = cx.new_app();
+    let reopened = data.open(&mut restarted);
+    settle_until(&mut restarted, reopened, |window, _| {
+        window.try_find("proofread-compare-branches").is_some()
+    });
+    compare(&mut restarted, reopened, "main", "topic");
+    restarted
+        .update_window(reopened, |_, window, _| {
+            assert!(
+                sees(window, "Private draft, 0 private findings"),
+                "an unreadable draft is an empty one, not a failed workspace"
+            );
+        })
+        .expect("an empty draft");
+    write_with_keys(&mut restarted, reopened, "ctrl-alt-c", "Starting again");
+    compare(&mut restarted, reopened, "main", "extra");
+    press(&mut restarted, reopened, "ctrl-alt-d");
+    restarted
+        .update_window(reopened, |_, window, _| {
+            assert!(sees_part(
+                window,
+                "the whole comparison: About main into extra"
+            ));
+        })
+        .expect("the other review is untouched");
+}
+
+const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
+
+fn pull_request() -> PullRequest {
+    PullRequest {
+        owner: "octo",
+        repo: "proofread",
+        number: 12,
+        title: "Add the pull request reader",
+        body: None,
+        base_ref: "main",
+        base_sha: "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233",
+        head_ref: "pr-reader",
+        head_sha: "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766",
+        merge_base_sha: "5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7",
+        files: vec![PrFile {
+            path: "src/lib.rs",
+            previous: None,
+            status: "modified",
+            old: Some("fn one() {}\n"),
+            new: Some("fn one() {}\nfn two_reader() {}\n"),
+        }],
+    }
+}
+
+/// Open the pull request in `handle` and wait for its files.
+fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("the first frame");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-p", cx);
+        window.render_frame(cx);
+        window.input(PR_URL, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the pull request");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-file-indicator").is_some()
+    });
+}
+
+fn pull_request_sources(data: &Data, api: &str) -> ExtensionSources {
+    let root = data.dir.path();
+    ExtensionSources::at(root.join("plugins"), root.join("data"))
+        .with_bundled_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"))
+        .with_forge_api_base("github", api.to_owned())
+}
+
+#[gpui_kit::test]
+fn private_findings_on_a_pull_request_never_reach_the_forge(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let data = Data::new();
+    let handle = data.open_with(pull_request_sources(&data, &github.url()), cx);
+    open_pull_request(cx, handle);
+    open_file(cx, handle, "Modified: src/lib.rs");
+    let opened = github.received();
+    assert!(!opened.is_empty(), "the pull request was read");
+    assert!(
+        opened.iter().all(|request| request.method == "GET"),
+        "opening only reads"
+    );
+
+    write_with_keys(cx, handle, "ctrl-alt-c", "Overall: reads well.");
+    write_with_keys(cx, handle, "ctrl-alt-f", "About the file as a whole.");
+    press(cx, handle, "enter");
+    press(cx, handle, "ctrl-alt-l");
+    write_with_keys(cx, handle, "ctrl-alt-l", "About a line.");
+    click(cx, handle, "proofread-file-finding-edit/finding-2");
+    type_and_save(cx, handle, "About the file, reworded.", true);
+    click(cx, handle, "proofread-finding-remove/finding-3");
+    settle_until(cx, handle, |window, _| {
+        sees(
+            window,
+            "Private finding on file src/lib.rs: About the file, reworded.",
+        ) && !sees_part(window, "About a line.")
+    });
+    assert_eq!(
+        github.received().len(),
+        opened.len(),
+        "writing, editing and removing findings made no request to the forge"
+    );
+
+    // The draft is this pull request's: a fresh window finds it again.
+    assert_eq!(data.drafts().len(), 1);
+    let mut restarted = cx.new_app();
+    let reopened = data.open_with(pull_request_sources(&data, &github.url()), &mut restarted);
+    open_pull_request(&mut restarted, reopened);
+    press(&mut restarted, reopened, "ctrl-alt-d");
+    restarted
+        .update_window(reopened, |_, window, _| {
+            assert!(sees_part(
+                window,
+                "the whole comparison: Overall: reads well."
+            ));
+            assert!(sees_part(
+                window,
+                "file src/lib.rs: About the file, reworded."
+            ));
+        })
+        .expect("the pull request's draft");
+}
+
+#[gpui_kit::test]
+fn the_draft_leads_to_each_finding_where_it_was_written(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "enter");
+    press(cx, handle, "ctrl-alt-l");
+    write_with_keys(cx, handle, "ctrl-alt-l", "A line of the library");
+    open_file(
+        cx,
+        handle,
+        "Renamed from moved-from.txt, no content change: moved.txt",
+    );
+    write_with_keys(cx, handle, "ctrl-alt-f", "About the rename");
+    open_file(
+        cx,
+        handle,
+        "Modified, binary file, no text diff: assets/logo.bin",
+    );
+
+    // From the keyboard: the draft, then the finding's own Show control.
+    press(cx, handle, "ctrl-alt-d");
+    cx.update_window(handle, |_, window, cx| {
+        tab_to(window, cx, "proofread-draft-go/finding-1");
+        window.press("enter", cx);
+    })
+    .expect("show the line finding");
+    settle_until(cx, handle, |window, _| {
+        window
+            .find_all_by_label("Modified: src/lib.rs, 1 private finding")
+            .iter()
+            .any(|row| row.selected() == Some(true))
+            && sees(
+                window,
+                "Private finding on line 1 of src/lib.rs (modified side): A line of the library",
+            )
+    });
+
+    // And with the pointer, for a finding about a file with no diff.
+    click(cx, handle, "proofread-draft-go/finding-2");
+    settle_until(cx, handle, |window, _| {
+        window
+            .find_all_by_label(
+                "Renamed from moved-from.txt, no content change: moved.txt, 1 private finding",
+            )
+            .iter()
+            .any(|row| row.selected() == Some(true))
+            && sees(
+                window,
+                "Private finding on file moved.txt: About the rename",
+            )
     });
 }
