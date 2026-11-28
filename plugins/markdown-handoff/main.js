@@ -74,11 +74,14 @@ function longestRun(text) {
   return longest;
 }
 
-// A one-line fact as a code span that the value cannot close.
+// A one-line fact as a code span that the value cannot close. A value that
+// starts or ends with a backtick or a space is padded by one space, which a
+// Markdown reader strips again.
 function inline(value) {
   const text = clean(value).replace(/[\n\t]+/g, " ");
   const fence = "`".repeat(longestRun(text) + 1);
-  return `${fence} ${text} ${fence}`;
+  const pad = text === "" || /^[` ]|[` ]$/.test(text) ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
 }
 
 // Every line of `text` quoted, so nothing in it can leave the quotation.
