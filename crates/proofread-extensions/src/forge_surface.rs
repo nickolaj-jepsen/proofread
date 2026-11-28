@@ -187,7 +187,12 @@ fn render_forge(
             // displayed or any request is made.
             let (operation, responses) = bridge.borrow().request_payload(&request);
             let answer = invoke_reviews(compute, &request, &operation, &responses, window, cx)
-                .map_err(|error| format!("The forge provider failed: {error:#}"))
+                .map_err(|error| {
+                    format!(
+                        "The forge provider failed: {}",
+                        crate::failure::message_of(&error)
+                    )
+                })
                 .and_then(|value| {
                     let state = bridge.borrow();
                     translate_answer(&value, &request, state.responses())
@@ -299,7 +304,12 @@ fn answer_side_requests(
         let generation = request.generation();
         let provider = request.provider().to_owned();
         let answer = invoke_reviews(compute, &request, &operation, &responses, window, cx)
-            .map_err(|error| format!("The forge provider failed: {error:#}"))
+            .map_err(|error| {
+                format!(
+                    "The forge provider failed: {}",
+                    crate::failure::message_of(&error)
+                )
+            })
             .and_then(|value| {
                 // An update's answer is a review set, whose files refer to what
                 // the host fetched for that update alone.

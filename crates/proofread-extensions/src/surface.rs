@@ -280,7 +280,10 @@ fn render_surface(
                     }
                 },
                 Err(error) => {
-                    let failure = format!("The comparison tool failed: {error:#}");
+                    let failure = format!(
+                        "The comparison tool failed: {}",
+                        crate::failure::message_of(&error)
+                    );
                     bridge.borrow_mut().fail(failure.clone());
                     message("proofread-plugin-comparison-error", &failure, true, cx)
                 }

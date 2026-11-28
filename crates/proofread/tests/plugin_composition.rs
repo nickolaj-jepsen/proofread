@@ -374,6 +374,10 @@ fn a_viewer_that_throws_fails_alone(cx: &mut TestAppContext) {
                 && message.contains("unsupported comparison contract 2"),
             "{message}"
         );
+        assert!(
+            !message.contains("\n") && !message.contains(".js"),
+            "no stack or local path: {message}"
+        );
         assert!(!visible(window, "proofread-plugin-comparison-summary"));
     })
     .unwrap();

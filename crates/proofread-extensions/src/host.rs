@@ -629,7 +629,7 @@ impl ExtensionHost {
                 self.forge.borrow_mut().fail_load(id);
                 self.decisions.remove(id);
                 self.sync_loaded();
-                self.failure = Some(self.failure_for(id, format!("{error:#}")));
+                self.failure = Some(self.failure_for(id, crate::failure::message_of(&error)));
             }
         }
         cx.notify();

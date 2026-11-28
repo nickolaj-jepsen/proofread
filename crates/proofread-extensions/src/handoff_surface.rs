@@ -208,8 +208,9 @@ fn render_surface(
                     ))),
                 },
                 Err(error) => Err(Some(format!(
-                    "The {} handoff format failed: {error:#}",
-                    format.title()
+                    "The {} handoff format failed: {}",
+                    format.title(),
+                    crate::failure::message_of(&error)
                 ))),
             };
             let (text, changed) = match outcome {

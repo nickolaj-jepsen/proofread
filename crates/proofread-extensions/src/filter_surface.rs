@@ -206,8 +206,9 @@ fn render_surface(
                     ))),
                 }),
                 Err(error) => Some(Err(Some(format!(
-                    "The {} filter failed: {error:#}",
-                    filter.title()
+                    "The {} filter failed: {}",
+                    filter.title(),
+                    crate::failure::message_of(&error)
                 )))),
             };
             let (text, changed) = match outcome {

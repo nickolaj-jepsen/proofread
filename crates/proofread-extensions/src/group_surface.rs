@@ -279,7 +279,10 @@ fn render_surface(
                     }
                 },
                 Err(error) => {
-                    let failure = format!("The grouping provider failed: {error:#}");
+                    let failure = format!(
+                        "The grouping provider failed: {}",
+                        crate::failure::message_of(&error)
+                    );
                     bridge.borrow_mut().fail_groups(failure.clone());
                     crate::bridge::ComparisonBridge::notify_owner(cx);
                     cx.refresh_windows();

@@ -228,6 +228,7 @@ mod bridge;
 mod catalog;
 mod directories;
 mod exchange;
+mod failure;
 mod filter;
 mod filter_surface;
 mod forge;

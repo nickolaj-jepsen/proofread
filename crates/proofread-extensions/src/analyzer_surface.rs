@@ -173,7 +173,7 @@ fn render_surface(
     ];
     let answer = compute
         .snapshot_with(&arguments, window, cx)
-        .map_err(|error| format!("{error:#}"));
+        .map_err(|error| crate::failure::message_of(&error));
     let pending = matches!(answer, Ok(ComponentDataValue::Null));
     let changed = bridge
         .borrow_mut()

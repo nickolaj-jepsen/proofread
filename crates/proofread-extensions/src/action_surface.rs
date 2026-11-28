@@ -207,8 +207,9 @@ fn render_surface(
                     ))),
                 }),
                 Err(error) => Some(Err(Some(format!(
-                    "The {} action failed: {error:#}",
-                    action.title()
+                    "The {} action failed: {}",
+                    action.title(),
+                    crate::failure::message_of(&error)
                 )))),
             };
             let (text, changed) = match outcome {

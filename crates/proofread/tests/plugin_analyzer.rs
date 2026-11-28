@@ -1199,6 +1199,10 @@ fn an_analyzer_that_fails_says_so_and_costs_the_review_nothing(cx: &mut TestAppC
                 && text.ends_with("Your draft and the other plugins are untouched."),
             "{text}"
         );
+        assert!(
+            !text.contains("\n") && !text.contains("main.js") && !text.contains("/tmp"),
+            "no stack or local path in a reviewer's sentence: {text}"
+        );
         assert_eq!(draft_count(window), "Private draft, 1 private finding");
         assert!(total(window).is_some_and(|text| text.starts_with("0 of 5")));
     })
