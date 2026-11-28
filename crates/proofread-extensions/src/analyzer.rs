@@ -14,10 +14,11 @@
 //!
 //! # What an analyzer can and cannot do
 //!
-//! It can read one comparison and answer with **findings** and **coverage
-//! marks**. It has no operation to select a finding for a destination (GitHub
-//! or an agent handoff), to choose a verdict, to submit, reply or export, or to
-//! touch a finding or mark that is not its own. Its findings arrive private,
+//! It can read one comparison and answer with **findings**, **withdrawals** of
+//! findings it contributed before, and **coverage marks**. It has no operation
+//! to select a finding for a destination (GitHub or an agent handoff), to
+//! choose a verdict, to submit, reply or export, or to touch a finding or mark
+//! that is not its own. Its findings arrive private,
 //! attributed to it and selected for nothing; its marks go through the same rule
 //! as every other mark, so a mark by the reviewer or by Proofread's automatic
 //! rule is never replaced and coverage that is Off records nothing.
@@ -48,7 +49,8 @@
 //!                   "original": { "id": "...", "label": "main" },
 //!                   "modified": { "id": "...", "label": "topic" } },
 //!   "limits": { "files": 500, "side_bytes": 262144, "request_bytes": 4194304,
-//!               "findings": 100, "marks": 1000,
+//!               "findings": 100, "withdrawals": 100, "revisions": 25,
+//!               "marks": 1000,
 //!               "finding_chars": 8000, "key_chars": 128 },
 //!   "files_total": 7, "files_omitted": 0,
 //!   "files": [ { "file": "<file id>", "path": "src/a.rs",
@@ -86,19 +88,52 @@
 //!                   "file": "<file id>",                  // file and line scopes
 //!                   "side": "original" | "modified",      // line scope
 //!                   "line": 42 } ],                       // line scope, one-based
+//!   "withdraw": [ "unused-import:src/b.rs" ],             // keys you no longer stand by
 //!   "coverage": [ { "file": "<file id>" } ] }
 //! ```
 //!
-//! `findings` and `coverage` may each be absent. The `key` is yours to choose
-//! and must be stable: a later run that offers the same key for the same
-//! observation refers to the same finding, and a finding whose key this plugin
-//! has already contributed to the review is left as it is.
+//! `findings`, `withdraw` and `coverage` may each be absent, so every result
+//! written before `withdraw` existed is still valid under the same schema.
+//!
+//! # Updating and withdrawing your own findings
+//!
+//! The `key` is yours to choose and must be stable: it names one observation
+//! across runs. A finding is yours only if *your plugin* contributed it under
+//! that key; the host looks keys up per plugin, so another plugin's key, or a
+//! finding the reviewer wrote, can never be named by you.
+//!
+//! * **Update.** Offer a key you contributed before with different words or a
+//!   different place and the host *replaces* that finding's words and place,
+//!   and attributes it to this run, **only if the reviewer has not touched it**.
+//!   Touched means the reviewer edited it, removed it, selected it for GitHub or
+//!   for a handoff, or it was sent (or an attempt to send it is not confirmed).
+//!   A touched finding stays exactly as the reviewer has it, and the run's
+//!   record says that you now say something else, which the reviewer can read in
+//!   Inspect. Offering the same words and place again changes nothing and is
+//!   not an effect.
+//! * **Withdraw.** List the keys of findings you no longer stand by in
+//!   `withdraw`. Withdrawing is explicit: a finding missing from `findings` is
+//!   *never* withdrawn by absence, so a partial result, a failed run or a run
+//!   that simply found nothing deletes nothing. An untouched finding is removed;
+//!   a touched one is kept, and the run's record says so. A key you never
+//!   contributed (including one only another plugin contributed) is refused as
+//!   an item. A key the reviewer removed is already gone and changes nothing.
+//!   A withdrawn key may be contributed again by a later run; a key the
+//!   *reviewer* removed is not brought back by a rerun.
+//! * At most [`MAX_REVISIONS_PER_RUN`] findings may be updated or withdrawn by
+//!   one run: each keeps the finding as it was, in full, so the reviewer can
+//!   undo the run, and the rest are refused as items.
+//!
+//! The reviewer can inspect each run and undo it as one action. Undoing a run
+//! reverses only what is still attributable to it and never changes anything
+//! already sent to GitHub.
 //!
 //! The host refuses the **whole** result, writing nothing and saying so, when
 //! it is not an object; has an unknown or missing top-level field; its `schema`
-//! is not the one above; `request` is not the current run's; `findings` or
-//! `coverage` is not an array; there are more than [`MAX_RESULT_FINDINGS`]
-//! findings or [`MAX_RESULT_MARKS`] coverage entries.
+//! is not the one above; `request` is not the current run's; `findings`,
+//! `withdraw` or `coverage` is not an array; there are more than
+//! [`MAX_RESULT_FINDINGS`] findings, [`MAX_RESULT_WITHDRAWALS`] withdrawals or
+//! [`MAX_RESULT_MARKS`] coverage entries.
 //!
 //! Otherwise each item stands alone, and one that breaks the contract is
 //! refused **item by item**, with its position and the reason shown to the
@@ -110,7 +145,10 @@
 //! newline and tab; its `scope` is unknown or does not fit its fields; its
 //! `file` is not in the comparison; or its line target is not a real line of
 //! that side of that file (a side that is missing, binary or not loaded has no
-//! lines to name). A coverage entry is refused when its `file` is not in the
+//! lines to name). A withdrawal is refused when it is not a string, is not a
+//! valid key (as for a finding), repeats an earlier withdrawal, or is also the
+//! `key` of a finding the same result offers (it cannot both stand and be
+//! withdrawn). A coverage entry is refused when its `file` is not in the
 //! comparison.
 //!
 //! # Ownership and staleness
@@ -163,6 +201,13 @@ pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 
 /// The most findings one result may offer.
 pub const MAX_RESULT_FINDINGS: usize = 100;
+
+/// The most withdrawals one result may offer.
+pub const MAX_RESULT_WITHDRAWALS: usize = 100;
+
+/// The most findings one run may update or withdraw. Each keeps the finding as
+/// it was so the run can be undone; the application refuses the rest as items.
+pub const MAX_REVISIONS_PER_RUN: usize = 25;
 
 /// The most coverage entries one result may offer.
 pub const MAX_RESULT_MARKS: usize = 1_000;
@@ -235,6 +280,8 @@ pub struct ContributedFinding {
 pub struct AnalyzerResult {
     /// The findings that kept the contract, in the order offered.
     pub findings: Vec<ContributedFinding>,
+    /// The keys it withdraws, each once, that are not also offered as findings.
+    pub withdrawals: Vec<String>,
     /// The files it asks to cover, each once.
     pub marks: Vec<FileId>,
     /// Why items were refused, at most [`MAX_REFUSAL_NOTES`] of them.
@@ -630,6 +677,8 @@ pub(crate) fn request_json(generation: u64, analyzer: &str, subject: &AnalysisSu
             "side_bytes": MAX_SIDE_BYTES,
             "request_bytes": MAX_REQUEST_BYTES,
             "findings": MAX_RESULT_FINDINGS,
+            "withdrawals": MAX_RESULT_WITHDRAWALS,
+            "revisions": MAX_REVISIONS_PER_RUN,
             "marks": MAX_RESULT_MARKS,
             "finding_chars": MAX_TEXT_CHARS,
             "key_chars": MAX_KEY_CHARS,
@@ -671,6 +720,21 @@ fn unprintable(text: &str) -> Option<String> {
         .map(|ch| format!("the unprintable character U+{:04X}", ch as u32))
 }
 
+/// Checks the form of a key, offered or withdrawn.
+fn check_key(key: &str) -> Result<(), String> {
+    if key.is_empty()
+        || key.chars().count() > MAX_KEY_CHARS
+        || key.chars().any(char::is_control)
+        || key.trim() != key
+    {
+        return Err(format!(
+            "`key` must be 1 to {MAX_KEY_CHARS} characters with no control character and no \
+             space at either end"
+        ));
+    }
+    Ok(())
+}
+
 /// Checks one finding of a result. The error is the reason, without position.
 fn check_finding(
     item: &ComponentDataValue,
@@ -706,16 +770,7 @@ fn check_finding(
     };
 
     let key = required("key")?;
-    if key.is_empty()
-        || key.chars().count() > MAX_KEY_CHARS
-        || key.chars().any(char::is_control)
-        || key.trim() != key
-    {
-        return Err(format!(
-            "`key` must be 1 to {MAX_KEY_CHARS} characters with no control character and no \
-             space at either end"
-        ));
-    }
+    check_key(&key)?;
     let text = required("text")?;
     if text.trim().is_empty() {
         return Err("`text` is empty".to_owned());
@@ -813,7 +868,7 @@ pub(crate) fn validate_result(
         ));
     };
     for (name, _) in fields {
-        if !["schema", "request", "findings", "coverage"].contains(&name.as_str()) {
+        if !["schema", "request", "findings", "withdraw", "coverage"].contains(&name.as_str()) {
             return Err(format!("the result has unknown field `{name}`"));
         }
     }
@@ -865,10 +920,12 @@ pub(crate) fn validate_result(
         }
     };
     let findings = list("findings", MAX_RESULT_FINDINGS)?;
+    let withdraw = list("withdraw", MAX_RESULT_WITHDRAWALS)?;
     let coverage = list("coverage", MAX_RESULT_MARKS)?;
 
     let mut result = AnalyzerResult {
         findings: Vec::new(),
+        withdrawals: Vec::new(),
         marks: Vec::new(),
         refused: Vec::new(),
         refused_total: 0,
@@ -884,6 +941,28 @@ pub(crate) fn validate_result(
         match check_finding(item, comparison, &mut keys) {
             Ok(finding) => result.findings.push(finding),
             Err(why) => refuse(&mut result, format!("finding {}: {why}", index + 1)),
+        }
+    }
+    for (index, item) in withdraw.iter().enumerate() {
+        let checked = (|| -> Result<String, String> {
+            let ComponentDataValue::String(key) = item else {
+                return Err(format!("must be a key string, got {}", describe(item)));
+            };
+            check_key(key)?;
+            if result.withdrawals.contains(key) {
+                return Err(format!("{key:?} was already withdrawn by this result"));
+            }
+            if result.findings.iter().any(|finding| &finding.key == key) {
+                return Err(format!(
+                    "{key:?} is also offered as a finding of this result, so it cannot be \
+                     withdrawn"
+                ));
+            }
+            Ok(key.clone())
+        })();
+        match checked {
+            Ok(key) => result.withdrawals.push(key),
+            Err(why) => refuse(&mut result, format!("withdrawal {}: {why}", index + 1)),
         }
     }
     for (index, item) in coverage.iter().enumerate() {
@@ -1383,6 +1462,67 @@ mod tests {
         assert!(outcome.refused[1].contains("already used"));
         assert!(outcome.refused[2].starts_with("coverage entry 1:"));
         assert!(outcome.refused[3].contains("unknown field `path`"));
+    }
+
+    fn with_withdrawals(
+        findings: Vec<ComponentDataValue>,
+        withdraw: Vec<ComponentDataValue>,
+    ) -> ComponentDataValue {
+        let ComponentDataValue::Object(mut fields) = result(findings, Vec::new()) else {
+            unreachable!()
+        };
+        fields.push(("withdraw".to_owned(), ComponentDataValue::Array(withdraw)));
+        ComponentDataValue::Object(fields)
+    }
+
+    #[test]
+    fn a_result_without_withdrawals_is_still_valid_and_withdraws_nothing() {
+        let outcome = check(&result(Vec::new(), Vec::new())).unwrap();
+        assert!(outcome.withdrawals.is_empty());
+    }
+
+    #[test]
+    fn withdrawals_are_keys_each_once_and_not_also_offered_as_findings() {
+        let outcome = check(&with_withdrawals(
+            vec![finding(&[
+                ("scope", string("comparison")),
+                ("key", string("keep")),
+            ])],
+            vec![
+                string("gone"),
+                string("gone"),
+                string("keep"),
+                number(3.),
+                string(""),
+                string(" padded"),
+                string("other"),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(outcome.withdrawals, ["gone", "other"]);
+        assert_eq!(outcome.refused_total, 5);
+        assert!(
+            outcome.refused[0].starts_with("withdrawal 2:"),
+            "{:?}",
+            outcome.refused
+        );
+        assert!(outcome.refused[0].contains("already withdrawn"));
+        assert!(outcome.refused[1].contains("cannot be withdrawn"));
+        assert!(outcome.refused[2].contains("must be a key string"));
+        assert!(outcome.findings.iter().any(|f| f.key == "keep"));
+    }
+
+    #[test]
+    fn a_withdrawal_list_that_is_not_an_array_or_too_long_refuses_the_whole_result() {
+        let ComponentDataValue::Object(mut fields) = result(Vec::new(), Vec::new()) else {
+            unreachable!()
+        };
+        fields.push(("withdraw".to_owned(), string("not-a-list")));
+        let why = check(&ComponentDataValue::Object(fields)).unwrap_err();
+        assert!(why.contains("`withdraw` must be an array"), "{why}");
+        let many = vec![string("k"); MAX_RESULT_WITHDRAWALS + 1];
+        let why = check(&with_withdrawals(Vec::new(), many)).unwrap_err();
+        assert!(why.contains("`withdraw` has"), "{why}");
     }
 
     #[test]
