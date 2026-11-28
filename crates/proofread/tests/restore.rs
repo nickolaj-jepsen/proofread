@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Pixels, Role, TestAppContext, VisualTestContext, point, px,
 };
@@ -2199,4 +2199,253 @@ fn a_failed_checkout_publish_lands_its_actual_state_and_lets_the_close_finish(
         head_before.as_deref(),
         "restoring a partially failed checkout performed no checkout of its own"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Resuming a review after a restart.
+//
+// The reviewer compares a feature with its target, reads, writes a private
+// finding, and the application goes away: cleanly, or without any close path at
+// all. The next run is a second real application context on the same state
+// directory, and everything is asserted from what the window shows.
+// ---------------------------------------------------------------------------
+
+const LIB_BEFORE: &str = "fn l1() {}\nfn l2() {}\nfn l3() {}\nfn l4() {}\nfn l5() {}\n\
+                          fn l6() {}\nfn l7() {}\nfn l8() {}\nfn l9() {}\nfn l10() {}\n";
+/// Three separate edits of [`LIB_BEFORE`]: lines 2, 6 and 10.
+const LIB_AFTER: &str = "fn l1() {}\nfn l2() -> u8 { 2 }\nfn l3() {}\nfn l4() {}\nfn l5() {}\n\
+                         fn l6() -> u8 { 6 }\nfn l7() {}\nfn l8() {}\nfn l9() {}\nfn l10() -> u8 { 10 }\n";
+
+/// ```text
+/// root --- main
+///      \-- topic (three edits in src/lib.rs, one new file)
+/// ```
+struct Reading {
+    fixture: Fixture,
+    main_tip: git2::Oid,
+    topic_tip: git2::Oid,
+}
+
+impl Reading {
+    fn path(&self) -> &Path {
+        self.fixture.path()
+    }
+
+    /// Commit on `branch` without leaving the checkout of `main`.
+    fn commit_on(&self, branch: &str, message: &str, files: &[(&str, &str)]) -> git2::Oid {
+        let repository = &self.fixture.repository;
+        repository
+            .set_head(&format!("refs/heads/{branch}"))
+            .expect("move HEAD to the branch");
+        repository
+            .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .expect("check the branch out");
+        let oid = self.fixture.commit(message, files);
+        repository
+            .set_head("refs/heads/main")
+            .expect("return HEAD to main");
+        repository
+            .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .expect("check main out");
+        oid
+    }
+}
+
+fn reading() -> Reading {
+    let fixture = Fixture::empty();
+    let main_tip = fixture.commit(
+        "Open the workspace",
+        &[("src/lib.rs", LIB_BEFORE), ("notes.md", "one\n")],
+    );
+    branch_at(&fixture, "topic", main_tip);
+    let mut reading = Reading {
+        fixture,
+        main_tip,
+        topic_tip: main_tip,
+    };
+    reading.topic_tip = reading.commit_on(
+        "topic",
+        "Propose changes",
+        &[("src/lib.rs", LIB_AFTER), ("src/extra.rs", "pub fn extra() {}\n")],
+    );
+    reading
+}
+
+fn label_of(window: &gpui_kit::Window, id: &'static str) -> Option<String> {
+    window
+        .try_find(id)
+        .and_then(|element| element.label().map(str::to_owned))
+}
+
+fn short(oid: &git2::Oid) -> String {
+    oid.to_string().chars().take(7).collect()
+}
+
+/// Whether some visible element is named exactly `label`.
+fn sees(window: &gpui_kit::Window, label: &str) -> bool {
+    window
+        .find_all_by_label(label)
+        .iter()
+        .any(|element| element.visible())
+}
+
+fn sees_part(window: &gpui_kit::Window, part: &str) -> bool {
+    [Role::Group, Role::ListItem, Role::Button, Role::Status, Role::Label, Role::Alert]
+        .into_iter()
+        .flat_map(|role| window.find_all_by_role(role))
+        .any(|element| element.visible() && element.label().is_some_and(|label| label.contains(part)))
+}
+
+fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
+    cx.update_window(handle, |_, window, cx| window.press(key, cx))
+        .expect("press");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+/// Choose `target` and `feature` in the two pickers and wait for the files.
+fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-compare-branches", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target picker");
+    let target_row = format!("proofread-branch-target/refs/heads/{target}");
+    settle_until(cx, handle, |window| window.try_find(target_row.clone()).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.click(target_row.clone(), cx);
+        window.render_frame(cx);
+    })
+    .expect("choose the target");
+    let feature_row = format!("proofread-branch-feature/refs/heads/{feature}");
+    settle_until(cx, handle, |window| window.try_find(feature_row.clone()).is_some());
+    cx.update_window(handle, |_, window, cx| window.click(feature_row.clone(), cx))
+        .expect("choose the feature");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-file-indicator").is_some()
+            && window.try_find("proofread-branch-review").is_some()
+    });
+}
+
+/// Open the repository by hand and wait until the branch picker can be used.
+fn open_reading_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &Path) {
+    cx.update_window(handle, |_, window, cx| open_repository(window, cx, path))
+        .expect("open the repository");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-compare-branches").is_some()
+    });
+}
+
+/// Select the file whose row is named `row`, as a reviewer clicks it.
+fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        let element = window
+            .find_all_by_label(row)
+            .into_iter()
+            .find(|element| element.visible())
+            .unwrap_or_else(|| panic!("a visible row named {row}"));
+        let center = element.bounds().center();
+        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+    })
+    .expect("select the file");
+    settle_until(cx, handle, |window| {
+        window
+            .find_all_by_label(row)
+            .iter()
+            .any(|element| element.selected() == Some(true))
+    });
+}
+
+/// Write a private finding with `key` and save it.
+fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
+    cx.update_window(handle, |_, window, cx| window.press(key, cx))
+        .expect("press the command's key");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input(words, cx);
+        window.press("ctrl-enter", cx);
+    })
+    .expect("write and save");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("the editor closes");
+}
+
+fn change_position(window: &gpui_kit::Window) -> String {
+    label_of(window, "proofread-change-indicator").unwrap_or_default()
+}
+
+/// Start the application on `root`, as the next run does.
+fn restart(cx: &mut TestAppContext, root: &Root) -> (TestAppContext, AnyWindowHandle) {
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, root);
+    (restarted, handle)
+}
+
+#[gpui_kit::test]
+fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    compare(cx, handle, "main", "topic");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-branch-mode/tip-to-tip", cx)
+    })
+    .expect("read tip to tip");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-branch-mode/tip-to-tip").checked() == Some(true)
+            && label_of(window, "proofread-file-indicator").is_some()
+    });
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "enter");
+    press(cx, handle, "n");
+    press(cx, handle, "n");
+    write_with_keys(cx, handle, "ctrl-alt-f", "The third edit needs a test");
+    cx.update_window(handle, |_, window, _| {
+        assert!(change_position(window).starts_with("Change 3 of 3"));
+    })
+    .expect("the reviewer is on the third change");
+    cx.run_until_parked();
+
+    // The application goes away with no close path at all: the first window is
+    // never closed, and the next run starts from what reached the disk.
+    let (mut restarted, handle) = restart(cx, &root);
+
+    // Nothing is chosen again: the same comparison, mode, file and change.
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && change_position(window).starts_with("Change 3 of 3")
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-branch-mode/tip-to-tip").checked(),
+                Some(true),
+                "the mode the reviewer chose"
+            );
+            assert_eq!(
+                label_of(window, "proofread-branch-target").as_deref(),
+                Some(format!("Target main · {}", short(&reading.main_tip)).as_str())
+            );
+            assert!(
+                sees(window, "Modified: src/lib.rs, 1 private finding"),
+                "the file the reviewer was reading is selected with its finding"
+            );
+            assert!(
+                window
+                    .find_all_by_label("Modified: src/lib.rs, 1 private finding")
+                    .iter()
+                    .any(|row| row.selected() == Some(true))
+            );
+            assert!(
+                sees(window, "Private draft, 1 private finding"),
+                "the draft is open again"
+            );
+        })
+        .expect("the resumed review");
 }

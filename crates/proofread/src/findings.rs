@@ -49,6 +49,24 @@ impl ReviewScope {
     }
 }
 
+/// The draft a local branch comparison keeps: the repository's own source, and
+/// a review named by the two branch names the reviewer chose.
+///
+/// The revisions are not part of the key: a review that moves to newer
+/// revisions keeps its draft. Two repositories with the same branch names have
+/// different sources, and two comparisons in one repository have different
+/// reviews.
+pub(crate) fn branch_draft_key(
+    repository: &str,
+    base_name: &str,
+    head_name: &str,
+) -> (ReviewSourceId, ReviewId) {
+    (
+        ReviewSourceId::new(format!("git/{repository}")),
+        ReviewId::new(format!("git/branch/{base_name}..{head_name}")),
+    )
+}
+
 /// The draft the workspace has open, and what the reviewer last learned about
 /// keeping it.
 #[derive(Default)]
@@ -104,6 +122,11 @@ impl Findings {
 
     pub(crate) fn toggle_panel(&mut self) {
         self.panel_open = !self.panel_open;
+    }
+
+    /// Show the panel, whatever it was.
+    pub(crate) fn show_panel(&mut self) {
+        self.panel_open = true;
     }
 
     pub(crate) fn notice(&self) -> Option<&str> {

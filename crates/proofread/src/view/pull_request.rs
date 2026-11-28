@@ -178,6 +178,7 @@ impl Proofread {
             .update(cx, |host, cx| host.open_forge_review(&address, cx));
         match opened {
             Ok(provider) => {
+                self.leave_resume(cx);
                 self.pull_request = None;
                 window.close_dialog(cx);
                 // The request is already under way; entering the source clears

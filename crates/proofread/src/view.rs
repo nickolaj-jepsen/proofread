@@ -56,12 +56,13 @@ use crate::history;
 use crate::identity;
 use crate::local_git::{self, KnownRepository, LocalGit, LocalGitEvent, LocalRepositoryState};
 use crate::review_source::{self, ActiveSource, ReviewSection};
-use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
+use crate::state::{SavedRepository, SavedReview, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
 
 mod findings;
 mod pull_request;
 mod reading;
+mod resume;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, CloseDraft, CompareBranches,
     DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT,
@@ -277,6 +278,8 @@ pub struct Proofread {
     draft_focus: FocusHandle,
     /// What the detail region asks for about findings.
     _detail_subscription: Subscription,
+    /// Where the reviewer is reading is written as it moves.
+    _detail_observer: Subscription,
     /// The opened built-in sample, retained while another source is shown.
     sample: Option<SampleReview>,
     /// The source the workspace is showing; `None` before one is opened.
@@ -413,6 +416,16 @@ pub struct Proofread {
     /// without replacing the callback a later owner (a native checkout write)
     /// also contributes to.
     close_guard: Option<CloseGuard>,
+    /// The review a previous run was reading, while it is being brought back or
+    /// cannot be: its notice, retry and draft live here until the review is on
+    /// screen again or the reviewer leaves it.
+    resume: Option<resume::Resume>,
+    /// The review the state file says is open, so a write is made only when the
+    /// review, its mode, its file or its change really moved.
+    committed_review: Option<SavedReview>,
+    /// Whether the checkout that is being reopened must leave a resumed pull
+    /// request on screen when it arrives.
+    keep_forge_through_restore: bool,
 }
 
 impl Proofread {
@@ -465,6 +478,7 @@ impl Proofread {
         let detail_subscription = cx.subscribe_in(&detail, window, |this, _, event, window, cx| {
             this.on_detail_event(event, window, cx);
         });
+        let detail_observer = cx.observe(&detail, |this, _, cx| this.note_review(cx));
         let draft_focus = cx.focus_handle().tab_stop(true);
         let local = cx.new(|cx| LocalGit::new(tools, cx));
         // Two owners may have to finish something before this window goes away: a
@@ -501,12 +515,15 @@ impl Proofread {
         // holds and the active review's groups are re-offered if it changed.
         let subscription = cx.observe(&extensions, |this, _, cx| {
             this.group_problem = None;
+            this.advance_forge_resume(cx);
             this.show_opened_review(cx);
+            this.note_review(cx);
             this.sync_review_groups(cx);
             cx.notify();
         });
         let local_subscription = cx.subscribe(&local, |this, _, event, cx| {
             this.on_local_event(event.clone(), cx);
+            this.note_review(cx);
         });
         let bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
             let width = window.viewport_size().width;
@@ -535,6 +552,7 @@ impl Proofread {
             finding_editor: None,
             draft_focus,
             _detail_subscription: detail_subscription,
+            _detail_observer: detail_observer,
             sample: None,
             active: None,
             selected: None,
@@ -577,6 +595,9 @@ impl Proofread {
             pending_state: None,
             state_write: None,
             close_guard: Some(close_guard),
+            resume: None,
+            committed_review: None,
+            keep_forge_through_restore: false,
         };
         // Applied before the first frame, so a saved width can never arrive late
         // and overwrite a layout the reviewer has already chosen here.
@@ -615,6 +636,13 @@ impl Proofread {
         if let Some(width) = saved.history_width_rem() {
             self.saved_history_width_rem = Some(width);
             self.history_width_rem = width;
+        }
+        if let Some(review) = saved.review().cloned() {
+            self.begin_resume(
+                review,
+                saved.active_worktree().map(std::path::Path::to_path_buf),
+                cx,
+            );
         }
         if let Some(worktree) = saved.active_worktree().map(std::path::Path::to_path_buf) {
             // Reopening the context the file already records is not a new
@@ -721,6 +749,7 @@ impl Proofread {
             )
         });
         SavedWorkspace::new(recents, active, self.saved_history_width_rem)
+            .with_review(self.committed_review.clone())
     }
 
     /// Whether the workspace state the reviewer just changed is on disk.
@@ -848,7 +877,14 @@ impl Proofread {
             host.forge_is_opening() && host.forge_reviews().is_some()
         };
         if opened && let Some(first) = self.comparison_order(cx).into_iter().next() {
+            // A pull request being resumed is shown only at the revisions that
+            // were read; the place is chosen before the comparison is presented.
+            if !self.accept_resumed_review(cx) {
+                return;
+            }
             self.select_comparison(first, cx);
+            self.finish_forge_resume();
+            self.note_review(cx);
         }
     }
 
@@ -922,6 +958,7 @@ impl Proofread {
             self.history_focus.focus(window, cx);
         }
         self.sync_review_groups(cx);
+        self.note_review(cx);
         cx.notify();
     }
 
@@ -948,6 +985,9 @@ impl Proofread {
     /// Replace the workspace's repository context with `path`.
     fn choose_repository(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
         self.picker = None;
+        // The reviewer chose where to read: the review of an earlier run is no
+        // longer being brought back. Its draft stays saved.
+        self.leave_resume(cx);
         self.local.update(cx, |local, cx| local.open(path, cx));
     }
 
@@ -984,6 +1024,7 @@ impl Proofread {
     /// Open an existing worktree of the repository already shown.
     fn choose_worktree(&mut self, path: std::path::PathBuf, name: String, cx: &mut Context<Self>) {
         self.picker = None;
+        self.leave_resume(cx);
         self.drop_branch_review(cx);
         self.inspected_ref = None;
         self.pending_ref_tip = None;
@@ -1020,8 +1061,22 @@ impl Proofread {
                         self.inspected_ref = None;
                     }
                     self.local_outcome = None;
-                    self.enter_source(ActiveSource::Local, None, cx);
+                    // A pull request that is being resumed stays on screen
+                    // while the checkout it was started beside is reopened.
+                    let settled = !matches!(
+                        self.local.read(cx).state(),
+                        LocalRepositoryState::Opening { .. }
+                    );
+                    let holds_forge = self.keep_forge_through_restore
+                        && matches!(self.active, Some(ActiveSource::Forge { .. }));
+                    if settled {
+                        self.keep_forge_through_restore = false;
+                    }
+                    if !holds_forge {
+                        self.enter_source(ActiveSource::Local, None, cx);
+                    }
                 }
+                self.advance_resume_for_repository(cx);
                 if self.active == Some(ActiveSource::Local)
                     && self.selected.is_none()
                     && let Some(first) = self.comparison_order(cx).into_iter().next()
@@ -1086,6 +1141,8 @@ impl Proofread {
                 self.detail.update(cx, |detail, cx| {
                     detail.show_prepared(&shown, *presentation, cx)
                 });
+                self.finish_branch_resume(&request);
+                self.note_review(cx);
                 cx.notify();
             }
             LocalGitEvent::BranchPreparationFailed { request, message } => {
@@ -1096,6 +1153,7 @@ impl Proofread {
                     return;
                 }
                 branch.failed();
+                self.fail_branch_resume(&request, &message, cx);
                 self.detail
                     .update(cx, |detail, cx| detail.show_problem(message, cx));
                 cx.notify();
@@ -1418,6 +1476,7 @@ impl Proofread {
         let pin = |tip: &RefTip| PinnedRevision::new(tip.display(), tip.oid());
         let request =
             BranchRequest::new(pin(&target), pin(&feature), BranchComparisonMode::MergeBase);
+        self.leave_resume(cx);
         self.show_branch(request, cx);
     }
 
@@ -1476,6 +1535,7 @@ impl Proofread {
             self.detail
                 .update(cx, |detail, cx| detail.show_problem(problem, cx));
         }
+        self.note_review(cx);
         cx.notify();
     }
 
@@ -1547,6 +1607,7 @@ impl Proofread {
         self.selected_group = None;
         self.group_member = 0;
         self.detail.update(cx, |detail, cx| detail.clear(cx));
+        self.note_review(cx);
         true
     }
 
@@ -4069,6 +4130,7 @@ impl Proofread {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .children(self.render_resume_notice(cx))
                 .child(self.render_metadata(&entry, cx))
                 .children(self.render_finding_notice(cx))
                 .children(self.render_draft_panel(cx))
@@ -4087,6 +4149,8 @@ impl Proofread {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .children(self.render_resume_notice(cx))
+                .children(self.render_draft_panel(cx))
                 .child(self.comparison_region(window))
                 .child(self.plugin_slot.clone())
                 .into_any_element(),
@@ -4096,6 +4160,8 @@ impl Proofread {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .children(self.render_resume_notice(cx))
+                .children(self.render_draft_panel(cx))
                 .child(render_empty_body(
                     EmptySpec {
                         id: "proofread-detail-empty",

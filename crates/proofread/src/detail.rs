@@ -100,6 +100,27 @@ pub struct DetailPosition {
 }
 
 impl DetailPosition {
+    /// A position saved by an earlier run: the file by identity and by the path
+    /// it showed, and the ordinal of the change in it.
+    pub(crate) fn restored(file: Option<FileId>, path: Option<String>, change: usize) -> Self {
+        Self { file, path, change }
+    }
+
+    /// The file's stable identity, when a file is selected.
+    pub(crate) fn file(&self) -> Option<&FileId> {
+        self.file.as_ref()
+    }
+
+    /// The path the selected file displays.
+    pub(crate) fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    /// The ordinal of the current change within the file.
+    pub(crate) fn change(&self) -> usize {
+        self.change
+    }
+
     /// The position of one comparison's first change of the file at `path`.
     pub fn at_path(path: impl Into<String>) -> Self {
         Self {

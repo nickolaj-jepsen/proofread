@@ -16,9 +16,7 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
-use proofread_review::{
-    ComparisonContext, DraftError, FindingId, FindingTarget, ReviewId, ReviewSourceId,
-};
+use proofread_review::{ComparisonContext, DraftError, FindingId, FindingTarget};
 
 use super::*;
 use crate::detail::{DetailEvent, LinePick};
@@ -51,17 +49,24 @@ impl Proofread {
     ///
     /// A single commit, the sample and a list of several reviews have no draft:
     /// a finding needs a review it can be a private part of.
+    ///
+    /// A review that is being brought back after a restart, and cannot be shown
+    /// yet or at all, keeps the draft it had: the draft belongs to the review,
+    /// not to a comparison that has been read.
     pub(super) fn review_scope(&self, cx: &App) -> Option<ReviewScope> {
+        self.shown_scope(cx).or_else(|| self.resume_scope())
+    }
+
+    /// The draft of the review that is on screen, and only that one.
+    pub(super) fn shown_scope(&self, cx: &App) -> Option<ReviewScope> {
         if let Some(branch) = &self.branch {
             let ready = branch.ready_comparison()?;
             let repository = self.local.read(cx).summary()?.id().as_str().to_owned();
+            let (source, review) =
+                findings::branch_draft_key(&repository, ready.base().name(), ready.head().name());
             return Some(ReviewScope {
-                source: ReviewSourceId::new(format!("git/{repository}")),
-                review: ReviewId::new(format!(
-                    "git/branch/{}..{}",
-                    ready.base().name(),
-                    ready.head().name()
-                )),
+                source,
+                review,
                 base_revision: ready.base().id().to_owned(),
                 head_revision: ready.head().id().to_owned(),
             });
@@ -137,6 +142,14 @@ impl Proofread {
         };
         let comparison = self.detail.read(cx).comparison().cloned();
         let Some(comparison) = comparison else {
+            if self.is_resuming() {
+                self.findings.say(
+                    "This review is not shown yet, so a new finding cannot be written against \
+                     it. Your saved findings are kept.",
+                );
+                cx.notify();
+                return None;
+            }
             self.findings
                 .say("The comparison is still being prepared. Write the finding once it is shown.");
             cx.notify();
