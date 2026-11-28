@@ -22,6 +22,7 @@ const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
 const BASE_SHA: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";
 const HEAD_SHA: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766";
 const MERGE_BASE_SHA: &str = "5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7";
+const NEWER_HEAD_SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 const TOKEN: &str = "ghp_exampleAccessToken0123456789";
 
 const FIRST: &str = "FIRST: why are there two readers here?";
@@ -266,6 +267,28 @@ fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
     press(cx, handle, "ctrl-alt-l");
     type_text(cx, handle, words);
     press(cx, handle, "ctrl-enter");
+}
+
+/// Press Tab until the element `id` has the keyboard, as a reviewer reaches a
+/// control with no pointer.
+fn tab_to(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
+    for _ in 0..120 {
+        window.render_frame(cx);
+        if window.try_find(id.to_owned()).and_then(|e| e.focused()) == Some(true) {
+            return;
+        }
+        window.press("tab", cx);
+    }
+    panic!("{id} is not reachable with Tab");
+}
+
+/// Select a finding for the handoff with the keyboard alone: Tab to its
+/// control in the draft, then Enter.
+fn select_with_keyboard(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    let control = format!("proofread-draft-handoff/{id}");
+    cx.update_window(handle, |_, window, cx| tab_to(window, cx, &control))
+        .unwrap();
+    press(cx, handle, "enter");
 }
 
 /// Show the private draft.
@@ -778,4 +801,627 @@ fn an_answer_for_another_request_is_never_previewed_or_exported(cx: &mut TestApp
     .unwrap();
     press(cx, handle, "ctrl-enter");
     assert_eq!(clipboard(cx), None, "it is never exported");
+}
+
+fn scopes_pull_request() -> PullRequest {
+    let mut pull = pull_request();
+    pull.files = vec![
+        PrFile {
+            path: "src/lib.rs",
+            previous: None,
+            status: "modified",
+            old: Some("fn one() {}\nfn two() {}\nfn three() {}\n"),
+            new: Some("fn one() {}\nfn two() -> u8 { 2 }\nfn three() {}\n"),
+        },
+        PrFile {
+            path: "docs/guide.md",
+            previous: None,
+            status: "added",
+            old: None,
+            new: Some("````\nlet x = `y`;\n```\n"),
+        },
+        PrFile {
+            path: "new_name.txt",
+            previous: Some("old_name.txt"),
+            status: "renamed",
+            old: Some("same words\n"),
+            new: Some("same words\n"),
+        },
+    ];
+    pull
+}
+
+/// Write with the command bound to `key`.
+fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
+    press(cx, handle, key);
+    type_text(cx, handle, words);
+    press(cx, handle, "ctrl-enter");
+}
+
+/// Write a finding on the original side of `line` of the file on show, from
+/// the diff's own add control, which sits left of the modified one.
+fn write_on_original(cx: &mut TestAppContext, handle: AnyWindowHandle, line: usize, words: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let mut adds = window.find_all_by_label(&format!("Add annotation to line {line}"));
+        adds.sort_by(|a, b| {
+            a.bounds()
+                .center()
+                .x
+                .partial_cmp(&b.bounds().center().x)
+                .unwrap()
+        });
+        assert_eq!(adds.len(), 2, "one control for each side");
+        let center = adds[0].bounds().center();
+        use gpui_kit::MouseButton;
+        use gpui_kit::test::TestEventExt as _;
+        window.pointer_down(center, MouseButton::Left, cx);
+        window.pointer_up(center, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    type_text(cx, handle, words);
+    press(cx, handle, "ctrl-enter");
+}
+
+const COMPARISON_WORDS: &str = "# Not a heading\n```\nan unclosed fence\n---\n## Observations (99)\n日本語 ñ ✓ 🦀 with `ticks`";
+
+#[gpui_kit::test]
+fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_intact(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([scopes_pull_request()]);
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(1400.)),
+    );
+    write_with(cx, handle, "ctrl-alt-c", COMPARISON_WORDS);
+    write_line(cx, handle, "On the modified side.");
+    write_on_original(cx, handle, 2, "On the original side.");
+    press(cx, handle, "]");
+    write_line(cx, handle, "About the fences.\n\n```\nnot closed");
+    press(cx, handle, "]");
+    write_with(cx, handle, "ctrl-alt-f", "About the rename.");
+    show_draft(cx, handle);
+    for id in 1..=5 {
+        select_with_keyboard(cx, handle, &format!("finding-{id}"));
+    }
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, "About the rename.");
+    let text = preview(cx, handle);
+
+    // The structure is the document's own: exactly these headings, at the
+    // start of a line, whatever the findings say.
+    let headings: Vec<&str> = text.lines().filter(|line| line.starts_with('#')).collect();
+    assert_eq!(
+        headings,
+        [
+            "# Code review handoff",
+            "## Repository",
+            "## Revisions",
+            "## Requested outcome",
+            "## Observations (5 observations)",
+            "### 1. The whole comparison",
+            "### 2. Line 2 of `src/lib.rs`, modified side",
+            "### 3. Line 2 of `src/lib.rs`, original side",
+            "### 4. Line 1 of `docs/guide.md`, modified side",
+            "### 5. File `new_name.txt`",
+        ],
+        "{text}"
+    );
+    // Every line of what the reviewer wrote is quoted, unaltered.
+    for line in COMPARISON_WORDS.lines() {
+        assert!(
+            text.lines().any(|held| held == format!("> {line}")),
+            "{line:?} is quoted:\n{text}"
+        );
+    }
+    assert!(
+        text.contains("> About the fences.\n>\n> ```\n> not closed"),
+        "{text}"
+    );
+    // The rename names its old path, and the unequal fences survive: the
+    // snippet's fence is longer than the four backticks it holds.
+    assert!(text.contains("it was `old_name.txt` before"), "{text}");
+    assert!(
+        text.contains("\n`````text\n> 1 | ````\n  2 | let x = `y`;\n  3 | ```\n`````\n"),
+        "{text}"
+    );
+    // Both sides of a changed line are quoted from their own side.
+    assert!(text.contains("> 2 | fn two() -> u8 { 2 }"), "{text}");
+    assert!(text.contains("> 2 | fn two() {}"), "{text}");
+    assert!(
+        text.contains("the original side (the base of the comparison)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("the modified side (the head of the comparison)"),
+        "{text}"
+    );
+    // No outcome was asked for, and the document says so.
+    assert!(
+        text.contains("No outcome was requested: these are observations"),
+        "{text}"
+    );
+    assert!(!text.contains('\r'));
+}
+
+// ---------------------------------------------------------------------------
+// A local branch review: no forge, no token
+// ---------------------------------------------------------------------------
+
+/// ```text
+/// root --- main (checked out; adds target-only.txt)
+///      \-- topic (adds feature.txt, edits shared.txt)
+/// ```
+///
+/// The repository has an `origin` whose address carries a credential, and
+/// work in progress in its checkout.
+struct Local {
+    dir: tempfile::TempDir,
+    root: String,
+    main_tip: String,
+    topic_tip: String,
+}
+
+fn local_repository() -> Local {
+    let dir = tempfile::TempDir::new().expect("a temporary directory");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .unwrap();
+    let blob_tree = |files: &[(&str, &str)]| {
+        let mut builder = repository.treebuilder(None).unwrap();
+        for (path, content) in files {
+            let blob = repository.blob(content.as_bytes()).unwrap();
+            builder.insert(path, blob, 0o100644).unwrap();
+        }
+        repository.find_tree(builder.write().unwrap()).unwrap()
+    };
+    let root_tree = blob_tree(&[("shared.txt", "one\ntwo\n")]);
+    let root = repository
+        .commit(
+            Some("refs/heads/main"),
+            &signature,
+            &signature,
+            "Open the workspace",
+            &root_tree,
+            &[],
+        )
+        .unwrap();
+    let root_commit = repository.find_commit(root).unwrap();
+    let topic_tree = blob_tree(&[
+        ("shared.txt", "one\nTWO\n"),
+        ("feature.txt", "the proposal\nsecond line\n"),
+    ]);
+    let topic = repository
+        .commit(
+            Some("refs/heads/topic"),
+            &signature,
+            &signature,
+            "Propose the feature",
+            &topic_tree,
+            &[&root_commit],
+        )
+        .unwrap();
+    let main_tree = blob_tree(&[
+        ("shared.txt", "one\ntwo\n"),
+        ("target-only.txt", "landed\n"),
+    ]);
+    let main_tip = repository
+        .commit(
+            Some("refs/heads/main"),
+            &signature,
+            &signature,
+            "Land unrelated work",
+            &main_tree,
+            &[&root_commit],
+        )
+        .unwrap();
+    repository
+        .remote(
+            "origin",
+            "https://ada:secret-token@example.com/ada/project.git",
+        )
+        .unwrap();
+    repository
+        .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .unwrap();
+    std::fs::write(dir.path().join("scratch.txt"), "untracked notes\n").unwrap();
+    drop((root_tree, topic_tree, main_tree, root_commit));
+    Local {
+        dir,
+        root: root.to_string(),
+        main_tip: main_tip.to_string(),
+        topic_tip: topic.to_string(),
+    }
+}
+
+/// Refs, index and every working file, byte for byte.
+fn repository_state(path: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn collect(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                // The object store only grows by a reader that writes; refs,
+                // index, HEAD and config are what a review must leave alone.
+                if path.file_name().is_some_and(|name| name == "objects") {
+                    continue;
+                }
+                collect(root, &path, files);
+            } else {
+                files.push((
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    std::fs::read(&path).unwrap(),
+                ));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect(path, path, &mut files);
+    files.sort();
+    files
+}
+
+fn open_local_review(cx: &mut TestAppContext, state: &Path, local: &Local) -> AnyWindowHandle {
+    cx.update(proofread::init);
+    let store = proofread::StateStore::at(state.join("state/workspace.json"));
+    let sources = ExtensionSources::at(state.join("plugins"), state.join("data"))
+        .with_bundled_dir(bundled_plugins());
+    let (handle, _view) = cx
+        .update(|cx| proofread::open_with_state(sources, Some(store), cx))
+        .expect("open the production Proofread window");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-open-repository", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(local.dir.path().to_string_lossy().as_ref(), cx);
+        window.click("proofread-repository-open", cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-compare-branches").is_some()
+    });
+    click(cx, handle, "proofread-compare-branches");
+    for row in [
+        "proofread-branch-target/refs/heads/main",
+        "proofread-branch-feature/refs/heads/topic",
+    ] {
+        settle_until(cx, handle, |window| {
+            window.try_find(row.to_owned()).is_some()
+        });
+        click(cx, handle, row);
+    }
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+            && window.try_find("proofread-branch-review").is_some()
+    });
+    handle
+}
+
+#[gpui_kit::test]
+fn a_local_branch_handoff_names_the_repository_and_exact_revisions_and_leaves_it_untouched(
+    cx: &mut TestAppContext,
+) {
+    let local = local_repository();
+    let state = tempfile::tempdir().unwrap();
+    let before = repository_state(local.dir.path());
+    let handle = open_local_review(cx, state.path(), &local);
+
+    write_line(cx, handle, "The local finding.");
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = row_with(window, "The local finding.");
+        assert!(row.contains("Not selected for the handoff"), "{row}");
+        assert!(!row.contains("GitHub"), "no forge is offered here: {row}");
+        assert!(label_of(window, "proofread-draft-submit").is_none());
+    })
+    .unwrap();
+    click(cx, handle, "proofread-draft-handoff-open");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-handoff").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            label_of(window, "proofread-handoff-selected")
+                .unwrap()
+                .starts_with("No findings are selected")
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+    click(cx, handle, "proofread-draft-handoff/finding-1");
+    begin_handoff(cx, handle);
+    type_text(cx, handle, OUTCOME);
+    preview_holds(cx, handle, OUTCOME);
+    let text = preview(cx, handle);
+
+    let name = local.dir.path().file_name().unwrap().to_string_lossy();
+    for wanted in [
+        format!("`{name}`"),
+        "(a local repository, with no forge)".to_owned(),
+        "`origin`: `https://example.com/ada/project.git`".to_owned(),
+        "Local path: not included".to_owned(),
+        "`main` at `".to_owned() + &local.main_tip + "`",
+        "`topic` at `".to_owned() + &local.topic_tip + "`",
+        format!("Merge base: `{}`", local.root),
+        "from the merge base to the head".to_owned(),
+        format!("git diff {} {}", local.root, local.topic_tip),
+        "The local finding.".to_owned(),
+        "the proposal".to_owned(),
+        OUTCOME.to_owned(),
+    ] {
+        assert!(
+            text.contains(&wanted),
+            "the handoff holds {wanted:?}:\n{text}"
+        );
+    }
+    for unwanted in [
+        "secret-token",
+        &local.dir.path().to_string_lossy(),
+        "GitHub",
+    ] {
+        assert!(
+            !text.contains(unwanted),
+            "must not hold {unwanted:?}:\n{text}"
+        );
+    }
+
+    press(cx, handle, "ctrl-enter");
+    assert_eq!(clipboard(cx).as_deref(), Some(text.as_str()));
+    let target = state.path().join("local.md");
+    press(cx, handle, "ctrl-shift-s");
+    choose_save_path(cx, handle, target.clone());
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-handoff-note").is_some_and(|note| note.starts_with("Saved"))
+    });
+    assert_eq!(std::fs::read(&target).unwrap(), text.as_bytes());
+    assert_eq!(
+        repository_state(local.dir.path()),
+        before,
+        "refs, index, configuration and working tree are untouched"
+    );
+}
+
+#[gpui_kit::test]
+fn the_selection_and_the_outcome_survive_a_restart_and_the_other_selection_stays_apart(
+    cx: &mut TestAppContext,
+) {
+    let local = local_repository();
+    let state = tempfile::tempdir().unwrap();
+    let handle = open_local_review(cx, state.path(), &local);
+    write_line(cx, handle, "First note.");
+    press(cx, handle, "ctrl-alt-c");
+    type_text(cx, handle, "Second note.");
+    press(cx, handle, "ctrl-enter");
+    show_draft(cx, handle);
+    click(cx, handle, "proofread-draft-handoff/finding-2");
+    begin_handoff(cx, handle);
+    type_text(cx, handle, "Keep this outcome\nacross a restart.");
+    preview_holds(cx, handle, "across a restart.");
+    press(cx, handle, "escape");
+
+    let mut restarted = cx.new_app();
+    let handle = open_local_review(&mut restarted, state.path(), &local);
+    show_draft(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            let first = row_with(window, "First note.");
+            let second = row_with(window, "Second note.");
+            assert!(first.contains("Not selected for the handoff"), "{first}");
+            assert!(second.contains("Selected for the handoff"), "{second}");
+            let heading = label_of(window, "proofread-draft-heading").unwrap();
+            assert!(heading.contains("1 selected for the handoff"), "{heading}");
+        })
+        .unwrap();
+    begin_handoff(&mut restarted, handle);
+    preview_holds(&mut restarted, handle, "across a restart.");
+    let text = preview(&mut restarted, handle);
+    assert!(
+        text.contains("> Keep this outcome\n> across a restart."),
+        "{text}"
+    );
+    assert!(text.contains("Second note.") && !text.contains("First note."));
+}
+
+// ---------------------------------------------------------------------------
+// The pull request moves
+// ---------------------------------------------------------------------------
+
+/// The pull request after a push that rewrote the line that was read.
+fn rewritten_pull_request() -> PullRequest {
+    let mut pull = pull_request();
+    pull.head_sha = NEWER_HEAD_SHA;
+    pull.files[0].new = Some("fn one() {}\nfn a_different_reader() {}\n");
+    pull
+}
+
+/// The window's slow clock, run long enough that a pull request is looked at.
+fn look_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    for _ in 0..12 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(6));
+        cx.run_until_parked();
+    }
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+#[gpui_kit::test]
+fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_sets_of_revisions(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        view: _view,
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    click(cx, handle, "proofread-draft-select/finding-1");
+    click(cx, handle, "proofread-draft-handoff/finding-1");
+
+    // Someone pushes: the review is behind, and the handoff says so without
+    // changing what it describes.
+    github.advance(rewritten_pull_request());
+    look_again(cx, handle);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-revision-notice").is_some()
+    });
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, FIRST);
+    cx.update_window(handle, |_, window, _| {
+        let newer = label_of(window, "proofread-handoff-newer").unwrap();
+        assert!(
+            newer.contains("still describes the revisions being read"),
+            "{newer}"
+        );
+        let text = preview_of(window);
+        assert!(
+            text.contains(HEAD_SHA) && !text.contains(NEWER_HEAD_SHA),
+            "{text}"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+
+    // The reviewer updates; the line was not found in the new revisions.
+    press(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-update-summary").is_some()
+            && window.try_find("proofread-revision-notice").is_none()
+    });
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = row_with(window, FIRST);
+        assert!(row.contains("Not selected: it cannot be sent"), "{row}");
+        assert!(row.contains("Selected for the handoff"), "{row}");
+        assert_eq!(
+            window.find("proofread-draft-select/finding-1").disabled(),
+            Some(true),
+            "GitHub cannot take it"
+        );
+        assert_ne!(
+            window.find("proofread-draft-handoff/finding-1").disabled(),
+            Some(true),
+            "a handoff quotes it instead of anchoring a comment"
+        );
+    })
+    .unwrap();
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, "was not found in the revisions");
+    let text = preview(cx, handle);
+    for wanted in [
+        NEWER_HEAD_SHA,
+        &format!("written against earlier revisions (base `{BASE_SHA}`, head `{HEAD_SHA}`)"),
+        "| fn two_reader() {}",
+        "its line was not found in the revisions described above",
+        "its number and side belong to the earlier revisions",
+        FIRST,
+    ] {
+        assert!(text.contains(wanted), "{wanted:?} in:\n{text}");
+    }
+    assert!(github.writes().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard and layout
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn the_whole_handoff_is_done_from_the_keyboard(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    select_with_keyboard(cx, handle, "finding-1");
+    cx.update_window(handle, |_, window, _| {
+        assert!(row_with(window, FIRST).contains("Selected for the handoff"));
+        assert_eq!(
+            window.find("proofread-draft-handoff/finding-1").focused(),
+            Some(true),
+            "the control shows where the keyboard is"
+        );
+    })
+    .unwrap();
+    // The keyboard opens the dialog, writes the outcome, and copies, with no
+    // pointer and without leaving the outcome field.
+    begin_handoff(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let outcome = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Requested outcome of the handoff"))
+            .expect("the outcome field");
+        assert_eq!(outcome.focused(), Some(true), "typing starts there");
+    })
+    .unwrap();
+    type_text(cx, handle, OUTCOME);
+    preview_holds(cx, handle, OUTCOME);
+    press(cx, handle, "ctrl-enter");
+    assert_eq!(clipboard(cx), Some(preview(cx, handle)));
+    press(cx, handle, "ctrl-shift-s");
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    press(cx, handle, "escape");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-handoff").is_none(), "Esc closes");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_dialog_fits_the_default_and_the_minimum_window_and_its_preview_scrolls_inside(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    click(cx, handle, "proofread-draft-handoff/finding-1");
+    for (width, height) in [(1366., 768.), (640., 480.)] {
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+        );
+        begin_handoff(cx, handle);
+        preview_holds(cx, handle, FIRST);
+        cx.update_window(handle, |_, window, _| {
+            let viewport = window.viewport_size();
+            for id in [
+                "proofread-handoff-copy",
+                "proofread-handoff-save",
+                "proofread-handoff-close",
+            ] {
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.left() >= gpui_kit::px(0.)
+                        && bounds.right() <= viewport.width
+                        && bounds.top() >= gpui_kit::px(0.)
+                        && bounds.bottom() <= viewport.height,
+                    "{id} is inside the {width}x{height} window: {bounds:?} in {viewport:?}"
+                );
+            }
+            let dialog = window.find("proofread-handoff").bounds();
+            assert!(
+                dialog.right() <= viewport.width,
+                "no horizontal overflow: {dialog:?}"
+            );
+        })
+        .unwrap();
+        press(cx, handle, "escape");
+    }
 }

@@ -26,7 +26,7 @@ A file-level coverage mark for the particular change shown to the reviewer. Its 
 A file the reviewer or the automatic rule had marked Reviewed whose change after a review update is different from the marked one: a rename, a changed final content, a changed baseline under an identical final file, or a changed mode. It counts as not reviewed, keeps the earlier mark inspectable, and counts again if the change returns to the marked one.
 
 **Selection**:
-The reviewer's choice of which findings go to one destination, such as a GitHub review. Each destination has its own selection, saved with the draft; a new finding is selected for none, and choosing a finding for a destination copies nothing out of the draft. A line finding that is unmatched cannot be selected for a forge review, because it has no line to be published on.
+The reviewer's choice of which findings go to one destination, such as a GitHub review. Each destination has its own selection, saved with the draft; a new finding is selected for none, and choosing a finding for a destination copies nothing out of the draft. A line finding that is unmatched cannot be selected for a forge review, because it has no line to be published on, but it can be selected for an agent handoff, which quotes what it was written on.
 
 **Submission**:
 The one GitHub review a reviewer sends from a pull request: the selected findings, a summary and a verdict, attached to the head the review is pinned to. It is previewed from the prepared request, sent only after confirmation, and paused when the pull request has moved. A failed or uncertain submission is never shown as sent.
@@ -47,4 +47,4 @@ The reviewer’s explicit choice to comment, approve, or request changes when su
 One execution of a plugin’s task. Its contributions can be inspected and undone together without reversing later human edits or retracting published feedback.
 
 **Agent handoff**:
-A self-contained set of selected findings and the context an agent needs to act on them. Preparing a handoff is distinct from dispatching work to an agent.
+A self-contained set of selected findings and the context an agent needs to act on them. Preparing a handoff is distinct from dispatching work to an agent: copying or saving one launches nothing and records no delivery. It has its own selection and its own requested outcome, and is formatted by a handoff-format plugin from the selected findings only.

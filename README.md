@@ -95,6 +95,26 @@ Opening another review, or closing the dialog, drops a prepared review that was 
 | Ctrl-Shift-Enter | In the preview: send the review, once |
 | Esc | Close; nothing is sent and everything is kept |
 
+## Hand findings to an agent
+
+A **handoff** is a self-contained Markdown task for someone (or something) else to act on. It is separate from a GitHub review: each finding in the draft says, in words, whether it is "Selected for GitHub" and whether it is "Selected for the handoff", with its own **Add to handoff** / **In handoff** control beside the **Select** one. Nothing is selected for the handoff by default, the two selections never change each other, a finding already sent to GitHub can still be handed off (and the reverse), and both are kept with the draft across a restart. A local branch review has the handoff selection and commands although it has no forge (and shows no GitHub selection).
+
+**Handoff…** (Ctrl-Alt-E, or the button in the draft's heading) opens the dialog: the selected findings, the format (Markdown, from the bundled plugin `markdown-handoff`; its provider is shown, you need not know it), an optional **requested outcome** (kept with the draft; empty is allowed and the document then says "No outcome was requested: these are observations, not instructions"), and a **preview that is the raw text** that **Copy handoff** puts on the clipboard and **Save handoff…** writes (UTF-8, to a temporary file beside the destination and then renamed, so a failure leaves what was there; the platform's save prompt asks before replacing a file and proposes the document's file name). With nothing selected, Copy and Save are unavailable and the dialog says why. After a copy or save it says only what happened ("Copied to the clipboard.", "Saved to <path>."). Nothing starts an agent, opens a terminal or contacts a service; no publication record is made, no finding is marked sent, and your selection and outcome stay so you can copy again. If a newer revision was announced, the dialog says so; the document still names exactly the revisions being read.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl-Alt-E | Open the handoff dialog |
+| Tab, then Enter or Space | Add or remove a finding in the handoff, in the draft |
+| Ctrl-Enter | Copy handoff (also from inside the outcome field, which keeps Tab) |
+| Ctrl-Shift-S | Save handoff… |
+| Esc | Close; the selection and outcome are kept |
+
+The document holds: what it is (and that preparing it sent, started or assigned nothing); the **repository** (for a pull request: forge, `owner/repo`, number, title, address; for a local review: its name and its remotes, read without changing the repository, with any credential in an address removed; the absolute local path is left out, because it is private to your device and no use to a recipient); the **exact revisions** (full base, head and merge-base ids, their names, which comparison was read, and the one `git diff` that reproduces it); the **requested outcome**; and each **selected observation**: your words exactly as written, quoted line by line so Markdown inside them cannot break the structure for the others, its scope, path (and old path of a rename), line and side, and a numbered snippet of the line and the lines recorded around it in a fence longer than any run of backticks inside. A finding written against other revisions says which; a line that a review update moved says where it was and is; a line that was not found in the current revisions can still be handed off, and the document says plainly that it was written against earlier revisions and was not found in the current ones. The same input always gives the same text.
+
+Never included: unselected or private findings, the GitHub selection and summary, coverage, the publication history, tokens, and your local path.
+
+The format is a plugin contribution (`register_handoff_format`, request `proofread.handoff-request/1`, answer `proofread.handoff-document/1`, at most 512 KiB, printable text, a safe file name), documented in `crates/proofread-extensions/src/handoff.rs` and the header of `plugins/markdown-handoff/main.js`. If more than one format is available, **Change format** in the dialog cycles through them; if none is (plugin off or failed), the dialog says so and your draft is untouched.
+
 ## What was published
 
 A **published copy** is what GitHub was sent: the exact summary and comments, the verdict, the pull request, the full head and base ids the review was pinned to, the account, and the time. It is a copy kept on this device, apart from your private findings: editing a finding afterwards leaves it exactly as sent (the finding says "Edited since it was sent" and shows the copy that was sent), and removing a finding leaves its record in the history. **Deleting a finding, or anything else in Proofread, retracts nothing on GitHub**; there is no way here to edit, delete or withdraw a published review, and no record can be removed.

@@ -220,7 +220,12 @@ impl Proofread {
             .into_iter()
             .find(|entry| entry.id() == provider)
             .map_or_else(|| provider.clone(), |entry| entry.title().to_owned());
+        // The host namespaces a review's identity by its provider; the forge's
+        // own `owner/repo#number` is what a recipient can use.
         let identity = metadata.id().as_str();
+        let identity = identity
+            .strip_prefix(&format!("forge/{provider}/review/"))
+            .unwrap_or(identity);
         let (repository, number) = match identity.rsplit_once('#') {
             Some((repository, number)) => (repository.to_owned(), number.parse().ok()),
             None => (identity.to_owned(), None),
