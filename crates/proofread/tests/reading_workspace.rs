@@ -1451,3 +1451,73 @@ fn a_line_wider_than_its_half_of_the_diff_wraps_so_all_of_it_is_on_screen(cx: &m
     })
     .expect("read the long line");
 }
+
+fn change_position(window: &Window) -> String {
+    label_of(window, "proofread-change-indicator").unwrap_or_default()
+}
+
+fn change_note(window: &Window) -> String {
+    label_of(window, "proofread-change-note").unwrap_or_default()
+}
+
+/// The top edges of the lines the diff marks as the current change.
+fn marked_lines(window: &Window) -> Vec<gpui_kit::Pixels> {
+    window
+        .find_all_by_label("Current change")
+        .iter()
+        .map(|marker| marker.bounds().top())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_change_is_a_run_of_changed_lines_marked_in_the_diff_and_leaving_the_file_is_said(
+    cx: &mut TestAppContext,
+) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        let file = file_position(window);
+        assert!(
+            change_position(window).starts_with("Change 1 of 3"),
+            "three separate edits are three changes: {}",
+            change_position(window)
+        );
+        let first = marked_lines(window);
+        assert!(
+            !first.is_empty(),
+            "the current change is marked in the diff itself"
+        );
+
+        window.press("n", cx);
+        window.render_frame(cx);
+        assert!(change_position(window).starts_with("Change 2 of 3"));
+        assert_eq!(
+            file_position(window),
+            file,
+            "n stays in the file between its changes"
+        );
+        let second = marked_lines(window);
+        assert!(
+            !second.is_empty() && second != first,
+            "the mark follows the change"
+        );
+
+        window.press("n", cx);
+        window.render_frame(cx);
+        assert!(
+            change_note(window).contains("n opens the next file"),
+            "the last change says that the next step leaves the file: {}",
+            change_note(window)
+        );
+
+        window.press("n", cx);
+        window.render_frame(cx);
+        assert_ne!(file_position(window), file, "n at the last change moved on");
+        assert_eq!(
+            change_note(window),
+            "Moved to the next file",
+            "the step out of the file is announced"
+        );
+    })
+    .expect("step through the changes");
+}

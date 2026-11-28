@@ -217,7 +217,7 @@ fn unified_patch(file: &ChangedFile) -> (String, Vec<ChangedLines>) {
             patch.push_str(line);
             patch.push('\n');
         }
-        changes.push(hunk.changed);
+        changes.extend(hunk.changed);
     }
     (patch, changes)
 }
@@ -409,12 +409,16 @@ fn diff_script<'a>(original: &[Line<'a>], modified: &[Line<'a>]) -> Vec<Step<'a>
     steps
 }
 
-/// One emitted hunk: its `@@` header, its body lines, and the changed group
-/// its header describes.
+/// One emitted hunk: its `@@` header, its body lines, and the changed groups
+/// inside it.
+///
+/// A group is one contiguous run of removed and added lines, which is what a
+/// reviewer calls a change; a hunk may hold several, apart by a few unchanged
+/// lines.
 struct Hunk {
     header: String,
     lines: Vec<String>,
-    changed: ChangedLines,
+    changed: Vec<ChangedLines>,
 }
 
 /// Groups changes into hunks with surrounding context, as a unified diff does.
@@ -465,23 +469,41 @@ fn hunks(steps: Vec<Step<'_>>) -> Vec<Hunk> {
             let mut old_count = 0;
             let mut new_count = 0;
             let mut lines = Vec::new();
+            let mut changed = Vec::new();
+            // The run of changed lines being read: where it starts on each
+            // side and how many lines of each it has so far.
+            let mut run: Option<(usize, usize, usize, usize)> = None;
+            let mut close_run = |run: &mut Option<(usize, usize, usize, usize)>| {
+                if let Some((old_at, new_at, old_len, new_len)) = run.take() {
+                    changed.push(ChangedLines::new(
+                        LineSpan::new(if old_len == 0 { old_at - 1 } else { old_at }, old_len),
+                        LineSpan::new(if new_len == 0 { new_at - 1 } else { new_at }, new_len),
+                    ));
+                }
+            };
             for step in &steps[start..end] {
                 match step {
                     Step::Equal(line) => {
+                        close_run(&mut run);
                         old_count += 1;
                         new_count += 1;
                         push_line(&mut lines, ' ', *line);
                     }
                     Step::Delete(line) => {
+                        let at = (old_before + old_count + 1, new_before + new_count + 1);
+                        run.get_or_insert((at.0, at.1, 0, 0)).2 += 1;
                         old_count += 1;
                         push_line(&mut lines, '-', *line);
                     }
                     Step::Insert(line) => {
+                        let at = (old_before + old_count + 1, new_before + new_count + 1);
+                        run.get_or_insert((at.0, at.1, 0, 0)).3 += 1;
                         new_count += 1;
                         push_line(&mut lines, '+', *line);
                     }
                 }
             }
+            close_run(&mut run);
             let old_start = if old_count == 0 {
                 old_before
             } else {
@@ -495,10 +517,7 @@ fn hunks(steps: Vec<Step<'_>>) -> Vec<Hunk> {
             Hunk {
                 header: format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@"),
                 lines,
-                changed: ChangedLines::new(
-                    LineSpan::new(old_start, old_count),
-                    LineSpan::new(new_start, new_count),
-                ),
+                changed,
             }
         })
         .collect()
@@ -669,6 +688,28 @@ mod tests {
             "the created file's mode is stated: {}",
             prepared.files()[0].patch()
         );
+    }
+
+    #[test]
+    fn each_contiguous_run_of_changed_lines_is_one_change_even_inside_one_hunk() {
+        // Edits at lines 3, 6 and 7 fall in a single hunk; 3 is one change and
+        // 6-7 another, and a pure insertion has an empty original span.
+        let original = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\n";
+        let modified = "a\nb\nC\nd\ne\nF\nG\nh\ni\nj\nk\nnew\n";
+        let prepared = TextComparisonTool.prepare(&comparison(Some(original), Some(modified)));
+        let changes = prepared.files()[0].changes();
+        let spans: Vec<(usize, usize, usize, usize)> = changes
+            .iter()
+            .map(|change| {
+                (
+                    change.original().start(),
+                    change.original().len(),
+                    change.modified().start(),
+                    change.modified().len(),
+                )
+            })
+            .collect();
+        assert_eq!(spans, vec![(3, 1, 3, 1), (6, 2, 6, 2), (11, 0, 12, 1)]);
     }
 
     #[test]

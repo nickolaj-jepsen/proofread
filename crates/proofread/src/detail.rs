@@ -13,8 +13,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
     button::ButtonVariants as _, diff::Diff, diff::DiffAnnotation, diff::DiffEvent, diff::DiffFile,
-    diff::DiffLinePosition, diff::DiffLineRange, diff::DiffSide, diff::DiffState,
-    scroll::ScrollableElement as _,
+    diff::DiffGutterMarker, diff::DiffLinePosition, diff::DiffLineRange, diff::DiffSide,
+    diff::DiffState, scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
@@ -208,7 +208,19 @@ pub struct ReviewDetail {
     /// pointer user who chose a line and then reached for a command would
     /// otherwise lose it. It is dropped with the comparison and with the file.
     picked: Option<LinePick>,
+    /// Whether the last change step crossed into another file, and which way.
+    ///
+    /// Stepping past a file's last change moves to the next file; the caption
+    /// says so until the reviewer moves again, so the step is never a surprise.
+    crossed: Option<Crossing>,
     _diff_subscription: Subscription,
+}
+
+/// Which way a change step left its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Crossing {
+    Next,
+    Previous,
 }
 
 impl EventEmitter<DetailEvent> for ReviewDetail {}
@@ -253,6 +265,7 @@ impl ReviewDetail {
             error: None,
             findings: None,
             picked: None,
+            crossed: None,
             _diff_subscription: diff_subscription,
         }
     }
@@ -489,6 +502,7 @@ impl ReviewDetail {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.remember_shown();
         self.picked = None;
+        self.crossed = None;
         self.shown = None;
         self.comparison = None;
         self.observed_file = None;
@@ -797,6 +811,7 @@ impl ReviewDetail {
         };
         let count = file.changes.len();
         let target = shown.selected_change as isize + delta;
+        let mut crossed = None;
         if (0..count as isize).contains(&target) {
             shown.selected_change = target as usize;
         } else if target < 0 {
@@ -806,17 +821,22 @@ impl ReviewDetail {
             shown.selected_file -= 1;
             let count = shown.files[shown.selected_file].changes.len();
             shown.selected_change = count.saturating_sub(1);
+            crossed = Some(Crossing::Previous);
         } else {
             if shown.selected_file + 1 >= shown.files.len() {
                 return;
             }
             shown.selected_file += 1;
             shown.selected_change = 0;
+            crossed = Some(Crossing::Next);
         }
+        self.crossed = crossed;
+        self.picked = None;
         self.reveal_change(cx);
     }
 
     fn reveal_file(&mut self, cx: &mut Context<Self>) {
+        self.crossed = None;
         let Some(shown) = self.shown.as_ref() else {
             return;
         };
@@ -910,6 +930,20 @@ impl ReviewDetail {
         } else {
             format!("Change {} of {}", nav.change, nav.change_count)
         };
+        // Said beside the count, not in it: where the next or previous change
+        // step leaves this file, or has just left another.
+        let note = match self.crossed {
+            Some(Crossing::Next) => Some("Moved to the next file".to_owned()),
+            Some(Crossing::Previous) => Some("Moved to the previous file".to_owned()),
+            None if !selected_unsupported
+                && nav.change_count > 0
+                && nav.change == nav.change_count
+                && nav.file < nav.file_count =>
+            {
+                Some("Last change here · n opens the next file".to_owned())
+            }
+            None => None,
+        };
         div()
             .id("proofread-detail-caption")
             .test_support()
@@ -966,6 +1000,17 @@ impl ReviewDetail {
                     .child(file_label),
             )
             .child(div().flex_1())
+            .children(note.map(|note| {
+                div()
+                    .id("proofread-change-note")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(note.clone())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().foreground)
+                    .child(note)
+            }))
             .child(
                 div()
                     .id("proofread-change-indicator")
@@ -1202,7 +1247,24 @@ impl ReviewDetail {
         // each half of a side-by-side diff is about 500 px there, so a long line
         // wraps onto further rows (one numbered line, drawn over several rows)
         // instead of being cut off at the edge with nothing to say it goes on.
-        let diff = Diff::new(&self.diff).soft_wrap(true);
+        let diff = Diff::new(&self.diff)
+            .soft_wrap(true)
+            .gutter_markers(self.current_change_markers())
+            .render_gutter_marker(|marker, _, cx| {
+                // A shape in the lane beside the line numbers, not a colour: the
+                // marker reads the same in any theme and to assistive technology.
+                div()
+                    .id(marker.id().clone())
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(marker.label().clone())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size_full()
+                    .text_color(cx.theme().primary)
+                    .child(Icon::new(IconName::ChevronRight).size_3())
+            });
         let Some(all) = self.findings.as_ref() else {
             return diff;
         };
@@ -1245,6 +1307,37 @@ impl ReviewDetail {
                 };
                 adding.update(cx, |_, cx| cx.emit(DetailEvent::WriteOnLine(Some(pick))));
             })
+    }
+
+    /// A marker beside each line of the change the reviewer is on, on whichever
+    /// sides it touches.
+    fn current_change_markers(&self) -> Vec<DiffGutterMarker> {
+        let Some(shown) = self.shown.as_ref() else {
+            return Vec::new();
+        };
+        let Some(file) = shown.files.get(shown.selected_file) else {
+            return Vec::new();
+        };
+        let Some(change) = file.changes.get(shown.selected_change) else {
+            return Vec::new();
+        };
+        let mut markers = Vec::new();
+        for (side, span) in [
+            (DiffSide::Original, change.original()),
+            (DiffSide::Modified, change.modified()),
+        ] {
+            for line in span.start()..span.start() + span.len() {
+                let id = format!("proofread-current-change/{side:?}/{line}");
+                markers.push(
+                    DiffGutterMarker::new(
+                        ElementId::Name(id.into()),
+                        DiffLinePosition::new(file.path.clone(), side, line),
+                    )
+                    .with_label("Current change"),
+                );
+            }
+        }
+        markers
     }
 
     /// The finding commands, with the reminder that findings are private.
