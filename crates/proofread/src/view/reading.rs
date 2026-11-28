@@ -156,6 +156,49 @@ impl Proofread {
         }
         if self.files_pane_fits(window) {
             self.history_focus.focus(window, cx);
+        } else {
+            self.open_file_picker(window, cx);
+        }
+    }
+
+    /// Open the picker over the comparison's changed files.
+    ///
+    /// It is the one way to a file by name, whatever the window's width and
+    /// whichever source supplied the comparison.
+    pub(super) fn open_file_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.detail.read(cx).file_entries().is_empty() {
+            return;
+        }
+        self.open_picker(PickerKind::File, window, cx);
+    }
+
+    /// The files the picker offers: each as its row of the list says it.
+    pub(super) fn file_rows(&self, cx: &App) -> Vec<PickerRow> {
+        let detail = self.detail.read(cx);
+        let selected = detail.selected_file_index();
+        detail
+            .file_entries()
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| PickerRow {
+                id: format!("proofread-file-choice/{}", entry.id().as_str()),
+                label: entry.label(),
+                selected: selected == Some(index),
+                hint: None,
+                choice: PickerChoice::File {
+                    id: entry.id().clone(),
+                    search: entry.search_text(),
+                },
+            })
+            .collect()
+    }
+
+    /// Show the file the picker chose, and leave the keyboard where the diff is
+    /// when no list is beside it.
+    pub(super) fn choose_file(&mut self, id: &FileId, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_file_row(id, cx);
+        if !self.files_navigator(cx) || !self.files_pane_fits(window) {
+            self.detail_focus.focus(window, cx);
         }
     }
 

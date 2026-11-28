@@ -459,3 +459,154 @@ fn a_branch_is_read_file_by_file_and_back_without_a_pointer(cx: &mut TestAppCont
     })
     .expect("read the branch from the keyboard");
 }
+
+/// Every control of the chrome is on screen: inside the window, with room to
+/// be hit.
+fn assert_chrome_reachable(window: &Window, controls: &[&'static str]) {
+    let viewport = window.viewport_size();
+    for id in controls {
+        let control = window.find(*id);
+        let bounds = control.bounds();
+        assert!(control.visible(), "{id} is visible");
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() <= viewport.width + px(1.),
+            "{id} lies inside the window: {bounds:?} in {viewport:?}"
+        );
+        assert!(
+            bounds.size.width >= px(19.5) && bounds.size.height >= px(19.5),
+            "{id} is big enough to hit: {bounds:?}"
+        );
+    }
+}
+
+const CHROME: [&str; 5] = [
+    "proofread-compare-branches",
+    "proofread-checkout-branch",
+    "proofread-open-pull-request",
+    "proofread-open-sample",
+    "proofread-plugins",
+];
+
+#[gpui_kit::test]
+fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is_reachable(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+
+    for base_font in [16., 20.] {
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(base_font))
+        });
+        let minimum = cx.update(|cx| proofread::min_window_size(cx));
+        cx.simulate_window_resize(handle, minimum);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            let diff = window.find("proofread-detail-pane").bounds();
+            assert!(
+                diff.size.width >= viewport.width - px(2.),
+                "at {base_font}px the diff keeps the whole window: {diff:?} in {viewport:?}"
+            );
+            assert!(
+                window.try_find("proofread-history-pane").is_none(),
+                "the list does not take a column the diff needs"
+            );
+            assert_chrome_reachable(window, &CHROME);
+            assert_chrome_reachable(
+                window,
+                &["proofread-files-open", "proofread-previous-file", "proofread-next-file"],
+            );
+        })
+        .expect("the minimum window");
+    }
+
+    // Hittable, not merely on screen: at the largest zoom the pointer still
+    // reaches the command the reviewer needs to start another comparison.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-compare-branches", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-picker").is_some(),
+            "Compare… opens its picker at the minimum window and zoom"
+        );
+    })
+    .expect("the minimum window");
+}
+
+#[gpui_kit::test]
+fn a_narrow_window_reaches_any_file_by_name_from_the_keyboard_or_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    cx.simulate_window_resize(handle, minimum);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-history-pane").is_none());
+        // The diff has the keyboard in a window with no list beside it.
+        window.click("proofread-detail-header", cx);
+        assert_eq!(window.find("proofread-detail-pane").focused(), Some(true));
+
+        // Escape is "back to the file list", which here is the picker.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            support::picker_input(window).is_some(),
+            "Escape reaches the files where the list has no column"
+        );
+        assert_eq!(
+            support::picker_input(window).and_then(|input| input.focused()),
+            Some(true),
+            "the keyboard is in the picker's search field"
+        );
+        window.input("renamed-away", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            label_of(window, "proofread-picker-empty").as_deref(),
+            Some("No changed file matches."),
+            "a search that finds nothing says so"
+        );
+    })
+    .expect("the file picker");
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .expect("leave the picker");
+    settle_until(cx, handle, |window, _| support::picker_input(window).is_none());
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        window.input("guide", cx);
+        window.render_frame(cx);
+        let choices = window.find_all_by_role(Role::Button);
+        assert!(
+            choices.iter().any(|row| row.visible()
+                && row.label() == Some("Renamed from guide.txt, no content change: docs/guide.txt")),
+            "the search matches the new path and the one it came from"
+        );
+        window.press("enter", cx);
+    })
+    .expect("choose the renamed file");
+    settle_until(cx, handle, |window, _| support::picker_input(window).is_none());
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-detail-pane").focused(),
+            Some(true),
+            "the keyboard stays with the diff the file was opened in"
+        );
+        assert_eq!(
+            label_of(window, "proofread-file-banner").as_deref(),
+            Some("Renamed from guide.txt, no content change: docs/guide.txt"),
+            "the diff says which file it is showing and what kind of change it is"
+        );
+    })
+    .expect("the chosen file");
+}

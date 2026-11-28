@@ -264,6 +264,17 @@ impl FileEntry {
         format!("{}: {}", self.change.kind, self.path)
     }
 
+    /// What a search over files matches: the path, the path a rename came from,
+    /// and the words of the kind of change.
+    pub(crate) fn search_text(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.path,
+            self.old_path.as_deref().unwrap_or_default(),
+            self.change.kind
+        )
+    }
+
     /// Where the file is: its directory, empty for a file at the root.
     fn directory(&self) -> &str {
         self.path.rsplit_once('/').map_or("", |(directory, _)| directory)

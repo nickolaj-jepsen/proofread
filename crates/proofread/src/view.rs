@@ -67,7 +67,7 @@ use crate::{
     ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
     ToggleBranchMode, ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
 };
-use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
+use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile};
 use pull_request::{AccountDialog, PullRequestDialog};
 
 /// The workspace context shown while no review source is open.
@@ -137,6 +137,8 @@ enum PickerKind {
     BranchTarget,
     /// The branch a review is about: what is proposed.
     BranchFeature,
+    /// A changed file of the comparison on screen.
+    File,
 }
 
 impl PickerKind {
@@ -148,6 +150,7 @@ impl PickerKind {
             Self::Checkout => "Check out branch",
             Self::BranchTarget => "Compare branches: choose the target",
             Self::BranchFeature => "Compare branches: choose the feature",
+            Self::File => "Go to file",
         }
     }
 
@@ -159,6 +162,7 @@ impl PickerKind {
             Self::Checkout => "Search the local branches of this checkout",
             Self::BranchTarget => "Search branches for the target the feature merges into",
             Self::BranchFeature => "Search branches for the feature to review",
+            Self::File => "Search the changed files by name or path",
         }
     }
 }
@@ -200,6 +204,8 @@ enum PickerChoice {
     BranchTarget(proofread_git::RefTip),
     /// Use this ref as the feature of a branch comparison and show it.
     BranchFeature(proofread_git::RefTip),
+    /// Show this changed file of the comparison on screen.
+    File { id: FileId, search: String },
 }
 
 struct ResolvedGroupMember {
@@ -2768,6 +2774,7 @@ impl Proofread {
         match kind {
             PickerKind::Checkout => self.checkout_rows(cx),
             PickerKind::BranchTarget | PickerKind::BranchFeature => self.branch_rows(kind, cx),
+            PickerKind::File => self.file_rows(cx),
             PickerKind::Repository => local
                 .repositories()
                 .iter()
@@ -2963,6 +2970,7 @@ impl Proofread {
             PickerChoice::Worktree { path, name } => self.choose_worktree(path, name, cx),
             PickerChoice::Ref(tip) => self.choose_ref(tip, cx),
             PickerChoice::Checkout(tip) => self.choose_checkout(tip, cx),
+            PickerChoice::File { id, .. } => self.choose_file(&id, window, cx),
         }
     }
 
@@ -3016,6 +3024,7 @@ impl Proofread {
                     | PickerChoice::BranchFeature(tip) => {
                         format!("{} {}", tip.name(), tip.short_oid())
                     }
+                    PickerChoice::File { search, .. } => search.clone(),
                 };
                 CommandItem::new()
                     .label(label.clone())
@@ -3052,6 +3061,7 @@ impl Proofread {
             })
             .collect::<Vec<_>>();
         let empty_message = match kind {
+            PickerKind::File => "No changed file matches.".to_owned(),
             PickerKind::Repository => {
                 "No visited repository matches. Type a path and choose Open.".to_owned()
             }
@@ -3091,6 +3101,10 @@ impl Proofread {
                     .max_h(rems(20.))
                     .empty(move |_, _, cx| {
                         div()
+                            .id("proofread-picker-empty")
+                            .role(Role::Status)
+                            .test_support()
+                            .aria_label(empty_message.clone())
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(empty_message.clone())
@@ -4309,7 +4323,7 @@ impl Proofread {
             .into_any_element()
     }
 
-    fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // Pane geometry is expressed in rems so it follows the application's
         // base font; the split itself owns clamping and distribution.
         let rem = window.rem_size();
@@ -4318,6 +4332,22 @@ impl Proofread {
         // This is a live layout bound, never a new persisted preference.
         let history_max = (window.viewport_size().width - DETAIL_MIN_WIDTH.to_pixels(rem))
             .max(HISTORY_MIN_WIDTH.to_pixels(rem));
+        // In a branch review the diff is the work: a window too narrow to keep
+        // the file list beside a diff of useful width gives the list's column to
+        // the diff. The files are not lost — the picker and its command list the
+        // same ones — so this is a different presentation, not a missing one.
+        if self.files_navigator(cx) && !self.files_pane_fits(window) {
+            return div()
+                .id("proofread-workspace")
+                .test_support()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                .child(self.render_detail_pane(window, cx))
+                .into_any_element();
+        }
         div()
             .id("proofread-workspace")
             .test_support()
@@ -4354,6 +4384,7 @@ impl Proofread {
                             .child(self.render_detail_pane(window, cx)),
                     ),
             )
+            .into_any_element()
     }
 }
 
@@ -4395,6 +4426,9 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &ToggleReviewContext, _, cx| {
                 this.toggle_review_context(cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToFile, window, cx| {
+                this.open_file_picker(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CheckoutBranch, window, cx| {
                 if this.local.read(cx).summary().is_some() {

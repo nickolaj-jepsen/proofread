@@ -18,12 +18,18 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window, div,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use proofread_extensions::ExtensionHost;
 use proofread_review::{Comparison, ComparisonId, ComparisonTools, FileId};
 
 use crate::files::FileEntry;
+use gpui_kit::Action as _;
+use gpui_kit::base::StyledExt as _;
+use crate::{
+    DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
+    ShowPreviousFile, WORKSPACE_KEY_CONTEXT,
+};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 
 /// How many comparisons' navigation positions are remembered at once.
@@ -746,10 +752,29 @@ impl ReviewDetail {
             .border_color(theme.border)
             .text_xs()
             .text_color(muted)
+            .child(
+                // The file picker is the way to any file by name, and where the
+                // list lives when the window leaves it no column.
+                Button::new("proofread-files-open")
+                    .xsmall()
+                    .ghost()
+                    .flex_shrink_0()
+                    .label("Files…")
+                    .accessibility_label("Go to file")
+                    .tooltip_with_action(
+                        "Go to a changed file by name",
+                        &GoToFile,
+                        Some(WORKSPACE_KEY_CONTEXT),
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(GoToFile.boxed_clone(), cx);
+                    }),
+            )
             .child(nav_button(
                 "proofread-previous-file",
                 IconName::ChevronLeft,
                 "Previous file",
+                Some(&ShowPreviousFile),
                 has_previous_file,
                 cx.listener(|this, _, _, cx| this.show_previous_file(cx)),
             ))
@@ -757,6 +782,7 @@ impl ReviewDetail {
                 "proofread-next-file",
                 IconName::ChevronRight,
                 "Next file",
+                Some(&ShowNextFile),
                 has_next_file,
                 cx.listener(|this, _, _, cx| this.show_next_file(cx)),
             ))
@@ -783,6 +809,7 @@ impl ReviewDetail {
                 "proofread-previous-change",
                 IconName::ChevronUp,
                 "Previous change",
+                Some(&ShowPreviousChange),
                 has_previous_change,
                 cx.listener(|this, _, _, cx| this.show_previous_change(cx)),
             ))
@@ -790,6 +817,7 @@ impl ReviewDetail {
                 "proofread-next-change",
                 IconName::ChevronDown,
                 "Next change",
+                Some(&ShowNextChange),
                 has_next_change,
                 cx.listener(|this, _, _, cx| this.show_next_change(cx)),
             ))
@@ -848,15 +876,20 @@ fn nav_button(
     id: &'static str,
     icon: IconName,
     label: &'static str,
+    action: Option<&dyn gpui_kit::Action>,
     enabled: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    Button::new(id)
+    let button = Button::new(id)
         .icon(Icon::new(icon))
         .xsmall()
         .ghost()
-        .tooltip(label)
-        .accessibility_label(label)
+        .accessibility_label(label);
+    // The tooltip names the key the command has in the pane that owns it.
+    match action {
+        Some(action) => button.tooltip_with_action(label, action, Some(DETAIL_KEY_CONTEXT)),
+        None => button.tooltip(label),
+    }
         .disabled(!enabled)
         .on_click(on_click)
 }
@@ -922,21 +955,117 @@ impl Render for ReviewDetail {
             );
         }
         root = root.child(self.render_nav(nav, cx));
+        let selected = self.selected_entry();
+        root = root.when_some(selected.clone(), |this, entry| {
+            this.child(Self::render_file_banner(&entry, cx))
+        });
         if !self.unsupported.is_empty() {
             root = root.child(self.render_unsupported(cx));
         }
-        root.child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(Diff::new(&self.diff)),
-        )
+        // A selected file with no text diff says so instead of leaving the
+        // diff of whichever file was scrolled to last under its name.
+        match selected.as_ref().and_then(|entry| entry.change().reason()) {
+            Some(reason) => root.child(Self::render_no_text_diff(reason, cx)),
+            None => root.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(Diff::new(&self.diff)),
+            ),
+        }
     }
 }
 
 impl ReviewDetail {
+    /// The row of the file the region is on, as the list says it.
+    fn selected_entry(&self) -> Option<FileEntry> {
+        let shown = self.shown.as_ref()?;
+        shown.entries.get(shown.selected_file).cloned()
+    }
+
+    /// What the selected file is and what kind of change it is, always in view
+    /// above its diff: the path is shortened in the middle, never the end, and
+    /// what changed is said in words, so a rename with no edits is never an
+    /// empty diff and a file with no text diff is never an unchanged one.
+    fn render_file_banner(entry: &FileEntry, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let tooltip = match entry.old_path() {
+            Some(old) => format!("{}\nrenamed from {old}", entry.path()),
+            None => entry.path().to_owned(),
+        };
+        div()
+            .id("proofread-file-banner")
+            .role(Role::Status)
+            .test_support()
+            .aria_label(entry.label())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+            })
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(rems(1.))
+                    .text_center()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child(entry.change().glyph()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_middle()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme.foreground)
+                            .child(entry.path().to_owned()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(entry.change().kind().to_owned()),
+                    ),
+            )
+    }
+
+    /// The statement in the diff's place for a file with no text diff.
+    fn render_no_text_diff(reason: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("proofread-no-text-diff")
+            .role(Role::Status)
+            .test_support()
+            .aria_label(reason.to_owned())
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .p_4()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(reason.to_owned())
+    }
+
     /// A bounded band naming each file the built-in text comparison cannot
     /// show. It is a fact about the artifact, not an empty or unchanged diff.
     fn render_unsupported(&self, cx: &mut Context<Self>) -> impl IntoElement {
