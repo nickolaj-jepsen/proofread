@@ -225,6 +225,9 @@ fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>)
     .expect("keep the account");
 }
 
+/// The window of a reviewer, with what has to outlive it. Keep the whole
+/// `Reviewer` bound for the test's duration; destructuring it into `handle` and
+/// `..` would drop the account directory at once.
 struct Reviewer {
     github: GitHub,
     environment: Environment,

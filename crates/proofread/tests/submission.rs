@@ -276,10 +276,21 @@ fn tab_to(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
     panic!("{id} is not reachable with Tab; focused: {focused:?}");
 }
 
+/// The window of a reviewer, with what has to outlive it: the GitHub helper and
+/// the directory of the account and drafts. Keep the whole `Reviewer` bound for
+/// the test's duration (`let reviewer = reviewer(..)`, then `reviewer.handle()`);
+/// destructuring it into `handle` and `..` drops the directory at once.
 struct Reviewer {
     github: GitHub,
     environment: Environment,
     handle: AnyWindowHandle,
+}
+
+impl Reviewer {
+    /// The window, while the reviewer stays bound.
+    fn handle(&self) -> AnyWindowHandle {
+        self.handle
+    }
 }
 
 fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>) {
@@ -2430,11 +2441,8 @@ fn an_unreadable_publication_file_is_kept_reported_and_nothing_is_submitted_over
 
 #[gpui_kit::test]
 fn the_history_fits_the_window_at_the_common_and_the_smallest_sizes(cx: &mut TestAppContext) {
-    let Reviewer {
-        github: _github,
-        handle,
-        ..
-    } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+    let reviewer = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+    let handle = reviewer.handle();
     // The draft panel is not part of what is measured.
     click(cx, handle, "proofread-draft-toggle");
     settle_until(cx, handle, |window| {
@@ -2666,7 +2674,8 @@ fn finding_notice(window: &gpui_kit::Window) -> Option<String> {
 
 #[gpui_kit::test]
 fn a_line_selected_in_one_file_is_not_carried_to_another(cx: &mut TestAppContext) {
-    let Reviewer { handle, .. } = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
+    let reviewer = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
+    let handle = reviewer.handle();
     // Choose a line of the first file by clicking its line number.
     cx.update_window(handle, |_, window, cx| {
         let number = window
@@ -2702,7 +2711,8 @@ fn a_line_selected_in_one_file_is_not_carried_to_another(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn the_selection_hint_describes_the_lines_that_are_selected_now(cx: &mut TestAppContext) {
-    let Reviewer { handle, .. } = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
+    let reviewer = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
+    let handle = reviewer.handle();
     press(cx, handle, "]");
     press(cx, handle, "ctrl-alt-l");
     press(cx, handle, "shift-down");
