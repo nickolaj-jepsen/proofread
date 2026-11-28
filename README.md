@@ -56,6 +56,45 @@ A review is pinned to the revisions you opened it at, and stays there. Proofread
 
 Update review (Ctrl-Shift-U, or the button) reads the newer revisions first and replaces the review in one step; if they cannot be read the review stays as it was, with a retry. It waits while a finding or reply editor is open, so no typed words are ever taken away. Every private finding is kept with what it was written on. A line finding is placed on its new line only when its text and its two lines of context are found at exactly one place in the same side of the same file (a file is followed through a rename only when the new comparison records it); otherwise it is marked unmatched, listed in the draft and at its file's header, and you keep it, place it on the line selected in the diff, or remove it. You stay on the same file, at the same change when that file's change is identical, otherwise at its top, with a note saying why; files whose change differs are marked "changed since your last read" until you clear the markers. The updated pins, findings and notes are what a restart reopens. Coverage across an update: a mark is carried only for a file whose change is identical (before and after paths, contents and modes), so a new commit id, a content-identical rebase or an unrelated push keeps it. A covered file whose change differs is not counted as reviewed: its row says "needs another look" with the reason (renamed or moved, final content changed, only the baseline changed while the final file is identical, or file mode changed), the coverage strip adds "N need another look" to the total, and the summary says "N files you had reviewed changed and need another look" and, for a covered file that left the review, "N files you had reviewed are no longer in the review". The earlier mark stays inspectable (who made it, and when), `r` stops at the file, marking it again replaces the earlier mark, `u` removes it, and if the change returns to what was marked the mark counts again. "Clear markers" clears only the changed-since-your-last-read markers, never this. With coverage Off none of it is shown or collected, and nothing is erased. In Automatic mode an update is not leaving a file: the end of a diff seen before an update never marks the changed file. A pull request file's identity is its path (and the path it was renamed from) with the content read at the merge base and at the head; GitHub's provider reads no file mode, so a mode-only change is not visible there. Marks of files that left the review are kept and counted in no total.
 
+## Submit a review to GitHub
+
+On a pull request you can send selected findings, with a verdict, as one GitHub review. Nothing is sent until you have read a preview and confirmed it, and nothing outside what you selected is ever part of it.
+
+1. **Select** the findings that go to GitHub. A new finding is not selected. In the draft (Ctrl-Alt-D) each finding says in words whether it is "Selected for GitHub" or not, and its Select button (Tab to it, then Enter or Space; or click) toggles it. Selection is saved with the draft, so it survives a restart, and it belongs to GitHub alone: a later destination, such as an agent handoff, keeps its own selection. A line finding whose line could not be found after a review update cannot be selected (the update also releases it if it was); place it on a line, keep it as it is, or remove it, as before.
+2. **Submit review…** (Ctrl-Alt-S, or the button in the draft's heading) opens the dialog. Choose a **verdict**: Comment, Approve or Request changes. None is chosen for you, and the control that continues says why it is unavailable until one is. The verdict is your own decision: it is independent of coverage and of how many findings are selected, nothing about unreviewed files blocks it, and submitting marks no file reviewed. Approve needs no text at all; Comment and Request changes with no selected finding need a **summary**, and the dialog says so before anything is asked of GitHub. The summary is kept with the draft across closing the dialog and a restart. If a finding or a reply is still open in its editor, Proofread asks you to save or cancel it first; nothing is lost either way.
+3. **Review submission…** (Ctrl-Enter in the summary) asks the provider to prepare the review. Before the preview is offered, and again when you confirm, Proofread reads where the pull request is now. If its head or base is not the one you are reading, the submission pauses: nothing is sent, the old and new ids are shown, and Update review (Ctrl-Shift-U) is the way on; your summary, verdict and selection are kept. A provider that cannot say where the pull request is now is not asked to submit at all.
+4. The **preview** is drawn from the request that would be sent, so what you read is what is sent: the repository, pull request number and title, the account it is posted as, the full head commit the comments are attached to and the base, the verdict in words, the summary and general feedback exactly as sent, and each comment on a line with its file, side, line number and exact words. A finding that moved after an update is shown at its current line with "moved from line N". Ctrl-Shift-Enter (or **Submit** in the preview) sends it, once; Esc or **Back to editing** sends nothing.
+
+How each kind of finding is sent, with no quiet conversion:
+
+| Finding | Sent as |
+| --- | --- |
+| On a line | An inline comment at its current line, on the original (`LEFT`) or modified (`RIGHT`) side |
+| On the whole comparison | General feedback in the review body, after the summary |
+| On a file | GitHub reviews have no file-level comments, so it goes in the review body under the file's path, and the preview says so in words; deselect it to keep it out |
+
+Before preparing, the GitHub provider reads GitHub's own diff of the pinned revisions and checks that every line comment is on a line the diff contains (GitHub refuses any other). A line outside it blocks the submission with a message naming the finding; it is never moved to another line, the file or the summary. For a file whose diff GitHub does not give (large and binary files come with no `patch`) there is nothing to check against, so the comment is sent as it is and GitHub's own answer is shown if it refuses it.
+
+What came of it is said as it is, and none of it is ever shown as success when it was not:
+
+- **Submitted**: the verdict, the commit and the review's link are shown, the findings that were sent are released from the selection so a second submission does not send them again by default, and the summary is cleared. The private originals stay in the draft, unchanged and editable. Durable records of what was published are not kept yet.
+- **Not accepted** (GitHub answered with an error, such as 422 for approving your own pull request or a line outside the diff, or 401, 403 or 404): GitHub's message is shown, nothing was published, and the draft, summary, verdict and selection are kept. Trying again is your choice; Proofread never retries.
+- **No answer**: it is not known whether GitHub received the review, so nothing is reported as submitted, the pull request's address is shown to check, and nothing is sent again automatically.
+- **No account connected**: a review is posted as your GitHub account; the dialog says so and offers the account dialog (Ctrl-Shift-P). Everything is kept.
+- A local branch review has no forge to submit to and says so; a provider that does not declare the operation says it takes no reviews from Proofread.
+
+Opening another review, or closing the dialog, drops a prepared review that was not confirmed.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl-Alt-S | Open the submission dialog |
+| Tab, Enter or Space | Select a finding in the draft; choose a verdict; Review submission… |
+| Ctrl-Enter | In the summary: prepare the review and show the preview |
+| Ctrl-Shift-Enter | In the preview: send the review, once |
+| Esc | Close; nothing is sent and everything is kept |
+
+A review is one `POST /repos/{owner}/{repo}/pulls/{n}/reviews` with `commit_id` (the pinned head), `event` (`COMMENT`, `APPROVE` or `REQUEST_CHANGES`), `body` and `comments` (`path`, `line`, `side`, `body`). The host sends it with the account's token; the plugin never sees the token. A review carries at most 100 selected findings and 256 KiB of your own words, and the request at most 512 KiB.
+
 ## Verify
 
 Run the same commands as CI from the checkout (or just the recipes if already in the shell):

@@ -506,6 +506,27 @@ impl Proofread {
         let mut content = div()
             .id("proofread-submission")
             .test_support()
+            .key_context(crate::SUBMISSION_KEY_CONTEXT)
+            .on_action({
+                let this = this.clone();
+                move |_: &crate::ChooseCommentVerdict, _, cx| {
+                    this.update(cx, |view, cx| view.choose_verdict(Verdict::Comment, cx));
+                }
+            })
+            .on_action({
+                let this = this.clone();
+                move |_: &crate::ChooseApproveVerdict, _, cx| {
+                    this.update(cx, |view, cx| view.choose_verdict(Verdict::Approve, cx));
+                }
+            })
+            .on_action({
+                let this = this.clone();
+                move |_: &crate::ChooseRequestChangesVerdict, _, cx| {
+                    this.update(cx, |view, cx| {
+                        view.choose_verdict(Verdict::RequestChanges, cx)
+                    });
+                }
+            })
             .flex()
             .flex_col()
             .gap_2()
@@ -595,10 +616,9 @@ impl Proofread {
                         ),
                         Some(ForgeSubmission::Checking {
                             before_send: true, ..
-                        }) => format!(
-                            "Checking that the pull request has not moved before submitting. \
+                        }) => "Checking that the pull request has not moved before submitting. \
                              Nothing has been sent yet."
-                        ),
+                            .to_owned(),
                         Some(ForgeSubmission::Checking { .. }) => format!(
                             "Checking where the pull request is now on {provider_title}. Nothing \
                              has been sent."
@@ -683,7 +703,7 @@ impl Proofread {
             .title(dialog_title)
             .child(
                 div()
-                    .max_h(rems(24.))
+                    .max_h(rems(30.))
                     .overflow_y_scrollbar()
                     .min_w_0()
                     .child(content),
@@ -706,8 +726,11 @@ impl Proofread {
             })
     }
 
-    /// The form: where the review goes, what is selected, the verdict, the
-    /// summary, and why it cannot be reviewed yet when it cannot.
+    /// The form: where the review goes, why it cannot go on or what the last
+    /// attempt said, the verdict, the summary, and what is selected.
+    ///
+    /// What the reviewer must act on comes first, so it is never below the
+    /// fold of a small window; the list of what is selected comes last.
     fn render_submission_form(
         &self,
         this: Entity<Proofread>,
@@ -718,7 +741,7 @@ impl Proofread {
         cx: &mut App,
     ) -> AnyElement {
         let theme = cx.theme();
-        let content = div().flex().flex_col().gap_2().min_w_0();
+        let mut content = div().flex().flex_col().gap_2().min_w_0();
         let Some(open) = &self.submission.dialog else {
             return content.into_any_element();
         };
@@ -737,14 +760,8 @@ impl Proofread {
         };
         let selected: Vec<_> =
             draft.map_or_else(Vec::new, |draft| draft.selected(Destination::Forge));
-        let mut content = content
-            .child(
-                div().text_xs().text_color(theme.muted_foreground).child(format!(
-                    "Nothing is sent until you have read the preview and confirmed it. Only the \
-                     findings selected for {provider_title} are in it; the rest of your private \
-                     draft stays on this device."
-                )),
-            )
+
+        content = content
             .child(line(
                 "proofread-submission-destination",
                 format!("Review on {provider_title}: {repository} “{title}”"),
@@ -756,109 +773,7 @@ impl Proofread {
                     scope.head_revision, scope.base_revision
                 ),
             ));
-        // Which findings are selected.
-        let selected_label = if selected.is_empty() {
-            "No findings selected. A verdict can be submitted on its own.".to_owned()
-        } else {
-            format!(
-                "{} selected for {provider_title}:",
-                plural(selected.len(), "finding", "findings")
-            )
-        };
-        content = content.child(
-            div()
-                .id("proofread-submission-selected")
-                .role(Role::Label)
-                .test_support()
-                .aria_label(selected_label.clone())
-                .text_sm()
-                .font_medium()
-                .child(selected_label),
-        );
-        for finding in &selected {
-            let words = format!(
-                "{}: {}",
-                crate::findings::place(finding),
-                crate::discussion::first_words(finding.text(), 80)
-            );
-            content = content.child(
-                div()
-                    .id(ElementId::Name(
-                        format!("proofread-submission-finding/{}", finding.id().as_str()).into(),
-                    ))
-                    .role(Role::ListItem)
-                    .test_support()
-                    .aria_label(words.clone())
-                    .min_w_0()
-                    .px_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(words),
-            );
-        }
-        // The verdict: three explicit choices, none preselected.
-        let choices = Verdict::ALL.map(|choice| {
-            let chosen = verdict == Some(choice);
-            Button::new(ElementId::Name(
-                format!("proofread-submission-verdict/{}", choice.token()).into(),
-            ))
-            .small()
-            .outline()
-            .selected(chosen)
-            .label(if chosen {
-                format!("{} (chosen)", choice.words())
-            } else {
-                choice.words().to_owned()
-            })
-            .accessibility_label(format!(
-                "Verdict: {}, {}",
-                choice.words(),
-                if chosen { "chosen" } else { "not chosen" }
-            ))
-            .on_click({
-                let this = this.clone();
-                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    this.update(cx, |view, cx| view.choose_verdict(choice, cx));
-                }
-            })
-        });
-        let verdict_label = match verdict {
-            Some(chosen) => format!("Verdict: {}", chosen.words()),
-            None => "Verdict: none chosen yet".to_owned(),
-        };
-        content = content
-            .child(
-                div()
-                    .id("proofread-submission-verdict-label")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(verdict_label.clone())
-                    .text_sm()
-                    .font_medium()
-                    .child(verdict_label),
-            )
-            .child(
-                div()
-                    .id("proofread-submission-verdicts")
-                    .role(Role::Group)
-                    .test_support()
-                    .aria_label("Verdict")
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(choices),
-            )
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Your verdict is your decision: it does not depend on which files are \
-                         marked reviewed or how many findings are selected.",
-            ))
-            .child(div().text_sm().font_medium().child("Summary"))
-            .child(
-                Textarea::new(&open.summary)
-                    .accessibility_id("proofread-submission-summary")
-                    .aria_label("Summary of the review")
-                    .h(rems(7.)),
-            );
+
         // Why it cannot be reviewed yet, or what the last attempt said.
         let blocked = self.plan_submission().err();
         let outcome = state.and_then(|state| self.outcome_words(state, cx));
@@ -910,11 +825,124 @@ impl Proofread {
                     }),
             );
         }
-        content
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Ctrl+Enter reviews the submission before anything is sent · Esc closes and \
-                 keeps everything",
+
+        // The verdict: three explicit choices, none preselected.
+        let choices = Verdict::ALL.map(|choice| {
+            let chosen = verdict == Some(choice);
+            Button::new(ElementId::Name(
+                format!("proofread-submission-verdict/{}", choice.token()).into(),
             ))
+            .small()
+            .outline()
+            .selected(chosen)
+            .label(if chosen {
+                format!("{} (chosen)", choice.words())
+            } else {
+                choice.words().to_owned()
+            })
+            .accessibility_label(format!(
+                "Verdict: {}, {}",
+                choice.words(),
+                if chosen { "chosen" } else { "not chosen" }
+            ))
+            .tooltip(match choice {
+                Verdict::Comment => "Comment, no decision. Ctrl+Alt+1",
+                Verdict::Approve => "Approve the change. Ctrl+Alt+2",
+                Verdict::RequestChanges => "Request changes. Ctrl+Alt+3",
+            })
+            .on_click({
+                let this = this.clone();
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |view, cx| view.choose_verdict(choice, cx));
+                }
+            })
+        });
+        let verdict_label = match verdict {
+            Some(chosen) => format!("Verdict: {}", chosen.words()),
+            None => "Verdict: none chosen yet".to_owned(),
+        };
+        content = content
+            .child(
+                div()
+                    .id("proofread-submission-verdict-label")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(verdict_label.clone())
+                    .text_sm()
+                    .font_medium()
+                    .child(verdict_label),
+            )
+            .child(
+                div()
+                    .id("proofread-submission-verdicts")
+                    .role(Role::Group)
+                    .test_support()
+                    .aria_label("Verdict")
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(choices),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Your verdict is your decision: it does not depend on which files are marked \
+                 reviewed or how many findings are selected. Ctrl+Alt+1 Comment · Ctrl+Alt+2 \
+                 Approve · Ctrl+Alt+3 Request changes, from anywhere in this dialog.",
+            ))
+            .child(div().text_sm().font_medium().child("Summary"))
+            .child(
+                Textarea::new(&open.summary)
+                    .accessibility_id("proofread-submission-summary")
+                    .aria_label("Summary of the review")
+                    .h(rems(6.)),
+            );
+
+        // Which findings are selected.
+        let selected_label = if selected.is_empty() {
+            "No findings selected. A verdict can be submitted on its own.".to_owned()
+        } else {
+            format!(
+                "{} selected for {provider_title}:",
+                plural(selected.len(), "finding", "findings")
+            )
+        };
+        content = content.child(
+            div()
+                .id("proofread-submission-selected")
+                .role(Role::Label)
+                .test_support()
+                .aria_label(selected_label.clone())
+                .text_sm()
+                .font_medium()
+                .child(selected_label),
+        );
+        for finding in &selected {
+            let words = format!(
+                "{}: {}",
+                crate::findings::place(finding),
+                crate::discussion::first_words(finding.text(), 80)
+            );
+            content = content.child(
+                div()
+                    .id(ElementId::Name(
+                        format!("proofread-submission-finding/{}", finding.id().as_str()).into(),
+                    ))
+                    .role(Role::ListItem)
+                    .test_support()
+                    .aria_label(words.clone())
+                    .min_w_0()
+                    .px_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(words),
+            );
+        }
+        content
+            .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+                "Nothing is sent until you have read the preview and confirmed it. Only the \
+                 findings selected for {provider_title} are in it; the rest of your private \
+                 draft stays on this device. Ctrl+Enter reviews the submission · Esc closes and \
+                 keeps everything"
+            )))
             .into_any_element()
     }
 
@@ -985,15 +1013,10 @@ impl Proofread {
             .flex_col()
             .gap_2()
             .min_w_0()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "Nothing has been sent yet. Submitting is public to the pull request's \
-                         participants. Ctrl+Shift+Enter submits · Esc closes and keeps your draft."
-                    )),
-            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Nothing has been sent yet. Submitting is public to the pull request's \
+                         participants. Ctrl+Shift+Enter submits · Esc closes and keeps your draft.",
+            ))
             .child(line(
                 "proofread-submission-confirm-destination",
                 format!("Submitting to {provider}: {repository} “{title}”"),

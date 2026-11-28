@@ -577,6 +577,42 @@ fn a_finding_on_the_whole_comparison_lives_in_the_draft_panel(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_local_branch_review_has_no_forge_to_submit_to_and_offers_no_selection(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    write_with_keys(cx, handle, "ctrl-alt-c", "Stays on this device.");
+    press(cx, handle, "ctrl-alt-d");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-draft-select/finding-1")
+                .is_none()
+                && window.try_find("proofread-draft-submit").is_none(),
+            "a review with no forge offers neither a selection nor a submission"
+        );
+        let heading = label_of(window, "proofread-draft-heading").expect("a heading");
+        assert!(!heading.contains("selected for GitHub"), "{heading}");
+    })
+    .expect("the draft");
+    press(cx, handle, "ctrl-alt-s");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-submission").is_none());
+        let notice = label_of(window, "proofread-finding-notice").expect("a notice");
+        assert!(
+            notice.contains("local branch review has no pull request to submit to"),
+            "{notice}"
+        );
+    })
+    .expect("the notice");
+}
+
+#[gpui_kit::test]
 fn each_kind_of_finding_is_edited_and_removed_from_the_keyboard(cx: &mut TestAppContext) {
     let fixture = fixture();
     let data = Data::new();

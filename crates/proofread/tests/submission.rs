@@ -246,14 +246,19 @@ fn tab_to(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
         }
         window.press("tab", cx);
     }
-    panic!("{id} is not reachable with Tab");
+    let focused: Vec<_> = window
+        .elements()
+        .into_iter()
+        .filter(|e| e.focused() == Some(true))
+        .map(|e| (e.label().map(str::to_owned), e.path().last().cloned()))
+        .collect();
+    panic!("{id} is not reachable with Tab; focused: {focused:?}");
 }
 
 struct Reviewer {
     github: GitHub,
     environment: Environment,
     handle: AnyWindowHandle,
-    view: Entity<proofread::Proofread>,
 }
 
 fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>) {
@@ -274,7 +279,6 @@ fn reviewer(cx: &mut TestAppContext, github: GitHub, environment: Option<Environ
         github,
         environment,
         handle,
-        view,
     }
 }
 
@@ -570,6 +574,50 @@ fn only_the_selected_finding_is_submitted_at_the_pinned_head_with_its_verdict(
         );
     })
     .unwrap();
+
+    // A second submission does not send the first finding again by default.
+    close_dialog(cx, handle);
+    prepare(cx, handle, "approve", None);
+    preview(cx, handle);
+    confirm(cx, handle);
+    let sent = posted(&github);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1],
+        serde_json::json!({"commit_id": HEAD_SHA, "event": "APPROVE"}),
+        "nothing selected, nothing resent"
+    );
+}
+
+#[gpui_kit::test]
+fn a_finding_still_being_written_is_not_lost_by_asking_to_submit(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "ctrl-alt-l");
+    type_text(cx, handle, "Half a thought");
+    // The editor is a modal dialog: the submission cannot be opened beneath it.
+    press(cx, handle, "ctrl-alt-s");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-submission").is_none());
+        assert!(window.try_find("proofread-finding-editor").is_some());
+    })
+    .unwrap();
+    // The words are still there to be saved.
+    press(cx, handle, "ctrl-enter");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-draft-toggle").label(),
+            Some("Private draft, 1 private finding")
+        );
+    })
+    .unwrap();
+    assert!(github.writes().is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -1058,4 +1106,519 @@ fn a_finding_whose_line_was_not_found_after_an_update_cannot_be_submitted(cx: &m
         "the unplaced finding went nowhere, not even into the body"
     );
     assert!(!everything_received(&github).contains(FIRST));
+}
+
+// ---------------------------------------------------------------------------
+// Lines GitHub's diff does not contain
+// ---------------------------------------------------------------------------
+
+/// The diff GitHub shows for the library when only its first line changed: the
+/// second line, where the reviewer wrote, is not in it.
+const NARROW_PATCH: &str = "@@ -1 +1 @@\n-fn one() {}\n+fn changed() {}";
+/// The diff GitHub shows when the second line is part of it.
+const WIDE_PATCH: &str = "@@ -1 +1,2 @@\n fn one() {}\n+fn two_reader() {}";
+
+#[gpui_kit::test]
+fn a_line_outside_githubs_diff_is_named_and_blocked_never_moved_elsewhere(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]).with_patch("src/lib.rs", NARROW_PATCH);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    prepare(cx, handle, "comment", Some("Have a look."));
+    press(cx, handle, "ctrl-enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission-outcome").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        for part in [
+            "src/lib.rs line 2 (modified side)",
+            "not in GitHub's diff of this pull request",
+            "Nothing was sent",
+            "it was not moved anywhere else",
+        ] {
+            assert!(outcome.contains(part), "{part}: {outcome}");
+        }
+        assert!(
+            window
+                .try_find("proofread-submission-confirmation")
+                .is_none()
+        );
+    })
+    .unwrap();
+    assert!(github.writes().is_empty(), "nothing is sent");
+    close_dialog(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let rows = labels_of(window, Role::ListItem);
+        let row = rows.iter().find(|row| row.contains(FIRST)).unwrap();
+        assert!(
+            row.contains("Selected for GitHub") && row.contains("line 2 of src/lib.rs"),
+            "the finding is where it was and still selected: {row}"
+        );
+    })
+    .unwrap();
+
+    // Once GitHub's diff contains the line, the same finding goes out at it.
+    github.set_patch("src/lib.rs", Some(WIDE_PATCH));
+    prepare_again(cx, handle);
+    preview(cx, handle);
+    confirm(cx, handle);
+    assert_eq!(
+        posted(&github)[0]["comments"],
+        serde_json::json!([{"path": "src/lib.rs", "line": 2, "side": "RIGHT", "body": FIRST}])
+    );
+}
+
+/// Open the dialog again on a review whose verdict and summary were kept.
+fn prepare_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    begin_submission(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_ne!(
+            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            Some("Verdict: none chosen yet"),
+            "the verdict was kept"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_line_githubs_own_answer_refuses_is_shown_and_the_draft_is_kept(cx: &mut TestAppContext) {
+    // No diff to check against (as for a large file): GitHub decides.
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    github.reject_reviews_with(422, "Line could not be resolved");
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    prepare(cx, handle, "request-changes", Some("Please look."));
+    preview(cx, handle);
+    confirm(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        for part in [
+            "was not submitted and nothing was published",
+            "HTTP 422",
+            "Line could not be resolved",
+            "summary, verdict and selection are kept",
+        ] {
+            assert!(outcome.contains(part), "{part}: {outcome}");
+        }
+        assert!(window.try_find("proofread-submission-accepted").is_none());
+        assert_eq!(summary_of(window), "Please look.");
+    })
+    .unwrap();
+    assert_eq!(github.writes().len(), 1, "one attempt, no automatic retry");
+    close_dialog(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let rows = labels_of(window, Role::ListItem);
+        let row = rows.iter().find(|row| row.contains(FIRST)).unwrap();
+        assert!(row.contains("Selected for GitHub"), "{row}");
+    })
+    .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Refusals and silence
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn a_review_github_refuses_is_never_shown_as_submitted_and_a_retry_sends_once(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    github.reject_reviews_with(422, "Can not approve your own pull request");
+    prepare(cx, handle, "approve", Some("Looks good."));
+    preview(cx, handle);
+    confirm(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        assert!(
+            outcome.contains("Can not approve your own pull request"),
+            "{outcome}"
+        );
+        assert!(outcome.contains("HTTP 422"), "{outcome}");
+        assert!(window.try_find("proofread-submission-accepted").is_none());
+        assert_eq!(summary_of(window), "Looks good.", "the summary is kept");
+        assert_eq!(
+            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            Some("Verdict: Approve")
+        );
+        assert!(
+            label_of(window, "proofread-submission-finding/finding-1").is_some(),
+            "the selection is kept"
+        );
+    })
+    .unwrap();
+    assert_eq!(github.review_posts().len(), 1);
+
+    // The reviewer chooses another verdict and tries again: it is sent once.
+    github.on_review(ReplyBehavior::Accept);
+    choose(cx, handle, "comment");
+    preview(cx, handle);
+    confirm(cx, handle);
+    assert_eq!(
+        github.review_posts().len(),
+        2,
+        "the refusal, then the retry"
+    );
+    let sent = posted(&github);
+    assert_eq!(sent[0]["event"], "APPROVE");
+    assert_eq!(sent[1]["event"], "COMMENT");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-submission-accepted").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_dropped_connection_is_not_known_to_have_been_received_and_nothing_is_resent(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    github.on_review(ReplyBehavior::Drop);
+    prepare(cx, handle, "comment", Some("Hello."));
+    preview(cx, handle);
+    confirm(cx, handle);
+    // Give any automatic retry every chance to show itself.
+    for _ in 0..20 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(6));
+        cx.run_until_parked();
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        assert!(outcome.contains("not known whether"), "{outcome}");
+        assert!(
+            outcome.contains(PR_URL),
+            "it points at the pull request: {outcome}"
+        );
+        assert!(
+            outcome.contains("does not send it again by itself"),
+            "{outcome}"
+        );
+        assert!(window.try_find("proofread-submission-accepted").is_none());
+        assert_eq!(summary_of(window), "Hello.");
+    })
+    .unwrap();
+    assert_eq!(github.review_posts().len(), 1, "never resent by itself");
+    close_dialog(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let rows = labels_of(window, Role::ListItem);
+        let row = rows.iter().find(|row| row.contains(FIRST)).unwrap();
+        assert!(row.contains("Selected for GitHub"), "kept selected: {row}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_unreachable_service_stops_a_submission_before_anything_is_sent(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    prepare(cx, handle, "approve", None);
+    preview(cx, handle);
+    github.stop();
+    press(cx, handle, "ctrl-shift-enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission-outcome").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        assert!(
+            outcome.contains("Couldn't reach GitHub") && outcome.contains("nothing was sent"),
+            "{outcome}"
+        );
+        assert!(window.try_find("proofread-submission-accepted").is_none());
+    })
+    .unwrap();
+    assert!(github.writes().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Account and provider
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    open_pull_request(cx, handle);
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    prepare(cx, handle, "comment", Some("Anonymous so far."));
+    press(cx, handle, "ctrl-enter");
+    cx.update_window(handle, |_, window, _| {
+        let problem = label_of(window, "proofread-submission-problem").unwrap();
+        assert!(
+            problem.contains("none is connected") && problem.contains("selection are kept"),
+            "{problem}"
+        );
+        assert!(window.try_find("proofread-submission-connect").is_some());
+        assert_eq!(summary_of(window), "Anonymous so far.");
+    })
+    .unwrap();
+    click(cx, handle, "proofread-submission-connect");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-account-token").is_some()
+                || window.try_find("proofread-account-connect").is_some(),
+            "the account dialog is open"
+        );
+        assert!(window.try_find("proofread-submission").is_none());
+    })
+    .unwrap();
+    assert!(github.writes().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_provider_that_does_not_submit_reviews_says_so_instead_of_offering_to(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url())
+        .with_github_operations("[\"open\", \"threads\", \"reply\", \"revisions\"]");
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, Some(environment));
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "ctrl-alt-s");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-submission").is_none());
+        let notice = label_of(window, "proofread-finding-notice").unwrap();
+        assert!(
+            notice.contains("GitHub does not take reviews from Proofread"),
+            "{notice}"
+        );
+    })
+    .unwrap();
+    assert!(github.writes().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Restart, keyboard and layout
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn the_selection_and_the_summary_survive_a_restart_and_the_verdict_is_chosen_again(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment,
+        ..
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "]");
+    write_line(cx, handle, SECOND);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-2");
+    prepare(
+        cx,
+        handle,
+        "request-changes",
+        Some("A summary to keep\nacross a restart."),
+    );
+    close_dialog(cx, handle);
+
+    // A second application context on the same data directory is a restart.
+    let mut restarted = cx.new_app();
+    let (handle, _view) = open(&mut restarted, &environment);
+    open_pull_request(&mut restarted, handle);
+    show_draft(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            let rows = labels_of(window, Role::ListItem);
+            let first = rows.iter().find(|row| row.contains(FIRST)).unwrap();
+            let second = rows.iter().find(|row| row.contains(SECOND)).unwrap();
+            assert!(first.contains("Not selected for GitHub"), "{first}");
+            assert!(second.contains("Selected for GitHub"), "{second}");
+            assert!(
+                label_of(window, "proofread-draft-heading")
+                    .unwrap()
+                    .contains("1 selected for GitHub")
+            );
+        })
+        .unwrap();
+    begin_submission(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(summary_of(window), "A summary to keep\nacross a restart.");
+            assert_eq!(
+                label_of(window, "proofread-submission-verdict-label").as_deref(),
+                Some("Verdict: none chosen yet"),
+                "a verdict is chosen each time, never carried over"
+            );
+            assert!(
+                label_of(window, "proofread-submission-selected")
+                    .unwrap()
+                    .starts_with("1 finding selected")
+            );
+        })
+        .unwrap();
+    assert!(github.writes().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_review_is_selected_chosen_and_confirmed_from_the_keyboard_alone(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "ctrl-alt-d");
+    // Select it with Tab and Enter.
+    cx.update_window(handle, |_, window, cx| {
+        tab_to(window, cx, "proofread-draft-select/finding-1");
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let rows = labels_of(window, Role::ListItem);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(FIRST) && row.contains("Selected for GitHub")),
+            "{rows:?}"
+        );
+        // The focus is visible: the control that has it says so.
+        assert_eq!(
+            window.find("proofread-draft-select/finding-1").focused(),
+            Some(true)
+        );
+    })
+    .unwrap();
+
+    // Open the submission with its key, choose the verdict with its chord (the
+    // summary keeps Tab for itself) and review it.
+    press(cx, handle, "ctrl-alt-s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission").is_some()
+    });
+    press(cx, handle, "ctrl-alt-2");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            Some("Verdict: Approve")
+        );
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-enter");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-submission-confirmation")
+            .is_some()
+    });
+    assert!(github.writes().is_empty());
+    confirm(cx, handle);
+    assert_eq!(
+        posted(&github)[0],
+        serde_json::json!({
+            "commit_id": HEAD_SHA,
+            "event": "APPROVE",
+            "comments": [{"path": "src/lib.rs", "line": 2, "side": "RIGHT", "body": FIRST}],
+        })
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_preview_scrolls_inside_the_dialog_at_the_smallest_window(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    let long = "a long line of review words, ".repeat(16);
+    write_line(cx, handle, &long);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    press(cx, handle, "escape");
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.)),
+    );
+    prepare(cx, handle, "comment", Some("Long."));
+    preview(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // The dialog is over the window, so it costs the diff nothing.
+        let half = window.viewport_size().height / 2.;
+        assert!(
+            window.find("diff-body").bounds().size.height >= half,
+            "the diff keeps half the window with the submission open"
+        );
+        assert!(window.find("proofread-submission-send").visible());
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+    // The smallest window the workspace is designed for.
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(480.)),
+    );
+    begin_submission(cx, handle);
+    choose(cx, handle, "comment");
+    preview(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let viewport = window.viewport_size();
+        let dialog = window.find("dialog").bounds();
+        assert!(
+            dialog.right() <= viewport.width && dialog.bottom() <= viewport.height,
+            "the dialog fits the window: {dialog:?} in {viewport:?}"
+        );
+        assert!(
+            window.find("proofread-submission-send").visible(),
+            "the control that submits stays on screen"
+        );
+        assert!(window.find("proofread-submission-back").visible());
+    })
+    .unwrap();
+    assert!(github.writes().is_empty());
 }

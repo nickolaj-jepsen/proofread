@@ -145,6 +145,12 @@ gpui_kit::actions!(
         SubmitReview,
         /// Send the review the confirmation shows, once.
         SendReview,
+        /// Choose Comment as the verdict of the review being submitted.
+        ChooseCommentVerdict,
+        /// Choose Approve as the verdict of the review being submitted.
+        ChooseApproveVerdict,
+        /// Choose Request changes as the verdict of the review being submitted.
+        ChooseRequestChangesVerdict,
     ]
 );
 
@@ -189,6 +195,10 @@ const REPLY_CONFIRM_KEY_CONTEXT: &str = "ProofreadReplyConfirm";
 
 /// The key context of the confirmation that shows a review before it is sent.
 const SUBMIT_CONFIRM_KEY_CONTEXT: &str = "ProofreadSubmitConfirm";
+
+/// The key context of the submission dialog, in which the verdict is chosen
+/// from wherever the keyboard is, including the summary field.
+const SUBMISSION_KEY_CONTEXT: &str = "ProofreadSubmission";
 
 /// The key context in which the changed-file list's navigation is bound.
 const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
@@ -345,6 +355,23 @@ pub fn init(cx: &mut App) {
             "ctrl-shift-enter",
             SendReview,
             Some(SUBMIT_CONFIRM_KEY_CONTEXT),
+        ),
+        // The summary field keeps Tab for itself, so the verdict has chords
+        // that work from inside it.
+        KeyBinding::new(
+            "ctrl-alt-1",
+            ChooseCommentVerdict,
+            Some(SUBMISSION_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "ctrl-alt-2",
+            ChooseApproveVerdict,
+            Some(SUBMISSION_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "ctrl-alt-3",
+            ChooseRequestChangesVerdict,
+            Some(SUBMISSION_KEY_CONTEXT),
         ),
         // Following a file is a workspace command because the file it acts on is
         // the one the detail pane shows, whichever pane owns focus.

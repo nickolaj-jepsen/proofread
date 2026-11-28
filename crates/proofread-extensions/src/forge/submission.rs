@@ -1487,7 +1487,7 @@ mod tests {
             Some(&ForgeSubmission::Checking { before_send: false })
         );
         assert!(
-            state.confirm_submission() == false && state.take_pending_send().is_none(),
+            !state.confirm_submission() && state.take_pending_send().is_none(),
             "nothing is confirmed before it is prepared"
         );
 

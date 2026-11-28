@@ -25,6 +25,12 @@ A file-level coverage mark for the particular change shown to the reviewer. Its 
 **Needs another look**:
 A file the reviewer or the automatic rule had marked Reviewed whose change after a review update is different from the marked one: a rename, a changed final content, a changed baseline under an identical final file, or a changed mode. It counts as not reviewed, keeps the earlier mark inspectable, and counts again if the change returns to the marked one.
 
+**Selection**:
+The reviewer's choice of which findings go to one destination, such as a GitHub review. Each destination has its own selection, saved with the draft; a new finding is selected for none, and choosing a finding for a destination copies nothing out of the draft. A line finding that is unmatched cannot be selected for a forge review, because it has no line to be published on.
+
+**Submission**:
+The one GitHub review a reviewer sends from a pull request: the selected findings, a summary and a verdict, attached to the head the review is pinned to. It is previewed from the prepared request, sent only after confirmation, and paused when the pull request has moved. A failed or uncertain submission is never shown as sent.
+
 **Verdict**:
 The reviewer’s explicit choice to comment, approve, or request changes when submitting a GitHub review. It is distinct from both file coverage and the findings selected for publication.
 
