@@ -360,6 +360,35 @@ fn selecting_the_fixture_forge_source_lists_the_reviews_and_comparisons_it_suppl
 }
 
 #[gpui_kit::test]
+fn a_listed_forge_review_has_no_github_discussion_to_claim_or_deny(cx: &mut TestAppContext) {
+    let fixtures = Fixtures::new();
+    let (handle, _view) = open(cx, &fixtures);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        open_sample(window, cx);
+        approve_fixture(window, cx);
+        window.click(PROVIDER_SOURCE, cx);
+        window.render_frame(cx);
+    })
+    .expect("select the fixture source");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // The discussion belongs to a pull request opened from its address; a
+        // provider's list of reviews has none, and says nothing about one.
+        for id in [
+            "proofread-discussion-toggle",
+            "proofread-discussion-unsupported",
+            "proofread-discussion-failed",
+        ] {
+            assert!(window.try_find(id).is_none(), "{id}");
+        }
+    })
+    .expect("no discussion state");
+}
+
+#[gpui_kit::test]
 fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_through_the_tool(
     cx: &mut TestAppContext,
 ) {

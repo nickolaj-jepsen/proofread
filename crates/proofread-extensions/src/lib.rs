@@ -50,7 +50,7 @@
 //! forge-specific view hierarchy.
 //!
 //! A provider declares which operations it supports (`list` a source's reviews,
-//! `open` one review from an address), the web hosts it opens links from, and
+//! `open` one review from an address, `threads`, `reply`), the web hosts it opens links from, and
 //! the API address its requests go to. It never reaches the network and never
 //! holds a credential. To get data it answers with a *fetch*: read-only
 //! requests by path, which the host resolves against the API address, performs
@@ -60,6 +60,22 @@
 //! it never crosses the script runtime. A provider's answer is reviews, such a
 //! fetch, or a typed failure (account required or rejected, not found,
 //! unavailable) that the workspace states to the reviewer in its own words.
+//!
+//! Two more operations ride on the same contract. `threads` reads an opened
+//! review's existing discussion (`proofread.forge-threads/1`: threads at their
+//! locations, the conversation, review summaries, and which lists a page bound
+//! cut off) with the same read-only fetches; a fetch response also carries the
+//! `Link` header so a provider can follow pages. `reply` is the first operation
+//! that writes, and a provider can never send by itself: it *prepares* a reply
+//! (`proofread.forge-write/1`, one POST by origin-relative path with a JSON body
+//! that must carry the reviewer's own text unchanged), the host validates it
+//! and the application shows the reviewer where it goes, as which account, and
+//! the exact text, and only their confirmation makes the host send it, once, with
+//! no redirects and no retry. The answer is handed back to the provider
+//! (`written`) so it can describe the created comment
+//! (`proofread.forge-comment/1`). The shapes are documented on the `discussion`
+//! module of the forge bridge; a later write, such as submitting a review, is
+//! another prepared operation on this same path.
 //!
 //! # The grouping bridge
 //!

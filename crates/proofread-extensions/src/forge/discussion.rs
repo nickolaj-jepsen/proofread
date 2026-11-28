@@ -1199,3 +1199,232 @@ fn explain_rejection(title: &str, response: &exchange::WriteResponse) -> String 
         None => reason,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn string(value: &str) -> ComponentDataValue {
+        ComponentDataValue::String(value.to_owned())
+    }
+
+    fn object(fields: Vec<(&str, ComponentDataValue)>) -> ComponentDataValue {
+        ComponentDataValue::Object(
+            fields
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+        )
+    }
+
+    /// A state with a provider that replies, an account, and an opened review.
+    fn replying_state() -> (ForgeState, u64) {
+        let mut state = ForgeState::default();
+        let directory = std::env::temp_dir().join(format!(
+            "proofread-discussion-state-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        state.configure(AccountStore::at(&directory), BTreeMap::new());
+        state.begin_load("dev.proofread.github");
+        let token = state
+            .register_provider(
+                "github",
+                "GitHub",
+                ProviderOptions {
+                    operations: Some(vec![
+                        ForgeCapability::Open,
+                        ForgeCapability::Threads,
+                        ForgeCapability::Reply,
+                    ]),
+                    hosts: vec!["github.com".to_owned()],
+                    api_base: Some("https://api.github.com".to_owned()),
+                },
+            )
+            .expect("declared");
+        state.finish_load("dev.proofread.github");
+        state
+            .request_open("https://github.com/octo/proofread/pull/12")
+            .expect("opens");
+        (state, token)
+    }
+
+    fn reply_request(text: &str) -> ForgeRequest {
+        ForgeRequest {
+            generation: 7,
+            plugin: "dev.proofread.github".to_owned(),
+            provider: "github".to_owned(),
+            title: "GitHub".to_owned(),
+            operation: ForgeOperation::Reply {
+                url: "https://github.com/octo/proofread/pull/12".to_owned(),
+                root: "1001".to_owned(),
+                text: text.to_owned(),
+            },
+        }
+    }
+
+    fn prepared(method: &str, path: &str, body: ComponentDataValue) -> ComponentDataValue {
+        object(vec![
+            ("schema", string(WRITE_SCHEMA)),
+            ("request", ComponentDataValue::Number(7.)),
+            ("provider", string("github")),
+            (
+                "write",
+                object(vec![
+                    ("method", string(method)),
+                    ("path", string(path)),
+                    ("body", body),
+                    ("destination", string("Reply in thread 1001")),
+                ]),
+            ),
+        ])
+    }
+
+    const REPLY_PATH: &str = "/repos/octo/proofread/pulls/12/comments/1001/replies";
+
+    #[test]
+    fn a_prepared_reply_is_only_the_one_post_carrying_the_reviewers_text() {
+        let request = reply_request("Thanks!");
+        let body = || object(vec![("body", string("Thanks!"))]);
+        match translate_prepared(&prepared("POST", REPLY_PATH, body()), &request) {
+            Ok(Answer::Prepared(write)) => {
+                assert_eq!(write.path, REPLY_PATH);
+                assert_eq!(write.body, serde_json::json!({"body": "Thanks!"}));
+            }
+            other => panic!("{other:?}"),
+        }
+        for (method, path, why) in [
+            ("DELETE", REPLY_PATH, "another method"),
+            ("PUT", REPLY_PATH, "another method"),
+            ("GET", REPLY_PATH, "a read is not a write"),
+            ("POST", "https://evil.example/x", "another host"),
+            ("POST", "//evil.example/x", "another host"),
+            ("POST", "/repos/../admin", "outside the API"),
+            (
+                "POST",
+                "/repos/o/r/pulls/1/comments/1/replies?x=1",
+                "a query",
+            ),
+            ("POST", "repos/no-slash", "not origin-relative"),
+        ] {
+            assert!(
+                translate_prepared(&prepared(method, path, body()), &request).is_err(),
+                "{why}: {method} {path}"
+            );
+        }
+        // A provider cannot show one text and send another.
+        let other = object(vec![("body", string("Something else"))]);
+        assert!(
+            translate_prepared(&prepared("POST", REPLY_PATH, other), &request)
+                .unwrap_err()
+                .contains("reviewer's text")
+        );
+        assert!(
+            translate_prepared(&prepared("POST", REPLY_PATH, string("Thanks!")), &request).is_err(),
+            "a body is an object"
+        );
+    }
+
+    #[test]
+    fn a_provider_cannot_make_the_host_send_anything_by_itself() {
+        let (mut state, token) = replying_state();
+        // Nothing prepared: nothing to send.
+        assert!(state.confirm_write().is_none());
+
+        let thread = ThreadId::new("github", "1001");
+        state.prepare_reply(&thread, "1001", "Thanks!").unwrap_err();
+        // Posting needs an account.
+        state.connect_account("github", "ghp_token").unwrap();
+        state.prepare_reply(&thread, "1001", "Thanks!").unwrap();
+        assert!(
+            state.confirm_write().is_none(),
+            "preparing is not confirming"
+        );
+        let request = state.side_requests("github", token).remove(0);
+        assert!(state.store_prepared(
+            token,
+            request.generation,
+            "github",
+            PreparedWrite {
+                path: REPLY_PATH.to_owned(),
+                body: serde_json::json!({"body": "Thanks!"}),
+                accept: None,
+                destination: "Reply in thread 1001".to_owned(),
+                account: Some("grace".to_owned()),
+            }
+        ));
+        assert!(matches!(state.write(), Some(ForgeWrite::Confirm(_))));
+        // Only a confirmation moves it on, and only once.
+        let job = state.confirm_write().expect("the confirmed reply");
+        assert_eq!(job.request.path, REPLY_PATH);
+        assert_eq!(job.base, "https://api.github.com");
+        assert!(
+            state.confirm_write().is_none(),
+            "a second confirmation sends nothing"
+        );
+        // A stale session cannot answer for it.
+        assert!(state.side_requests("github", token + 1).is_empty());
+    }
+
+    #[test]
+    fn what_the_forge_answered_decides_what_the_thread_says() {
+        let (mut state, token) = replying_state();
+        let thread = ThreadId::new("github", "1001");
+        let confirm = |state: &mut ForgeState| {
+            state.connect_account("github", "ghp_token").unwrap();
+            state.prepare_reply(&thread, "1001", "Thanks!").unwrap();
+            let request = state.side_requests("github", token).remove(0);
+            state.store_prepared(
+                token,
+                request.generation,
+                "github",
+                PreparedWrite {
+                    path: REPLY_PATH.to_owned(),
+                    body: serde_json::json!({"body": "Thanks!"}),
+                    accept: None,
+                    destination: "d".to_owned(),
+                    account: None,
+                },
+            );
+            state.confirm_write().expect("confirmed").generation
+        };
+        let said = |status: u16, body: &str| exchange::WriteResponse {
+            status,
+            body: Some(body.as_bytes().to_vec()),
+        };
+
+        let generation = confirm(&mut state);
+        assert!(state.finish_send(
+            generation,
+            Ok(said(403, r#"{"message":"Forbidden thing"}"#))
+        ));
+        let Some(ForgeWrite::NotPosted { why, .. }) = state.write().cloned() else {
+            panic!("{:?}", state.write());
+        };
+        assert!(
+            why.contains("does not allow") && why.contains("Forbidden thing"),
+            "{why}"
+        );
+        state.cancel_write();
+
+        let generation = confirm(&mut state);
+        assert!(state.finish_send(generation, Err(exchange::NoAnswer("timed out".into()))));
+        let Some(ForgeWrite::Unknown { why, .. }) = state.write().cloned() else {
+            panic!("{:?}", state.write());
+        };
+        assert!(why.contains("not known whether"), "{why}");
+        state.cancel_write();
+
+        // A late answer for a confirmation made in a review that is no longer
+        // the one on screen is ignored.
+        let old = confirm(&mut state);
+        state
+            .request_open("https://github.com/octo/proofread/pull/13")
+            .unwrap();
+        assert!(
+            !state.finish_send(old, Ok(said(201, "{}"))),
+            "an answer nobody waits for changes nothing"
+        );
+        assert!(state.write().is_none());
+    }
+}

@@ -340,6 +340,35 @@ fn render_settled(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 #[gpui_kit::test]
+fn a_local_branch_review_has_no_github_thread_interface(cx: &mut TestAppContext) {
+    let fixture = diverged();
+    let handle = open_and_settle(cx, &fixture);
+    compare(cx, handle, "main", "topic");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
+    });
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        for id in [
+            "proofread-discussion-toggle",
+            "proofread-discussion-loading",
+            "proofread-discussion-unsupported",
+            "proofread-discussion-failed",
+        ] {
+            assert!(window.try_find(id).is_none(), "{id}");
+        }
+        // The thread commands have nothing to act on and open nothing.
+        for key in ["ctrl-alt-t", "ctrl-alt-n", "ctrl-alt-r"] {
+            window.press(key, cx);
+            window.render_frame(cx);
+        }
+        assert!(window.try_find("proofread-discussion-panel").is_none());
+        assert!(window.try_find("proofread-reply-editor").is_none());
+    })
+    .expect("a branch review has no discussion");
+}
+
+#[gpui_kit::test]
 fn a_branch_is_reviewed_from_its_merge_base_and_the_checkout_is_left_alone(
     cx: &mut TestAppContext,
 ) {
