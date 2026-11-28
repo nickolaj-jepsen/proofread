@@ -56,6 +56,7 @@ use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::history;
 use crate::identity;
 use crate::local_git::{self, KnownRepository, LocalGit, LocalGitEvent, LocalRepositoryState};
+use crate::publications::PublicationStore;
 use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::state::{SavedRepository, SavedReview, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
@@ -63,6 +64,7 @@ use crate::tools;
 mod coverage;
 mod discussion;
 mod findings;
+mod publications;
 mod pull_request;
 mod reading;
 mod resume;
@@ -622,6 +624,13 @@ impl Proofread {
                 this.check_for_revisions(false, cx);
             }
         });
+        // A confirmed review is written down before its request leaves, so an
+        // answer that never arrives still leaves a record of the attempt.
+        let journal = crate::publications::Journal::default();
+        extensions.update(cx, |host, _| {
+            let journal = journal.clone();
+            host.set_submission_journal(Some(Rc::new(move |attempt| journal.record(attempt))));
+        });
         let mut this = Self {
             split: cx.new(|_| ResizableState::default()),
             split_viewport_width: window.viewport_size().width,
@@ -629,7 +638,7 @@ impl Proofread {
             history_focus,
             detail_focus,
             detail,
-            findings: Findings::default(),
+            findings: Findings::with_store(None, journal),
             coverage: Coverage::default(),
             finding_editor: None,
             draft_focus,
@@ -711,7 +720,9 @@ impl Proofread {
         };
         let saved = store.load();
         // Private drafts live beside the workspace state, one file per review.
-        self.findings = Findings::with_store(Some(DraftStore::beside(&store)));
+        let journal = self.findings.ledger().journal().clone();
+        journal.set_store(Some(PublicationStore::beside(&store)));
+        self.findings = Findings::with_store(Some(DraftStore::beside(&store)), journal);
         self.discussion = DiscussionState::with_store(Some(DraftStore::beside(&store)));
         self.coverage = Coverage::with_store(Some(CoverageStore::beside(&store)));
         self.state_store = Some(store);
@@ -4932,6 +4943,11 @@ impl Render for Proofread {
             .on_action(cx.listener(|this, _: &crate::SubmitReview, window, cx| {
                 this.open_submission(window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::ShowPublications, window, cx| {
+                    this.open_publications(window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleDraft, window, cx| {
                 this.toggle_draft(window, cx);
             }))

@@ -558,7 +558,7 @@ fn a_finding_on_the_whole_comparison_lives_in_the_draft_panel(cx: &mut TestAppCo
         );
         let heading = label_of(window, "proofread-draft-heading").expect("a heading");
         assert!(
-            heading.contains("on this device only, not sent"),
+            heading.contains("on this device only, never sent"),
             "the draft says it is private: {heading}"
         );
         assert!(sees_part(
@@ -904,7 +904,7 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
         assert!(
             label_of(window, "proofread-draft-heading")
                 .expect("a heading")
-                .contains("not sent"),
+                .contains("never sent"),
             "the draft says it is private and unsent"
         );
         // Writing it marked nothing: the file's row only says it has a finding.

@@ -291,6 +291,8 @@ pub struct ReviewDetail {
     /// The private findings of the open draft, or `None` when no review draft
     /// is open (a commit, the sample) and findings are not offered.
     findings: Option<Vec<Finding>>,
+    /// What the publication history says about each of those findings.
+    marks: findings::Marks,
     /// The GitHub threads of the review on screen, placed on this comparison,
     /// or `None` when the review has no thread discussion to show.
     threads: Option<Vec<ShownThread>>,
@@ -389,6 +391,7 @@ impl ReviewDetail {
             pending: None,
             error: None,
             findings: None,
+            marks: findings::Marks::default(),
             threads: None,
             picked: None,
             crossed: None,
@@ -424,6 +427,14 @@ impl ReviewDetail {
     pub(crate) fn set_findings(&mut self, findings: Option<Vec<Finding>>, cx: &mut Context<Self>) {
         if self.findings != findings {
             self.findings = findings;
+            cx.notify();
+        }
+    }
+
+    /// Show what the history says about each finding.
+    pub(crate) fn set_marks(&mut self, marks: findings::Marks, cx: &mut Context<Self>) {
+        if self.marks != marks {
+            self.marks = marks;
             cx.notify();
         }
     }
@@ -1748,7 +1759,7 @@ fn remove_handler(detail: &Entity<ReviewDetail>) -> FindingHandler {
     })
 }
 
-fn card_handlers(detail: &Entity<ReviewDetail>) -> findings::CardHandlers {
+fn card_handlers(detail: &Entity<ReviewDetail>, marks: findings::Marks) -> findings::CardHandlers {
     let emit = |detail: &Entity<ReviewDetail>, event: fn(FindingId) -> DetailEvent| {
         let detail = detail.clone();
         let handler: FindingHandler = std::rc::Rc::new(move |id, _, cx| {
@@ -1762,6 +1773,7 @@ fn card_handlers(detail: &Entity<ReviewDetail>) -> findings::CardHandlers {
         remove: remove_handler(detail),
         place: emit(detail, DetailEvent::PlaceUnmatched),
         keep: emit(detail, DetailEvent::KeepUnmatched),
+        marks,
     }
 }
 
@@ -1970,7 +1982,7 @@ impl ReviewDetail {
         let thread_cards = std::rc::Rc::new(shown_threads);
         let reply = reply_handler(&detail);
         let choose = select_handler(&detail);
-        let handlers = card_handlers(&detail);
+        let handlers = card_handlers(&detail, self.marks.clone());
         let diff = diff
             .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
@@ -2342,7 +2354,7 @@ impl ReviewDetail {
             .flex_col()
             .max_h(rems(14.))
             .overflow_y_scrollbar();
-        let handlers = card_handlers(&detail);
+        let handlers = card_handlers(&detail, self.marks.clone());
         for finding in here {
             list = list.child(findings::card("file-finding", finding, &handlers, cx));
         }

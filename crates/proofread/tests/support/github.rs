@@ -97,6 +97,9 @@ pub enum ReplyBehavior {
     Reject(u16),
     /// Read the request, then close the connection without answering.
     Drop,
+    /// Read the request and hold the answer back for a long while, as a
+    /// service that is slow to answer does. The request is on record at once.
+    Hold,
 }
 
 /// One request the endpoint received.
@@ -884,6 +887,13 @@ fn route_discussion(
                             ..(404, "application/json", Vec::new()).into()
                         };
                     }
+                    ReplyBehavior::Hold => {
+                        return Answer {
+                            hang_up: true,
+                            delay: Duration::from_secs(30),
+                            ..(404, "application/json", Vec::new()).into()
+                        };
+                    }
                     ReplyBehavior::Reject(status) => {
                         let message = inner.review_message.clone().unwrap_or_else(|| {
                             match status {
@@ -934,6 +944,13 @@ fn route_discussion(
                     ReplyBehavior::Drop => {
                         return Answer {
                             hang_up: true,
+                            ..(404, "application/json", Vec::new()).into()
+                        };
+                    }
+                    ReplyBehavior::Hold => {
+                        return Answer {
+                            hang_up: true,
+                            delay: Duration::from_secs(30),
                             ..(404, "application/json", Vec::new()).into()
                         };
                     }

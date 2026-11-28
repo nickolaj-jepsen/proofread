@@ -1692,3 +1692,759 @@ fn a_verdict_the_provider_does_not_declare_is_shown_as_unavailable(cx: &mut Test
     .unwrap();
     assert!(github.writes().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// What was actually published
+// ---------------------------------------------------------------------------
+
+/// Another run of the application on the same data directory, with the account
+/// connected and the pull request open again.
+fn restart(
+    cx: &mut TestAppContext,
+    environment: &Environment,
+) -> (TestAppContext, AnyWindowHandle) {
+    let mut app = cx.new_app();
+    let (handle, view) = open(&mut app, environment);
+    connect_account(&mut app, &view);
+    open_pull_request(&mut app, handle);
+    (app, handle)
+}
+
+/// The publication files of the review, as the application keeps them.
+fn publication_files(environment: &Environment) -> Vec<PathBuf> {
+    let directory = environment.directory.path().join("state/publications");
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect()
+}
+
+fn publication_text(environment: &Environment) -> String {
+    let files = publication_files(environment);
+    assert_eq!(
+        files.len(),
+        1,
+        "one review, one publication file: {files:?}"
+    );
+    std::fs::read_to_string(&files[0]).expect("read the publication file")
+}
+
+/// The records of the review's publication file.
+fn records(environment: &Environment) -> Vec<serde_json::Value> {
+    let document: serde_json::Value =
+        serde_json::from_str(&publication_text(environment)).expect("a readable document");
+    document["publications"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn draft_text(environment: &Environment) -> String {
+    std::fs::read_dir(environment.directory.path().join("state/drafts"))
+        .expect("the drafts directory")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().ends_with(".json"))
+        .filter(|path| !path.to_string_lossy().ends_with(".replies.json"))
+        .map(|path| std::fs::read_to_string(path).expect("a draft"))
+        .collect()
+}
+
+/// Every label in the window, visible or not.
+fn all_labels(window: &gpui_kit::Window) -> Vec<String> {
+    window
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.label().map(str::to_owned))
+        .collect()
+}
+
+fn says(window: &gpui_kit::Window, part: &str) -> bool {
+    all_labels(window).iter().any(|label| label.contains(part))
+}
+
+fn draft_row(window: &gpui_kit::Window, words: &str) -> String {
+    labels_of(window, Role::ListItem)
+        .into_iter()
+        .find(|row| row.contains(words))
+        .unwrap_or_else(|| panic!("a draft row about {words}"))
+}
+
+fn open_history(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    press(cx, handle, "ctrl-alt-h");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-history").is_some()
+    });
+}
+
+fn close_history(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-history").is_none()
+    });
+}
+
+/// Two findings; the first goes to GitHub with the verdict Approve.
+fn first_of_two_sent(cx: &mut TestAppContext, github: GitHub) -> Reviewer {
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "]");
+    write_line(cx, handle, SECOND);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    prepare(cx, handle, "approve", None);
+    preview(cx, handle);
+    confirm(cx, handle);
+    close_dialog(cx, handle);
+    reviewer
+}
+
+/// Submit `finding` with the verdict Comment and a summary, from the draft.
+fn submit_comment(cx: &mut TestAppContext, handle: AnyWindowHandle, finding: &str, summary: &str) {
+    show_draft(cx, handle);
+    select(cx, handle, finding);
+    prepare(cx, handle, "comment", Some(summary));
+    preview(cx, handle);
+    confirm(cx, handle);
+}
+
+#[gpui_kit::test]
+fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut TestAppContext) {
+    let Reviewer {
+        github,
+        environment,
+        handle,
+    } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+
+    // At once: the finding says where it went, and the draft counts it.
+    cx.update_window(handle, |_, window, _| {
+        let row = draft_row(window, FIRST);
+        assert!(row.contains("Sent to GitHub"), "{row}");
+        assert!(
+            row.contains("Not selected for GitHub"),
+            "a sent finding is not selected again: {row}"
+        );
+        assert!(
+            label_of(window, "proofread-draft-heading")
+                .unwrap()
+                .contains("1 sent to GitHub")
+        );
+    })
+    .unwrap();
+    // The record is on disk before anyone is told it was sent.
+    let on_disk = records(&environment);
+    assert_eq!(on_disk.len(), 1);
+    assert_eq!(on_disk[0]["state"], "confirmed");
+    assert_eq!(on_disk[0]["head"], HEAD_SHA);
+    assert_eq!(on_disk[0]["verdict"], "approve");
+    assert_eq!(on_disk[0]["findings"][0]["text"], FIRST);
+    assert_eq!(on_disk[0]["findings"][0]["place"]["line"], 2);
+
+    // Close and reopen.
+    let (mut app, handle) = restart(cx, &environment);
+    show_draft(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        let first = draft_row(window, FIRST);
+        let second = draft_row(window, SECOND);
+        assert!(first.contains("Sent to GitHub on 20"), "{first}");
+        assert!(
+            first.contains(
+                "in a review with the verdict Approve, at head 9f8e7d6 (src/lib.rs, line 2)"
+            ),
+            "{first}"
+        );
+        assert!(
+            first.contains("#pullrequestreview-7000"),
+            "the link: {first}"
+        );
+        assert!(first.contains("Not selected for GitHub"), "{first}");
+        assert!(second.contains("Private: never sent"), "{second}");
+    })
+    .unwrap();
+
+    // The history lists the submission exactly as sent.
+    open_history(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        assert!(says(window, "✓ Sent to GitHub · confirmed by GitHub · 20"));
+        assert!(says(window, "octo/proofread#12") || says(window, "octo/proofread"));
+        assert!(says(
+            window,
+            &format!("Verdict: Approve · head {HEAD_SHA} · base {BASE_SHA}")
+        ));
+        assert!(says(
+            window,
+            &format!("Comment as sent on src/lib.rs, line 2: {FIRST}")
+        ));
+        assert!(says(window, "#pullrequestreview-7000"));
+        assert!(says(window, " · as "), "the account");
+    })
+    .unwrap();
+    close_history(&mut app, handle);
+
+    // The dialog does not carry the first finding again.
+    begin_submission(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        assert!(
+            label_of(window, "proofread-submission-selected")
+                .unwrap()
+                .starts_with("No findings selected")
+        );
+    })
+    .unwrap();
+    close_dialog(&mut app, handle);
+
+    // A second submission of only the second finding sends only the second.
+    submit_comment(&mut app, handle, "finding-2", "The second one.");
+    let bodies = posted(&github);
+    assert_eq!(bodies.len(), 2, "one review each, nothing resent");
+    let second = bodies[1].to_string();
+    assert!(
+        second.contains(SECOND) && !second.contains(FIRST),
+        "{second}"
+    );
+    assert_eq!(bodies[0]["comments"][0]["body"], FIRST);
+}
+
+#[gpui_kit::test]
+fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mut TestAppContext) {
+    let Reviewer {
+        github: _github,
+        environment,
+        ..
+    } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+    let (mut app, handle) = restart(cx, &environment);
+    show_draft(&mut app, handle);
+    click(&mut app, handle, "proofread-draft-edit/finding-1");
+    app.update_window(handle, |_, window, cx| window.press("ctrl-a", cx))
+        .unwrap();
+    type_text(&mut app, handle, "FIRST, reworded after sending.");
+    press(&mut app, handle, "ctrl-enter");
+    settle_until(&mut app, handle, |window| {
+        window.try_find("proofread-finding-editor").is_none()
+    });
+    app.update_window(handle, |_, window, _| {
+        let row = draft_row(window, "reworded after sending");
+        assert!(row.contains("Edited since it was sent"), "{row}");
+        assert!(
+            row.contains("Not selected for GitHub"),
+            "editing does not select it: {row}"
+        );
+    })
+    .unwrap();
+    // On the finding itself, the published copy is read beside the new words.
+    press(&mut app, handle, "escape");
+    press(&mut app, handle, "[");
+    settle_until(&mut app, handle, |window| {
+        window.try_find("proofread-finding/finding-1").is_some()
+    });
+    app.update_window(handle, |_, window, _| {
+        let card = label_of(window, "proofread-finding/finding-1").unwrap();
+        assert!(card.contains("reworded after sending"), "{card}");
+        assert!(card.contains("Edited since it was sent"), "{card}");
+        assert!(
+            card.contains(&format!("says: {FIRST}")),
+            "the copy as sent: {card}"
+        );
+    })
+    .unwrap();
+    open_history(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        assert!(says(
+            window,
+            &format!("Comment as sent on src/lib.rs, line 2: {FIRST}")
+        ));
+        assert!(!says(
+            window,
+            "Comment as sent on src/lib.rs, line 2: FIRST, reworded"
+        ));
+    })
+    .unwrap();
+    close_history(&mut app, handle);
+    let drafts = draft_text(&environment);
+    let published = publication_text(&environment);
+    assert!(drafts.contains("reworded after sending") && !drafts.contains(FIRST));
+    assert!(published.contains(FIRST) && !published.contains("reworded"));
+
+    // Removing the original leaves the record.
+    show_draft(&mut app, handle);
+    click(&mut app, handle, "proofread-draft-remove/finding-1");
+    open_history(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        assert!(says(
+            window,
+            &format!("Comment as sent on src/lib.rs, line 2: {FIRST}")
+        ));
+        assert!(says(window, "✓ Sent to GitHub"));
+    })
+    .unwrap();
+    assert!(publication_text(&environment).contains(FIRST));
+}
+
+#[gpui_kit::test]
+fn selecting_a_sent_finding_again_on_purpose_warns_in_the_row_and_the_preview(
+    cx: &mut TestAppContext,
+) {
+    let Reviewer {
+        github,
+        environment,
+        ..
+    } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+    let (mut app, handle) = restart(cx, &environment);
+    show_draft(&mut app, handle);
+    select(&mut app, handle, "finding-1");
+    app.update_window(handle, |_, window, _| {
+        let row = draft_row(window, FIRST);
+        assert!(row.contains("Selected for GitHub"), "{row}");
+        assert!(row.contains("Already sent to GitHub on"), "{row}");
+        assert!(row.contains("posts a second copy"), "{row}");
+    })
+    .unwrap();
+    prepare(&mut app, handle, "comment", Some("Again, on purpose."));
+    app.update_window(handle, |_, window, _| {
+        let listed = label_of(window, "proofread-submission-finding/finding-1").unwrap();
+        assert!(listed.contains("second copy"), "{listed}");
+    })
+    .unwrap();
+    preview(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        let warning = label_of(window, "proofread-submission-confirm-again/finding-1").unwrap();
+        assert!(
+            warning.contains("Already sent to GitHub on") && warning.contains("second copy"),
+            "{warning}"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        github.review_posts().len(),
+        1,
+        "nothing before the confirmation"
+    );
+    confirm(&mut app, handle);
+    assert_eq!(github.review_posts().len(), 2);
+    assert_eq!(records(&environment).len(), 2);
+    close_dialog(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        let row = draft_row(window, FIRST);
+        assert!(
+            row.contains("Sent to GitHub 2 times"),
+            "listed each time: {row}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_verdict_on_its_own_is_a_publication_too(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github: _github,
+        environment,
+        handle,
+        ..
+    } = reviewer(cx, github, None);
+    prepare(cx, handle, "approve", None);
+    preview(cx, handle);
+    confirm(cx, handle);
+    close_dialog(cx, handle);
+    let (mut app, handle) = restart(cx, &environment);
+    open_history(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        assert!(says(window, "✓ Sent to GitHub"));
+        assert!(says(window, &format!("Verdict: Approve · head {HEAD_SHA}")));
+        assert!(says(
+            window,
+            "No summary: the review carried only its verdict and comments."
+        ));
+    })
+    .unwrap();
+    assert!(
+        records(&environment)[0]["findings"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[gpui_kit::test]
+fn a_review_github_refused_is_remembered_as_not_submitted_and_never_as_sent(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    github.reject_reviews_with(422, "Can not approve your own pull request");
+    let Reviewer {
+        github: _github,
+        environment,
+        handle,
+        ..
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    submit_comment(cx, handle, "finding-1", "Please look.");
+    assert_eq!(records(&environment)[0]["state"], "not-submitted");
+    let (mut app, handle) = restart(cx, &environment);
+    open_history(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        assert!(says(
+            window,
+            "✗ Not submitted · GitHub did not accept it, nothing was published"
+        ));
+        assert!(
+            says(window, "GitHub said:") && says(window, "Can not approve your own pull request")
+        );
+        assert!(!says(window, "✓ Sent to GitHub"));
+    })
+    .unwrap();
+    close_history(&mut app, handle);
+    show_draft(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        let row = draft_row(window, FIRST);
+        assert!(row.contains("Private: never sent"), "{row}");
+        assert!(
+            row.contains("Selected for GitHub"),
+            "the selection is kept: {row}"
+        );
+    })
+    .unwrap();
+}
+
+/// A review whose answer never came: the finding was selected, the connection
+/// dropped, and the application was restarted.
+fn dropped_and_restarted(
+    cx: &mut TestAppContext,
+) -> (GitHub, Environment, TestAppContext, AnyWindowHandle) {
+    let github = GitHub::serving([pull_request()]);
+    github.on_review(ReplyBehavior::Drop);
+    let Reviewer {
+        github,
+        environment,
+        handle,
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    submit_comment(cx, handle, "finding-1", "Please look.");
+    assert_eq!(records(&environment)[0]["state"], "not-confirmed");
+    let (app, handle) = restart(cx, &environment);
+    (github, environment, app, handle)
+}
+
+#[gpui_kit::test]
+fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns(
+    cx: &mut TestAppContext,
+) {
+    let (github, environment, mut app, handle) = dropped_and_restarted(cx);
+    github.on_review(ReplyBehavior::Accept);
+    open_history(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        assert!(says(
+            window,
+            "? Not confirmed · it is not known whether GitHub received it"
+        ));
+        assert!(!says(window, "✓ Sent to GitHub"));
+        assert!(says(
+            window,
+            "Check the pull request at https://github.com/octo/proofread/pull/12"
+        ));
+        assert!(says(window, "It is on GitHub") && says(window, "It is not on GitHub"));
+    })
+    .unwrap();
+    close_history(&mut app, handle);
+    show_draft(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        let row = draft_row(window, FIRST);
+        assert!(row.contains("Not confirmed:"), "{row}");
+        assert!(!row.contains("Sent to GitHub on"), "{row}");
+        assert!(
+            label_of(window, "proofread-draft-heading")
+                .unwrap()
+                .contains("0 sent to GitHub")
+        );
+    })
+    .unwrap();
+    // Submitting again says so, in the dialog and in the preview.
+    prepare(&mut app, handle, "comment", Some("Trying again."));
+    app.update_window(handle, |_, window, _| {
+        let uncertain = label_of(window, "proofread-submission-uncertain").unwrap();
+        assert!(uncertain.contains("may have reached GitHub"), "{uncertain}");
+        assert!(uncertain.contains("Check the pull request"), "{uncertain}");
+    })
+    .unwrap();
+    preview(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        let warning = label_of(window, "proofread-submission-confirm-again/finding-1").unwrap();
+        assert!(warning.contains("may have reached GitHub"), "{warning}");
+    })
+    .unwrap();
+    assert_eq!(github.review_posts().len(), 1, "never resent by itself");
+    press(&mut app, handle, "escape");
+
+    // The reviewer checked: it is on GitHub. Worded as the reviewer's own word.
+    open_history(&mut app, handle);
+    let id = records(&environment)[0]["id"].as_str().unwrap().to_owned();
+    click(
+        &mut app,
+        handle,
+        &format!("proofread-history-on-github/{id}"),
+    );
+    app.update_window(handle, |_, window, _| {
+        assert!(says(
+            window,
+            "✓ Sent to GitHub · recorded by you, not confirmed by GitHub"
+        ));
+        assert!(!says(window, "· confirmed by GitHub"));
+    })
+    .unwrap();
+    let record = &records(&environment)[0];
+    assert_eq!(record["state"], "confirmed");
+    assert_eq!(record["settled_by"], "reviewer");
+    assert!(record.get("review_id").is_none(), "no review id is known");
+    close_history(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        let row = draft_row(window, FIRST);
+        assert!(row.contains("Sent to GitHub"), "{row}");
+        assert!(row.contains("Not selected for GitHub"), "released: {row}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_not_confirmed_review_is_read_and_settled_as_not_on_github_from_the_keyboard_alone(
+    cx: &mut TestAppContext,
+) {
+    let (_github, environment, mut app, handle) = dropped_and_restarted(cx);
+    let id = records(&environment)[0]["id"].as_str().unwrap().to_owned();
+    press(&mut app, handle, "ctrl-alt-h");
+    settle_until(&mut app, handle, |window| {
+        window.try_find("proofread-history").is_some()
+    });
+    app.update_window(handle, |_, window, cx| {
+        // Read it: the record names itself, where it went and what it carried.
+        assert!(says(window, "? Not confirmed"));
+        assert!(says(window, "Verdict: Comment"));
+        assert!(says(
+            window,
+            &format!("Comment as sent on src/lib.rs, line 2: {FIRST}")
+        ));
+        tab_to(window, cx, &format!("proofread-history-not-on-github/{id}"));
+        window.press("space", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    app.run_until_parked();
+    app.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(says(
+            window,
+            "✗ Not submitted · you checked: it is not on GitHub"
+        ));
+        assert!(!says(window, "? Not confirmed ·"));
+    })
+    .unwrap();
+    assert_eq!(records(&environment)[0]["state"], "not-submitted");
+    assert_eq!(records(&environment)[0]["settled_by"], "reviewer");
+    close_history(&mut app, handle);
+    show_draft(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        let row = draft_row(window, FIRST);
+        assert!(row.contains("Private: never sent"), "{row}");
+        assert!(row.contains("Selected for GitHub"), "{row}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_application_that_ended_while_github_held_the_answer_reopens_with_it_not_confirmed(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    github.on_review(ReplyBehavior::Hold);
+    let Reviewer {
+        github,
+        environment,
+        handle,
+    } = reviewer(cx, github, None);
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    prepare(cx, handle, "comment", Some("Please look."));
+    preview(cx, handle);
+
+    // The application is "ended" the moment the endpoint holds the request: what
+    // is on disk then is all a later run has. A watcher takes that picture while
+    // this thread waits out the held answer.
+    let state = environment.directory.path().join("state");
+    let at_that_moment = tempfile::tempdir().expect("a place for the picture");
+    let (seen, pending) = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while github.review_posts().is_empty() {
+                assert!(std::time::Instant::now() < deadline, "the request was made");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            copy_directory(&state, &at_that_moment.path().join("state"));
+            github.review_posts().len()
+        });
+        press(cx, handle, "ctrl-shift-enter");
+        let seen = watcher.join().expect("the watcher");
+        (seen, ())
+    });
+    let () = pending;
+    assert_eq!(seen, 1);
+
+    // A later run on what the dead one left behind.
+    let after = Environment::new(github.url());
+    copy_directory(
+        &at_that_moment.path().join("state"),
+        &after.directory.path().join("state"),
+    );
+    let written: serde_json::Value =
+        serde_json::from_str(&publication_text(&after)).expect("the history");
+    assert_eq!(
+        written["publications"][0]["state"], "pending",
+        "the attempt was written down before the request left"
+    );
+    let (mut app, handle) = restart(cx, &after);
+    open_history(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        assert!(says(
+            window,
+            "? Not confirmed · it is not known whether GitHub received it"
+        ));
+        assert!(says(window, "closed before the answer arrived"));
+        assert!(!says(window, "✓ Sent to GitHub"));
+    })
+    .unwrap();
+    assert_eq!(records(&after)[0]["state"], "not-confirmed");
+    close_history(&mut app, handle);
+    show_draft(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        let row = draft_row(window, FIRST);
+        assert!(
+            row.contains("Not confirmed:") && !row.contains("Sent to GitHub on"),
+            "{row}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn after_a_review_update_the_record_keeps_the_old_head_and_the_finding_still_says_it_was_sent(
+    cx: &mut TestAppContext,
+) {
+    let Reviewer {
+        github,
+        environment,
+        handle,
+    } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+    github.advance(pushed_pull_request());
+    update_review(cx, handle);
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = draft_row(window, FIRST);
+        assert!(
+            row.contains("moved from line 2"),
+            "carried to the new comparison: {row}"
+        );
+        assert!(row.contains("Sent to GitHub"), "{row}");
+        assert!(
+            row.contains("at head 9f8e7d6 (src/lib.rs, line 2)"),
+            "as sent: {row}"
+        );
+    })
+    .unwrap();
+    open_history(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(says(window, &format!("head {HEAD_SHA} ")));
+        assert!(!says(window, &format!("head {NEWER_HEAD_SHA}")));
+        assert!(says(
+            window,
+            &format!("Comment as sent on src/lib.rs, line 2: {FIRST}")
+        ));
+    })
+    .unwrap();
+    assert_eq!(records(&environment)[0]["head"], HEAD_SHA);
+}
+
+#[gpui_kit::test]
+fn an_unreadable_publication_file_is_kept_reported_and_nothing_is_submitted_over_it(
+    cx: &mut TestAppContext,
+) {
+    let Reviewer {
+        github,
+        environment,
+        ..
+    } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+    let file = publication_files(&environment).remove(0);
+    std::fs::write(&file, "{ this is not a history").unwrap();
+    let (mut app, handle) = restart(cx, &environment);
+    open_history(&mut app, handle);
+    app.update_window(handle, |_, window, _| {
+        let problem = label_of(window, "proofread-history-problem").unwrap();
+        assert!(
+            problem.contains("cannot be read") && problem.contains("writes nothing over it"),
+            "{problem}"
+        );
+        assert!(
+            window.try_find("proofread-history-empty").is_none(),
+            "not shown as empty"
+        );
+    })
+    .unwrap();
+    close_history(&mut app, handle);
+    show_draft(&mut app, handle);
+    select(&mut app, handle, "finding-2");
+    press(&mut app, handle, "ctrl-alt-s");
+    app.run_until_parked();
+    app.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-submission").is_none());
+        let notice = label_of(window, "proofread-finding-notice").unwrap();
+        assert!(notice.contains("cannot be read"), "{notice}");
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "{ this is not a history"
+    );
+    assert_eq!(github.review_posts().len(), 1);
+}
+
+#[gpui_kit::test]
+fn the_history_fits_the_window_at_the_common_and_the_smallest_sizes(cx: &mut TestAppContext) {
+    let Reviewer {
+        github: _github,
+        handle,
+        ..
+    } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+    // The draft panel is not part of what is measured.
+    click(cx, handle, "proofread-draft-toggle");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-draft-panel").is_none()
+    });
+    for (width, height) in [(1366., 768.), (640., 480.)] {
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+        );
+        open_history(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            let dialog = window.find("dialog").bounds();
+            assert!(
+                dialog.right() <= viewport.width && dialog.bottom() <= viewport.height,
+                "the history fits the window: {dialog:?} in {viewport:?}"
+            );
+            assert!(window.find("proofread-history-close").visible());
+            // The history is a dialog, never a permanent row: at the common
+            // size the diff keeps at least half the window.
+            if width > 1000. {
+                assert!(window.find("diff-body").bounds().size.height >= viewport.height / 2.);
+            }
+        })
+        .unwrap();
+        close_history(cx, handle);
+    }
+}

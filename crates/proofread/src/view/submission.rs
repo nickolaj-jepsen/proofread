@@ -40,6 +40,7 @@ use proofread_review::{
 
 use super::*;
 use crate::findings::ReviewScope;
+use crate::publications::Outcome;
 
 /// The submission dialog: the summary field, and the review it belongs to.
 pub(super) struct SubmissionDialog {
@@ -51,7 +52,7 @@ pub(super) struct SubmissionDialog {
 /// What the workspace remembers about submitting a review.
 #[derive(Default)]
 pub(super) struct SubmissionState {
-    dialog: Option<SubmissionDialog>,
+    pub(super) dialog: Option<SubmissionDialog>,
     /// The reviewer's explicit choice. Nothing is chosen until they choose.
     verdict: Option<Verdict>,
     /// Why the last attempt did not start, in words.
@@ -64,6 +65,10 @@ pub(super) struct SubmissionState {
     /// Which stage of a submission the keyboard was last handed over for, so a
     /// stage takes the keyboard once and not on every change after it.
     focused_for: u8,
+    /// Whether the publication history is open.
+    pub(super) history_open: bool,
+    /// Why the accepted review could not be written down, when it could not.
+    record_problem: Option<String>,
 }
 
 /// Where the preview says a finding on a file goes.
@@ -108,14 +113,21 @@ impl Proofread {
             return;
         };
         let chosen = !draft.is_selected(Destination::Forge, id);
+        let warning = chosen
+            .then(|| self.findings.standing(id).resend_warning())
+            .flatten();
         match self.findings.select(id, chosen) {
             Ok(()) => {
                 if self.findings.notice().is_none() {
-                    self.findings.say(if chosen {
-                        "Selected for the GitHub review. Nothing is sent until you submit and \
-                         confirm."
-                    } else {
-                        "No longer selected for the GitHub review."
+                    self.findings.say(match (chosen, warning) {
+                        (true, Some(warning)) => format!(
+                            "Selected again, on purpose. {warning} Nothing is sent until you \
+                             submit and confirm."
+                        ),
+                        (true, None) => "Selected for the GitHub review. Nothing is sent until \
+                                         you submit and confirm."
+                            .to_owned(),
+                        (false, _) => "No longer selected for the GitHub review.".to_owned(),
                     });
                 }
             }
@@ -152,6 +164,12 @@ impl Proofread {
         if let Err(why) = self.extensions.read(cx).forge_submit_support() {
             return say(self, &why, cx);
         }
+        // A history that cannot be read cannot be added to, and a review that
+        // cannot be recorded is not sent.
+        if let Some(problem) = self.findings.ledger().problem() {
+            let problem = problem.to_owned();
+            return say(self, &problem, cx);
+        }
         if self.finding_editor.is_some() || self.discussion_editor_open() {
             return say(
                 self,
@@ -165,7 +183,9 @@ impl Proofread {
         };
         self.findings.clear_notice();
         self.submission.accepted = None;
+        self.submission.record_problem = None;
         self.submission.problem = None;
+        self.findings.ledger_mut().reload();
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_submission(cx));
         let summary = self
@@ -279,6 +299,14 @@ impl Proofread {
                 return;
             }
         };
+        // The attempt, if it is confirmed, is recorded against this review's
+        // history, and is settled there whatever is on screen when it ends.
+        if let Some(scope) = self.findings.scope() {
+            self.findings
+                .ledger()
+                .journal()
+                .aim((scope.source.clone(), scope.review.clone()));
+        }
         let asked = self
             .extensions
             .update(cx, |host, cx| host.prepare_forge_submission(submission, cx));
@@ -321,7 +349,7 @@ impl Proofread {
 
     /// Close the dialog. The summary, the verdict and the selection stay;
     /// nothing is sent.
-    fn close_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.submission.dialog = None;
         window.close_dialog(cx);
         self.extensions
@@ -345,7 +373,11 @@ impl Proofread {
 
     /// Take what the host learned about the review in flight.
     pub(super) fn advance_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.extensions.read(cx).forge_submission() else {
+        let state = self.extensions.read(cx).forge_submission();
+        // What came of a review that was sent is written down before anything
+        // is said about it.
+        self.settle_attempt(state.as_ref(), cx);
+        let Some(state) = state else {
             return;
         };
         let stage = match state {
@@ -431,6 +463,53 @@ impl Proofread {
         }
     }
 
+    /// Settle the attempt this process sent, in the history it was written to.
+    ///
+    /// The answer is applied to that attempt and no other, in that review's
+    /// history, whichever review is on screen now. A review that stopped being
+    /// followed with no answer read is not confirmed: it may have arrived.
+    fn settle_attempt(&mut self, state: Option<&ForgeSubmission>, cx: &mut Context<Self>) {
+        let journal = self.findings.ledger().journal().clone();
+        if journal.in_flight().is_none() {
+            return;
+        }
+        let outcome = match state {
+            Some(ForgeSubmission::Sending) => return,
+            Some(ForgeSubmission::Accepted(sent)) => Outcome::Confirmed {
+                review_id: sent.review_id().map(str::to_owned),
+                url: sent.url().map(str::to_owned),
+                at: sent.sent_at(),
+            },
+            Some(ForgeSubmission::NotSubmitted { why }) => Outcome::NotSubmitted(why.clone()),
+            Some(ForgeSubmission::Unknown { why }) => Outcome::NotConfirmed(why.clone()),
+            _ => Outcome::NotConfirmed(
+                "Proofread stopped following the review before an answer was read, so it is not \
+                 known whether GitHub received it."
+                    .to_owned(),
+            ),
+        };
+        let confirmed = matches!(outcome, Outcome::Confirmed { .. });
+        let Some((key, result)) = journal.settle(outcome) else {
+            return;
+        };
+        match result {
+            Ok(records) => self.findings.ledger_mut().adopt(&key, records),
+            Err(why) => {
+                let words = format!(
+                    "The answer could not be written to the publication history ({why}). {}",
+                    if confirmed {
+                        "GitHub did accept the review; it is not in the history on this device."
+                    } else {
+                        "The attempt stays recorded as not confirmed."
+                    }
+                );
+                self.submission.record_problem = Some(words.clone());
+                self.findings.say(words);
+            }
+        }
+        self.push_findings(cx);
+    }
+
     /// What came of a submission that did not end in one, in words, with what
     /// the reviewer can do next.
     fn outcome_words(&self, state: &ForgeSubmission, cx: &App) -> Option<String> {
@@ -472,7 +551,8 @@ impl Proofread {
             }
             ForgeSubmission::NotSubmitted { why } => format!(
                 "The review was not submitted and nothing was published. {why} Your summary, \
-                 verdict and selection are kept."
+                 verdict and selection are kept. It is recorded as not submitted in the \
+                 publication history (Ctrl+Alt+H)."
             ),
             ForgeSubmission::Unknown { why } => {
                 let check = address
@@ -480,7 +560,8 @@ impl Proofread {
                     .unwrap_or_default();
                 format!(
                     "{why}{check} Proofread does not send it again by itself. Your summary, \
-                     verdict and selection are kept."
+                     verdict and selection are kept. It is recorded as not confirmed in the \
+                     publication history (Ctrl+Alt+H), where you can settle it after checking."
                 )
             }
             _ => return None,
@@ -800,6 +881,27 @@ impl Proofread {
         if let Some(blocked) = blocked {
             alerts.push(("proofread-submission-blocked", blocked.join(" "), false));
         }
+        // An earlier attempt that may have reached GitHub is said before
+        // anything else is sent: the reviewer checks the pull request first.
+        let uncertain = self.findings.ledger().uncertain();
+        if !uncertain.is_empty() {
+            let attempts: Vec<String> = uncertain
+                .iter()
+                .map(|record| crate::coverage::describe_time(record.attempted_at))
+                .collect();
+            alerts.push((
+                "proofread-submission-uncertain",
+                format!(
+                    "An earlier attempt to submit a review ({}) may have reached {provider_title}: \
+                     it is not confirmed. Check the pull request {} first, then settle it in the \
+                     publication history (Ctrl+Alt+H, which closes this). Sending again may post \
+                     a second copy.",
+                    attempts.join("; "),
+                    uncertain[0].address
+                ),
+                true,
+            ));
+        }
         for (id, text, alert) in alerts {
             content = content.child(
                 div()
@@ -945,11 +1047,15 @@ impl Proofread {
                 .child(selected_label),
         );
         for finding in &selected {
-            let words = format!(
+            let mut words = format!(
                 "{}: {}",
                 crate::findings::place(finding),
                 crate::discussion::first_words(finding.text(), 80)
             );
+            let again = self.findings.standing(finding.id()).resend_warning();
+            if let Some(again) = &again {
+                words = format!("{words} · {again}");
+            }
             content = content.child(
                 div()
                     .id(ElementId::Name(
@@ -959,9 +1065,14 @@ impl Proofread {
                     .test_support()
                     .aria_label(words.clone())
                     .min_w_0()
+                    .whitespace_normal()
                     .px_2()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(if again.is_some() {
+                        theme.warning
+                    } else {
+                        theme.muted_foreground
+                    })
                     .child(words),
             );
         }
@@ -1112,6 +1223,32 @@ impl Proofread {
                 );
             }
         }
+        // A finding that was sent before, or may have been, is said plainly: a
+        // second submission posts a second copy.
+        for found in prepared.submission().findings() {
+            let Some(again) = self.findings.standing(found.id()).resend_warning() else {
+                continue;
+            };
+            let words = format!(
+                "{}: {again}",
+                crate::discussion::first_words(found.text(), 60)
+            );
+            preview = preview.child(
+                div()
+                    .id(ElementId::Name(
+                        format!("proofread-submission-confirm-again/{}", found.id().as_str())
+                            .into(),
+                    ))
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(words.clone())
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child(words),
+            );
+        }
         // Each comment on a line, exactly as sent.
         let comments = prepared.comments();
         preview = preview.child(
@@ -1183,18 +1320,38 @@ impl Proofread {
     fn render_accepted(&self, sent: &SentReview, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let words = accepted_words(sent);
+        let problem = self.submission.record_problem.clone().map(|problem| {
+            div()
+                .id("proofread-submission-record-problem")
+                .role(Role::Alert)
+                .test_support()
+                .aria_label(problem.clone())
+                .min_w_0()
+                .whitespace_normal()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(problem)
+        });
         div()
-            .id("proofread-submission-accepted")
-            .track_focus(&self.submit_focus)
-            .tab_stop(true)
-            .role(Role::Status)
-            .test_support()
-            .aria_label(words.clone())
+            .flex()
+            .flex_col()
+            .gap_2()
             .min_w_0()
-            .whitespace_normal()
-            .text_sm()
-            .text_color(theme.foreground)
-            .child(words)
+            .children(problem)
+            .child(
+                div()
+                    .id("proofread-submission-accepted")
+                    .track_focus(&self.submit_focus)
+                    .tab_stop(true)
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(words.clone())
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(words),
+            )
             .into_any_element()
     }
 }
@@ -1215,7 +1372,8 @@ fn accepted_words(sent: &SentReview) -> String {
     format!(
         "Review submitted to GitHub with the verdict {}, attached to head {}: {} on lines and {} \
          in the summary.{link} The private findings are still in your draft, unchanged; the ones \
-         that were sent are no longer selected, so a new submission does not send them again.",
+         that were sent are no longer selected, so a new submission does not send them again. \
+         What was sent is kept in the publication history (Ctrl+Alt+H).",
         sent.verdict().words(),
         sent.commit_id(),
         plural(comments, "comment", "comments"),

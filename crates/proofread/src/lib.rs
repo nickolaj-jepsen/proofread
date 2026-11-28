@@ -144,6 +144,8 @@ gpui_kit::actions!(
         CheckForNewRevisions,
         /// Submit the findings selected for GitHub, with a verdict, as a review.
         SubmitReview,
+        /// Show what was sent to GitHub from this review, and where.
+        ShowPublications,
         /// Send the review the confirmation shows, once.
         SendReview,
         /// Choose Comment as the verdict of the review being submitted.
@@ -352,6 +354,7 @@ pub fn init(cx: &mut App) {
         // chord from reviewing it, so a second press of the one cannot become
         // the other.
         KeyBinding::new("ctrl-alt-s", SubmitReview, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-alt-h", ShowPublications, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(
             "ctrl-shift-enter",
             SendReview,

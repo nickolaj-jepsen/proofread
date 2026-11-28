@@ -102,8 +102,11 @@ impl Proofread {
 
     pub(super) fn push_findings(&mut self, cx: &mut Context<Self>) {
         let shown = self.findings.draft().map(|draft| draft.findings().to_vec());
-        self.detail
-            .update(cx, |detail, cx| detail.set_findings(shown, cx));
+        let marks = self.findings.marks();
+        self.detail.update(cx, |detail, cx| {
+            detail.set_findings(shown, cx);
+            detail.set_marks(marks, cx);
+        });
         cx.notify();
     }
 
@@ -835,6 +838,18 @@ impl Proofread {
                     "Not selected for GitHub".to_owned()
                 }
             });
+            // What became of it on GitHub, in words, ahead of the rest: where
+            // it was sent, or that it never was.
+            let standing = self.findings.standing(finding.id());
+            let chosen_now = selection.as_deref() == Some("Selected for GitHub");
+            let mut became = standing.summary(finding.text());
+            if forge
+                && chosen_now
+                && let Some(warning) = standing.resend_warning()
+            {
+                became = format!("{became} · Selected again on purpose. {warning}");
+            }
+            provenance = format!("{became} · {provenance}");
             if let Some(selection) = &selection {
                 provenance = format!("{selection} · {provenance}");
             }
@@ -972,15 +987,20 @@ impl Proofread {
             );
         }
         let chosen_count = self.selected_for_github();
+        let sent_count = draft
+            .findings()
+            .iter()
+            .filter(|finding| self.findings.standing(finding.id()).was_sent())
+            .count();
         let heading = if forge {
             format!(
-                "Private draft · {} · {chosen_count} selected for GitHub · on this device only, \
-                 not sent · Esc closes",
+                "Private draft · {} · {sent_count} sent to GitHub · {chosen_count} selected for \
+                 GitHub · the originals stay on this device only · Esc closes",
                 findings::count_phrase(count)
             )
         } else {
             format!(
-                "Private draft · {} · on this device only, not sent · Esc closes",
+                "Private draft · {} · on this device only, never sent · Esc closes",
                 findings::count_phrase(count)
             )
         };
@@ -1030,6 +1050,21 @@ impl Proofread {
                                     this.write_on_comparison(window, cx)
                                 })),
                         )
+                        .when(forge, |this| {
+                            this.child(
+                                Button::new("proofread-draft-history")
+                                    .xsmall()
+                                    .ghost()
+                                    .label("History")
+                                    .accessibility_label(
+                                        "Publication history: what was sent to GitHub, and where",
+                                    )
+                                    .tooltip("What was sent to GitHub, and where. Ctrl+Alt+H")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.open_publications(window, cx)
+                                    })),
+                            )
+                        })
                         .when(forge, |this| {
                             this.child(
                                 Button::new("proofread-draft-submit")

@@ -42,7 +42,7 @@ pub(crate) const MAX_RECORDS: usize = 100;
 const MAX_FIELD: usize = 4096;
 
 /// Where a record stands.
-#[derive(Clone, SentCopy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
     /// Written before the request left; no answer has settled it yet.
     Pending,
@@ -77,7 +77,7 @@ impl State {
 }
 
 /// Who settled a record.
-#[derive(Clone, SentCopy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum By {
     /// The forge's own answer.
     Forge,
@@ -220,11 +220,6 @@ impl Standing {
         self.sent.last().is_some_and(|(_, copy)| copy.text != text)
     }
 
-    /// Nothing sent and nothing uncertain.
-    pub(crate) fn is_private(&self) -> bool {
-        self.sent.is_empty() && self.uncertain.is_empty()
-    }
-
     /// What the reviewer must read before sending it again, when anything.
     pub(crate) fn resend_warning(&self) -> Option<String> {
         let mut words = Vec::new();
@@ -257,12 +252,15 @@ impl Standing {
         for (record, copy) in &self.sent {
             notes.push(sent_words(record, copy));
         }
-        if self.edited_since(text) {
-            notes.push(
-                "Edited since it was sent: the published copy is unchanged, and your private \
-                 original now says something else."
-                    .to_owned(),
-            );
+        if self.edited_since(text)
+            && let Some((record, copy)) = self.sent.last()
+        {
+            notes.push(format!(
+                "Edited since it was sent. The published copy on {} is unchanged and says: {} \
+                 Your private original now says something else.",
+                record.provider_title,
+                copy.text.replace('\n', " ")
+            ));
         }
         for record in &self.uncertain {
             notes.push(format!(
@@ -275,6 +273,34 @@ impl Standing {
             ));
         }
         notes
+    }
+
+    /// What became of the finding in one run of words: the first thing a row
+    /// says about it.
+    pub(crate) fn summary(&self, text: &str) -> String {
+        let notes = self.notes(text);
+        if notes.is_empty() {
+            return self.headline();
+        }
+        let joined = notes.join(" · ");
+        if self.sent.len() > 1 {
+            format!("{}: {joined}", self.headline())
+        } else {
+            joined
+        }
+    }
+
+    /// Where the finding stands, as a phrase after "on this device only".
+    pub(crate) fn phrase(&self) -> String {
+        if self.sent.is_empty() && self.uncertain.is_empty() {
+            return "never sent".to_owned();
+        }
+        let headline = self.headline();
+        let mut letters = headline.chars();
+        match letters.next() {
+            Some(first) => first.to_lowercase().chain(letters).collect(),
+            None => headline,
+        }
     }
 
     /// The first words of the marker: where the finding stands.
@@ -322,18 +348,18 @@ pub(crate) fn state_words(record: &Publication) -> String {
     let title = &record.provider_title;
     match (record.state, record.by) {
         (State::Confirmed, By::Forge) => format!("✓ Sent to {title} · confirmed by {title}"),
-        (State::Confirmed, By::Reviewer) => format!(
-            "✓ Sent to {title} · recorded by you, not confirmed by {title}"
-        ),
+        (State::Confirmed, By::Reviewer) => {
+            format!("✓ Sent to {title} · recorded by you, not confirmed by {title}")
+        }
         (State::NotSubmitted, By::Forge) => {
             format!("✗ Not submitted · {title} did not accept it, nothing was published")
         }
         (State::NotSubmitted, By::Reviewer) => {
             format!("✗ Not submitted · you checked: it is not on {title}")
         }
-        (State::NotConfirmed | State::Pending, _) => format!(
-            "? Not confirmed · it is not known whether {title} received it"
-        ),
+        (State::NotConfirmed | State::Pending, _) => {
+            format!("? Not confirmed · it is not known whether {title} received it")
+        }
     }
 }
 
@@ -383,10 +409,7 @@ impl PublicationStore {
             Err(error) => return Loaded::unreadable(&path, &error.to_string()),
         };
         let mut text = String::new();
-        if let Err(error) = file
-            .take(MAX_BYTES as u64 + 1)
-            .read_to_string(&mut text)
-        {
+        if let Err(error) = file.take(MAX_BYTES as u64 + 1).read_to_string(&mut text) {
             return Loaded::unreadable(&path, &error.to_string());
         }
         if text.len() > MAX_BYTES {
@@ -457,8 +480,7 @@ impl PublicationStore {
         let text = serde_json::to_string_pretty(&document).map_err(|error| error.to_string())?;
         if text.len() > MAX_BYTES {
             return Err(
-                "The publication history of this review is as large as it can be kept."
-                    .to_owned(),
+                "The publication history of this review is as large as it can be kept.".to_owned(),
             );
         }
         replace_atomically(&self.file(source, review), text.as_bytes())
@@ -478,10 +500,9 @@ impl PublicationStore {
     ) -> Loaded {
         let loaded = self.load(source, review);
         if loaded.problem.is_some()
-            || !loaded
-                .records
-                .iter()
-                .any(|record| record.state == State::Pending && Some(record.id.as_str()) != in_flight)
+            || !loaded.records.iter().any(|record| {
+                record.state == State::Pending && Some(record.id.as_str()) != in_flight
+            })
         {
             return loaded;
         }
@@ -502,9 +523,7 @@ impl PublicationStore {
                 records: {
                     let mut records = loaded.records;
                     for record in &mut records {
-                        if record.state == State::Pending
-                            && Some(record.id.as_str()) != in_flight
-                        {
+                        if record.state == State::Pending && Some(record.id.as_str()) != in_flight {
                             record.cut_off(now);
                         }
                     }
@@ -562,6 +581,286 @@ impl Publication {
         };
         self.settled_at = Some(now);
         true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The journal: the one place attempts are written and settled.
+
+/// A review's identity in the stores.
+pub(crate) type Key = (ReviewSourceId, ReviewId);
+
+/// How an attempt ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// The forge accepted it.
+    Confirmed {
+        review_id: Option<String>,
+        url: Option<String>,
+        at: u64,
+    },
+    /// The forge answered and did not accept it.
+    NotSubmitted(String),
+    /// No answer was read.
+    NotConfirmed(String),
+}
+
+#[derive(Default)]
+struct Inner {
+    store: Option<PublicationStore>,
+    /// The review the next attempt belongs to.
+    aimed: Option<Key>,
+    /// The attempt this process has sent and not yet settled, and whose
+    /// history it belongs to. An answer settles this one and no other.
+    in_flight: Option<(String, Key)>,
+    sequence: u64,
+}
+
+/// Records an attempt before it is sent and settles it when it ends.
+///
+/// It is shared with the extension host, which calls [`Self::record`] before
+/// the request leaves, and with the window, which settles the attempt when the
+/// host reports what came of it.
+#[derive(Clone, Default)]
+pub(crate) struct Journal(std::rc::Rc<std::cell::RefCell<Inner>>);
+
+impl Journal {
+    pub(crate) fn set_store(&self, store: Option<PublicationStore>) {
+        self.0.borrow_mut().store = store;
+    }
+
+    pub(crate) fn store(&self) -> Option<PublicationStore> {
+        self.0.borrow().store.clone()
+    }
+
+    /// Say which review the next attempt belongs to.
+    pub(crate) fn aim(&self, key: Key) {
+        self.0.borrow_mut().aimed = Some(key);
+    }
+
+    /// The attempt this process has not heard the end of.
+    pub(crate) fn in_flight(&self) -> Option<(String, Key)> {
+        self.0.borrow().in_flight.clone()
+    }
+
+    /// Write the attempt down, before its request is made.
+    pub(crate) fn record(
+        &self,
+        attempt: &proofread_extensions::SubmissionAttempt,
+    ) -> Result<(), String> {
+        let mut inner = self.0.borrow_mut();
+        let Some(store) = inner.store.clone() else {
+            // A host that keeps no state keeps no records either.
+            return Ok(());
+        };
+        let Some((source, review)) = inner.aimed.clone() else {
+            return Err("no review is open to record it against".to_owned());
+        };
+        inner.sequence += 1;
+        let now = crate::coverage::now();
+        let id = format!("attempt-{now}-{}-{}", std::process::id(), inner.sequence);
+        let prepared = attempt.prepared();
+        let record = Publication {
+            id: id.clone(),
+            state: State::Pending,
+            by: By::Forge,
+            note: String::new(),
+            attempted_at: now,
+            settled_at: None,
+            provider: attempt.provider().to_owned(),
+            provider_title: prepared.provider_title().to_owned(),
+            destination: prepared.destination().to_owned(),
+            address: attempt.address().to_owned(),
+            account: prepared.account().map(str::to_owned),
+            review_id: None,
+            url: None,
+            head: prepared.commit_id().to_owned(),
+            base: prepared.base().to_owned(),
+            verdict: prepared.verdict(),
+            summary: prepared.submission().summary().to_owned(),
+            body: prepared.body().to_owned(),
+            findings: prepared
+                .submission()
+                .findings()
+                .iter()
+                .map(|found| SentCopy {
+                    finding: found.id().as_str().to_owned(),
+                    text: found.text().to_owned(),
+                    place: match found.place() {
+                        proofread_review::SubmittedPlace::Comparison => Place::Comparison,
+                        proofread_review::SubmittedPlace::File { path } => {
+                            Place::File { path: path.clone() }
+                        }
+                        proofread_review::SubmittedPlace::Line {
+                            path, side, line, ..
+                        } => Place::Line {
+                            path: path.clone(),
+                            side: *side,
+                            line: *line,
+                        },
+                    },
+                })
+                .collect(),
+        };
+        store.update(&source, &review, |records| {
+            records.push(record);
+            Ok(())
+        })?;
+        inner.in_flight = Some((id, (source, review)));
+        Ok(())
+    }
+
+    /// Settle the attempt in flight, in the history it was written to, whatever
+    /// review is open now. Returns that history's key and what is now in it.
+    pub(crate) fn settle(
+        &self,
+        outcome: Outcome,
+    ) -> Option<(Key, Result<Vec<Publication>, String>)> {
+        let mut inner = self.0.borrow_mut();
+        let (id, key) = inner.in_flight.take()?;
+        let store = inner.store.clone()?;
+        let now = crate::coverage::now();
+        let result = store
+            .update(&key.0, &key.1, |records| {
+                let record = records
+                    .iter_mut()
+                    .find(|record| record.id == id)
+                    .ok_or_else(|| "the attempt is no longer in the history".to_owned())?;
+                match outcome {
+                    Outcome::Confirmed { review_id, url, at } => {
+                        record.state = State::Confirmed;
+                        record.by = By::Forge;
+                        record.review_id = review_id;
+                        record.url = url;
+                        record.settled_at = Some(at);
+                    }
+                    Outcome::NotSubmitted(why) => {
+                        record.state = State::NotSubmitted;
+                        record.by = By::Forge;
+                        record.note = why;
+                        record.settled_at = Some(now);
+                    }
+                    Outcome::NotConfirmed(why) => {
+                        record.state = State::NotConfirmed;
+                        record.by = By::Forge;
+                        record.note = why;
+                        record.settled_at = Some(now);
+                    }
+                }
+                Ok(())
+            })
+            .map(|((), records)| records);
+        Some((key, result))
+    }
+}
+
+/// What the open review's history says, kept for drawing.
+pub(crate) struct Ledger {
+    journal: Journal,
+    key: Option<Key>,
+    records: Vec<Publication>,
+    problem: Option<String>,
+}
+
+impl Default for Ledger {
+    fn default() -> Self {
+        Self::new(Journal::default())
+    }
+}
+
+impl Ledger {
+    pub(crate) fn new(journal: Journal) -> Self {
+        Self {
+            journal,
+            key: None,
+            records: Vec::new(),
+            problem: None,
+        }
+    }
+
+    pub(crate) fn journal(&self) -> &Journal {
+        &self.journal
+    }
+
+    /// Read the history of `key`, or none when no review is open. An attempt
+    /// this process did not send and nothing settled is not confirmed.
+    pub(crate) fn follow(&mut self, key: Option<Key>) {
+        self.key = key;
+        self.reload();
+    }
+
+    pub(crate) fn reload(&mut self) {
+        let loaded = match (&self.key, self.journal.store()) {
+            (Some((source, review)), Some(store)) => {
+                let live = self.journal.in_flight();
+                let live = live
+                    .as_ref()
+                    .filter(|(_, key)| key == &(source.clone(), review.clone()))
+                    .map(|(id, _)| id.as_str());
+                store.open(source, review, live, crate::coverage::now())
+            }
+            _ => Loaded::default(),
+        };
+        self.records = loaded.records;
+        self.problem = loaded.problem;
+    }
+
+    /// Take the records a change to the history of `key` left, when that is the
+    /// open review's; a change to another review's changes nothing on screen.
+    pub(crate) fn adopt(&mut self, key: &Key, records: Vec<Publication>) {
+        if self.key.as_ref() == Some(key) {
+            self.records = records;
+            self.problem = None;
+        }
+    }
+
+    /// Newest first, as the history lists them.
+    pub(crate) fn records(&self) -> &[Publication] {
+        &self.records
+    }
+
+    pub(crate) fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    pub(crate) fn standing(&self, finding: &FindingId) -> Standing {
+        Standing::of(&self.records, finding)
+    }
+
+    /// The attempts nothing has settled, which the reviewer must look at.
+    pub(crate) fn uncertain(&self) -> Vec<&Publication> {
+        self.records
+            .iter()
+            .filter(|record| record.is_uncertain())
+            .collect()
+    }
+
+    /// The reviewer checked the pull request and says what is there.
+    pub(crate) fn settle_by_reviewer(
+        &mut self,
+        id: &str,
+        on_forge: bool,
+    ) -> Result<Vec<FindingId>, String> {
+        let (Some((source, review)), Some(store)) = (self.key.clone(), self.journal.store()) else {
+            return Err("There is no history to settle this in.".to_owned());
+        };
+        let now = crate::coverage::now();
+        let (ids, records) = store.update(&source, &review, |records| {
+            let record = records
+                .iter_mut()
+                .find(|record| record.id == id)
+                .ok_or_else(|| "That attempt is no longer in the history.".to_owned())?;
+            if !record.settle_by_reviewer(on_forge, now) {
+                return Err("That attempt is already settled.".to_owned());
+            }
+            Ok(record
+                .findings
+                .iter()
+                .map(|copy| FindingId::new(copy.finding.clone()))
+                .collect::<Vec<_>>())
+        })?;
+        self.records = records;
+        Ok(ids)
     }
 }
 
@@ -906,7 +1205,10 @@ mod tests {
     fn only_a_record_that_is_not_confirmed_can_be_settled_by_the_reviewer() {
         let mut uncertain = record("a", State::NotConfirmed);
         assert!(uncertain.settle_by_reviewer(true, 5));
-        assert_eq!((uncertain.state, uncertain.by), (State::Confirmed, By::Reviewer));
+        assert_eq!(
+            (uncertain.state, uncertain.by),
+            (State::Confirmed, By::Reviewer)
+        );
         assert!(!uncertain.settle_by_reviewer(false, 6), "settled once");
         let mut elsewhere = record("b", State::NotConfirmed);
         assert!(elsewhere.settle_by_reviewer(false, 5));
@@ -920,7 +1222,7 @@ mod tests {
     fn a_finding_is_sent_edited_since_or_not_confirmed_by_what_the_records_say() {
         let id = FindingId::new("finding-1");
         let private = Standing::of(&[], &id);
-        assert!(private.is_private());
+        assert!(!private.was_sent() && private.uncertain.is_empty());
         assert_eq!(private.headline(), "Private: never sent");
         assert_eq!(private.resend_warning(), None);
 
@@ -939,12 +1241,17 @@ mod tests {
         // An attempt that is not confirmed is not "sent".
         let uncertain = Standing::of(&[record("b", State::NotConfirmed)], &id);
         assert!(!uncertain.was_sent());
-        assert!(uncertain.resend_warning().unwrap().contains("may have reached"));
+        assert!(
+            uncertain
+                .resend_warning()
+                .unwrap()
+                .contains("may have reached")
+        );
         assert!(uncertain.notes("x")[0].starts_with("Not confirmed"));
 
         // A refused attempt is neither.
         let refused = Standing::of(&[record("c", State::NotSubmitted)], &id);
-        assert!(refused.is_private());
+        assert!(!refused.was_sent() && refused.uncertain.is_empty());
 
         // Sent twice lists both.
         let twice = Standing::of(
@@ -965,9 +1272,7 @@ mod tests {
         assert!(state_words(&by_you).contains("recorded by you, not confirmed by GitHub"));
         let copy = by_you.findings[0].clone();
         assert!(sent_words(&by_you, &copy).contains("recorded by you after you checked"));
-        assert!(
-            state_words(&record("n", State::NotConfirmed)).starts_with("? Not confirmed")
-        );
+        assert!(state_words(&record("n", State::NotConfirmed)).starts_with("? Not confirmed"));
         assert!(state_words(&record("n", State::NotSubmitted)).starts_with("✗ Not submitted"));
     }
 }

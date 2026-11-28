@@ -25,10 +25,26 @@ use proofread_review::{
 };
 
 use crate::drafts::DraftStore;
+use crate::publications::{Journal, Ledger, Standing};
 
 /// The words that say, wherever a finding is written or read, that it is the
 /// reviewer's own and goes nowhere.
 pub(crate) const PRIVATE_NOTE: &str = "Private finding · on this device only, not sent";
+
+/// What every private finding says first; what became of it follows.
+pub(crate) const PRIVATE_BASE: &str = "Private finding · on this device only";
+
+/// What the history says about one finding, ready to draw: where it stands in a
+/// phrase, and a line for each time it was sent, each attempt that is not
+/// confirmed, and an edit made since.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Mark {
+    pub(crate) phrase: String,
+    pub(crate) notes: Vec<String>,
+}
+
+/// The marks of every finding of the open draft.
+pub(crate) type Marks = Rc<std::collections::BTreeMap<FindingId, Mark>>;
 
 /// The review a draft belongs to, and the revisions it was pinned to.
 ///
@@ -76,14 +92,51 @@ pub(crate) struct Findings {
     draft: Option<ReviewDraft>,
     panel_open: bool,
     notice: Option<String>,
+    /// What this device sent from the open review, apart from the originals.
+    ledger: Ledger,
 }
 
 impl Findings {
-    pub(crate) fn with_store(store: Option<DraftStore>) -> Self {
+    pub(crate) fn with_store(store: Option<DraftStore>, journal: Journal) -> Self {
         Self {
             store,
+            ledger: Ledger::new(journal),
             ..Self::default()
         }
+    }
+
+    /// What was sent from the open review.
+    pub(crate) fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    pub(crate) fn ledger_mut(&mut self) -> &mut Ledger {
+        &mut self.ledger
+    }
+
+    /// The marks of the open draft's findings, from what the history says.
+    pub(crate) fn marks(&self) -> Marks {
+        let marks = self
+            .draft
+            .iter()
+            .flat_map(|draft| draft.findings())
+            .map(|finding| {
+                let standing = self.ledger.standing(finding.id());
+                (
+                    finding.id().clone(),
+                    Mark {
+                        phrase: standing.phrase(),
+                        notes: standing.notes(finding.text()),
+                    },
+                )
+            })
+            .collect();
+        Rc::new(marks)
+    }
+
+    /// How one finding stands: private, sent, edited since, or not confirmed.
+    pub(crate) fn standing(&self, id: &FindingId) -> Standing {
+        self.ledger.standing(id)
     }
 
     /// Open the draft of the review `scope` names, or close the draft when no
@@ -104,6 +157,11 @@ impl Findings {
             Some(store) => store.load(&scope.source, &scope.review),
             None => ReviewDraft::new(scope.source.clone(), scope.review.clone()),
         });
+        self.ledger.follow(
+            scope
+                .as_ref()
+                .map(|scope| (scope.source.clone(), scope.review.clone())),
+        );
         self.scope = scope;
         true
     }
@@ -364,6 +422,8 @@ pub(crate) struct CardHandlers {
     pub(crate) place: FindingHandler,
     /// Keep an unmatched finding as it is.
     pub(crate) keep: FindingHandler,
+    /// What the history says about each finding.
+    pub(crate) marks: Marks,
 }
 
 /// One finding as a card: the note that it is private, where it is, the
@@ -379,9 +439,18 @@ pub(crate) fn card(
 ) -> AnyElement {
     let theme = cx.theme();
     let mut label = format!("Private finding on {}: {}", place(finding), finding.text());
+    let mark = handlers
+        .marks
+        .get(finding.id())
+        .cloned()
+        .unwrap_or_else(|| Mark {
+            phrase: "never sent".to_owned(),
+            notes: Vec::new(),
+        });
     let notes: Vec<String> = [update_note(finding), written_on_note(finding)]
         .into_iter()
         .flatten()
+        .chain(mark.notes.iter().cloned())
         .collect();
     for note in &notes {
         label.push_str(&format!(". {note}"));
@@ -441,7 +510,11 @@ pub(crate) fn card(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(format!("{PRIVATE_NOTE} · {}", place(finding))),
+                .child(format!(
+                    "{PRIVATE_BASE} · {} · {}",
+                    mark.phrase,
+                    place(finding)
+                )),
         )
         .children(notes.into_iter().enumerate().map(|(index, note)| {
             div()
