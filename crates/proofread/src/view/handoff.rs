@@ -60,6 +60,9 @@ pub(super) struct HandoffDialog {
 struct Note {
     text: String,
     alert: bool,
+    /// The platform's own words for what went wrong, kept off the main line:
+    /// shown smaller beneath it and as a tooltip.
+    detail: Option<String>,
 }
 
 /// What the workspace remembers about handing findings off.
@@ -71,6 +74,18 @@ pub(super) struct HandoffUi {
     /// Whether a save is waiting on the platform's prompt or on the write.
     saving: bool,
     note: Option<Note>,
+}
+
+/// What the reviewer is told when the platform has no save prompt to show. The
+/// platform's own error is kept as detail, not as the sentence.
+fn prompt_unavailable(error: &str) -> Note {
+    Note {
+        text: "Saving needs your desktop's file chooser, and it could not be opened here. \
+               Nothing was written. Copy handoff still works."
+            .to_owned(),
+        alert: true,
+        detail: Some(error.to_owned()),
+    }
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
@@ -372,6 +387,7 @@ impl Proofread {
                             this.handoff.note = Some(Note {
                                 text: "This outcome is too long to keep.".to_owned(),
                                 alert: true,
+                                detail: None,
                             });
                         } else {
                             this.handoff.note = None;
@@ -461,6 +477,7 @@ impl Proofread {
             self.handoff.note = Some(Note {
                 text: self.handoff_unavailable(cx),
                 alert: true,
+                detail: None,
             });
             cx.notify();
             return;
@@ -471,6 +488,7 @@ impl Proofread {
         self.handoff.note = Some(Note {
             text: "Copied to the clipboard.".to_owned(),
             alert: false,
+            detail: None,
         });
         cx.notify();
     }
@@ -484,6 +502,7 @@ impl Proofread {
             self.handoff.note = Some(Note {
                 text: self.handoff_unavailable(cx),
                 alert: true,
+                detail: None,
             });
             cx.notify();
             return;
@@ -505,6 +524,7 @@ impl Proofread {
                         Ok(()) => Note {
                             text: format!("Saved to {}.", path.display()),
                             alert: false,
+                            detail: None,
                         },
                         Err(error) => Note {
                             text: format!(
@@ -512,17 +532,16 @@ impl Proofread {
                                 path.display()
                             ),
                             alert: true,
+                            detail: None,
                         },
                     })
                 }
-                Ok(Err(error)) => Some(Note {
-                    text: format!("The save prompt could not be shown: {error}"),
-                    alert: true,
-                }),
+                Ok(Err(error)) => Some(prompt_unavailable(&error.to_string())),
                 // Cancelled, or the prompt went away: nothing happened.
                 Ok(Ok(None)) | Err(_) => Some(Note {
                     text: "Save cancelled. Nothing was written.".to_owned(),
                     alert: false,
+                    detail: None,
                 }),
             };
             this.update(cx, |this, cx| {
@@ -772,6 +791,20 @@ impl Proofread {
                 note.text.clone(),
                 note.alert,
             ));
+            if let Some(detail) = &note.detail {
+                content = content.child(
+                    div()
+                        .id("proofread-handoff-note-detail")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(format!("Detail: {detail}"))
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Detail: {detail}")),
+                );
+            }
         }
 
         content = content
@@ -903,5 +936,24 @@ impl Proofread {
                     view.complete_deferred_close(cx);
                 });
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A missing save prompt is one plain sentence that says what still works;
+    /// the platform's raw error is detail, never the main line.
+    #[test]
+    fn a_missing_save_prompt_is_said_plainly_with_the_raw_error_as_detail() {
+        let raw = "ZBus Error: org.freedesktop.DBus.Error.ServiceUnknown";
+        let note = prompt_unavailable(raw);
+        assert!(note.alert);
+        assert!(
+            note.text.contains("file chooser") && note.text.contains("Copy handoff still works")
+        );
+        assert!(!note.text.contains("ZBus"), "{}", note.text);
+        assert_eq!(note.detail.as_deref(), Some(raw));
     }
 }

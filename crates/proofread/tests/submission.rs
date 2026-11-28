@@ -2714,7 +2714,12 @@ fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewe
     cx: &mut TestAppContext,
 ) {
     let github = GitHub::serving([pull_request()]);
-    let Reviewer { github, handle, .. } = reviewer(cx, github, None);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
     select(cx, handle, "finding-1");
@@ -2752,6 +2757,34 @@ fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewe
         assert!(
             window.try_find("proofread-submission-narrowed").is_none(),
             "said once the reviewer has seen it"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_server_error_on_submit_is_said_in_one_clear_sentence_with_its_status(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let Reviewer {
+        github,
+        handle,
+        environment: _environment,
+        ..
+    } = reviewer(cx, github, None);
+    github.reject_reviews_with(500, "Server Error");
+    write_line(cx, handle, FIRST);
+    show_draft(cx, handle);
+    select(cx, handle, "finding-1");
+    prepare(cx, handle, "comment", Some("Please look."));
+    preview(cx, handle);
+    confirm(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        assert!(
+            outcome.contains(
+                "GitHub answered with an error (HTTP 500). It said: Server Error. Your summary"
+            ),
+            "the forge's words end with a stop before what follows: {outcome}"
         );
     })
     .unwrap();

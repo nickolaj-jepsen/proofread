@@ -1297,7 +1297,17 @@ pub(super) fn explain_rejection(
         status => format!("{title} answered with an error (HTTP {status})."),
     };
     match said {
-        Some(said) => format!("{reason} It said: {said}"),
+        Some(said) => {
+            // What the forge said is its own words: end them with a stop so the
+            // sentence that follows does not run on from them.
+            let said = said.trim_end();
+            let stop = if said.ends_with(['.', '!', '?']) {
+                ""
+            } else {
+                "."
+            };
+            format!("{reason} It said: {said}{stop}")
+        }
         None => reason,
     }
 }
