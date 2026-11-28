@@ -47,6 +47,8 @@ enum Opaque {
     Submodule,
     /// A side the source could not load or size.
     NotLoaded,
+    /// A side the source reads when the file is opened.
+    ReadWhenOpened,
 }
 
 impl Opaque {
@@ -57,6 +59,7 @@ impl Opaque {
             Self::TooLarge => "too large to load",
             Self::Submodule => "submodule",
             Self::NotLoaded => "not loaded",
+            Self::ReadWhenOpened => "read when opened",
         }
     }
 }
@@ -69,6 +72,8 @@ fn opaque_side(side: &FileSide) -> Option<Opaque> {
         Content::Artifact(_) => Some(Opaque::Binary),
         Content::Unloaded(unloaded) => Some(if unloaded.media_type() == SUBMODULE_MEDIA {
             Opaque::Submodule
+        } else if unloaded.later().is_some() {
+            Opaque::ReadWhenOpened
         } else if unloaded.size().is_some() {
             Opaque::TooLarge
         } else {
@@ -229,6 +234,7 @@ fn reason(file: &ChangedFile, opaque: Option<Opaque>) -> String {
         Some(Opaque::TooLarge) => "This file is too large to load",
         Some(Opaque::Submodule) => "This is a submodule pointer",
         Some(Opaque::NotLoaded) => "This file's content could not be loaded",
+        Some(Opaque::ReadWhenOpened) => "This file's content is read when you open it",
         None => "This file cannot be shown as text here",
     };
     format!(
@@ -253,6 +259,9 @@ fn describe_side(side: &FileSide) -> String {
     match version.content() {
         Content::Text(text) => format!("{} bytes of text", text.len()),
         Content::Artifact(artifact) => format!("{} bytes", artifact.len()),
+        Content::Unloaded(unloaded) if unloaded.later().is_some() => {
+            "read when the file is opened".to_owned()
+        }
         Content::Unloaded(unloaded) => match unloaded.size() {
             Some(size) => format!("{size} bytes, not loaded"),
             None => "size unknown, not loaded".to_owned(),

@@ -21,7 +21,7 @@ use gpui_shell::plugin::{ManifestError, PluginManager, PluginManifest};
 use gpui_shell::{
     HostArguments, HostError, HostModule, HostResult, HostValue, ScriptView, ShellRuntime,
 };
-use proofread_review::{ArtifactInput, Comparison, ReviewSet};
+use proofread_review::{ArtifactInput, Comparison, ComparisonId, FileId, ReviewSet};
 
 use crate::accounts::AccountStore;
 use crate::action::{self, ActionState, ActionSubject, FindingAction};
@@ -263,6 +263,9 @@ pub struct ExtensionHost {
     /// They live beside the review's own, since reading a discussion or sending
     /// a reply must not cancel the fetch of the review on screen.
     side_fetches: BTreeMap<u64, Task<()>>,
+    /// The reads of files' content, by read generation: a file opened in a
+    /// review whose provider said to read it later.
+    file_reads: BTreeMap<u64, Task<()>>,
     /// The clocks that end an analyzer run no answer ever came for.
     analysis_timeouts: BTreeMap<u64, Task<()>>,
     /// The reply being sent. Dropping it stops waiting for the answer; it does
@@ -457,6 +460,7 @@ impl ExtensionHost {
             preparation: None,
             fetch: None,
             side_fetches: BTreeMap::new(),
+            file_reads: BTreeMap::new(),
             analysis_timeouts: BTreeMap::new(),
             sending: None,
             submitting: None,
@@ -490,6 +494,7 @@ impl ExtensionHost {
             preparation: None,
             fetch: None,
             side_fetches: BTreeMap::new(),
+            file_reads: BTreeMap::new(),
             analysis_timeouts: BTreeMap::new(),
             sending: None,
             submitting: None,
@@ -1076,6 +1081,55 @@ impl ExtensionHost {
         } else {
             self.fetch = Some(task);
         }
+    }
+
+    /// Read the content of `file` in the opened review when its provider said
+    /// to read it later, because the reviewer opened it. Returns whether a read
+    /// was started: a file with nothing left to read, one already being read
+    /// and one that could not be read are not asked for again.
+    pub fn load_forge_file(
+        &mut self,
+        comparison: &ComparisonId,
+        file: &FileId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(job) = self.forge.borrow_mut().begin_file_read(comparison, file) else {
+            return false;
+        };
+        let generation = job.generation;
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    exchange::perform(&job.base, job.token.as_ref(), &job.requests)
+                })
+                .await;
+            let _ = this.update(cx, |host, cx| {
+                host.file_reads.remove(&generation);
+                if host
+                    .forge
+                    .borrow_mut()
+                    .finish_file_read(generation, outcome)
+                {
+                    host.refresh_loaded_view(cx);
+                    cx.notify();
+                }
+            });
+        });
+        self.file_reads.insert(generation, task);
+        true
+    }
+
+    /// Why the content of `file` could not be read, when it could not.
+    pub fn forge_file_problem(&self, comparison: &ComparisonId, file: &FileId) -> Option<String> {
+        self.forge
+            .borrow()
+            .file_problem(comparison, file)
+            .map(str::to_owned)
+    }
+
+    /// Whether the content of `file` is being read now.
+    pub fn forge_file_is_being_read(&self, comparison: &ComparisonId, file: &FileId) -> bool {
+        self.forge.borrow().file_is_being_read(comparison, file)
     }
 
     /// The discussion of the opened review: loading, loaded, unreadable, or

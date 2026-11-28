@@ -610,6 +610,7 @@ impl Proofread {
         let detail_observer = cx.observe(&detail, |this, _, cx| {
             this.note_review(cx);
             this.advance_file_filter(cx);
+            this.read_shown_forge_file(cx);
         });
         let draft_focus = cx.focus_handle().tab_stop(true);
         let reply_focus = cx.focus_handle().tab_stop(true);
@@ -661,6 +662,7 @@ impl Proofread {
             this.drop_review_of_unloaded_provider(cx);
             this.advance_forge_resume(cx);
             this.show_opened_review(cx);
+            this.show_forge_file_content(cx);
             this.advance_forge_revisions(cx);
             this.advance_forge_update(cx);
             this.note_review(cx);
@@ -1146,6 +1148,79 @@ impl Proofread {
             self.finish_forge_resume(cx);
             self.note_review(cx);
         }
+    }
+
+    /// Read the content of the file the reviewer has opened, when the pull
+    /// request's provider listed it without its content.
+    ///
+    /// A pull request of many files lists every file and leaves each side to be
+    /// read when its file is opened, so opening the pull request does not take
+    /// two reads per file. The host asks nothing for a file with nothing left to
+    /// read, nor again for one it is already reading or could not read.
+    fn read_shown_forge_file(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.active, Some(ActiveSource::Forge { .. })) {
+            return;
+        }
+        let waiting = {
+            let detail = self.detail.read(cx);
+            let (Some(comparison), Some(file)) = (detail.comparison(), detail.selected_file_id())
+            else {
+                return;
+            };
+            comparison
+                .file(&file)
+                .is_some_and(|changed| {
+                    [changed.original(), changed.modified()]
+                        .into_iter()
+                        .any(|side| {
+                            side.version()
+                                .and_then(|version| version.content().as_unloaded())
+                                .is_some_and(|unloaded| unloaded.later().is_some())
+                        })
+                })
+                .then(|| (comparison.id().clone(), file))
+        };
+        if let Some((comparison, file)) = waiting {
+            self.extensions.update(cx, |host, cx| {
+                host.load_forge_file(&comparison, &file, cx);
+            });
+        }
+    }
+
+    /// Show the content the host has read since the comparison on screen was
+    /// presented.
+    ///
+    /// The host holds the opened review and fills a file's content into it when
+    /// the read finishes. The comparison on screen is then the same comparison
+    /// with less loaded, so it is presented again where the reviewer is: the same
+    /// file, the same change, and a visit to the file goes on.
+    fn show_forge_file_content(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.active, Some(ActiveSource::Forge { .. })) {
+            return;
+        }
+        let Some(selected) = self.selected.clone() else {
+            return;
+        };
+        let Some(current) = self.comparison_for(&selected, cx) else {
+            return;
+        };
+        let (shown, position) = {
+            let detail = self.detail.read(cx);
+            (detail.comparison().cloned(), detail.position())
+        };
+        let Some(shown) = shown else {
+            return;
+        };
+        if shown.id() != current.id() || shown == current {
+            return;
+        }
+        self.detail.update(cx, |detail, cx| {
+            if let Some(position) = position {
+                detail.land_next_on(position);
+            }
+            detail.carry_visit_into(&current);
+            detail.show(&current, cx);
+        });
     }
 
     /// Switch the workspace to a forge provider the loaded plugin declared.
@@ -4966,11 +5041,17 @@ impl Proofread {
             SelectedEntry::Sample(commit) => self.render_sample_metadata(commit, cx),
             SelectedEntry::Forge { review, comparison } => {
                 let unsupported = self.revision_check_unsupported_by(cx);
+                let file_problem = self.detail.read(cx).selected_file_id().and_then(|file| {
+                    self.extensions
+                        .read(cx)
+                        .forge_file_problem(comparison.id(), &file)
+                });
                 render_forge_metadata(
                     review,
                     comparison,
                     self.description_open,
                     unsupported.as_deref(),
+                    file_problem,
                     cx,
                 )
             }
@@ -5349,6 +5430,7 @@ fn render_forge_metadata(
     comparison: &Comparison,
     description_open: bool,
     check_unsupported_by: Option<&str>,
+    file_problem: Option<String>,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
     let check = check_button(check_unsupported_by, cx);
@@ -5508,6 +5590,18 @@ fn render_forge_metadata(
                         .child(target),
                 ),
         )
+        .when_some(file_problem, |this, problem| {
+            this.child(
+                div()
+                    .id("proofread-file-read-problem")
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(problem.clone())
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(problem),
+            )
+        })
         .when(!comparison.modes_known(), |this| {
             this.child(
                 div()

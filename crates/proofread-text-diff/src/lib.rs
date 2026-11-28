@@ -152,6 +152,9 @@ fn describe_side(side: &FileSide) -> String {
     };
     let content = version.content();
     if let Some(unloaded) = content.as_unloaded() {
+        if unloaded.later().is_some() {
+            return format!("{}, read when the file is opened", unloaded.media_type());
+        }
         return format!(
             "{}, content not loaded",
             kind_and_size(unloaded.media_type(), unloaded.schema(), unloaded.size())

@@ -201,6 +201,43 @@ impl ReviewSet {
             .find_map(|review| review.comparison(id).map(|comparison| (review, comparison)))
     }
 
+    /// The same set after a source read content it had not loaded: the file
+    /// `file` of comparison `comparison` with the given sides' content, and
+    /// nothing else changed. `None` when the set has no such file.
+    pub fn with_file_content(
+        &self,
+        comparison: &ComparisonId,
+        file: &crate::FileId,
+        original: Option<crate::Content>,
+        modified: Option<crate::Content>,
+    ) -> Option<Self> {
+        let loaded = self
+            .comparison(comparison)?
+            .file(file)?
+            .with_content(original, modified);
+        let reviews = self
+            .reviews
+            .iter()
+            .map(|review| match review.comparison(comparison) {
+                Some(held) => Review {
+                    metadata: review.metadata.clone(),
+                    comparisons: review
+                        .comparisons
+                        .iter()
+                        .map(|other| {
+                            if other.id() == held.id() {
+                                held.with_file(loaded.clone())
+                            } else {
+                                other.clone()
+                            }
+                        })
+                        .collect(),
+                },
+                None => review.clone(),
+            });
+        Some(Self::new(self.source.clone(), reviews))
+    }
+
     /// Every comparison in the set, in review then comparison order.
     pub fn comparisons(&self) -> impl Iterator<Item = &Comparison> {
         self.reviews

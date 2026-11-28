@@ -650,6 +650,7 @@ impl ForgeState {
         self.write_job = None;
         self.forget_submission();
         self.forget_revisions();
+        self.forget_file_reads();
     }
 
     /// A number that changes whenever the discussion or the reply does, so a

@@ -428,6 +428,11 @@ impl Proofread {
                 message.to_owned(),
                 &[ForgeAction::OpenAnother],
             ),
+            ForgeFailureKind::TooLarge => (
+                "proofread-forge-too-large",
+                message.to_owned(),
+                &[ForgeAction::OpenAnother],
+            ),
             ForgeFailureKind::Unreachable => (
                 "proofread-forge-unreachable",
                 format!("{message} Check your connection and try again."),

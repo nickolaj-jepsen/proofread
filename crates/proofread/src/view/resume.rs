@@ -649,7 +649,9 @@ fn forge_reason(
             format!("{message} Check your connection and try again."),
             None,
         ),
-        ForgeFailureKind::NotFound | ForgeFailureKind::Other => (message.to_owned(), None),
+        ForgeFailureKind::NotFound | ForgeFailureKind::TooLarge | ForgeFailureKind::Other => {
+            (message.to_owned(), None)
+        }
     }
 }
 

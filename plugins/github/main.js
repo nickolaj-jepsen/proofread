@@ -14,16 +14,28 @@
 // function again with the responses. File content is referred to by response id
 // and read by the host, so it never crosses the script runtime.
 //
-// Opening a pull request takes four rounds:
+// Opening a pull request takes up to six rounds:
 //   1. the pull request itself (title, description, base and head revisions);
-//   2. the comparison of those two revisions (the merge base and changed files);
+//   2. the comparison of those two revisions (the merge base and changed files),
+//      a page of 100 at a time by following `Link: rel="next"` up to
+//      COMPARE_PAGES pages; the files of every page are joined, once each. A
+//      pull request with more than MAX_FILES files cannot be opened in full and
+//      is refused as "too large", in words, with its file count when known;
 //   3. the file modes of the changed files on each side (GitHub's comparison
 //      names none): the Git trees of the merge base and of the head, one read
 //      per directory a changed file lives in, or one recursive read per side
 //      when there are many directories. A tree that cannot be read (404,
 //      too large, `truncated`) leaves the modes unknown; the review still
 //      opens and the workspace says modes are not known for it;
-//   4. the content of each changed file on each side.
+//   4. the content of each changed file on each side, but only for a pull
+//      request of up to EAGER_FILES files. A larger one lists every file as a
+//      compact row whose sides are *read later* (see `row` and the comparison's
+//      `later` templates): the host reads a file's two sides only when the
+//      reviewer opens that file, so opening a pull request of 250 files does
+//      not take 500 reads, and the answer fits the script runtime's allowance
+//      of 4096 values and 1024 object keys. A side read later carries the
+//      identity GitHub gives its content (the blob id), so coverage and
+//      mode-only detection do not depend on the content having been read.
 //
 // A request may name `pinned` revisions: the base and head a reviewer already
 // read. Rounds 2 and 3 then use those revisions, not the ones the pull request
@@ -86,7 +98,14 @@ const RAW_ACCEPT = "application/vnd.github.raw+json";
 const MAX_TITLE = 120;
 const MAX_DESCRIPTION = 7800;
 const MAX_CONTEXT = 200;
-const MAX_FILES = 100;
+// GitHub's comparison lists at most 300 files, and the host accepts at most 300
+// in one comparison: the smaller of the two is the limit of a review.
+const MAX_FILES = 300;
+const COMPARE_PAGES = 3;
+// A pull request of up to this many files is read in full when it opens (two
+// reads per file, at most 128 reads in one round); a larger one reads each
+// file when it is opened.
+const EAGER_FILES = 40;
 // Reading file modes: up to this many directories per side are read one tree
 // each (non-recursive); a pull request that touches more reads one recursive
 // tree per side instead.
@@ -120,6 +139,32 @@ function encodePath(path) {
   return path.split("/").map(encodeURIComponent).join("/");
 }
 
+// A short stable name for a path, for an identity that has no blob id to use.
+function fnv(text) {
+  let hash = 0x811c9dc5;
+  for (const char of text) {
+    hash ^= char.codePointAt(0);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+// One changed file of a large pull request as a compact row (see the contract:
+// an object per file would spend the script runtime's allowance of 1024 object
+// keys on a few hundred files): [path, original path, original, modified], each
+// side null or [mode, identity].
+function row(side) {
+  const of = (part) => (part ? [part.mode ?? null, part.identity] : null);
+  return [
+    side.file.filename,
+    side.file.status === "renamed" && side.file.previous_filename
+      ? side.file.previous_filename
+      : null,
+    of(side.original),
+    of(side.modified),
+  ];
+}
+
 function parentOf(path) {
   const slash = path.lastIndexOf("/");
   return slash < 0 ? "" : path.slice(0, slash);
@@ -140,7 +185,7 @@ function treeReads(base, sha, side, paths) {
   return [{ id: `t${side}r`, directory: null, path: `${base}/git/trees/${sha}?recursive=1` }];
 }
 
-// What the reads of one side say: path -> mode, or null when any tree could
+// What the reads of one side say: path -> {mode, sha}, or null when any tree could
 // not be read whole (so the side's modes are not known).
 function readModes(reads, responses) {
   const modes = new Map();
@@ -157,7 +202,7 @@ function readModes(reads, responses) {
     for (const entry of tree.tree) {
       if (typeof entry.mode !== "string") continue;
       const prefix = read.directory ? `${read.directory}/` : "";
-      modes.set(`${prefix}${entry.path}`, entry.mode);
+      modes.set(`${prefix}${entry.path}`, { mode: entry.mode, sha: entry.sha });
     }
   }
   return modes;
@@ -203,6 +248,65 @@ function parse(response) {
   return JSON.parse(response.text);
 }
 
+// A pull request is too large for a review it cannot open in full: said as
+// its own state, with what the limit is and what the pull request has.
+function tooLarge(generation, provider, count, why) {
+  const has = count == null
+    ? `This pull request may change more than ${MAX_FILES} files`
+    : `This pull request changes ${count} files`;
+  return answer(generation, provider, {
+    schema: FAILURE_SCHEMA,
+    kind: "too-large",
+    message: `${has}. ${why ?? `Proofread opens at most ${MAX_FILES} files in one review, which is also all GitHub's comparison lists`}, so this review cannot be opened in full.`,
+  });
+}
+
+// What the comparison of two revisions says, read a page at a time (GitHub's
+// comparison answers `per_page` files and commits per page and links the next
+// page with `Link: rel="next"`; the files of every page are joined, once each).
+// Returns one of:
+//   { need: request }   the next page to ask for;
+//   { failed: response } a page that was not a success;
+//   { unreadable: true } a page too large for the host to hand over;
+//   { mergeBase, files, commits, total, cut } the whole comparison read, where
+//   `cut` says a page beyond COMPARE_PAGES was still linked.
+function readComparison(base, baseSha, headSha, responses) {
+  const pages = [];
+  for (let page = 1; page <= COMPARE_PAGES; page += 1) {
+    const path = page === 1
+      ? `${base}/compare/${baseSha}...${headSha}?per_page=100`
+      : nextPath(pages[page - 2]);
+    const response = responses.get(`compare${page}`);
+    if (!response) {
+      if (!path) break;
+      return { need: { id: `compare${page}`, path, accept: JSON_ACCEPT } };
+    }
+    if (response.status !== 200) return { failed: response };
+    if (typeof response.text !== "string") return { unreadable: true };
+    pages.push(response);
+  }
+  const parsed = pages.map((page) => JSON.parse(page.text));
+  const seen = new Set();
+  const files = [];
+  const commits = [];
+  for (const page of parsed) {
+    for (const file of page.files ?? []) {
+      if (!seen.has(file.filename)) {
+        seen.add(file.filename);
+        files.push(file);
+      }
+    }
+    commits.push(...(page.commits ?? []));
+  }
+  return {
+    mergeBase: parsed[0].merge_base_commit.sha,
+    files,
+    commits,
+    total: parsed[0].total_commits,
+    cut: pages.length === COMPARE_PAGES && nextPath(pages[pages.length - 1]) !== null,
+  };
+}
+
 function openPullRequest(generation, provider, url, pinned, responses) {
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
@@ -235,39 +339,32 @@ function openPullRequest(generation, provider, url, pinned, responses) {
   // The pull request's own file count describes its current revisions; it says
   // nothing about the revisions of a pull request that has moved on.
   const moved = Boolean(pinned) && (pinned.base !== pr.base.sha || pinned.head !== pr.head.sha);
-  if (!moved && pr.changed_files > MAX_FILES) {
-    return fail(
-      "failed",
-      `This pull request changes ${pr.changed_files} files; Proofread opens at most ${MAX_FILES} for now.`,
-    );
-  }
+  if (!moved && pr.changed_files > MAX_FILES) return tooLarge(generation, provider, pr.changed_files);
 
-  // Round 2: the comparison, which names the merge base and the changed files.
-  const comparison = responses.get("compare");
-  if (!comparison) {
-    return fetch([
-      {
-        id: "compare",
-        path: `${base}/compare/${baseSha}...${headSha}?per_page=100`,
-        accept: JSON_ACCEPT,
-      },
-    ]);
-  }
-  const compareRefusal = refusal(generation, provider, comparison, "comparison");
-  if (compareRefusal) return compareRefusal;
-  const compared = parse(comparison);
-  const mergeBase = compared.merge_base_commit.sha;
-  const changed = compared.files ?? [];
-  if (moved && changed.length >= MAX_FILES) {
-    return fail(
-      "failed",
-      `These revisions may change more than ${MAX_FILES} files; Proofread opens at most ${MAX_FILES} for now.`,
+  // Round 2: the comparison, which names the merge base and the changed files,
+  // a page at a time.
+  const compared = readComparison(base, baseSha, headSha, responses);
+  if (compared.need) return fetch([compared.need]);
+  if (compared.failed) return refusal(generation, provider, compared.failed, "comparison");
+  if (compared.unreadable) {
+    return tooLarge(
+      generation,
+      provider,
+      moved ? null : pr.changed_files,
+      "GitHub's comparison of this pull request is larger than Proofread can read",
     );
+  }
+  const mergeBase = compared.mergeBase;
+  const changed = compared.files;
+  if (compared.cut || changed.length > MAX_FILES || (moved && changed.length >= MAX_FILES)) {
+    return tooLarge(generation, provider, moved ? null : pr.changed_files);
   }
   if (!moved && changed.length < pr.changed_files) {
-    return fail(
-      "failed",
-      `GitHub listed ${changed.length} of the ${pr.changed_files} changed files; the rest cannot be shown yet.`,
+    return tooLarge(
+      generation,
+      provider,
+      pr.changed_files,
+      `GitHub listed ${changed.length} of them and no more`,
     );
   }
 
@@ -294,6 +391,7 @@ function openPullRequest(generation, provider, url, pinned, responses) {
   const modesKnown = originalModes !== null && modifiedModes !== null;
 
   // Round 4: each changed file's content at the merge base and at the head.
+  const lazy = changed.length > EAGER_FILES;
   const sides = changed.map((file, index) => {
     const status = file.status;
     const hasOriginal = status !== "added" && status !== "copied";
@@ -305,21 +403,27 @@ function openPullRequest(generation, provider, url, pinned, responses) {
         ? {
             id: `o${index}`,
             path: `${base}/contents/${encodePath(originalPath)}?ref=${mergeBase}`,
-            mode: modesKnown ? originalModes.get(originalPath) : undefined,
+            mode: modesKnown ? originalModes.get(originalPath)?.mode : undefined,
+            // GitHub's id for that content; without trees, the merge base and
+            // the path name it (it changes only if the merge base does).
+            identity: (modesKnown && originalModes.get(originalPath)?.sha) ||
+              `rev-${mergeBase.slice(0, 12)}-${fnv(originalPath)}`,
           }
         : null,
       modified: hasModified
         ? {
             id: `m${index}`,
             path: `${base}/contents/${encodePath(file.filename)}?ref=${headSha}`,
-            mode: modesKnown ? modifiedModes.get(file.filename) : undefined,
+            mode: modesKnown ? modifiedModes.get(file.filename)?.mode : undefined,
+            identity: file.sha || (modesKnown && modifiedModes.get(file.filename)?.sha) ||
+              `rev-${headSha.slice(0, 12)}-${fnv(file.filename)}`,
           }
         : null,
     };
   });
-  const wanted = sides
-    .flatMap((side) => [side.original, side.modified])
-    .filter((side) => side !== null);
+  const wanted = lazy
+    ? []
+    : sides.flatMap((side) => [side.original, side.modified]).filter((side) => side !== null);
   if (wanted.some((side) => !responses.has(side.id))) {
     return fetch(
       wanted.map((side) => ({ id: side.id, path: side.path, accept: RAW_ACCEPT, body: "content" })),
@@ -364,7 +468,18 @@ function openPullRequest(generation, provider, url, pinned, responses) {
             id: `${id}@${baseSha.slice(0, 12)}..${headSha.slice(0, 12)}`,
             original: { id: mergeBase, label: `${shorten(baseName, 80)}@${mergeBase.slice(0, 7)}` },
             modified: { id: headSha, label: `${shorten(headName, 80)}@${headSha.slice(0, 7)}` },
-            files: sides.map((side) => ({
+            // A pull request too large to read in full lists every file as a
+            // row and says where a side is read from when its file is opened.
+            ...(lazy
+              ? {
+                  later: {
+                    original: `${base}/contents/{path}?ref=${mergeBase}`,
+                    modified: `${base}/contents/{path}?ref=${headSha}`,
+                    accept: RAW_ACCEPT,
+                  },
+                }
+              : {}),
+            files: lazy ? sides.map(row) : sides.map((side) => ({
               path: side.file.filename,
               // A renamed file names the path it had, so the reader shows a
               // rename instead of a modification at the new path.
@@ -682,8 +797,10 @@ function diffLines(patch) {
 // be checked beforehand, so its comments are sent as they are and GitHub's own
 // answer is shown if it refuses them; nothing is moved anywhere else.
 function linesOutsideTheDiff(findings, compared) {
-  const files = new Map((compared.files ?? []).map((file) => [file.filename, file]));
-  const complete = (compared.files ?? []).length < MAX_FILES;
+  const files = new Map(compared.files.map((file) => [file.filename, file]));
+  // A comparison cut off by the pages bound lists only some of the files: a file
+  // it does not list may still be in the pull request.
+  const complete = !compared.cut && compared.files.length < MAX_FILES;
   const outside = [];
   for (const found of findings) {
     if (found.kind !== "line") continue;
@@ -707,6 +824,8 @@ function linesOutsideTheDiff(findings, compared) {
 function prepareSubmission(generation, provider, url, operation, responses) {
   const fail = (kind, message) =>
     answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
+  const fetch = (requests) =>
+    answer(generation, provider, { schema: FETCH_SCHEMA, requests });
   const match = PULL_URL.exec(url);
   if (!match) return fail("failed", "That is not a GitHub pull request.");
   const [, owner, repo, number] = match;
@@ -724,7 +843,7 @@ function prepareSubmission(generation, provider, url, operation, responses) {
         ...(lines.length > 0
           ? [
               {
-                id: "compare",
+                id: "compare1",
                 path: `${base}/compare/${operation.base}...${operation.head}?per_page=100`,
                 accept: JSON_ACCEPT,
               },
@@ -737,9 +856,14 @@ function prepareSubmission(generation, provider, url, operation, responses) {
   if (refused) return refused;
   const login = shorten(parse(user).login, 100);
 
-  const compare = responses.get("compare");
-  if (lines.length > 0 && compare && compare.status === 200) {
-    const outside = linesOutsideTheDiff(lines, parse(compare));
+  // GitHub's diff of the pinned revisions, every page of it: a comment on a
+  // file that is on a later page must be found in the diff too.
+  const compared = lines.length > 0
+    ? readComparison(base, operation.base, operation.head, responses)
+    : null;
+  if (compared?.need) return fetch([compared.need]);
+  if (compared && compared.mergeBase) {
+    const outside = linesOutsideTheDiff(lines, compared);
     if (outside.length > 0) {
       const shown = outside.slice(0, 3).join("; ");
       const more = outside.length > 3 ? `; and ${outside.length - 3} more` : "";

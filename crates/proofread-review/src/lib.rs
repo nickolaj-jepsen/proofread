@@ -40,7 +40,7 @@ pub use branch::{BranchCommit, BranchComparison, BranchComparisonMode, PinnedRev
 pub use carry::{Carried, CarriedPlace, CarryReport, Shown, UnmatchedReason, carry};
 pub use comparison::{
     ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,
-    SideFacts, Snapshot, UnloadedContent,
+    ReadLater, SideFacts, Snapshot, UnloadedContent,
 };
 pub use coverage::{
     ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage, Hold,

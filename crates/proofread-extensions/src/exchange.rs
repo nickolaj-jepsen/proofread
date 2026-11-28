@@ -158,15 +158,7 @@ pub(crate) fn parse_requests(value: &ComponentDataValue) -> Result<Vec<ProviderR
         let path = path.ok_or_else(|| format!("{at} is missing `path`"))?;
         validate_path(&path).map_err(|problem| format!("{at}: {problem}"))?;
         if let Some(accept) = &accept
-            && (accept.is_empty()
-                || accept.len() > MAX_ACCEPT
-                || !accept.chars().all(|ch| {
-                    ch.is_ascii_alphanumeric()
-                        || matches!(
-                            ch,
-                            '/' | '+' | '.' | ';' | '=' | ',' | '-' | '_' | ' ' | '*'
-                        )
-                }))
+            && !is_media_type(accept)
         {
             return Err(format!("{at} accept is not a plain media type"));
         }
@@ -178,6 +170,19 @@ pub(crate) fn parse_requests(value: &ComponentDataValue) -> Result<Vec<ProviderR
         });
     }
     Ok(requests)
+}
+
+/// Whether `accept` is a plain media type a provider may ask for.
+pub(crate) fn is_media_type(accept: &str) -> bool {
+    !accept.is_empty()
+        && accept.len() <= MAX_ACCEPT
+        && accept.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(
+                    ch,
+                    '/' | '+' | '.' | ';' | '=' | ',' | '-' | '_' | ' ' | '*'
+                )
+        })
 }
 
 /// Whether `path` stays on the provider's own API origin.

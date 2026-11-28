@@ -101,6 +101,37 @@ pub struct UnloadedContent {
     media_type: Arc<str>,
     schema: Arc<str>,
     size: Option<u64>,
+    later: Option<ReadLater>,
+}
+
+/// Where a source can read content it did not load, when it is asked to.
+///
+/// The review model never interprets it: the source that declared it is the
+/// one that knows how to follow it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadLater {
+    path: Arc<str>,
+    accept: Option<Arc<str>>,
+}
+
+impl ReadLater {
+    /// Names where the content can be read, and how it is asked for.
+    pub fn new(path: impl Into<Arc<str>>, accept: Option<Arc<str>>) -> Self {
+        Self {
+            path: path.into(),
+            accept,
+        }
+    }
+
+    /// Where the content can be read, as the source named it.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The media type the content is asked for as, when the source named one.
+    pub fn accept(&self) -> Option<&str> {
+        self.accept.as_deref()
+    }
 }
 
 impl UnloadedContent {
@@ -111,6 +142,7 @@ impl UnloadedContent {
             media_type: media_type.into(),
             schema: schema.into(),
             size: Some(size),
+            later: None,
         }
     }
 
@@ -124,7 +156,20 @@ impl UnloadedContent {
             media_type: media_type.into(),
             schema: schema.into(),
             size: None,
+            later: None,
         }
+    }
+
+    /// Says the source can read this content when it is asked to, so a reader
+    /// can ask for it when the file is opened instead of having it up front.
+    pub fn read_later(mut self, later: ReadLater) -> Self {
+        self.later = Some(later);
+        self
+    }
+
+    /// Where the content can be read when it is wanted, if the source said.
+    pub fn later(&self) -> Option<&ReadLater> {
+        self.later.as_ref()
     }
 
     /// The media type the source declares for this content.
@@ -192,6 +237,15 @@ impl Content {
         size: u64,
     ) -> Self {
         Self::Unloaded(UnloadedContent::new(media_type, schema, size))
+    }
+
+    /// Describes text the source has not loaded and will read when asked: its
+    /// size is not known yet.
+    pub fn unloaded_to_read_later(later: ReadLater) -> Self {
+        Self::Unloaded(
+            UnloadedContent::unknown_size(Self::TEXT_MEDIA_TYPE, Self::TEXT_SCHEMA)
+                .read_later(later),
+        )
     }
 
     /// Describes content whose size the source cannot report.
@@ -442,6 +496,25 @@ impl ChangedFile {
         &self.id
     }
 
+    /// The same file with content its source has now read: each given content
+    /// replaces that side's (a missing side stays missing), and every path,
+    /// mode and content identity stays exactly as it was.
+    pub fn with_content(&self, original: Option<Content>, modified: Option<Content>) -> Self {
+        let swap = |side: &FileSide, content: Option<Content>| match (side, content) {
+            (FileSide::Present(version), Some(content)) => FileSide::Present(FileVersion {
+                path: version.path.clone(),
+                content,
+                facts: version.facts.clone(),
+            }),
+            (side, _) => side.clone(),
+        };
+        Self {
+            id: self.id.clone(),
+            original: swap(&self.original, original),
+            modified: swap(&self.modified, modified),
+        }
+    }
+
     /// The original side, or [`FileSide::Missing`] for an added file.
     pub fn original(&self) -> &FileSide {
         &self.original
@@ -591,6 +664,21 @@ impl Comparison {
     /// mode. A source that declares none, or only some, leaves this false.
     pub fn modes_known(&self) -> bool {
         self.files.iter().all(ChangedFile::modes_known)
+    }
+
+    /// The same comparison with `replacement` in place of the file of its
+    /// identity, in the same position; the comparison itself when it has none.
+    pub fn with_file(&self, replacement: ChangedFile) -> Self {
+        let mut files = self.files.clone();
+        if let Some(slot) = files.iter_mut().find(|file| file.id() == replacement.id()) {
+            *slot = replacement;
+        }
+        Self {
+            id: self.id.clone(),
+            original: self.original.clone(),
+            modified: self.modified.clone(),
+            files,
+        }
     }
 
     /// One changed file by its stable identity.

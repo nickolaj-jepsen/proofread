@@ -42,7 +42,7 @@ The access token is one file per provider under `accounts/` in the data director
 
 ## Read a branch review
 
-**Compare…** (Ctrl-Shift-D) reviews a feature branch against a target without checking either out; **Open pull request** reads a GitHub pull request in the same reader. The changed files are the navigator and the selected file's diff is the working view. In a window too narrow to keep the list beside a diff of useful width, the list gives up its column and the same files are one command away.
+**Compare…** (Ctrl-Shift-D) reviews a feature branch against a target without checking either out; **Open pull request** reads a GitHub pull request in the same reader. A pull request of up to 300 files opens from its link: GitHub's comparison is read a page of 100 files at a time and lists no more than 300. A pull request of more than 40 files lists every file at once and reads a file's content when you open it (a file that cannot be read says why and stays listed); one over 300 files says in words that it cannot be opened in full, with the limit and its file count. The changed files are the navigator and the selected file's diff is the working view. In a window too narrow to keep the list beside a diff of useful width, the list gives up its column and the same files are one command away.
 
 | Keys | Action |
 | --- | --- |

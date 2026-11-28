@@ -38,6 +38,7 @@ use proofread_review::{
 };
 
 mod discussion;
+mod later;
 mod revisions;
 mod submission;
 
@@ -109,8 +110,9 @@ const MAX_SNAPSHOT_ID: usize = 160;
 /// The longest snapshot label a provider may supply.
 const MAX_SNAPSHOT_LABEL: usize = 120;
 
-/// The most files one comparison may carry.
-const MAX_FILES: usize = 100;
+/// The most files one comparison may carry. GitHub's own comparison lists no
+/// more than this many, so a provider of that forge reaches the same limit.
+const MAX_FILES: usize = 300;
 
 /// The longest description a review may carry.
 const MAX_DESCRIPTION: usize = 8000;
@@ -392,6 +394,10 @@ pub enum ForgeFailureKind {
     NotFound,
     /// The forge could not be reached, or answered with a server error.
     Unreachable,
+    /// The review has more files than a review can carry, or more than the
+    /// forge lists, so it cannot be opened in full. The message says what the
+    /// limit is and how many files the review has.
+    TooLarge,
     /// Anything else, with the provider's or the host's own message.
     Other,
 }
@@ -403,6 +409,7 @@ impl ForgeFailureKind {
             "account-rejected" => Some(Self::AccountRejected),
             "not-found" => Some(Self::NotFound),
             "unavailable" => Some(Self::Unreachable),
+            "too-large" => Some(Self::TooLarge),
             "failed" => Some(Self::Other),
             _ => None,
         }
@@ -541,6 +548,10 @@ pub(crate) struct ForgeState {
     update_state: Option<ForgeUpdate>,
     update_job: Option<discussion::Job>,
     staged: Option<revisions::Staged>,
+    /// The files of the opened review whose content is being read because the
+    /// reviewer opened them, and the ones that could not be read.
+    file_reads: Vec<later::FileRead>,
+    file_problems: BTreeMap<(String, String), String>,
     /// The review being submitted, and the request that works on it.
     submit: submission::SubmitState,
 }
@@ -1392,7 +1403,11 @@ fn translate_comparison(
     seen: &mut std::collections::BTreeSet<String>,
 ) -> Result<Comparison, String> {
     let fields = as_object(value, at)?;
-    only(fields, &["id", "original", "modified", "files"], at)?;
+    only(
+        fields,
+        &["id", "original", "modified", "files", "later"],
+        at,
+    )?;
 
     let id = identity(field(fields, "id", at)?, "id", at, MAX_COMPARISON_ID)?;
     let comparison_id = format!("forge/{}/comparison/{id}", request.provider);
@@ -1423,10 +1438,19 @@ fn translate_comparison(
             files.len()
         ));
     }
+    let later = optional(fields, "later")
+        .map(|value| translate_later(value, &format!("{at} later")))
+        .transpose()?;
     let mut changed = Vec::with_capacity(files.len());
     for (position, file) in files.iter().enumerate() {
         let at = format!("{at} file {position}");
-        changed.push(translate_file(file, &at, responses, budget)?);
+        changed.push(translate_file(
+            file,
+            &at,
+            responses,
+            budget,
+            later.as_ref(),
+        )?);
     }
 
     Ok(Comparison::new(
@@ -1459,7 +1483,11 @@ fn translate_file(
     at: &str,
     responses: &[ProviderResponse],
     budget: &mut usize,
+    later: Option<&Later>,
 ) -> Result<ChangedFile, String> {
+    if let ComponentDataValue::Array(cells) = value {
+        return translate_row(cells, at, later);
+    }
     let fields = as_object(value, at)?;
     only(
         fields,
@@ -1504,10 +1532,166 @@ fn translate_file(
         previous.as_deref().unwrap_or(&path),
         original,
         original_mode,
+        None,
     );
-    let modified = side_of(&path, modified, modified_mode);
+    let modified = side_of(&path, modified, modified_mode, None);
     Ok(ChangedFile::new(FileId::new(path), original, modified))
 }
+
+/// Where a comparison's read-later sides are read from: one template for each
+/// side, in which `{path}` stands for the side's path, and the media type to ask
+/// for.
+struct Later {
+    original: String,
+    modified: String,
+    accept: Option<String>,
+}
+
+const PATH_MARK: &str = "{path}";
+
+fn translate_later(value: &ComponentDataValue, at: &str) -> Result<Later, String> {
+    let fields = as_object(value, at)?;
+    only(fields, &["original", "modified", "accept"], at)?;
+    let template = |name: &str| -> Result<String, String> {
+        let template = as_string(field(fields, name, at)?, &format!("{at} {name}"))?;
+        if template.matches(PATH_MARK).count() != 1 {
+            return Err(format!(
+                "{at} {name} must be a path with `{PATH_MARK}` in it exactly once"
+            ));
+        }
+        exchange::validate_path(&template.replace(PATH_MARK, "x"))
+            .map_err(|problem| format!("{at} {name}: {problem}"))?;
+        Ok(template.to_owned())
+    };
+    let accept = optional(fields, "accept")
+        .map(|value| as_string(value, &format!("{at} accept")))
+        .transpose()?;
+    if let Some(accept) = accept
+        && !exchange::is_media_type(accept)
+    {
+        return Err(format!("{at} accept is not a plain media type"));
+    }
+    Ok(Later {
+        original: template("original")?,
+        modified: template("modified")?,
+        accept: accept.map(str::to_owned),
+    })
+}
+
+/// `path` with each segment percent-encoded, as a URL path carries it.
+fn encode_path(path: &str) -> String {
+    path.split('/')
+        .map(|segment| {
+            let mut encoded = String::new();
+            for byte in segment.bytes() {
+                if byte.is_ascii_alphanumeric()
+                    || matches!(
+                        byte,
+                        b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+                    )
+                {
+                    encoded.push(char::from(byte));
+                } else {
+                    encoded.push_str(&format!("%{byte:02X}"));
+                }
+            }
+            encoded
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// One changed file as a compact row: `[path, original_path, original, modified]`.
+///
+/// A row exists so a review of hundreds of files fits the script runtime's
+/// allowance for one answer (4096 values and 1024 object keys, which an object
+/// per file would spend on its keys alone). Each side is `null` (the file has no
+/// such side) or `[mode, identity]`: the side's mode (or `null` when unknown)
+/// and the forge's own identity for its content, which the review needs because
+/// nothing of the content is loaded. The side is read when the file is opened,
+/// from the comparison's `later` template for that side.
+fn translate_row(
+    cells: &[ComponentDataValue],
+    at: &str,
+    later: Option<&Later>,
+) -> Result<ChangedFile, String> {
+    let [path, previous, original, modified] = cells else {
+        return Err(format!(
+            "{at} is a row of four values (path, original path, original side, modified \
+             side); got {}",
+            cells.len()
+        ));
+    };
+    let path = text(path, "path", at, MAX_PATH)?;
+    let previous = match previous {
+        ComponentDataValue::Null => None,
+        other => Some(text(other, "original_path", at, MAX_PATH)?),
+    };
+    let original_path = previous.clone().unwrap_or_else(|| path.clone());
+    let side = |cell: &ComponentDataValue,
+                name: &str,
+                side_path: &str,
+                template: fn(&Later) -> &str|
+     -> Result<FileSide, String> {
+        let ComponentDataValue::Array(parts) = cell else {
+            return if matches!(cell, ComponentDataValue::Null) {
+                Ok(FileSide::Missing)
+            } else {
+                Err(format!("{at} {name} must be null or [mode, identity]"))
+            };
+        };
+        let [mode_cell, identity_cell] = parts.as_slice() else {
+            return Err(format!("{at} {name} must be null or [mode, identity]"));
+        };
+        let later = later.ok_or_else(|| {
+            format!("{at} reads {name} later, but its comparison names no `later` templates")
+        })?;
+        let mode = match mode_cell {
+            ComponentDataValue::Null => None,
+            other => Some(mode_text(other, &format!("{name} mode"), at)?),
+        };
+        let identity = match identity_cell {
+            ComponentDataValue::Null => None,
+            other => Some(identity(
+                other,
+                &format!("{name} identity"),
+                at,
+                MAX_CONTENT_ID,
+            )?),
+        };
+        let Some(identity) = identity else {
+            return Err(format!(
+                "{at} {name} needs an identity: nothing of its content is loaded, so without \
+                 one it could not tell one change from another"
+            ));
+        };
+        let expanded = template(later).replacen(PATH_MARK, &encode_path(side_path), 1);
+        exchange::validate_path(&expanded)
+            .map_err(|problem| format!("{at} {name} read path: {problem}"))?;
+        let content = Content::unloaded_to_read_later(proofread_review::ReadLater::new(
+            expanded,
+            later.accept.as_deref().map(Into::into),
+        ));
+        let mut facts = SideFacts::new().with_identity(identity);
+        if let Some(mode) = mode {
+            facts = facts.with_mode(mode);
+        }
+        Ok(FileSide::present_with(side_path, content, facts))
+    };
+    let original = side(original, "original", &original_path, |later| {
+        &later.original
+    })?;
+    let modified = side(modified, "modified", &path, |later| &later.modified)?;
+    if original.is_missing() && modified.is_missing() {
+        return Err(format!(
+            "{at} path `{path}`: a changed file needs at least one side"
+        ));
+    }
+    Ok(ChangedFile::new(FileId::new(path), original, modified))
+}
+
+/// The most characters a content identity carries.
+const MAX_CONTENT_ID: usize = 128;
 
 /// The most characters a file mode carries (Git writes six octal digits).
 const MAX_MODE: usize = 8;
@@ -1527,24 +1711,41 @@ fn mode(
             "{at} declares `{name}` for a side the file does not have"
         ));
     }
+    mode_text(value, name, at).map(Some)
+}
+
+/// A file mode: one to eight octal digits, such as `100644`.
+fn mode_text(value: &ComponentDataValue, name: &str, at: &str) -> Result<String, String> {
     let value = as_string(value, &format!("{at} {name}"))?;
     if value.is_empty() || value.len() > MAX_MODE || !value.chars().all(|ch| ch.is_digit(8)) {
         return Err(format!(
             "{at} {name} must be one to {MAX_MODE} octal digits, such as `100644`; got {value:?}"
         ));
     }
-    Ok(Some(value.to_owned()))
+    Ok(value.to_owned())
 }
 
 /// One explicit file side: present content, or an explicit missing side.
-fn side_of(path: &str, content: Option<Content>, mode: Option<String>) -> FileSide {
-    match (content, mode) {
-        (Some(content), Some(mode)) => {
-            FileSide::present_with(path, content, SideFacts::new().with_mode(mode))
-        }
-        (Some(content), None) => FileSide::present(path, content),
-        (None, _) => FileSide::Missing,
+fn side_of(
+    path: &str,
+    content: Option<Content>,
+    mode: Option<String>,
+    identity: Option<String>,
+) -> FileSide {
+    let Some(content) = content else {
+        return FileSide::Missing;
+    };
+    if mode.is_none() && identity.is_none() {
+        return FileSide::present(path, content);
     }
+    let mut facts = SideFacts::new();
+    if let Some(mode) = mode {
+        facts = facts.with_mode(mode);
+    }
+    if let Some(identity) = identity {
+        facts = facts.with_identity(identity);
+    }
+    FileSide::present_with(path, content, facts)
 }
 
 /// One side's content, or `None` when the provider declared it absent.
@@ -2795,5 +2996,360 @@ mod tests {
             .expect_err("a mode is a short run of octal digits");
             assert!(refused.contains("modified_mode"), "{bad:?}: {refused}");
         }
+    }
+    /// A comparison that names where a side is read from when its file opens.
+    fn with_later(comparison: ComponentDataValue) -> ComponentDataValue {
+        let ComponentDataValue::Object(mut fields) = comparison else {
+            unreachable!("a comparison is an object")
+        };
+        fields.push((
+            "later".to_owned(),
+            object(vec![
+                ("original", string("/repos/o/r/contents/{path}?ref=aaa")),
+                ("modified", string("/repos/o/r/contents/{path}?ref=bbb")),
+                ("accept", string("application/vnd.github.raw+json")),
+            ]),
+        ));
+        ComponentDataValue::Object(fields)
+    }
+
+    fn later_side(mode: Option<&str>, identity: Option<&str>) -> ComponentDataValue {
+        let cell = |value: Option<&str>| value.map_or(absent(), string);
+        array(vec![cell(mode), cell(identity)])
+    }
+
+    fn row(
+        path: &str,
+        original_path: Option<&str>,
+        original: ComponentDataValue,
+        modified: ComponentDataValue,
+    ) -> ComponentDataValue {
+        array(vec![
+            string(path),
+            original_path.map_or(absent(), string),
+            original,
+            modified,
+        ])
+    }
+
+    fn translate_rows(rows: Vec<ComponentDataValue>) -> Result<Comparison, String> {
+        let (_state, request) = request();
+        let value = result(
+            &request,
+            vec![review(
+                "octo/proofread#12",
+                vec![with_later(comparison("c", rows))],
+            )],
+        );
+        translate_result(&value, &request).map(|set| set.reviews()[0].comparisons()[0].clone())
+    }
+
+    #[test]
+    fn a_compact_row_describes_a_file_whose_sides_are_read_when_it_is_opened() {
+        let comparison = translate_rows(vec![row(
+            "src/a b.rs",
+            Some("src/old.rs"),
+            later_side(Some("100644"), Some("abc123")),
+            later_side(Some("100755"), Some("def456")),
+        )])
+        .expect("a row is a file");
+        let file = &comparison.files()[0];
+        let original = file.original().version().expect("an original side");
+        let modified = file.modified().version().expect("a modified side");
+        assert_eq!(
+            (original.path(), modified.path()),
+            ("src/old.rs", "src/a b.rs")
+        );
+        assert_eq!(
+            (original.mode(), modified.mode()),
+            (Some("100644"), Some("100755"))
+        );
+        assert_eq!(
+            (original.identity(), modified.identity()),
+            (Some("abc123"), Some("def456"))
+        );
+        let later = |version: &proofread_review::FileVersion| {
+            version
+                .content()
+                .as_unloaded()
+                .and_then(|unloaded| unloaded.later())
+                .map(|later| (later.path().to_owned(), later.accept().map(str::to_owned)))
+        };
+        assert_eq!(
+            later(original),
+            Some((
+                "/repos/o/r/contents/src/old.rs?ref=aaa".to_owned(),
+                Some("application/vnd.github.raw+json".to_owned())
+            )),
+            "the original is read at the path it had"
+        );
+        assert_eq!(
+            later(modified).map(|(path, _)| path),
+            Some("/repos/o/r/contents/src/a%20b.rs?ref=bbb".to_owned()),
+            "each segment of the path is encoded"
+        );
+    }
+
+    #[test]
+    fn a_mode_only_change_is_identified_among_files_not_read_yet() {
+        let comparison = translate_rows(vec![
+            row(
+                "tool.sh",
+                None,
+                later_side(Some("100644"), Some("same")),
+                later_side(Some("100755"), Some("same")),
+            ),
+            row(
+                "edited.sh",
+                None,
+                later_side(Some("100644"), Some("one")),
+                later_side(Some("100755"), Some("two")),
+            ),
+        ])
+        .expect("rows");
+        assert_eq!(
+            comparison.files()[0].status(),
+            proofread_review::FileStatus::ModeChanged,
+            "equal blob identities and different modes"
+        );
+        assert_eq!(
+            comparison.files()[1].status(),
+            proofread_review::FileStatus::Modified,
+            "different identities are an edit, not a mode-only change"
+        );
+        assert!(comparison.modes_known());
+    }
+
+    #[test]
+    fn a_compact_row_that_breaks_the_contract_is_refused_with_its_place() {
+        let side = || later_side(None, Some("abc"));
+        for (rows, wanted) in [
+            (
+                vec![row("a.rs", None, later_side(None, None), side())],
+                "identity",
+            ),
+            (
+                vec![array(vec![string("a.rs"), absent(), side()])],
+                "four values",
+            ),
+            (
+                vec![row(
+                    "a.rs",
+                    None,
+                    later_side(Some("rwx"), Some("abc")),
+                    side(),
+                )],
+                "mode",
+            ),
+            (
+                vec![row("a.rs", Some("a.rs"), absent(), absent())],
+                "at least one side",
+            ),
+        ] {
+            let refused = translate_rows(rows).expect_err("refused");
+            assert!(refused.contains(wanted), "{wanted}: {refused}");
+            assert!(refused.contains("file 0"), "{refused}");
+        }
+        // Without the comparison's own templates there is nowhere to read from.
+        let (_state, request) = request();
+        let value = result(
+            &request,
+            vec![review(
+                "octo/proofread#12",
+                vec![comparison(
+                    "c",
+                    vec![row("a.rs", None, absent(), later_side(None, Some("abc")))],
+                )],
+            )],
+        );
+        let refused = translate_result(&value, &request).expect_err("no templates");
+        assert!(refused.contains("later"), "{refused}");
+        // A template that is not a path of the provider's own API is refused.
+        for template in [
+            "//elsewhere/{path}",
+            "/contents/{path}/{path}",
+            "/contents/fixed",
+        ] {
+            let ComponentDataValue::Object(mut fields) =
+                with_later(comparison("c", vec![row("a.rs", None, absent(), side())]))
+            else {
+                unreachable!()
+            };
+            for (name, value) in &mut fields {
+                if name == "later" {
+                    *value = object(vec![
+                        ("original", string(template)),
+                        ("modified", string(template)),
+                    ]);
+                }
+            }
+            let value = result(
+                &request,
+                vec![review(
+                    "octo/proofread#12",
+                    vec![ComponentDataValue::Object(fields)],
+                )],
+            );
+            let refused = translate_result(&value, &request).expect_err("a bad template");
+            assert!(refused.contains("later"), "{template}: {refused}");
+        }
+    }
+
+    /// A state with an opened review of two read-later files.
+    fn state_with_unread_files() -> (ForgeState, ComparisonId) {
+        let mut state = ForgeState::default();
+        state.begin_load("dev.proofread.fixture.comparison");
+        let options = ProviderOptions {
+            api_base: Some("https://api.example.test".to_owned()),
+            ..ProviderOptions::default()
+        };
+        let token = state
+            .register_provider("fixture-forge", "Fixture forge", options)
+            .expect("declared");
+        state.finish_load("dev.proofread.fixture.comparison");
+        assert!(state.request_reviews("fixture-forge"));
+        let request = state.request_for("fixture-forge").cloned().unwrap();
+        let value = result(
+            &request,
+            vec![review(
+                "octo/proofread#12",
+                vec![with_later(comparison(
+                    "c",
+                    vec![
+                        row(
+                            "a.rs",
+                            None,
+                            later_side(None, Some("a1")),
+                            later_side(None, Some("a2")),
+                        ),
+                        row("b.rs", None, absent(), later_side(None, Some("b2"))),
+                    ],
+                ))],
+            )],
+        );
+        let set = translate_result(&value, &request).expect("rows");
+        let comparison = set.reviews()[0].comparisons()[0].id().clone();
+        assert!(state.store_result(token, request.generation(), "fixture-forge", set));
+        (state, comparison)
+    }
+
+    fn body(id: &str, status: u16, text: &str) -> ProviderResponse {
+        ProviderResponse {
+            id: id.to_owned(),
+            status,
+            authenticated: false,
+            body_use: BodyUse::Content,
+            body: Some(text.as_bytes().to_vec()),
+            link: None,
+        }
+    }
+
+    #[test]
+    fn a_files_content_is_read_once_when_asked_for_and_the_opened_review_then_holds_it() {
+        let (mut state, comparison) = state_with_unread_files();
+        let file = FileId::new("a.rs");
+        let job = state
+            .begin_file_read(&comparison, &file)
+            .expect("two sides wait to be read");
+        let paths: Vec<_> = job
+            .requests
+            .iter()
+            .map(|r| (r.id.as_str(), r.path.as_str()))
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                ("original", "/repos/o/r/contents/a.rs?ref=aaa"),
+                ("modified", "/repos/o/r/contents/a.rs?ref=bbb"),
+            ]
+        );
+        assert!(job.requests.iter().all(|r| r.body == BodyUse::Content));
+        assert!(
+            state.begin_file_read(&comparison, &file).is_none(),
+            "a read under way is not started twice"
+        );
+        assert!(state.file_is_being_read(&comparison, &file));
+
+        let responses = vec![
+            body("original", 200, "one\n"),
+            body("modified", 200, "two\n"),
+        ];
+        assert!(state.finish_file_read(job.generation, Ok(responses)));
+        let loaded = state.reviews().unwrap().comparison(&comparison).unwrap();
+        let changed = loaded.file(&file).unwrap();
+        assert_eq!(
+            changed.original().version().unwrap().content().as_text(),
+            Some("one\n")
+        );
+        assert_eq!(
+            changed.modified().version().unwrap().content().as_text(),
+            Some("two\n")
+        );
+        assert_eq!(
+            changed.modified().version().unwrap().identity(),
+            Some("a2"),
+            "the identity the provider declared outlives the read"
+        );
+        assert!(
+            loaded
+                .file(&FileId::new("b.rs"))
+                .unwrap()
+                .modified()
+                .version()
+                .unwrap()
+                .content()
+                .as_unloaded()
+                .is_some(),
+            "no other file was read"
+        );
+        assert!(
+            state.begin_file_read(&comparison, &file).is_none(),
+            "nothing is left to read"
+        );
+    }
+
+    #[test]
+    fn a_file_the_forge_will_not_give_stays_unread_says_why_and_is_not_asked_again() {
+        let (mut state, comparison) = state_with_unread_files();
+        let file = FileId::new("b.rs");
+        let job = state.begin_file_read(&comparison, &file).expect("a read");
+        assert!(state.finish_file_read(job.generation, Ok(vec![body("modified", 404, "")])));
+        let problem = state.file_problem(&comparison, &file).expect("a reason");
+        assert!(
+            problem.contains("b.rs") && problem.contains("HTTP 404"),
+            "{problem}"
+        );
+        assert!(state.begin_file_read(&comparison, &file).is_none());
+        let still = state
+            .reviews()
+            .unwrap()
+            .comparison(&comparison)
+            .unwrap()
+            .file(&file)
+            .unwrap();
+        assert!(
+            still
+                .modified()
+                .version()
+                .unwrap()
+                .content()
+                .as_unloaded()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn what_was_read_for_a_review_that_has_been_replaced_is_dropped() {
+        let (mut state, comparison) = state_with_unread_files();
+        let job = state
+            .begin_file_read(&comparison, &FileId::new("a.rs"))
+            .expect("a read");
+        // Another review is requested while the read is under way.
+        assert!(state.request_reviews("fixture-forge"));
+        assert!(
+            !state.finish_file_read(job.generation, Ok(vec![body("original", 200, "x")])),
+            "nothing of the old review lands in the new one"
+        );
+        assert!(state.reviews().is_none());
     }
 }

@@ -17,7 +17,7 @@ mod support;
 
 use support::github::{
     ConversationComment, Discussion, GitHub, Hidden, PrFile, PullRequest, ReplyBehavior,
-    ReviewComment, ReviewSummary,
+    ReviewComment, ReviewSummary, many_files,
 };
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
@@ -192,7 +192,10 @@ fn settle_until(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("the workspace did not reach the expected state");
+    let alerts = cx
+        .update_window(handle, |_, window, _| labels_of(window, Role::Alert))
+        .unwrap_or_default();
+    panic!("the workspace did not reach the expected state; alerts: {alerts:?}");
 }
 
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
@@ -2740,6 +2743,363 @@ fn marks_carry_on_paths_and_contents_when_modes_are_not_known_and_the_update_say
         );
     })
     .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// A pull request of many files. GitHub's comparison lists files a page at a
+// time and at most 300 in all; the provider follows the pages, lists every
+// file, and reads a file's content only when the reviewer opens it.
+// ---------------------------------------------------------------------------
+
+const API: &str = "/repos/octo/proofread";
+
+fn big_pull_request(files: usize) -> PullRequest {
+    PullRequest {
+        title: "Rename everything",
+        body: Some("A sweeping change."),
+        head_ref: "sweep",
+        files: many_files(files, 30),
+        ..pull_request()
+    }
+}
+
+fn targets(github: &GitHub) -> Vec<String> {
+    github
+        .received()
+        .into_iter()
+        .map(|request| request.target)
+        .collect()
+}
+
+/// Reads are made side by side, so their order is not a fact to assert.
+fn sorted(mut targets: Vec<String>) -> Vec<String> {
+    targets.sort();
+    targets
+}
+
+/// The last of 250 files: it is on the third page of GitHub's comparison.
+const LAST: &str = "src/d09/file249.rs";
+
+#[gpui_kit::test]
+fn a_pull_request_of_250_files_opens_lists_every_file_and_reads_one_when_it_is_opened(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([big_pull_request(250)]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-file-indicator").as_deref(),
+            Some("File 1 of 250"),
+            "every file is listed"
+        );
+    })
+    .unwrap();
+
+    // Opening read the pages of the comparison and the modes, and no content.
+    let opened = targets(&github);
+    let compare = format!("{API}/compare/{BASE_SHA}...{HEAD_SHA}?per_page=100");
+    assert_eq!(
+        opened
+            .iter()
+            .filter(|target| target.starts_with(&format!("{API}/compare/")))
+            .cloned()
+            .collect::<Vec<_>>(),
+        [
+            compare.clone(),
+            format!("{compare}&page=2"),
+            format!("{compare}&page=3"),
+        ],
+        "the comparison is read page by page: {opened:?}"
+    );
+    assert_eq!(
+        sorted(
+            opened
+                .iter()
+                .filter(|target| target.contains("/contents/"))
+                .cloned()
+                .collect()
+        ),
+        sorted(vec![
+            format!("{API}/contents/src/d00/file000.rs?ref={MERGE_BASE_SHA}"),
+            format!("{API}/contents/src/d00/file000.rs?ref={HEAD_SHA}"),
+        ]),
+        "only the file on show was read, not 500 contents: {opened:?}"
+    );
+    let trees: Vec<_> = opened
+        .iter()
+        .filter(|target| target.contains("/git/trees/"))
+        .collect();
+    assert_eq!(
+        trees.len(),
+        2,
+        "30 directories are more than are read one by one, so one recursive tree a side: {trees:?}"
+    );
+    assert!(trees.iter().all(|target| target.ends_with("?recursive=1")));
+
+    // A file on the third page: choose it and read it.
+    github.clear_received();
+    press(cx, handle, "end");
+    settle_until(cx, handle, |window| {
+        visible_label(window, "fn new_249() {}")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-file-indicator").as_deref(),
+            Some("File 250 of 250")
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        sorted(targets(&github)),
+        sorted(vec![
+            format!("{API}/contents/{LAST}?ref={MERGE_BASE_SHA}"),
+            format!("{API}/contents/{LAST}?ref={HEAD_SHA}"),
+        ]),
+        "only that file's two sides were read, when it was opened"
+    );
+}
+
+#[gpui_kit::test]
+fn a_pull_request_over_what_github_lists_says_it_is_too_large_in_words(cx: &mut TestAppContext) {
+    let github = GitHub::serving([big_pull_request(350)]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-forge-too-large").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let said = label_of(window, "proofread-forge-too-large").unwrap();
+        for part in ["350 files", "at most 300 files", "cannot be opened in full"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(
+            window.try_find("proofread-forge-error").is_none(),
+            "a pull request that is too large is not a generic failure"
+        );
+        assert!(window.try_find("proofread-file-indicator").is_none());
+    })
+    .unwrap();
+    assert!(
+        targets(&github)
+            .iter()
+            .all(|target| !target.contains("/compare/") && !target.contains("/contents/")),
+        "nothing past the pull request itself was read: {:?}",
+        targets(&github)
+    );
+}
+
+#[gpui_kit::test]
+fn a_finding_on_a_line_of_a_file_on_the_third_page_is_accepted_and_sent(cx: &mut TestAppContext) {
+    let github = GitHub::serving([big_pull_request(250)])
+        .with_patch(LAST, "@@ -1 +1,2 @@\n fn old_249() {}\n+fn new_249() {}");
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+    });
+    press(cx, handle, "end");
+    settle_until(cx, handle, |window| {
+        visible_label(window, "fn new_249() {}")
+    });
+
+    // A finding on the first changed line of that file, selected for GitHub.
+    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "ctrl-alt-l");
+    type_text(cx, handle, "THIRD: why is this renamed?");
+    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "ctrl-alt-d");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-draft-panel").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-draft-select/finding-1", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-alt-s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-submission-verdict/comment", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    type_text(cx, handle, "One question.");
+    github.clear_received();
+    press(cx, handle, "ctrl-enter");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-submission-confirmation")
+            .is_some()
+            || window.try_find("proofread-submission-outcome").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window
+                .try_find("proofread-submission-confirmation")
+                .is_some(),
+            "the line is in GitHub's diff, which is read from every page: {:?}",
+            label_of(window, "proofread-submission-outcome")
+        );
+    })
+    .unwrap();
+    let checked: Vec<_> = targets(&github)
+        .into_iter()
+        .filter(|target| target.contains("/compare/"))
+        .collect();
+    assert_eq!(
+        checked.len(),
+        3,
+        "the diff was read page by page: {checked:?}"
+    );
+
+    press(cx, handle, "ctrl-shift-enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission-accepted").is_some()
+            || window.try_find("proofread-submission-outcome").is_some()
+    });
+    let posts = github.review_posts();
+    assert_eq!(posts.len(), 1, "one review was sent");
+    let sent: serde_json::Value = serde_json::from_str(posts[0].body.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        sent["comments"],
+        serde_json::json!([{
+            "path": LAST, "line": 2, "side": "RIGHT", "body": "THIRD: why is this renamed?"
+        }])
+    );
+}
+
+#[gpui_kit::test]
+fn a_mode_only_file_of_a_large_pull_request_is_named_before_its_content_is_read(
+    cx: &mut TestAppContext,
+) {
+    let mut pull = PullRequest {
+        files: many_files(60, 5),
+        ..big_pull_request(0)
+    };
+    pull.files.insert(
+        0,
+        PrFile {
+            path: "bin/run.sh",
+            previous: None,
+            status: "changed",
+            old: Some(SCRIPT),
+            new: Some(SCRIPT),
+        },
+    );
+    let github = GitHub::serving([pull]).with_modes("bin/run.sh", "100644", "100755");
+    let (_environment, handle, _view) = open_and_wait(cx, &github);
+    cx.update_window(handle, |_, window, _| {
+        let row = file_row(window, "bin/run.sh");
+        assert!(
+            row.contains("Mode changed 100644 → 100755 (now executable), content unchanged"),
+            "{row}"
+        );
+        assert!(
+            window.try_find("proofread-modes-unknown").is_none(),
+            "the modes were read, a directory at a time"
+        );
+    })
+    .unwrap();
+    assert!(
+        targets(&github)
+            .iter()
+            .any(|target| target.contains("/git/trees/") && target.contains(':')),
+        "few directories are read one by one: {:?}",
+        targets(&github)
+    );
+}
+
+#[gpui_kit::test]
+fn updating_a_large_pull_request_reads_every_page_of_the_newer_one(cx: &mut TestAppContext) {
+    let github = GitHub::serving([big_pull_request(250)]);
+    let (_environment, handle, _view) = open_and_wait(cx, &github);
+    let mut pushed = big_pull_request(250);
+    pushed.head_sha = NEWER_HEAD_SHA;
+    github.advance(pushed);
+    github.clear_received();
+    update_pull_request(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-file-indicator").as_deref(),
+            Some("File 1 of 250")
+        );
+        assert_eq!(
+            label_of(window, "proofread-review-revision/head"),
+            Some(format!("Head sweep · {NEWER_HEAD_SHA}"))
+        );
+    })
+    .unwrap();
+    let compared: Vec<_> = targets(&github)
+        .into_iter()
+        .filter(|target| target.contains("/compare/") && target.contains(NEWER_HEAD_SHA))
+        .collect();
+    assert_eq!(
+        compared.len(),
+        3,
+        "three pages of the newer comparison: {compared:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_file_whose_content_cannot_be_read_stays_listed_and_says_why(cx: &mut TestAppContext) {
+    let mut pull = big_pull_request(60);
+    pull.files[0].new = None; // GitHub has no content at the head for this path.
+    let github = GitHub::serving([pull]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-read-problem").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let said = label_of(window, "proofread-file-read-problem").unwrap();
+        assert!(
+            said.contains("src/d00/file000.rs") && said.contains("HTTP 404"),
+            "{said}"
+        );
+        assert_eq!(
+            label_of(window, "proofread-file-indicator").as_deref(),
+            Some("File 1 of 60"),
+            "the file stays listed, and the others read"
+        );
+    })
+    .unwrap();
+    let reads = targets(&github)
+        .iter()
+        .filter(|target| target.contains("/contents/"))
+        .count();
+    press(cx, handle, "]");
+    press(cx, handle, "[");
+    assert_eq!(
+        targets(&github)
+            .iter()
+            .filter(|target| target.contains("/contents/"))
+            .count(),
+        reads + 2,
+        "the file that could not be read is not asked for again; the next one is"
+    );
 }
 
 // ---------------------------------------------------------------------------
