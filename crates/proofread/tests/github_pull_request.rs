@@ -2335,3 +2335,189 @@ fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved
         })
         .unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// Coverage across an update of a pull request.
+//
+// A pull request file's change is identified by its path (and the path it was
+// renamed from), a digest of the content read at the merge base, and a digest
+// of the content read at the head. The provider reads no file mode, so a
+// mode-only change is not visible here.
+// ---------------------------------------------------------------------------
+
+const NEWER_MERGE_BASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn open_and_cover_everything(
+    cx: &mut TestAppContext,
+) -> (
+    GitHub,
+    Environment,
+    AnyWindowHandle,
+    Entity<proofread::Proofread>,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+            && label_of(window, "proofread-coverage-total").is_some()
+    });
+    // The first file is on show: mark it and the next.
+    press(cx, handle, "r");
+    press(cx, handle, "r");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("2 of 2 files reviewed (2 by you, manually)")
+        );
+    })
+    .unwrap();
+    (github, environment, handle, view)
+}
+
+fn update_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    look_again(cx, handle);
+    settle_until(cx, handle, |window| revision_notice(window).is_some());
+    press(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-update-summary").is_some()
+            && window.try_find("proofread-revision-notice").is_none()
+    });
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+fn file_row(window: &gpui_kit::Window, path: &str) -> String {
+    let rows: Vec<String> = labels_of(window, Role::ListItem)
+        .into_iter()
+        .filter(|row| row.contains(path))
+        .collect();
+    assert_eq!(rows.len(), 1, "one row names {path}: {rows:#?}");
+    rows[0].clone()
+}
+
+#[gpui_kit::test]
+fn an_unrelated_push_to_a_pull_request_carries_every_mark_of_the_files_it_left_alone(
+    cx: &mut TestAppContext,
+) {
+    let (github, _environment, handle, _view) = open_and_cover_everything(cx);
+    let mut pushed = pull_request();
+    pushed.head_sha = NEWER_HEAD_SHA;
+    pushed.files.push(PrFile {
+        path: "docs/other.md",
+        previous: None,
+        status: "added",
+        old: None,
+        new: Some("Another note\n"),
+    });
+    github.advance(pushed);
+    update_pull_request(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("2 of 3 files reviewed (2 by you, manually)")
+        );
+        for path in ["src/lib.rs", "docs/notes.md"] {
+            let row = file_row(window, path);
+            assert!(row.ends_with("reviewed"), "{row}");
+            assert!(!row.contains("another look"), "{row}");
+        }
+        let summary = label_of(window, "proofread-update-summary").unwrap();
+        assert!(!summary.contains("another look"), "{summary}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_pull_request_file_whose_head_content_changed_needs_another_look(cx: &mut TestAppContext) {
+    let (github, _environment, handle, _view) = open_and_cover_everything(cx);
+    github.advance(pushed_pull_request(NEWER_HEAD_SHA, BASE_SHA));
+    update_pull_request(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("1 of 2 files reviewed (1 by you, manually) · 1 needs another look")
+        );
+        let row = file_row(window, "src/lib.rs");
+        assert!(
+            row.ends_with(
+                "changed since your last read, needs another look: its final content changed \
+                 since it was marked"
+            ),
+            "{row}"
+        );
+        assert!(file_row(window, "docs/notes.md").ends_with("reviewed"));
+        let summary = label_of(window, "proofread-update-summary").unwrap();
+        assert!(
+            summary.contains("1 file you had reviewed changed and needs another look"),
+            "{summary}"
+        );
+    })
+    .unwrap();
+    assert!(github.writes().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_moved_base_with_an_identical_head_file_needs_another_look_and_says_why(
+    cx: &mut TestAppContext,
+) {
+    let (github, _environment, handle, _view) = open_and_cover_everything(cx);
+    // The base branch moved and changed the library; the head's library is the
+    // very same bytes as before, so only the merge-base side differs.
+    let mut moved = pull_request();
+    moved.base_sha = NEWER_BASE_SHA;
+    moved.merge_base_sha = NEWER_MERGE_BASE_SHA;
+    moved.files[0].old = Some("fn base_moved() {}\n");
+    github.advance(moved);
+    update_pull_request(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = file_row(window, "src/lib.rs");
+        assert!(
+            row.ends_with(
+                "needs another look: only its baseline changed since it was marked; the final \
+                 file is identical, but the diff against it is not"
+            ),
+            "{row}"
+        );
+        assert!(file_row(window, "docs/notes.md").ends_with("reviewed"));
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("1 of 2 files reviewed (1 by you, manually) · 1 needs another look")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_pull_request_file_the_new_head_renames_needs_another_look_on_its_new_row(
+    cx: &mut TestAppContext,
+) {
+    let (github, _environment, handle, _view) = open_and_cover_everything(cx);
+    let mut renamed = pull_request();
+    renamed.head_sha = NEWER_HEAD_SHA;
+    renamed.files[0] = PrFile {
+        path: "src/reader.rs",
+        previous: Some("src/lib.rs"),
+        status: "renamed",
+        old: Some("fn one() {}\n"),
+        new: Some("fn one() {}\nfn two_reader() {}\n"),
+    };
+    github.advance(renamed);
+    update_pull_request(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = file_row(window, "src/reader.rs");
+        assert!(
+            row.ends_with("needs another look: the file was renamed or moved since it was marked"),
+            "{row}"
+        );
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("1 of 2 files reviewed (1 by you, manually) · 1 needs another look")
+        );
+    })
+    .unwrap();
+}
