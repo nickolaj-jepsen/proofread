@@ -81,3 +81,13 @@ review_id! {
     /// One provider-supplied review group, stable across reordering.
     GroupId
 }
+
+review_id! {
+    /// One reviewer's private draft of findings about one review.
+    DraftId
+}
+
+review_id! {
+    /// One finding inside a draft, stable across edits and removals of others.
+    FindingId
+}

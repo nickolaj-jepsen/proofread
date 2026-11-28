@@ -19,6 +19,7 @@
 mod artifact;
 mod branch;
 mod comparison;
+mod draft;
 mod group;
 mod id;
 mod review;
@@ -34,10 +35,16 @@ pub use comparison::{
     ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,
     SideFacts, Snapshot, UnloadedContent,
 };
+pub use draft::{
+    ComparisonContext, DraftError, FileContext, Finding, FindingTarget, LineContext,
+    MAX_FINDING_CHARS, MAX_FINDINGS, ReviewDraft, Side,
+};
 pub use group::{
     GroupMember, GroupReference, REVIEW_GROUP_CONTRACT_VERSION, ReviewGroup, ReviewGroups,
 };
-pub use id::{ComparisonId, FileId, GroupId, ReviewId, ReviewSourceId, SnapshotId};
+pub use id::{
+    ComparisonId, DraftId, FileId, FindingId, GroupId, ReviewId, ReviewSourceId, SnapshotId,
+};
 pub use review::{Review, ReviewMetadata, ReviewRevision, ReviewSet};
 pub use source::{ReviewSource, SourceProvenance};
 pub use tool::{
