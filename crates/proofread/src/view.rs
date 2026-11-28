@@ -5257,26 +5257,15 @@ impl Proofread {
             )
             .into_any_element()
     }
-}
 
-impl Render for Proofread {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The file list gives its column to the diff in a narrow window. The
-        // keyboard must not stay with a pane that is no longer drawn: with no
-        // focused element in the window, no workspace command could be reached.
-        if self.files_navigator(cx)
-            && !self.files_pane_fits(window)
-            && self.history_focus.is_focused(window)
-        {
-            self.detail_focus.focus(window, cx);
-        }
-        // The keyboard must not be left with an element that has gone (a button
-        // of a plugin that was unloaded, a control of a panel that closed):
-        // with nothing in the workspace focused, no workspace command can be
-        // reached. A dialog or sheet that is open keeps the keyboard it holds.
-        // An element that has only just been drawn is not in the tree of the
-        // frame before, so the focus has to be outside the workspace in two
-        // frames running before it is taken back.
+    /// The keyboard must not be left with an element that has gone (a button
+    /// of a plugin that was unloaded, a control of a panel that closed):
+    /// with nothing in the workspace focused, no workspace command can be
+    /// reached. A dialog or sheet that is open keeps the keyboard it holds.
+    /// An element that has only just been drawn is not in the tree of the
+    /// frame before, so the focus has to be outside the workspace in two
+    /// frames running before it is taken back.
+    fn take_back_stray_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let outside = !window.has_active_dialog(cx)
             && !window.has_active_sheet(cx)
             && window.focused(cx).is_some()
@@ -5294,6 +5283,21 @@ impl Render for Proofread {
         } else {
             self.focus_outside_seen = false;
         }
+    }
+}
+
+impl Render for Proofread {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The file list gives its column to the diff in a narrow window. The
+        // keyboard must not stay with a pane that is no longer drawn: with no
+        // focused element in the window, no workspace command could be reached.
+        if self.files_navigator(cx)
+            && !self.files_pane_fits(window)
+            && self.history_focus.is_focused(window)
+        {
+            self.detail_focus.focus(window, cx);
+        }
+        self.take_back_stray_keyboard(window, cx);
         // Where the file list or the picker is the navigator, each file says
         // for itself that it has no text diff.
         let listed = self.files_navigator(cx);

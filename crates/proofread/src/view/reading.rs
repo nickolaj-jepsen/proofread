@@ -74,6 +74,24 @@ impl Proofread {
         }
     }
 
+    /// Scrolls the file list to the selected file once per change of selection.
+    ///
+    /// This runs when the list is about to be drawn, not where the selection
+    /// changes: the selection moves from keys, clicks, filters and updates, and
+    /// the row to show depends on which files the filter lists, which only the
+    /// drawn list knows. `files_revealed` remembers what was last shown so a
+    /// redraw never fights the reviewer's own scrolling.
+    fn reveal_selected_file(&self, selected: Option<usize>, listed: &[usize]) {
+        if self.files_revealed.get() == selected {
+            return;
+        }
+        self.files_revealed.set(selected);
+        if let Some(row) = selected.and_then(|index| listed.iter().position(|at| *at == index)) {
+            self.files_scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
     /// The file list, or the state that replaces it.
     ///
     /// Waiting, a failure and an answer of no files are each stated here, beside
@@ -126,14 +144,7 @@ impl Proofread {
                 .map(|(index, _)| index)
                 .collect()
         });
-        if self.files_revealed.get() != selected {
-            self.files_revealed.set(selected);
-            if let Some(row) = selected.and_then(|index| listed.iter().position(|at| *at == index))
-            {
-                self.files_scroll
-                    .scroll_to_item(row, ScrollStrategy::Nearest);
-            }
-        }
+        self.reveal_selected_file(selected, &listed);
         let row_height = files::row_height(window);
         let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(vec![size(px(0.), row_height); listed.len()]);
         let mut hint = if self.detail.read(cx).offers_coverage() {
