@@ -1,11 +1,13 @@
+// Contract: docs/plugins/file-filters.md and docs/plugins/finding-actions.md. Run it: docs/plugins/README.md, "Run an example".
+//
 // The example review tools: a small, runnable plugin that uses two public
 // contracts, and the package the integration tests load.
 //
-//   * FILE FILTERS (`proofread.file-filter/1`): "Tests only" and "Docs only"
+//   * FILE FILTERS (`proofread.file-filter-request/1`, `proofread.file-filter-result/1`): "Tests only" and "Docs only"
 //     narrow the changed-file list of a branch review. They are offered in the
 //     file list's own header, always together with the name of this plugin, and
 //     "All files" is always first.
-//   * FINDING ACTIONS (`proofread.finding-action/1`): "Mark as nit" and "Copy as
+//   * FINDING ACTIONS (`proofread.finding-action-request/1`, `proofread.finding-action-result/1`): "Mark as nit" and "Copy as
 //     TODO" are offered on a private finding's card and in the draft, by name
 //     and with this plugin's name, and in the finding-action chooser
 //     (Ctrl+Alt+K).

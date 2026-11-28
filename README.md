@@ -21,6 +21,10 @@ PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app
 
 Proofread, not the GitHub plugin, keeps the access token you connect for a private pull request (a file under the app's data directory, readable only by you), and sends it only to the GitHub API address. Set `PROOFREAD_GITHUB_API_URL` to use another endpoint, such as a GitHub Enterprise server or a local test server.
 
+## Write a plugin
+
+[docs/plugins/](docs/plugins/README.md) is the contract reference for plugin authors: every contribution kind (forge provider, comparison tool, review groups, file filter, finding action, background analyzer, handoff format), its versioned request and answer schemas, what the host refuses and what the reviewer then sees, what a plugin can never do, how plugins compose, [how contracts are versioned](docs/plugins/versioning.md), and a runnable example package for each kind with the commands to run it. A test fails when a page and the host disagree.
+
 ## Read a branch review
 
 **Compare…** (Ctrl-Shift-D) reviews a feature branch against a target without checking either out; **Open pull request** reads a GitHub pull request in the same reader. The changed files are the navigator and the selected file's diff is the working view. In a window too narrow to keep the list beside a diff of useful width, the list gives up its column and the same files are one command away.

@@ -1,3 +1,5 @@
+// Contract: docs/plugins/analyzers.md. Run it: docs/plugins/README.md, "Run an example".
+//
 // The example background analyzer: a small, runnable plugin that uses the
 // public analyzer contract, and the fixture the integration tests load.
 //

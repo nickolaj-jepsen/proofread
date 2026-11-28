@@ -278,8 +278,8 @@ pub use handoff::{
     safe_file_name,
 };
 pub use host::{
-    ANALYSIS_TIMEOUT, DiscoveryProblem, ExtensionHost, LoadFailure, PluginEntry, PluginOrigin,
-    PluginStatus, SubmissionJournal,
+    ANALYSIS_TIMEOUT, DiscoveryProblem, ExtensionHost, HOST_MODULE_DECLARATIONS, LoadFailure,
+    PluginEntry, PluginOrigin, PluginStatus, SubmissionJournal,
 };
 pub use slot::PluginSlot;
 pub use sources::ExtensionSources;

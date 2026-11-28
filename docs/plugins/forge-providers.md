@@ -1,0 +1,119 @@
+# Forge providers
+
+**Purpose.** A forge provider supplies reviews from a forge (GitHub, a self-hosted forge, anything with an address): it opens a review from a link the reviewer typed, and optionally reads its threads, prepares a reply, says where the review is now, and prepares a submission. Proofread shows the review in its own history and detail regions; there is no forge-specific view. The bundled GitHub plugin is a provider like any other.
+
+**Registration and element.**
+
+```js
+import { ForgeReviews } from "proofread-native";
+import { register_forge_provider } from "proofread";
+
+this.token = register_forge_provider("my-forge", "My forge", {
+  operations: ["open", "threads", "reply", "revisions", "submit"],
+  verdicts: ["comment", "approve", "request-changes"],
+  hosts: ["forge.example.com"],
+  api: "https://api.forge.example.com",
+});
+// in render():
+new ForgeReviews("my-forge", this.token, this.provide);
+```
+
+`register_forge_provider(id, title, options?)` returns the load token the element needs. `id` is the provider's identity (at most 64 letters, digits, `.`, `-`, `_`, `:`, `@` or `/`), `title` is what the reviewer reads (at most 64 printable characters). A plugin may declare at most two providers; a provider id another plugin already declared is refused. The options object accepts only these keys; any other is refused:
+
+| Option | Type | Meaning |
+| --- | --- | --- |
+| `operations` | array of `list`, `open`, `threads`, `reply`, `revisions`, `submit` | The operations the provider supports; when omitted, only `list`. The host never asks for one that is not declared |
+| `verdicts` | array of `comment`, `approve`, `request-changes` | Required for a provider that declares `submit` (registration fails without it): the verdicts it takes. A verdict not listed is shown as not offered |
+| `hosts` | array of strings | At most 4 plain host names (at most 100 characters of letters, digits, `.`, `-`) the provider opens links from (lower-cased) |
+| `api` | string | The `https://` address (at most 200 characters, no whitespace) its reads and writes go to. A host decision can override it; a provider that only answers with data of its own, like the example, needs none |
+
+The element is `ForgeReviews(provider, token, provide)`. `provide` is called with `(generation, provider, operationJson, responsesJson, cx)`: the request's generation, the provider id, the operation as JSON text, and the responses to the reads the provider asked for so far, as JSON text. It returns one answer object, or `null` while it is not ready (the host asks again when the plugin's view renders).
+
+**Manifest.** No capabilities. A provider never reaches the network and never holds a credential. An example needs `"capabilities": {}` or `{"storage": false}`.
+
+## The operation
+
+`operationJson` is one of:
+
+| `kind` | Fields | When |
+| --- | --- | --- |
+| `list` | none | The reviewer browses the provider's source (declare `list`) |
+| `open` | `url`, and `pinned: {base, head}` when the reviewer already read the review at those revisions | The reviewer typed a link, resumed a review, or updated one |
+| `threads` | `url` | Reading the discussion of an opened review |
+| `reply` | `url`, `thread` (the root comment id), `text` (the reviewer's own words) | The reviewer asked to prepare a reply |
+| `written` | `url`, `thread` | After the host sent a confirmed reply |
+| `revisions` | `url` | Asking where the review is now |
+| `submit` | `url`, `base`, `head`, `verdict`, `summary`, `findings: [{id, kind: "comparison" \| "file" \| "line", path?, side?, line?, text}]` | The reviewer asked to prepare a submission; only the findings selected for the forge are carried |
+| `submitted` | `url` | After the host sent a confirmed submission |
+
+`responsesJson` is an array of `{id, status, authenticated, utf8, size, link, text}` for the reads the host made on the provider's behalf. `text` is present only for a response the provider asked for as text; file content is referred to by response id and never crosses into the script. The `Link` header of a response is `link`, so a provider can follow pages.
+
+## Answers
+
+Every answer is an object with `schema`, `request` (the generation, echoed) and `provider` (the provider id, echoed). Unknown fields are refused. One of:
+
+**`proofread.forge-fetch/1`** asks the host to read. Extra field `requests`: 1 to 128 objects `{id, path, accept?, body?}`. `id` is a token (at most 64 characters of letters, digits, `-`, `_`, `.`, `:`) not reused in the answer; `path` is origin-relative (a single leading `/`, at most 2048 characters, no whitespace, controls, `\`, `#`, `@`, or `..` segment); `accept` is an optional plain media type; `body` is `"text"` (default) or `"content"`. Only reads are expressible. The host resolves each path against the API address, attaches the connected account's credential if there is one, performs the reads (at most 6 rounds per request, 2 MiB per response) and calls `provide` again with the responses.
+
+**`proofread.forge-failure/1`** says why the provider cannot supply the answer. Extra fields `kind` (`account-required`, `account-rejected`, `not-found`, `unavailable` or `failed`) and `message` (at most 600 characters). The workspace states it in its own words; the account kinds lead to the account dialog.
+
+**`proofread.forge-reviews/2`** (for `list` and `open`) carries `reviews`, at most 16:
+
+```text
+{ id, title, context, description?, revisions?, comparisons: [ comparison ] }
+comparison = { id, original: { id, label }, modified: { id, label }, files: [ file ] }   // at most 8 comparisons, 100 files
+file       = { path, original_path?, original: side | null, modified: side | null }      // at least one side
+side       = { response: "<id of a content response>" }                                   // read by the host
+           | { media, schema, encoding: "base64", bytes: "<canonical padded base64>" }    // inline content
+revisions  = [ { role, name, id } ]                                                        // at most 6
+```
+
+Bounds: ids (review, comparison, snapshot) at most 160 characters after the host namespaces them, titles 120, context 200, snapshot labels 120, description 8000, paths 200, revision role 24, name 120, id 64, at most 512 KiB of content in all. A side over 256 KiB is described as not loaded with its real size. `media: "text/plain"` with `schema: "text/plain"` is text; any other pair is an opaque artifact that a comparison tool may be offered. Revision roles `Base` and `Head` are what findings, the handoff and submission name; `Merge base` is optional. A forge review is read at exactly the revisions the answer pins.
+
+**`proofread.forge-threads/1`** (for `threads`): `threads: [{root, location, comments}]`, `conversation: [{kind, state?, id, author, created_at, body, url?}]` and `truncated: {threads, conversation, summaries}`. `location` is `{kind: "file", path}` or `{kind: "line", path, current, original}` where an anchor is `{side: "original" | "modified", line, revision}` and `current` is `null` when the forge no longer places the thread on a line. A comment is `{id, author, created_at, body, url?}` (body at most 8000 characters). Text is shown exactly as written, never interpreted.
+
+**`proofread.forge-write/1`** (for `reply` and `submit`) describes exactly one write: `write: {method: "POST", path, body, accept?, destination, account?}`. `path` is origin-relative with no query; `body` is a JSON object (at most 20 000 characters for a reply, 512 KiB for a submission); `destination` says where it goes (at most 300 characters). For a reply, the reviewer's `text` must appear unchanged in `body`. For a submission, `body` is the review request `{commit_id, event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body?, comments?: [{path, line, side: "LEFT" | "RIGHT", body}]}`. The host refuses it unless the commit is the pinned head, the event is the chosen verdict, every selected line finding is exactly one comment at its path, line and side with its words unchanged and no other comment exists, and the review body carries the summary and every comparison and file finding unchanged.
+
+**`proofread.forge-comment/1`** (after a reply the host sent): `comment`, the created comment, shaped like a thread comment.
+
+**`proofread.forge-revisions/1`** (for `revisions`): `base: {name, id}` and `head: {name, id}`, where the review is now. It changes nothing on screen.
+
+**`proofread.forge-submitted/1`** (after a submission the host sent): `submitted: {id, url?}`, naming the review that was created.
+
+The field-by-field shapes of the discussion, write and submission answers are specified in the doc comments of the `forge/discussion.rs`, `forge/revisions.rs` and `forge/submission.rs` modules of `proofread-extensions`; the bundled `plugins/github` implements every one.
+
+## What the host refuses, and what the reviewer sees
+
+| Refused | What is shown |
+| --- | --- |
+| An answer of another schema, version, provider or generation, an unknown field, an out-of-bound value, a path that leaves the API origin, a write that does not carry the reviewer's words or the selected findings | The review area says the provider's answer was refused and why; nothing was sent |
+| `forge-failure/1` | The failure in words (account required, rejected, not found, unavailable, or the provider's message) |
+| A write the reviewer did not confirm | Never sent |
+| An answer for an older request | Dropped silently |
+
+## Unsupported operations
+
+A provider declares what it supports, and the workspace says so in words, naming the provider, never as an empty list, a spinner or a failure:
+
+| Operation not declared | Where the reviewer sees it |
+| --- | --- |
+| `threads` | The discussion button reads "Discussion · not supported", and the notice says "<provider> does not support reading a pull request's discussion, so no threads are shown. The diff is unaffected." |
+| `reply` | Each thread says "<provider> does not support replies from Proofread: there is no way to reply in this thread from here."; the reply command says the same |
+| `revisions` | The header's Check control is unavailable and a line says "<provider> cannot say whether this pull request moved, so Proofread does not check for a newer revision." |
+| `submit` | The draft's Submit command says "<provider> does not take reviews from Proofread, so there is no way to submit this one from here." (a provider that submits but cannot say `revisions` is told so, because the head cannot be rechecked) |
+| a verdict | The verdict is shown disabled, "not offered by this provider", with a line naming the provider and the verdicts it does not take |
+
+Reading, private findings, coverage and the handoff are unaffected. The host never calls the plugin for an operation it did not declare.
+
+## Generation and staleness
+
+A request belongs to one provider and one generation. An answer is accepted only if it echoes both. Opening another review, or unloading the plugin, drops what the previous request produced, so a late answer cannot land in another review. An update is an `open` at newer revisions whose answer is staged and applied in one step.
+
+## What the host owns
+
+The account and its token (the provider never sees it; reads carry it, written by the host only), the network, selecting findings, the preview, the confirmation and the single send of a reply or a submission, recording what was sent, rechecking the head before sending, and pausing on a change.
+
+## Examples
+
+- `fixtures/forge-example-plugin`: the smallest provider; declares only `open` and answers with data of its own. Start here.
+- `plugins/github`: all operations against GitHub's API, using fetches.
+- `fixtures/forge-spy-plugin` is not an example: it is a probe that checks the token boundary.

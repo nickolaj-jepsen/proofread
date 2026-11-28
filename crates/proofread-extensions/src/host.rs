@@ -279,6 +279,26 @@ pub struct ExtensionHost {
 pub type SubmissionJournal =
     std::rc::Rc<dyn Fn(&crate::forge::SubmissionAttempt) -> Result<(), String>>;
 
+/// The TypeScript declarations of the `proofread` host module: the complete
+/// list of host functions a plugin may import, with their signatures.
+///
+/// This is the one place the module's functions are declared to plugin authors
+/// (editors read it as the module's types); the contract documentation under
+/// `docs/plugins/` is checked against it, so a function added here without a
+/// page, or a page naming a function that is not here, fails a test.
+pub const HOST_MODULE_DECLARATIONS: &str = "export function register_comparison_tool(id: string, title: string, \
+     mediaType: string, sourceMediaTypes?: string[]): number;\n\
+     export function register_forge_provider(id: string, title: string, \
+     options?: { operations?: string[]; verdicts?: string[]; hosts?: string[]; \
+     api?: string }): number;\n\
+     export function declare_headless(): void;\n\
+     export function register_grouping_provider(id: string, title: string): number;\n\
+     export function register_handoff_format(id: string, title: string, \
+     mediaType: string): number;\n\
+     export function register_analyzer(id: string, title: string): number;\n\
+     export function register_file_filter(id: string, title: string): number;\n\
+     export function register_finding_action(id: string, title: string): number;\n";
+
 impl ExtensionHost {
     /// Create the host and run inert discovery over its plugin directory.
     ///
@@ -397,20 +417,7 @@ impl ExtensionHost {
                 action::ACTION_HOST_FUNCTION,
                 move |arguments: &HostArguments| action::register_action(&module_action, arguments),
             )
-            .declarations(
-                "export function register_comparison_tool(id: string, title: string, \
-                 mediaType: string, sourceMediaTypes?: string[]): number;\n\
-                 export function register_forge_provider(id: string, title: string, \
-                 options?: { operations?: string[]; verdicts?: string[]; hosts?: string[]; \
-                 api?: string }): number;\n\
-                 export function declare_headless(): void;\n\
-                 export function register_grouping_provider(id: string, title: string): number;\n\
-                 export function register_handoff_format(id: string, title: string, \
-                 mediaType: string): number;\n\
-                 export function register_analyzer(id: string, title: string): number;\n\
-                 export function register_file_filter(id: string, title: string): number;\n\
-                 export function register_finding_action(id: string, title: string): number;\n",
-            );
+            .declarations(HOST_MODULE_DECLARATIONS);
         let manager = match manager.with_host_module(module) {
             Ok(manager) => manager,
             Err(error) => {

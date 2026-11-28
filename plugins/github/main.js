@@ -1,3 +1,5 @@
+// Contract: docs/plugins/forge-providers.md. Run it: docs/plugins/README.md, "Run an example".
+//
 // Proofread's bundled GitHub provider.
 //
 // This is an ordinary forge plugin: it uses the same provider contract any

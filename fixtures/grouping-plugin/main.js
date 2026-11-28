@@ -1,3 +1,5 @@
+// Contract: docs/plugins/review-groups.md. Run it: docs/plugins/README.md, "Run an example".
+//
 // A separately supplied fixture plugin that contributes ONLY a grouping
 // provider: no forge provider and no comparison tool. Its script, not
 // Proofread's binary, names the review groups and computes which comparisons
