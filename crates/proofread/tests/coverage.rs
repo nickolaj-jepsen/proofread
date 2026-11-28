@@ -554,8 +554,7 @@ fn who_marked_a_file_and_when_can_be_read_without_a_pointer(cx: &mut TestAppCont
     cx.update_window(handle, |_, window, _| {
         let state = file_state(window).expect("the selected file says its state");
         assert!(
-            state.starts_with("This file: reviewed by you, manually · 20")
-                && state.ends_with(" UTC"),
+            state.starts_with("Reviewed by you, manually · 20") && state.ends_with(" UTC"),
             "{state}"
         );
         let labels = visible_labels(window);

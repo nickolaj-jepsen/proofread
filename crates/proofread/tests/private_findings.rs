@@ -874,10 +874,12 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
         // Writing it marked nothing: the file's row only says it has a finding.
         assert!(sees(window, "Modified: src/lib.rs, 1 private finding"));
         assert!(
-            !labels
-                .iter()
-                .any(|label| label.to_lowercase().contains("reviewed")),
+            !labels.iter().any(|label| label.ends_with(", reviewed")),
             "writing a finding does not mark anything reviewed"
+        );
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("0 of 3 files reviewed")
         );
     })
     .expect("the draft");

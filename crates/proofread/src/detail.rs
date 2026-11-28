@@ -1582,7 +1582,7 @@ impl ReviewDetail {
                     .role(Role::Label)
                     .test_support()
                     .aria_label("Coverage is your private progress, not approval")
-                    .child("Coverage (private, not approval):"),
+                    .child("Coverage (not approval):"),
             )
             .child(toggle(
                 "proofread-coverage-manual",
@@ -1632,13 +1632,11 @@ impl ReviewDetail {
         }
         if let Some(state) = state {
             let (text, reviewed) = match &state {
-                FileMark::Unreviewed => ("This file: not reviewed".to_owned(), false),
-                FileMark::Reviewed { who, when } => {
-                    (format!("This file: reviewed by {who} · {when}"), true)
-                }
+                FileMark::Unreviewed => ("Not reviewed".to_owned(), false),
+                FileMark::Reviewed { who, when } => (format!("Reviewed by {who} · {when}"), true),
                 FileMark::Earlier { who, when } => (
                     format!(
-                        "This file: not reviewed. Its change differs from the one marked by \
+                        "Not reviewed: this change differs from the one marked by \
                          {who} · {when}"
                     ),
                     false,
@@ -1666,7 +1664,7 @@ impl ReviewDetail {
                 Button::new("proofread-mark-reviewed")
                     .xsmall()
                     .ghost()
-                    .label("Mark reviewed and go to next file")
+                    .label("Mark reviewed · next file")
                     .accessibility_label("Mark this file reviewed and go to the next file")
                     .tooltip(
                         "Mark this file reviewed, then go to the next file that is not · press r",
