@@ -31,6 +31,15 @@ The reviewer's choice of which findings go to one destination, such as a GitHub 
 **Submission**:
 The one GitHub review a reviewer sends from a pull request: the selected findings, a summary and a verdict, attached to the head the review is pinned to. It is previewed from the prepared request, sent only after confirmation, and paused when the pull request has moved. A failed or uncertain submission is never shown as sent.
 
+**Published copy**:
+What a submission actually sent, kept as a record on this device: the exact summary and comments, the verdict, the pull request, the revisions it was attached to, the account and the time. It is separate from the private finding it came from, so editing or removing the finding leaves it as sent. Deleting a finding or a record retracts nothing on GitHub.
+
+**Publication history**:
+The list of a review's submission attempts and what became of each: submitted, not submitted, or not confirmed. A finding is "sent" only when an attempt that carried it is confirmed.
+
+**Not confirmed**:
+An attempt to submit whose outcome is not known: no answer arrived, or Proofread ended while GitHub held it. It may be on GitHub, so its findings are not treated as sent and are not sent again by themselves. Only the reviewer settles it, after checking the pull request: "It is on GitHub" records it as sent by the reviewer, "It is not on GitHub" records it as not submitted.
+
 **Verdict**:
 The reviewer’s explicit choice to comment, approve, or request changes when submitting a GitHub review. It is distinct from both file coverage and the findings selected for publication.
 
