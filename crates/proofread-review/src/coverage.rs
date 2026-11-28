@@ -386,6 +386,27 @@ impl ChangeIdentity {
         Some(Difference::Mode)
     }
 
+    /// Whether a mark of `self` covers the change `now` shows: the same change,
+    /// except that a mode nobody declared on one side or the other is not a
+    /// difference. A source that cannot read modes (or a mark saved before modes
+    /// were recorded) compares on paths and contents only; two declared modes
+    /// that differ are still a different change.
+    pub fn covers(&self, now: &Self) -> bool {
+        let side = |mark: &Option<SideIdentity>, now: &Option<SideIdentity>| match (mark, now) {
+            (Some(mark), Some(now)) => {
+                mark.path == now.path
+                    && mark.content == now.content
+                    && match (&mark.mode, &now.mode) {
+                        (Some(mark), Some(now)) => mark == now,
+                        _ => true,
+                    }
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        side(&self.before, &now.before) && side(&self.after, &now.after)
+    }
+
     /// Whether the two changes name a path in common, on either side: the same
     /// file as far as a reviewer can tell, even when it was renamed since.
     pub fn shares_path_with(&self, other: &Self) -> bool {
@@ -574,7 +595,7 @@ impl ReviewCoverage {
         if let Some(mark) = self
             .marks
             .iter()
-            .find(|mark| &mark.file == file && &mark.change == change)
+            .find(|mark| &mark.file == file && mark.change.covers(change))
         {
             return FileCoverage::Reviewed(mark);
         }
@@ -992,6 +1013,62 @@ mod tests {
         // Marking the changed file replaces the mark of the earlier change.
         assert_eq!(coverage.marks().len(), 1);
         assert_eq!(coverage.marks()[0].at(), 2);
+    }
+
+    #[test]
+    fn a_mode_nobody_declared_on_one_side_is_never_a_mode_change() {
+        let side = |mode: Option<&str>| {
+            let facts = SideFacts::new().with_identity("blob");
+            let facts = match mode {
+                Some(mode) => facts.with_mode(mode),
+                None => facts,
+            };
+            FileSide::present_with("a.txt", Content::text("x"), facts)
+        };
+        let file =
+            |mode: Option<&str>| ChangedFile::new(FileId::new("a.txt"), side(mode), side(mode));
+        // Marked while modes were known, read again while they are not, and
+        // the other way round (a mark saved before modes were recorded).
+        for (marked, now) in [
+            (Some("100644"), None),
+            (None, Some("100644")),
+            (None, Some("100755")),
+        ] {
+            let (marked, now) = (file(marked), file(now));
+            let mut coverage = record();
+            coverage
+                .mark(
+                    CoverageMode::Manual,
+                    marked.id().clone(),
+                    ChangeIdentity::of(&marked),
+                    CoverageSource::Reviewer,
+                    1,
+                )
+                .unwrap();
+            assert!(
+                matches!(
+                    coverage.coverage_of(now.id(), &ChangeIdentity::of(&now)),
+                    FileCoverage::Reviewed(_)
+                ),
+                "a mode that is not known on one side carries the mark on paths and contents"
+            );
+        }
+        // Two declared modes that differ still do not carry it.
+        let (marked, now) = (file(Some("100644")), file(Some("100755")));
+        let mut coverage = record();
+        coverage
+            .mark(
+                CoverageMode::Manual,
+                marked.id().clone(),
+                ChangeIdentity::of(&marked),
+                CoverageSource::Reviewer,
+                1,
+            )
+            .unwrap();
+        assert!(matches!(
+            coverage.coverage_of(now.id(), &ChangeIdentity::of(&now)),
+            FileCoverage::Earlier(_)
+        ));
     }
 
     #[test]
