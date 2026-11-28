@@ -15,8 +15,8 @@
 
 use crate::comparison::{ChangedFile, Comparison};
 use crate::draft::{
-    ComparisonContext, DraftError, FileContext, Finding, FindingTarget, LineContext, ReviewDraft,
-    Side, text_lines,
+    ComparisonContext, Destination, DraftError, FileContext, Finding, FindingTarget, LineContext,
+    ReviewDraft, Side, text_lines,
 };
 use crate::id::FindingId;
 
@@ -362,6 +362,9 @@ pub struct CarryReport {
     pub moved: usize,
     /// Findings that could not be placed.
     pub unmatched: usize,
+    /// Findings that had been chosen for the forge and are no longer, because
+    /// they could not be placed: an unplaced line is never sent as a comment.
+    pub released: usize,
 }
 
 impl ReviewDraft {
@@ -385,6 +388,7 @@ impl ReviewDraft {
             }
             finding.carried = Some(carried);
         }
+        report.released = self.release_unplaced(Destination::Forge);
         report
     }
 
@@ -533,7 +537,8 @@ mod tests {
             CarryReport {
                 in_place: 3,
                 moved: 0,
-                unmatched: 0
+                unmatched: 0,
+                released: 0
             }
         );
         let finding = draft.finding(&line).unwrap();
@@ -745,5 +750,96 @@ mod tests {
         assert!(draft.finding(&line).unwrap().is_unmatched());
         carried_to(&mut draft, BEFORE);
         assert!(!draft.finding(&line).unwrap().is_unmatched());
+    }
+
+    #[test]
+    fn a_finding_that_lost_its_place_is_released_from_the_forge_and_cannot_be_chosen_again() {
+        use crate::submission::{Submission, SubmittedPlace, Verdict};
+        let (mut draft, line, file, all) = written();
+        for id in [&line, &file, &all] {
+            draft.select(Destination::Forge, id, true).unwrap();
+        }
+        let (_, report) = carried_to(&mut draft, "a\nb\nc\nD changed\ne\nf\ng\n");
+        assert_eq!(report.unmatched, 1);
+        assert_eq!(
+            report.released, 1,
+            "the unplaced line is no longer selected"
+        );
+        assert!(!draft.is_selected(Destination::Forge, &line));
+        assert!(draft.is_selected(Destination::Forge, &file));
+        assert_eq!(
+            draft.select(Destination::Forge, &line, true),
+            Err(DraftError::Unplaced),
+            "an unplaced line is not chosen for inline publication"
+        );
+        // Releasing it never fails, and keeping it does not give it a place.
+        draft.select(Destination::Forge, &line, false).unwrap();
+        draft.keep_unmatched(&line).unwrap();
+        assert_eq!(
+            draft.select(Destination::Forge, &line, true),
+            Err(DraftError::Unplaced)
+        );
+        let submission =
+            Submission::of_draft(&draft, Destination::Forge, Verdict::Comment, "b", "h").unwrap();
+        assert_eq!(
+            submission.findings().len(),
+            2,
+            "the file and the comparison"
+        );
+        assert!(matches!(
+            submission.findings()[0].place(),
+            SubmittedPlace::File { path } if path == "src/x.txt"
+        ));
+        // Placing it again on a line the reviewer chose makes it sendable.
+        let next = comparison(
+            "2",
+            vec![file_of("src/x.txt", "a\nb\nc\nD changed\ne\nf\ng\n")],
+        );
+        draft
+            .place_on_line(
+                &line,
+                &next,
+                &context(&next, "2"),
+                &FileId::new("src/x.txt"),
+                Side::Modified,
+                4,
+            )
+            .unwrap();
+        draft.select(Destination::Forge, &line, true).unwrap();
+        let placed =
+            Submission::of_draft(&draft, Destination::Forge, Verdict::Comment, "b", "h").unwrap();
+        assert!(matches!(
+            placed.findings()[0].place(),
+            SubmittedPlace::Line {
+                line: 4,
+                side: Side::Modified,
+                moved_from: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_moved_line_is_sent_at_its_new_line_and_says_where_it_was() {
+        use crate::submission::{Submission, SubmittedPlace, Verdict};
+        let (mut draft, line, _, _) = written();
+        draft.select(Destination::Forge, &line, true).unwrap();
+        let (_, report) = carried_to(&mut draft, "new\na\nb\nc\nd\ne\nf\ng\n");
+        assert_eq!(report.moved, 1);
+        let submission =
+            Submission::of_draft(&draft, Destination::Forge, Verdict::Comment, "b", "h").unwrap();
+        assert_eq!(
+            submission.findings()[0].place(),
+            &SubmittedPlace::Line {
+                path: "src/x.txt".to_owned(),
+                side: Side::Modified,
+                line: 5,
+                moved_from: Some(4),
+            }
+        );
+    }
+
+    fn file_of(path: &str, text: &str) -> ChangedFile {
+        file(path, Some((path, "old\n")), Some((path, text)))
     }
 }

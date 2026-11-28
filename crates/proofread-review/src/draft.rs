@@ -19,6 +19,8 @@
 //! A finding's own words are the only part an edit changes, so copies of it
 //! shared elsewhere stay snapshots kept apart from the editable original.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::carry::Carried;
 use crate::comparison::{ChangedFile, Comparison, Content, FileSide};
 use crate::id::{ComparisonId, DraftId, FileId, FindingId, ReviewId, ReviewSourceId, SnapshotId};
@@ -47,7 +49,39 @@ pub enum DraftError {
     Full,
     /// The draft has no such finding.
     Missing,
+    /// The finding has no place in the review now, so it cannot be chosen for
+    /// this destination until the reviewer places it again or removes it.
+    Unplaced,
 }
+
+/// Where selected findings can go. Each destination has its own selection: a
+/// finding chosen for one is not thereby chosen for another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Destination {
+    /// The review on the forge (a GitHub pull request).
+    Forge,
+}
+
+impl Destination {
+    /// A stable token naming the destination in saved data.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Forge => "forge",
+        }
+    }
+
+    /// The destination a token names.
+    pub fn from_token(token: &str) -> Option<Self> {
+        match token {
+            "forge" => Some(Self::Forge),
+            _ => None,
+        }
+    }
+}
+
+/// The most characters a destination's summary may hold.
+pub const MAX_SUMMARY_CHARS: usize = 20_000;
 
 /// Which side of a comparison a line number counts in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -382,6 +416,11 @@ pub struct ReviewDraft {
     review: ReviewId,
     pub(crate) findings: Vec<Finding>,
     next: u64,
+    /// The findings chosen for each destination. A new finding is chosen for
+    /// none.
+    selections: BTreeMap<Destination, BTreeSet<FindingId>>,
+    /// The summary the reviewer is writing for each destination.
+    summaries: BTreeMap<Destination, String>,
 }
 
 impl ReviewDraft {
@@ -396,6 +435,8 @@ impl ReviewDraft {
             review,
             findings: Vec::new(),
             next: 1,
+            selections: BTreeMap::new(),
+            summaries: BTreeMap::new(),
         }
     }
 
@@ -495,7 +536,132 @@ impl ReviewDraft {
             .findings
             .iter()
             .position(|finding| finding.id() == id)?;
+        for chosen in self.selections.values_mut() {
+            chosen.remove(id);
+        }
         Some(self.findings.remove(index))
+    }
+
+    /// Whether the finding is chosen for `destination`.
+    pub fn is_selected(&self, destination: Destination, id: &FindingId) -> bool {
+        self.selections
+            .get(&destination)
+            .is_some_and(|chosen| chosen.contains(id))
+    }
+
+    /// The findings chosen for `destination`, in the order they were written.
+    pub fn selected(&self, destination: Destination) -> Vec<&Finding> {
+        self.findings
+            .iter()
+            .filter(|finding| self.is_selected(destination, finding.id()))
+            .collect()
+    }
+
+    /// Choose or release a finding for `destination`.
+    ///
+    /// Choosing a finding that has no place in the review (a line that was not
+    /// found after an update) is refused: it cannot be sent as a comment on a
+    /// line, and it is not turned into anything else. Releasing never fails.
+    pub fn select(
+        &mut self,
+        destination: Destination,
+        id: &FindingId,
+        chosen: bool,
+    ) -> Result<(), DraftError> {
+        let finding = self.finding(id).ok_or(DraftError::Missing)?;
+        if !chosen {
+            if let Some(set) = self.selections.get_mut(&destination) {
+                set.remove(id);
+            }
+            return Ok(());
+        }
+        let Destination::Forge = destination;
+        if finding.is_unmatched() {
+            return Err(DraftError::Unplaced);
+        }
+        self.selections
+            .entry(destination)
+            .or_default()
+            .insert(id.clone());
+        Ok(())
+    }
+
+    /// Release these findings for `destination`, as after they were sent.
+    pub fn release(&mut self, destination: Destination, ids: &[FindingId]) {
+        if let Some(set) = self.selections.get_mut(&destination) {
+            for id in ids {
+                set.remove(id);
+            }
+        }
+    }
+
+    /// Release every finding of `destination` that has no place in the review.
+    /// Returns how many were released.
+    pub(crate) fn release_unplaced(&mut self, destination: Destination) -> usize {
+        let unplaced: Vec<FindingId> = self
+            .findings
+            .iter()
+            .filter(|finding| finding.is_unmatched() && self.is_selected(destination, finding.id()))
+            .map(|finding| finding.id().clone())
+            .collect();
+        self.release(destination, &unplaced);
+        unplaced.len()
+    }
+
+    /// The summary the reviewer is writing for `destination`, as typed.
+    pub fn summary(&self, destination: Destination) -> &str {
+        self.summaries.get(&destination).map_or("", String::as_str)
+    }
+
+    /// Keep the summary the reviewer is writing for `destination`. A summary of
+    /// nothing but space is none.
+    pub fn set_summary(
+        &mut self,
+        destination: Destination,
+        text: impl Into<String>,
+    ) -> Result<(), DraftError> {
+        let text = text.into();
+        if text.chars().count() > MAX_SUMMARY_CHARS {
+            return Err(DraftError::TooLong);
+        }
+        if text.trim().is_empty() {
+            self.summaries.remove(&destination);
+        } else {
+            self.summaries.insert(destination, text);
+        }
+        Ok(())
+    }
+
+    /// The saved selections and summaries, for writing the draft down.
+    pub fn saved_selections(&self) -> impl Iterator<Item = (Destination, &BTreeSet<FindingId>)> {
+        self.selections
+            .iter()
+            .filter(|(_, chosen)| !chosen.is_empty())
+            .map(|(destination, chosen)| (*destination, chosen))
+    }
+
+    /// The destinations that have a summary kept, with it.
+    pub fn saved_summaries(&self) -> impl Iterator<Item = (Destination, &str)> {
+        self.summaries
+            .iter()
+            .map(|(destination, text)| (*destination, text.as_str()))
+    }
+
+    /// Bring back saved selections and summaries. Only findings the draft
+    /// holds, and only choices the destination would accept now, are kept.
+    pub fn restore_submission(
+        &mut self,
+        selections: impl IntoIterator<Item = (Destination, Vec<FindingId>)>,
+        summaries: impl IntoIterator<Item = (Destination, String)>,
+    ) {
+        for (destination, ids) in selections {
+            for id in ids {
+                let _ = self.select(destination, &id, true);
+            }
+        }
+        for (destination, text) in summaries {
+            let _ = self.set_summary(destination, text);
+        }
     }
 }
 
