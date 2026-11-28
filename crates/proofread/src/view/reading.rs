@@ -145,6 +145,7 @@ impl Proofread {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .children(self.groups_outline(cx))
             .child(div().flex().flex_1().min_w_0().min_h_0().child(list))
             .child(
                 // The keys a keyboard-only reviewer needs, where they are looking:

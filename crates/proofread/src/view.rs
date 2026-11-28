@@ -3718,6 +3718,35 @@ impl Proofread {
             .into_any_element()
     }
 
+    /// The review outline a grouping plugin supplies, when one is available.
+    ///
+    /// It sits above whichever list is the navigator — the comparisons of a
+    /// source, or the changed files of a branch review — so a plugin's groups
+    /// stay reachable in both.
+    pub(super) fn groups_outline(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let grouping = self.extensions.read(cx).grouping_state();
+        if !grouping.is_available() {
+            return None;
+        }
+        let member = self.group_member_spec(cx);
+        let step_member = cx
+            .listener(|this, delta: &isize, window, cx| this.step_group_member(*delta, window, cx));
+        let step_member =
+            move |delta: isize, window: &mut Window, cx: &mut App| step_member(&delta, window, cx);
+        Some(groups::review_groups(
+            GroupsSpec {
+                state: &grouping,
+                selected: self.selected_group.as_ref(),
+                problem: self.group_problem.as_deref(),
+                member: member.as_ref(),
+                focus: &self.groups_focus,
+            },
+            cx.listener(|this, id: &GroupId, window, cx| this.select_group(id, window, cx)),
+            step_member,
+            cx,
+        ))
+    }
+
     /// The scrolling comparison list of one source.
     fn comparison_list_body(
         &self,
@@ -3734,12 +3763,6 @@ impl Proofread {
         trailing: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let grouping = self.extensions.read(cx).grouping_state();
-        let member = self.group_member_spec(cx);
-        let step_member = cx
-            .listener(|this, delta: &isize, window, cx| this.step_group_member(*delta, window, cx));
-        let step_member =
-            move |delta: isize, window: &mut Window, cx: &mut App| step_member(&delta, window, cx);
         div()
             .id("proofread-history-body")
             .flex()
@@ -3747,20 +3770,7 @@ impl Proofread {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(grouping.is_available(), |this| {
-                this.child(groups::review_groups(
-                    GroupsSpec {
-                        state: &grouping,
-                        selected: self.selected_group.as_ref(),
-                        problem: self.group_problem.as_deref(),
-                        member: member.as_ref(),
-                        focus: &self.groups_focus,
-                    },
-                    cx.listener(|this, id: &GroupId, window, cx| this.select_group(id, window, cx)),
-                    step_member,
-                    cx,
-                ))
-            })
+            .children(self.groups_outline(cx))
             .child(
                 div()
                     .id("proofread-history-scroll")
