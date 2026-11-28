@@ -22,8 +22,9 @@ use gpui_kit::{
 use proofread_review::{
     Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, Destination, DraftError,
     FileId, Finding, FindingId, FindingOrigin, FindingTarget, ReviewDraft, ReviewId,
-    ReviewSourceId, RunRecord, Shown, Side,
+    ReviewSourceId, RunEffect, RunRecord, Shown, Side,
 };
+use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UNDO_LINES};
 
 use crate::drafts::DraftStore;
 use crate::publications::{Journal, Ledger, Standing};
@@ -56,16 +57,132 @@ pub(crate) struct Contributor {
 }
 
 /// What a plugin's findings became in the draft.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Contributed {
     /// Findings written to the draft.
     pub(crate) added: usize,
-    /// Findings the plugin had already contributed here, left as they are.
+    /// Findings the plugin contributed before, whose words and place it changed
+    /// because the reviewer had not touched them.
+    pub(crate) updated: usize,
+    /// Findings the plugin withdrew, which the reviewer had not touched.
+    pub(crate) withdrawn: usize,
+    /// Findings the plugin had already contributed here and offered again
+    /// unchanged, left as they are.
     pub(crate) kept: usize,
+    /// Findings whose update or withdrawal was not applied because the reviewer
+    /// had changed, removed, selected or sent them.
+    pub(crate) left: usize,
     /// Findings not written because the draft holds as many as it can.
     pub(crate) full: usize,
     /// Findings the draft refused for another reason.
     pub(crate) refused: usize,
+    /// Items refused by the application (a withdrawal of a key the plugin never
+    /// contributed, too many revisions in one run), with the first reasons.
+    pub(crate) refused_items: Vec<String>,
+    /// What was done, one by one, within [`MAX_RUN_EFFECTS`].
+    pub(crate) effects: Vec<RunEffect>,
+    /// How many effects past the bound were not itemized.
+    pub(crate) omitted: usize,
+}
+
+impl Contributed {
+    /// Itemize an effect, or count it when the record is full.
+    ///
+    /// An update or a withdrawal is always itemized (a run makes at most
+    /// [`MAX_RUN_REVISIONS`]): it carries what the finding was, which an undo
+    /// cannot do without.
+    pub(crate) fn note(&mut self, effect: RunEffect) {
+        let revision = matches!(
+            effect,
+            RunEffect::Updated { .. } | RunEffect::Withdrew { .. }
+        );
+        if revision || self.effects.len() < MAX_RUN_EFFECTS {
+            self.effects.push(effect);
+        } else {
+            self.omitted += 1;
+        }
+    }
+
+    fn refuse(&mut self, why: String) {
+        self.refused_items.push(why);
+    }
+}
+
+/// How an undo is to be recorded on the run, once its finding steps are done.
+pub(crate) struct Finish {
+    pub(crate) number: u64,
+    pub(crate) at: u64,
+    /// What the undo already did elsewhere (coverage), to be recorded with it.
+    pub(crate) done_before: Vec<String>,
+    pub(crate) kept: Vec<String>,
+    /// What could not be done elsewhere. A run with any of it is not recorded
+    /// as undone, so it can be undone again.
+    pub(crate) not_done: Vec<String>,
+}
+
+/// What the finding steps of an undo did.
+#[derive(Debug, Default)]
+pub(crate) struct UndoApplied {
+    pub(crate) done: Vec<String>,
+    pub(crate) failed: Vec<String>,
+    /// The run was recorded as undone.
+    pub(crate) finished: bool,
+}
+
+/// A step's line, said as done.
+pub(crate) fn past(line: &str) -> String {
+    let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let first = match first {
+        "remove" => "removed",
+        "put" => "put",
+        other => other,
+    };
+    let mut text = format!("{first} {rest}");
+    if let Some(letter) = text.get(..1) {
+        text = format!("{}{}", letter.to_uppercase(), &text[1..]);
+    }
+    text
+}
+
+fn bounded_lines(mut lines: Vec<String>) -> Vec<String> {
+    let extra = lines.len().saturating_sub(MAX_UNDO_LINES);
+    lines.truncate(MAX_UNDO_LINES);
+    for line in &mut lines {
+        *line = clip(line);
+    }
+    if extra > 0 {
+        lines.push(format!("and {extra} more"));
+    }
+    lines
+}
+
+/// What the reviewer has done to a finding since a plugin contributed it. Any
+/// of it makes the finding theirs to keep: a run does not overwrite it, and an
+/// undo does not take it away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Touched {
+    /// The reviewer changed its words.
+    pub(crate) edited: bool,
+    /// The reviewer chose it for GitHub or for a handoff.
+    pub(crate) selected: bool,
+    /// A confirmed publication carries it.
+    pub(crate) sent: bool,
+    /// An attempt that may have carried it is not confirmed.
+    pub(crate) unconfirmed: bool,
+}
+
+impl Touched {
+    pub(crate) fn any(self) -> bool {
+        self.edited || self.selected || self.sent || self.unconfirmed
+    }
+}
+
+fn clip(text: &str) -> String {
+    let mut clipped: String = text.chars().take(MAX_RUN_TEXT).collect();
+    if text.chars().count() > MAX_RUN_TEXT {
+        clipped.push('\u{2026}');
+    }
+    clipped
 }
 
 /// The review a draft belongs to, and the revisions it was pinned to.
@@ -305,26 +422,140 @@ impl Findings {
         Some(number)
     }
 
-    /// Add the findings a plugin's run contributed, each attributed to it and
+    /// The publication standing of every finding of the open draft.
+    pub(crate) fn standings(&self) -> std::collections::BTreeMap<FindingId, Standing> {
+        self.draft
+            .iter()
+            .flat_map(|draft| draft.findings())
+            .map(|finding| (finding.id().clone(), self.ledger.standing(finding.id())))
+            .collect()
+    }
+
+    /// Carry out the finding steps of an undo, and, when nothing failed and the
+    /// run is to be recorded as undone, that too, in one write of the draft.
+    ///
+    /// A draft that cannot be written is put back exactly as it was, so the
+    /// reviewer is told nothing was undone rather than shown a draft that is
+    /// different from the file. Publication records are not read or written.
+    pub(crate) fn undo_steps(
+        &mut self,
+        steps: &[(crate::runs::Step, String)],
+        finish: Option<Finish>,
+    ) -> UndoApplied {
+        use crate::runs::Step;
+        let mut applied = UndoApplied::default();
+        let Some(draft) = self.draft.as_mut() else {
+            applied
+                .failed
+                .push("no draft is open for this review".to_owned());
+            return applied;
+        };
+        let backup = draft.clone();
+        for (step, line) in steps {
+            let outcome = match step {
+                Step::RemoveFinding(id) => match draft.remove(id) {
+                    Some(removed) => {
+                        if let Some(origin) = removed.origin() {
+                            draft.forget_contribution(origin.plugin(), origin.key());
+                        }
+                        Ok(())
+                    }
+                    None => Err("it is no longer in the draft"),
+                },
+                Step::RestoreRevised(before) => draft
+                    .put_back_revised((**before).clone())
+                    .map_err(|_| "it is no longer in the draft"),
+                Step::PutBack(before) => draft.put_back((**before).clone()).map_err(|why| {
+                    if why == DraftError::Full {
+                        "the draft holds as many findings as it can"
+                    } else {
+                        "a finding with that identity is already there"
+                    }
+                }),
+                Step::RemoveMark(_) => continue,
+            };
+            match outcome {
+                Ok(()) => applied.done.push(past(line)),
+                Err(why) => applied.failed.push(format!("{line}: {why}")),
+            }
+        }
+        if let Some(finish) = finish
+            && applied.failed.is_empty()
+            && finish.not_done.is_empty()
+        {
+            let mut done = finish.done_before;
+            done.extend(applied.done.iter().cloned());
+            applied.finished = draft.mark_run_undone(
+                finish.number,
+                proofread_review::RunUndone {
+                    at: finish.at,
+                    done: bounded_lines(done),
+                    kept: bounded_lines(finish.kept),
+                    not_done: Vec::new(),
+                },
+            );
+        }
+        if applied.done.is_empty() && !applied.finished {
+            return applied;
+        }
+        if let Some(store) = &self.store
+            && store
+                .save(self.draft.as_ref().expect("the draft is open"))
+                .is_err()
+        {
+            self.draft = Some(backup);
+            applied.failed.append(&mut applied.done);
+            applied.failed.push(
+                "the draft could not be saved on this device, so it was left as it was".to_owned(),
+            );
+            applied.finished = false;
+        }
+        applied
+    }
+
+    /// What the reviewer has done to `finding` since it arrived.
+    pub(crate) fn touched(&self, finding: &Finding) -> Touched {
+        let standing = self.ledger.standing(finding.id());
+        Touched {
+            edited: finding.edited_by_reviewer(),
+            selected: self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.is_selected_anywhere(finding.id())),
+            sent: standing.was_sent(),
+            unconfirmed: !standing.uncertain.is_empty(),
+        }
+    }
+
+    /// Apply what a plugin's run offered, each finding attributed to it and
     /// selected for nothing, and keep the draft once.
     ///
-    /// A finding whose key the plugin has already contributed to this review is
-    /// left as it is, even if the reviewer has since changed or removed it.
+    /// A key the plugin already contributed here is the same observation: if it
+    /// says something else now and the reviewer has not touched the finding, its
+    /// words and place are replaced; if the reviewer has, nothing changes and
+    /// the run records what it says now. A withdrawal removes an untouched
+    /// finding and keeps a touched one. A key the reviewer removed stays
+    /// removed. Nothing the plugin did not contribute is ever reached, and a
+    /// finding missing from the result is never withdrawn by absence.
     pub(crate) fn contribute(
         &mut self,
         items: &[proofread_extensions::ContributedFinding],
+        withdrawals: &[String],
         against: &ComparisonContext,
         who: &Contributor,
     ) -> Contributed {
         let mut tally = Contributed::default();
-        let Some(draft) = self.draft.as_mut() else {
+        if self.draft.is_none() {
             return tally;
-        };
+        }
+        let mut changed = false;
+        let mut revisions = 0;
         for item in items {
-            if draft.has_contribution(&who.plugin, &item.key) {
-                tally.kept += 1;
-                continue;
-            }
+            let existing = self
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.contributed_finding(&who.plugin, &item.key))
+                .cloned();
             let origin = FindingOrigin::new(
                 who.plugin.clone(),
                 who.title.clone(),
@@ -332,18 +563,134 @@ impl Findings {
                 item.key.clone(),
                 who.at,
             );
+            if let Some(existing) = existing {
+                if existing.text() == item.text && existing.target() == &item.target {
+                    tally.kept += 1;
+                    continue;
+                }
+                let words = clip(&item.text);
+                if self.touched(&existing).any() {
+                    tally.left += 1;
+                    tally.note(RunEffect::Disagreed {
+                        id: existing.id().clone(),
+                        key: item.key.clone(),
+                        text: words,
+                        place: target_place(&item.target),
+                    });
+                    continue;
+                }
+                if revisions >= MAX_RUN_REVISIONS {
+                    tally.refuse(format!(
+                        "update of {:?}: one run may update or withdraw at most \
+                         {MAX_RUN_REVISIONS} findings, so it could not be undone",
+                        item.key
+                    ));
+                    continue;
+                }
+                let Some(draft) = self.draft.as_mut() else {
+                    continue;
+                };
+                let place = target_place(&item.target);
+                match draft.revise_contributed(
+                    existing.id(),
+                    item.text.clone(),
+                    against.clone(),
+                    item.target.clone(),
+                    origin,
+                ) {
+                    Ok(()) => {
+                        revisions += 1;
+                        tally.updated += 1;
+                        changed = true;
+                        tally.note(RunEffect::Updated {
+                            before: Box::new(existing),
+                            text: words,
+                            place,
+                        });
+                    }
+                    Err(_) => tally.refused += 1,
+                }
+                continue;
+            }
+            let Some(draft) = self.draft.as_mut() else {
+                continue;
+            };
+            if draft.has_contribution(&who.plugin, &item.key) {
+                // The reviewer removed it: it stays removed.
+                tally.left += 1;
+                continue;
+            }
             match draft.add_contributed(
                 item.text.clone(),
                 against.clone(),
                 item.target.clone(),
                 origin,
             ) {
-                Ok(_) => tally.added += 1,
+                Ok(id) => {
+                    tally.added += 1;
+                    changed = true;
+                    tally.note(RunEffect::Added {
+                        id,
+                        key: item.key.clone(),
+                        text: clip(&item.text),
+                        place: target_place(&item.target),
+                    });
+                }
                 Err(DraftError::Full) => tally.full += 1,
                 Err(_) => tally.refused += 1,
             }
         }
-        if tally.added > 0 {
+        for key in withdrawals {
+            let existing = self
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.contributed_finding(&who.plugin, key))
+                .cloned();
+            let Some(existing) = existing else {
+                let known = self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.has_contribution(&who.plugin, key));
+                if known {
+                    // Already gone: the reviewer removed it.
+                    tally.left += 1;
+                } else {
+                    tally.refuse(format!(
+                        "withdrawal of {key:?}: this analyzer never contributed a finding with \
+                         that key"
+                    ));
+                }
+                continue;
+            };
+            if self.touched(&existing).any() {
+                tally.left += 1;
+                tally.note(RunEffect::WithdrawalKept {
+                    id: existing.id().clone(),
+                    key: key.clone(),
+                });
+                continue;
+            }
+            if revisions >= MAX_RUN_REVISIONS {
+                tally.refuse(format!(
+                    "withdrawal of {key:?}: one run may update or withdraw at most \
+                     {MAX_RUN_REVISIONS} findings, so it could not be undone"
+                ));
+                continue;
+            }
+            let removed = self
+                .draft
+                .as_mut()
+                .and_then(|draft| draft.withdraw_contributed(existing.id()));
+            if let Some(before) = removed {
+                revisions += 1;
+                tally.withdrawn += 1;
+                changed = true;
+                tally.note(RunEffect::Withdrew {
+                    before: Box::new(before),
+                });
+            }
+        }
+        if changed {
             self.keep();
         }
         tally
@@ -420,6 +767,21 @@ impl Findings {
         self.notice = store.save(draft).err().map(|_| {
             "This draft could not be saved on this device. It is kept for this session.".to_owned()
         });
+    }
+}
+
+/// Where a target is, in words, as a run's record keeps it.
+fn target_place(target: &FindingTarget) -> String {
+    match target {
+        FindingTarget::Comparison => "the whole comparison".to_owned(),
+        FindingTarget::File(file) => format!("file {}", file.path()),
+        FindingTarget::Line(file, line) => format!(
+            "line {} of {} ({} side)",
+            line.line(),
+            file.path(),
+            side_word(line.side())
+        ),
+        _ => "an unknown place".to_owned(),
     }
 }
 
@@ -733,4 +1095,230 @@ pub(crate) fn count_in_file(findings: &[Finding], file: &FileId) -> usize {
                 .is_some_and(|context| context.file() == file)
         })
         .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runs::Step;
+    use proofread_extensions::ContributedFinding;
+    use proofread_review::{ChangedFile, ComparisonId, Content, FileSide, Snapshot, SnapshotId};
+
+    fn comparison() -> Comparison {
+        Comparison::new(
+            ComparisonId::new("c"),
+            Snapshot::new(SnapshotId::new("a"), "main"),
+            Snapshot::new(SnapshotId::new("b"), "topic"),
+            [ChangedFile::new(
+                FileId::new("a.txt"),
+                FileSide::present("a.txt", Content::text("1\n2\n")),
+                FileSide::present("a.txt", Content::text("1\n3\n")),
+            )],
+        )
+    }
+
+    fn scope() -> ReviewScope {
+        ReviewScope {
+            source: ReviewSourceId::new("s"),
+            review: ReviewId::new("r"),
+            base_revision: "a".into(),
+            head_revision: "b".into(),
+        }
+    }
+
+    fn who(run: u64) -> Contributor {
+        Contributor {
+            plugin: "p".into(),
+            title: "P".into(),
+            run,
+            at: 100 + run,
+        }
+    }
+
+    fn open() -> Findings {
+        let mut findings = Findings::with_store(None, Journal::default());
+        findings.follow(Some(scope()));
+        findings
+    }
+
+    fn item(key: &str, text: &str) -> ContributedFinding {
+        ContributedFinding {
+            key: key.into(),
+            text: text.into(),
+            target: FindingTarget::Comparison,
+        }
+    }
+
+    fn context() -> ComparisonContext {
+        ComparisonContext::new(&comparison(), "a", "b")
+    }
+
+    #[test]
+    fn a_key_offered_again_updates_an_untouched_finding_and_the_same_words_are_no_effect() {
+        let mut findings = open();
+        let first = findings.contribute(&[item("k", "one")], &[], &context(), &who(1));
+        assert_eq!((first.added, first.effects.len()), (1, 1));
+        let same = findings.contribute(&[item("k", "one")], &[], &context(), &who(2));
+        assert_eq!((same.kept, same.updated, same.effects.len()), (1, 0, 0));
+        let changed = findings.contribute(&[item("k", "two")], &[], &context(), &who(3));
+        assert_eq!((changed.updated, changed.left), (1, 0));
+        let held = findings.draft().unwrap().findings()[0].clone();
+        assert_eq!(held.text(), "two");
+        assert_eq!(held.origin().unwrap().run(), 3);
+        assert!(matches!(
+            &changed.effects[0],
+            RunEffect::Updated { before, .. } if before.text() == "one"
+        ));
+    }
+
+    #[test]
+    fn the_touched_rule_edited_selected_or_removed_is_never_overwritten() {
+        let mut findings = open();
+        findings.contribute(
+            &[
+                item("edited", "a"),
+                item("chosen", "b"),
+                item("removed", "c"),
+            ],
+            &[],
+            &context(),
+            &who(1),
+        );
+        let ids: Vec<FindingId> = findings
+            .draft()
+            .unwrap()
+            .findings()
+            .iter()
+            .map(|f| f.id().clone())
+            .collect();
+        findings.edit(&ids[0], "mine").unwrap();
+        findings.select_for_handoff(&ids[1], true).unwrap();
+        findings.remove(&ids[2]);
+        let tally = findings.contribute(
+            &[
+                item("edited", "a2"),
+                item("chosen", "b2"),
+                item("removed", "c2"),
+            ],
+            &[],
+            &context(),
+            &who(2),
+        );
+        assert_eq!((tally.updated, tally.left, tally.added), (0, 3, 0));
+        let held = findings.draft().unwrap().findings();
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[0].text(), "mine");
+        assert_eq!(held[1].text(), "b");
+        assert!(matches!(
+            &tally.effects[0],
+            RunEffect::Disagreed { text, .. } if text == "a2"
+        ));
+        assert_eq!(tally.effects.len(), 2, "a removed one has nothing to say");
+    }
+
+    #[test]
+    fn a_withdrawal_removes_an_untouched_finding_keeps_a_touched_one_and_refuses_unknown_keys() {
+        let mut findings = open();
+        findings.contribute(
+            &[item("a", "one"), item("b", "two")],
+            &[],
+            &context(),
+            &who(1),
+        );
+        let b = findings.draft().unwrap().findings()[1].id().clone();
+        findings.select(&b, true).unwrap();
+        let own = findings
+            .add("reviewer's", context(), FindingTarget::Comparison)
+            .unwrap();
+        let tally = findings.contribute(
+            &[],
+            &["a".into(), "b".into(), "ghost".into()],
+            &context(),
+            &who(2),
+        );
+        assert_eq!((tally.withdrawn, tally.left), (1, 1));
+        assert_eq!(tally.refused_items.len(), 1);
+        assert!(tally.refused_items[0].contains("never contributed"));
+        let ids: Vec<&FindingId> = findings
+            .draft()
+            .unwrap()
+            .findings()
+            .iter()
+            .map(Finding::id)
+            .collect();
+        assert_eq!(ids, vec![&b, &own]);
+        // Withdrawn means forgotten: the plugin may contribute it again.
+        let again = findings.contribute(&[item("a", "one")], &[], &context(), &who(3));
+        assert_eq!(again.added, 1);
+        // Another plugin's key is not this plugin's to withdraw.
+        let other = Contributor {
+            plugin: "q".into(),
+            ..who(4)
+        };
+        let tally = findings.contribute(&[], &["a".into()], &context(), &other);
+        assert_eq!((tally.withdrawn, tally.refused_items.len()), (0, 1));
+    }
+
+    #[test]
+    fn nothing_is_withdrawn_by_absence() {
+        let mut findings = open();
+        findings.contribute(&[item("a", "one")], &[], &context(), &who(1));
+        let tally = findings.contribute(&[], &[], &context(), &who(2));
+        assert_eq!(
+            (tally.withdrawn, tally.updated, tally.effects.len()),
+            (0, 0, 0)
+        );
+        assert_eq!(findings.draft().unwrap().findings().len(), 1);
+    }
+
+    #[test]
+    fn at_most_the_bounded_number_of_revisions_are_applied_the_rest_refused() {
+        let mut findings = open();
+        let many: Vec<_> = (0..MAX_RUN_REVISIONS + 3)
+            .map(|n| item(&format!("k{n}"), "old"))
+            .collect();
+        findings.contribute(&many, &[], &context(), &who(1));
+        let changed: Vec<_> = (0..MAX_RUN_REVISIONS + 3)
+            .map(|n| item(&format!("k{n}"), "new"))
+            .collect();
+        let tally = findings.contribute(&changed, &[], &context(), &who(2));
+        assert_eq!(tally.updated, MAX_RUN_REVISIONS);
+        assert_eq!(tally.refused_items.len(), 3);
+        assert_eq!(tally.effects.len(), MAX_RUN_REVISIONS);
+    }
+
+    #[test]
+    fn an_undo_that_cannot_be_saved_leaves_the_draft_exactly_as_it_was() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = crate::state::StateStore::at(dir.path().join("workspace.json"));
+        let store = DraftStore::beside(&state);
+        let mut findings = Findings::with_store(Some(store), Journal::default());
+        findings.follow(Some(scope()));
+        findings.contribute(&[item("a", "one")], &[], &context(), &who(1));
+        let id = findings.draft().unwrap().findings()[0].id().clone();
+        let before = findings.draft().unwrap().clone();
+        let drafts = dir.path().join("drafts");
+        std::fs::set_permissions(&drafts, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let applied = findings.undo_steps(
+            &[(Step::RemoveFinding(id), "remove the finding a".into())],
+            None,
+        );
+        std::fs::set_permissions(&drafts, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(applied.done.is_empty(), "{applied:?}");
+        assert!(
+            applied
+                .failed
+                .iter()
+                .any(|line| line.contains("could not be saved")),
+            "{applied:?}"
+        );
+        assert_eq!(findings.draft().unwrap(), &before, "put back as it was");
+    }
+
+    #[test]
+    fn a_step_said_as_done_reads_in_the_past() {
+        assert_eq!(past("remove the finding x"), "Removed the finding x");
+        assert_eq!(past("put back the finding x"), "Put back the finding x");
+    }
 }

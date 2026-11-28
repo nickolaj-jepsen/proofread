@@ -44,7 +44,14 @@
 // Controls for trying (and testing) the contract:
 //   * MODE changes what the analyzer does. `normal` is described above;
 //     `throw` fails; `schema` answers with the wrong schema; `items` mixes
-//     good items with ones the host refuses item by item.
+//     good items with ones the host refuses item by item (including
+//     withdrawals of keys it never contributed); `evolve` demonstrates update
+//     and withdraw across runs: it remembers how many times it has answered
+//     (a real plugin keeps its own memory) and on round 1 contributes
+//     `evolve:note` (its words say the round) and `evolve:temp`; on round 2 it
+//     UPDATES `evolve:note` and WITHDRAWS `evolve:temp`; on round 3 it
+//     contributes `evolve:temp` again; `meddle` offers a withdrawal of keys
+//     another plugin contributed and keys nobody did, which the host refuses.
 //   * Clicking anywhere in this plugin's view toggles "hold answers": while it
 //     is held the analyzer answers `null`, so a run stays pending, until you
 //     click again. A real analyzer would be waiting for its own work (a
@@ -112,7 +119,7 @@ function normal(generation, request) {
   }
   findings.push({
     key: "summary",
-    text: `Read ${plural(read, "file", "files")} of run ${request.run}: ${plural(todos, "added TODO", "added TODOs")}.`,
+    text: `Read ${plural(read, "file", "files")}: ${plural(todos, "added TODO", "added TODOs")}.`,
     scope: "comparison",
   });
   return { schema: RESULT_SCHEMA, request: generation, findings, coverage };
@@ -137,7 +144,46 @@ function items(generation, request) {
       },
       { key: "good", text: "Same key again.", scope: "comparison" },
     ],
+    withdraw: [7, "", "never-contributed"],
     coverage: [{ file: first.file }, { file: "no/such/file" }],
+  };
+}
+
+// What this analyzer has answered in this load; a real plugin keeps its own
+// memory of what it said before in just this way.
+let round = 0;
+
+// Update and withdraw across runs.
+function evolve(generation, request) {
+  round += 1;
+  const findings = [
+    {
+      key: "evolve:note",
+      text: `Round ${round}: the analyzer's current view.`,
+      scope: "comparison",
+    },
+  ];
+  const withdraw = [];
+  if (round === 1 || round >= 3) {
+    findings.push({
+      key: "evolve:temp",
+      text: `Temporary note, round ${round}.`,
+      scope: "file",
+      file: request.files[0].file,
+    });
+  }
+  if (round === 2) withdraw.push("evolve:temp");
+  return { schema: RESULT_SCHEMA, request: generation, findings, withdraw, coverage: [] };
+}
+
+// Withdrawals the host refuses: keys this analyzer never contributed.
+function meddle(generation) {
+  return {
+    schema: RESULT_SCHEMA,
+    request: generation,
+    findings: [],
+    withdraw: ["evolve:temp", "evolve:note", "nothing-like-it"],
+    coverage: [],
   };
 }
 
@@ -157,6 +203,10 @@ function analyze(generation, contract, document, hold) {
       return { schema: "proofread.analyzer-result/9", request: generation };
     case "items":
       return items(generation, request);
+    case "evolve":
+      return evolve(generation, request);
+    case "meddle":
+      return meddle(generation);
     default:
       return normal(generation, request);
   }

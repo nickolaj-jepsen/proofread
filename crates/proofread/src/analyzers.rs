@@ -78,6 +78,18 @@ pub(crate) fn applied(title: &str, applied: &Applied) -> String {
             plural(findings.added, "finding", "findings")
         ));
     }
+    if findings.updated > 0 {
+        done.push(format!(
+            "updated {}",
+            plural(findings.updated, "finding", "findings")
+        ));
+    }
+    if findings.withdrawn > 0 {
+        done.push(format!(
+            "withdrew {}",
+            plural(findings.withdrawn, "finding", "findings")
+        ));
+    }
     if marks.recorded > 0 {
         done.push(format!(
             "marked {} reviewed",
@@ -103,6 +115,23 @@ pub(crate) fn applied(title: &str, applied: &Applied) -> String {
             } else {
                 "they are"
             },
+        ));
+    }
+    if findings.left > 0 {
+        extras.push(format!(
+            "{} left as you have {} (changed, removed, selected or sent)",
+            findings.left,
+            if findings.left == 1 { "it" } else { "them" },
+        ));
+    }
+    if marks.held > 0 {
+        extras.push(format!(
+            "{} left unreviewed",
+            plural(
+                marks.held,
+                "file you unreviewed was",
+                "files you unreviewed were"
+            )
         ));
     }
     if marks.off > 0 {
@@ -256,7 +285,7 @@ mod tests {
                 added: 1,
                 kept: 2,
                 full: 1,
-                refused: 0,
+                ..Contributed::default()
             },
             marks: MarkTally {
                 off: 3,
@@ -283,6 +312,30 @@ mod tests {
         );
         assert!(text.contains("7 items were refused for breaking the analyzer contract (finding 2: no such file; and 6 more)"), "{text}");
         assert!(!text.contains("marked"), "{text}");
+    }
+
+    #[test]
+    fn updates_withdrawals_what_was_left_and_held_files_are_counted_in_words() {
+        let mut done = Applied::default();
+        done.findings.updated = 2;
+        done.findings.withdrawn = 1;
+        assert_eq!(
+            applied("Lint", &done),
+            "Lint: updated 2 findings, withdrew 1 finding"
+        );
+        done.findings.left = 1;
+        done.marks.held = 1;
+        let text = applied("Lint", &done);
+        assert!(
+            text.contains("1 left as you have it (changed, removed, selected or sent)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("1 file you unreviewed was left unreviewed"),
+            "{text}"
+        );
+        done.marks.held = 3;
+        assert!(applied("Lint", &done).contains("3 files you unreviewed were left unreviewed"));
     }
 
     #[test]

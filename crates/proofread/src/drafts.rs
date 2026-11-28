@@ -24,7 +24,8 @@ use std::path::PathBuf;
 use proofread_review::{
     Carried, CarriedPlace, ComparisonContext, ComparisonId, Destination, FileContext, FileId,
     Finding, FindingId, FindingOrigin, FindingTarget, LineContext, MAX_KEY_CHARS, ReviewDraft,
-    ReviewId, ReviewSourceId, RunOutcome, RunRecord, Side, SnapshotId, UnmatchedReason,
+    ReviewId, ReviewSourceId, RunEffect, RunOutcome, RunRecord, RunUndone, Side, SnapshotId,
+    UnmatchedReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -342,6 +343,203 @@ struct RunField {
     refused_off: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    updated: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    withdrawn: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    left: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    held: usize,
+    /// What the run did, one by one, parsed one by one. Absent for a run
+    /// recorded before effects were kept: "details were not recorded".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effects: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    omitted: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undone: Option<UndoneField>,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UndoneField {
+    at: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    done: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    not_done: Vec<String>,
+}
+
+/// The on-disk shape of one effect of a run.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum EffectField {
+    Added {
+        id: String,
+        key: String,
+        text: String,
+        place: String,
+    },
+    Updated {
+        before: Box<FindingField>,
+        text: String,
+        place: String,
+    },
+    Withdrew {
+        before: Box<FindingField>,
+    },
+    Disagreed {
+        id: String,
+        key: String,
+        text: String,
+        place: String,
+    },
+    WithdrawalKept {
+        id: String,
+        key: String,
+    },
+    Marked {
+        file: String,
+        path: String,
+    },
+    LeftUnreviewed {
+        file: String,
+        path: String,
+    },
+}
+
+/// A finding as an effect kept it, with where an update had carried it.
+fn snapshot(field: FindingField) -> Option<Finding> {
+    let placement = field
+        .carried
+        .clone()
+        .and_then(|value| serde_json::from_value::<CarriedField>(value).ok())
+        .and_then(|field| field.to_carried());
+    let finding = field.into_finding()?;
+    Some(match placement {
+        Some(placement) => finding.with_carried(placement),
+        None => finding,
+    })
+}
+
+impl EffectField {
+    fn of(effect: &RunEffect) -> Option<Self> {
+        Some(match effect {
+            RunEffect::Added {
+                id,
+                key,
+                text,
+                place,
+            } => Self::Added {
+                id: id.as_str().to_owned(),
+                key: key.clone(),
+                text: text.clone(),
+                place: place.clone(),
+            },
+            RunEffect::Updated {
+                before,
+                text,
+                place,
+            } => Self::Updated {
+                before: Box::new(FindingField::of(before)),
+                text: text.clone(),
+                place: place.clone(),
+            },
+            RunEffect::Withdrew { before } => Self::Withdrew {
+                before: Box::new(FindingField::of(before)),
+            },
+            RunEffect::Disagreed {
+                id,
+                key,
+                text,
+                place,
+            } => Self::Disagreed {
+                id: id.as_str().to_owned(),
+                key: key.clone(),
+                text: text.clone(),
+                place: place.clone(),
+            },
+            RunEffect::WithdrawalKept { id, key } => Self::WithdrawalKept {
+                id: id.as_str().to_owned(),
+                key: key.clone(),
+            },
+            RunEffect::Marked { file, path } => Self::Marked {
+                file: file.as_str().to_owned(),
+                path: path.clone(),
+            },
+            RunEffect::LeftUnreviewed { file, path } => Self::LeftUnreviewed {
+                file: file.as_str().to_owned(),
+                path: path.clone(),
+            },
+            _ => return None,
+        })
+    }
+
+    fn into_effect(self) -> Option<RunEffect> {
+        let bounded = |value: &str| !value.is_empty() && value.len() <= MAX_FIELD;
+        Some(match self {
+            Self::Added {
+                id,
+                key,
+                text,
+                place,
+            } if bounded(&id) && bounded(&key) => RunEffect::Added {
+                id: FindingId::new(id),
+                key,
+                text,
+                place,
+            },
+            Self::Updated {
+                before,
+                text,
+                place,
+            } => RunEffect::Updated {
+                before: Box::new(snapshot(*before)?),
+                text,
+                place,
+            },
+            Self::Withdrew { before } => RunEffect::Withdrew {
+                before: Box::new(snapshot(*before)?),
+            },
+            Self::Disagreed {
+                id,
+                key,
+                text,
+                place,
+            } if bounded(&id) && bounded(&key) => RunEffect::Disagreed {
+                id: FindingId::new(id),
+                key,
+                text,
+                place,
+            },
+            Self::WithdrawalKept { id, key } if bounded(&id) && bounded(&key) => {
+                RunEffect::WithdrawalKept {
+                    id: FindingId::new(id),
+                    key,
+                }
+            }
+            Self::Marked { file, path } if bounded(&file) && path.len() <= MAX_FIELD => {
+                RunEffect::Marked {
+                    file: FileId::new(file),
+                    path,
+                }
+            }
+            Self::LeftUnreviewed { file, path } if bounded(&file) && path.len() <= MAX_FIELD => {
+                RunEffect::LeftUnreviewed {
+                    file: FileId::new(file),
+                    path,
+                }
+            }
+            _ => return None,
+        })
+    }
 }
 
 impl RunField {
@@ -365,6 +563,24 @@ impl RunField {
             present: run.marks_present,
             refused_off: run.marks_refused_off,
             notes: run.notes.clone(),
+            updated: run.findings_updated,
+            withdrawn: run.findings_withdrawn,
+            left: run.findings_left,
+            held: run.marks_held,
+            effects: run.effects.as_ref().map(|effects| {
+                effects
+                    .iter()
+                    .filter_map(EffectField::of)
+                    .filter_map(|field| serde_json::to_value(field).ok())
+                    .collect()
+            }),
+            omitted: run.effects_omitted,
+            undone: run.undone.as_ref().map(|undone| UndoneField {
+                at: undone.at,
+                done: undone.done.clone(),
+                kept: undone.kept.clone(),
+                not_done: undone.not_done.clone(),
+            }),
         }
     }
 
@@ -384,7 +600,35 @@ impl RunField {
         {
             return None;
         }
+        let mut omitted = self.omitted;
+        let effects = self.effects.map(|values| {
+            values
+                .into_iter()
+                .filter_map(|value| {
+                    let effect = serde_json::from_value::<EffectField>(value)
+                        .ok()
+                        .and_then(EffectField::into_effect);
+                    if effect.is_none() {
+                        omitted += 1;
+                    }
+                    effect
+                })
+                .take(proofread_review::MAX_RUN_EFFECTS)
+                .collect()
+        });
         Some(RunRecord {
+            findings_updated: self.updated,
+            findings_withdrawn: self.withdrawn,
+            findings_left: self.left,
+            marks_held: self.held,
+            effects,
+            effects_omitted: omitted,
+            undone: self.undone.map(|undone| RunUndone {
+                at: undone.at,
+                done: undone.done,
+                kept: undone.kept,
+                not_done: undone.not_done,
+            }),
             number: self.number,
             plugin: self.plugin,
             title: self.title,
@@ -1029,6 +1273,13 @@ mod tests {
             marks_present: 5,
             marks_refused_off: 6,
             notes: vec!["finding 2: no such file".into()],
+            findings_updated: 0,
+            findings_withdrawn: 0,
+            findings_left: 0,
+            marks_held: 0,
+            effects: None,
+            effects_omitted: 0,
+            undone: None,
         });
         saved
     }
@@ -1068,6 +1319,115 @@ mod tests {
         assert!(loaded.findings().iter().all(|f| f.origin().is_none()));
         assert!(loaded.runs().is_empty());
         assert_eq!(loaded.next_run_number(), 1);
+    }
+
+    #[test]
+    fn a_runs_effects_before_states_and_undo_survive_a_restart() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = contributed_draft();
+        let before = saved.findings()[3].clone();
+        let mut record = saved.runs()[0].clone();
+        record.findings_updated = 1;
+        record.findings_withdrawn = 1;
+        record.findings_left = 2;
+        record.marks_held = 1;
+        record.effects = Some(vec![
+            RunEffect::Added {
+                id: before.id().clone(),
+                key: "rule-7".into(),
+                text: "from the linter".into(),
+                place: "new.txt line 2".into(),
+            },
+            RunEffect::Updated {
+                before: Box::new(before.clone()),
+                text: "now".into(),
+                place: "new.txt".into(),
+            },
+            RunEffect::Withdrew {
+                before: Box::new(before.clone()),
+            },
+            RunEffect::Disagreed {
+                id: before.id().clone(),
+                key: "k".into(),
+                text: "says".into(),
+                place: "p".into(),
+            },
+            RunEffect::WithdrawalKept {
+                id: before.id().clone(),
+                key: "k".into(),
+            },
+            RunEffect::Marked {
+                file: FileId::new("a.txt"),
+                path: "a.txt".into(),
+            },
+            RunEffect::LeftUnreviewed {
+                file: FileId::new("b.txt"),
+                path: "b.txt".into(),
+            },
+        ]);
+        record.effects_omitted = 4;
+        record.undone = Some(RunUndone {
+            at: 9,
+            done: vec!["removed 1 finding".into()],
+            kept: vec!["kept: sent".into()],
+            not_done: vec!["could not save".into()],
+        });
+        saved.record_run(record.clone());
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let loaded = store.load(saved.source(), saved.review());
+        assert_eq!(loaded.runs()[0], record);
+    }
+
+    #[test]
+    fn a_run_recorded_before_effects_existed_loads_with_no_details() {
+        let dir = TempDir::new().unwrap();
+        let saved = contributed_draft();
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let file = std::fs::read_dir(dir.path().join("drafts"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let text = std::fs::read_to_string(&file).unwrap();
+        for key in ["effects", "undone", "updated", "withdrawn", "left", "held"] {
+            assert!(!text.contains(&format!("\"{key}\"")), "{key}");
+        }
+        let loaded = store.load(saved.source(), saved.review());
+        assert!(loaded.runs()[0].effects.is_none());
+        assert!(loaded.runs()[0].undone.is_none());
+    }
+
+    #[test]
+    fn a_damaged_effect_costs_only_itself_and_is_counted_as_not_itemized() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = contributed_draft();
+        let mut record = saved.runs()[0].clone();
+        record.effects = Some(vec![RunEffect::Marked {
+            file: FileId::new("a.txt"),
+            path: "a.txt".into(),
+        }]);
+        saved.record_run(record);
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let file = std::fs::read_dir(dir.path().join("drafts"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        value["runs"][0]["effects"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"kind": "nonsense"}));
+        std::fs::write(&file, serde_json::to_string(&value).unwrap()).unwrap();
+        let loaded = store.load(saved.source(), saved.review());
+        assert_eq!(loaded.runs()[0].effects.as_ref().unwrap().len(), 1);
+        assert_eq!(loaded.runs()[0].effects_omitted, 1);
     }
 
     #[test]

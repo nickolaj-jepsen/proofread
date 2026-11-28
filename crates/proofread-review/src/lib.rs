@@ -43,8 +43,8 @@ pub use comparison::{
     SideFacts, Snapshot, UnloadedContent,
 };
 pub use coverage::{
-    ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage,
-    MAX_MARKS, ReviewCoverage, Reviewed, SideIdentity, SourceCount,
+    ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage, Hold,
+    MAX_HOLDS, MAX_MARKS, ReviewCoverage, Reviewed, SideIdentity, SourceCount,
 };
 pub use draft::{
     ComparisonContext, Destination, DraftError, FileContext, Finding, FindingOrigin, FindingTarget,
@@ -63,7 +63,10 @@ pub use id::{
     ComparisonId, DraftId, FileId, FindingId, GroupId, ReviewId, ReviewSourceId, SnapshotId,
 };
 pub use review::{Review, ReviewMetadata, ReviewRevision, ReviewSet};
-pub use run::{MAX_RUN_TEXT, MAX_RUNS, RunOutcome, RunRecord};
+pub use run::{
+    MAX_DETAILED_RUNS, MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_RUNS, MAX_UNDO_LINES,
+    RunEffect, RunOutcome, RunRecord, RunUndone,
+};
 pub use source::{ReviewSource, SourceProvenance};
 pub use submission::{
     MAX_SUBMISSION_FINDINGS, MAX_SUBMISSION_TEXT_BYTES, Submission, SubmissionProblem,

@@ -23,6 +23,7 @@ mod presentation;
 mod publications;
 mod review_source;
 mod revisions;
+mod runs;
 pub mod state;
 mod tools;
 mod view;
@@ -147,6 +148,8 @@ gpui_kit::actions!(
         SubmitReview,
         /// Choose a trusted analyzer to run on the review in the background.
         OpenAnalyzers,
+        /// Inspect what each plugin run did to the review, and undo a run.
+        OpenRuns,
         /// Prepare the findings selected for an agent as a Markdown handoff to
         /// preview, copy or save.
         OpenHandoff,
@@ -376,6 +379,8 @@ pub fn init(cx: &mut App) {
         // Running a trusted analyzer is its own command: it starts background
         // work the reviewer chose, and never publishes anything.
         KeyBinding::new("ctrl-alt-a", OpenAnalyzers, Some(WORKSPACE_KEY_CONTEXT)),
+        // Inspecting a run is a separate chord from starting one.
+        KeyBinding::new("ctrl-alt-i", OpenRuns, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-enter", CopyHandoff, Some(HANDOFF_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-s", SaveHandoff, Some(HANDOFF_KEY_CONTEXT)),
         KeyBinding::new(

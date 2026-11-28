@@ -90,6 +90,8 @@ pub(crate) enum DetailEvent {
     SelectThread(ThreadId),
     /// The reviewer chose how coverage is collected.
     SetCoverageMode(CoverageMode),
+    /// The reviewer allows analyzers to mark this file again.
+    AllowAnalyzers(FileId),
     /// The reviewer moved off a file in Automatic coverage after the end of its
     /// displayed diff had been on screen while it was the file on show.
     LeftAfterItsEnd {
@@ -2202,6 +2204,36 @@ impl ReviewDetail {
                         .aria_label(rule)
                         .child(rule),
                 );
+            }
+            if !reviewed
+                && let Some(file) = selected.as_ref().filter(|file| view.held.contains(file))
+            {
+                let file = file.clone();
+                let words = "You unreviewed this; analyzers will not mark it";
+                strip = strip
+                    .child(
+                        div()
+                            .id("proofread-coverage-hold")
+                            .role(Role::Status)
+                            .test_support()
+                            .aria_label(format!("{words}. Allow lets them mark it again."))
+                            .text_color(theme.foreground)
+                            .child(format!("\u{2298} {words} \u{b7}")),
+                    )
+                    .child(
+                        Button::new("proofread-allow-analyzers")
+                            .xsmall()
+                            .ghost()
+                            .label("Allow")
+                            .accessibility_label("Allow analyzers to mark this file reviewed again")
+                            .tooltip(
+                                "Let a later analyzer run mark this file again. Marking it \
+                                 yourself with r also ends this",
+                            )
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(DetailEvent::AllowAnalyzers(file.clone()));
+                            })),
+                    );
             }
             strip = strip.child(if reviewed {
                 Button::new("proofread-unmark-reviewed")

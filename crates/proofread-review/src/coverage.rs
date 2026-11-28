@@ -28,6 +28,10 @@ use crate::id::{FileId, ReviewId, ReviewSourceId};
 /// The most marks one review's record may hold.
 pub const MAX_MARKS: usize = 5_000;
 
+/// The most unreviewed-by-you holds one review's record keeps; the oldest are
+/// dropped first.
+pub const MAX_HOLDS: usize = 1_000;
+
 /// How coverage is collected, as the reviewer's personal preference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -405,6 +409,9 @@ pub enum CoverageError {
     Off,
     /// The record already holds [`MAX_MARKS`] marks.
     Full,
+    /// The reviewer unreviewed this change and has not allowed analyzers to
+    /// mark it again, so a plugin's mark is refused.
+    Held,
 }
 
 /// A file-level coverage mark: one file change of one review was covered.
@@ -471,12 +478,47 @@ pub struct SourceCount {
     pub tally: String,
 }
 
+/// A change the reviewer explicitly unreviewed, which analyzers may not mark
+/// again until the reviewer says so.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hold {
+    file: FileId,
+    change: ChangeIdentity,
+    at: u64,
+}
+
+impl Hold {
+    /// Rebuilds a hold from its saved parts.
+    pub fn restore(file: FileId, change: ChangeIdentity, at: u64) -> Self {
+        Self { file, change, at }
+    }
+
+    /// The file within its comparison.
+    pub fn file(&self) -> &FileId {
+        &self.file
+    }
+
+    /// The change the reviewer unreviewed.
+    pub fn change(&self) -> &ChangeIdentity {
+        &self.change
+    }
+
+    /// When the reviewer unreviewed it, in seconds since the Unix epoch.
+    pub fn at(&self) -> u64 {
+        self.at
+    }
+}
+
 /// One reviewer's private coverage of one review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewCoverage {
     source: ReviewSourceId,
     review: ReviewId,
     marks: Vec<Reviewed>,
+    /// Changes the reviewer unreviewed, which a plugin may not mark. A hold is
+    /// for one change of one file: a file whose change is a different one has
+    /// no hold, and the same change read again has it still.
+    holds: Vec<Hold>,
 }
 
 impl ReviewCoverage {
@@ -486,6 +528,7 @@ impl ReviewCoverage {
             source,
             review,
             marks: Vec::new(),
+            holds: Vec::new(),
         }
     }
 
@@ -585,6 +628,11 @@ impl ReviewCoverage {
         if !mode.collects() {
             return Err(CoverageError::Off);
         }
+        if source == CoverageSource::Reviewer {
+            // Marking the file is the reviewer taking it back: whatever they
+            // unreviewed before no longer holds analyzers off it.
+            self.holds.retain(|hold| hold.file != file);
+        }
         if let FileCoverage::Reviewed(held) = self.coverage_of(&file, &change) {
             // The reviewer reading a file a plugin marked makes the mark theirs:
             // the total must not go on saying a plugin's run covered what the
@@ -606,6 +654,9 @@ impl ReviewCoverage {
                 }
             }
             return Ok(false);
+        }
+        if source.is_plugin() && self.is_held(&file, &change) {
+            return Err(CoverageError::Held);
         }
         // A new mark replaces the one for the change this file had before: the
         // reviewer has now covered the file as it is.
@@ -662,6 +713,87 @@ impl ReviewCoverage {
             }
         });
         Ok(removed)
+    }
+
+    /// Removes the mark the reviewer is reversing and holds analyzers off that
+    /// change until the reviewer marks the file or allows them again. Nothing is
+    /// held when there was no mark to reverse.
+    pub fn unmark_by_reviewer(
+        &mut self,
+        mode: CoverageMode,
+        file: &FileId,
+        change: &ChangeIdentity,
+        at: u64,
+    ) -> Result<Option<Reviewed>, CoverageError> {
+        let removed = self.unmark(mode, file, change)?;
+        if removed.is_some() {
+            self.hold(file.clone(), change.clone(), at);
+        }
+        Ok(removed)
+    }
+
+    /// Holds analyzers off `file`'s `change`.
+    pub fn hold(&mut self, file: FileId, change: ChangeIdentity, at: u64) {
+        self.holds
+            .retain(|hold| !(hold.file == file && hold.change == change));
+        if self.holds.len() >= MAX_HOLDS {
+            self.holds.remove(0);
+        }
+        self.holds.push(Hold { file, change, at });
+    }
+
+    /// Whether analyzers are held off `file`'s `change`.
+    pub fn is_held(&self, file: &FileId, change: &ChangeIdentity) -> bool {
+        self.holds
+            .iter()
+            .any(|hold| &hold.file == file && &hold.change == change)
+    }
+
+    /// The hold on `file`'s `change`, when there is one.
+    pub fn hold_of(&self, file: &FileId, change: &ChangeIdentity) -> Option<&Hold> {
+        self.holds
+            .iter()
+            .find(|hold| &hold.file == file && &hold.change == change)
+    }
+
+    /// Lets analyzers mark `file`'s `change` again. Returns whether a hold
+    /// ended. Works whatever the mode: it collects nothing.
+    pub fn allow(&mut self, file: &FileId, change: &ChangeIdentity) -> bool {
+        let before = self.holds.len();
+        self.holds
+            .retain(|hold| !(&hold.file == file && &hold.change == change));
+        self.holds.len() != before
+    }
+
+    /// Every hold, oldest first.
+    pub fn holds(&self) -> &[Hold] {
+        &self.holds
+    }
+
+    /// Brings back saved holds, bounded.
+    pub fn restore_holds(&mut self, holds: Vec<Hold>) {
+        for hold in holds {
+            self.hold(hold.file, hold.change, hold.at);
+        }
+    }
+
+    /// Removes the mark of `file` that a plugin's run `run` made, returning it.
+    /// A mark of any other source, or of another run, is not touched. This is an
+    /// undo of the run, not a collection of coverage, so it works whatever the
+    /// mode, and it holds nothing off the file: it is not the reviewer's own
+    /// unreview.
+    pub fn remove_plugin_mark(
+        &mut self,
+        file: &FileId,
+        plugin: &str,
+        run: u64,
+    ) -> Option<Reviewed> {
+        let position = self.marks.iter().position(|mark| {
+            &mark.file == file
+                && matches!(&mark.source, CoverageSource::Plugin { plugin: held, run: made, .. }
+                    if held == plugin && *made == run)
+        })?;
+        Some(self.marks.remove(position))
     }
 
     /// How many of `files` are covered, and by whom, counting each file once.
@@ -1219,5 +1351,167 @@ mod tests {
             Err(CoverageError::Off)
         );
         assert_eq!(coverage, before);
+    }
+
+    fn lint_run(run: u64) -> CoverageSource {
+        CoverageSource::plugin("dev.example.lint", "Lint", run)
+    }
+
+    #[test]
+    fn a_change_the_reviewer_unreviewed_is_held_against_plugins_until_allowed() {
+        let a = file("a.txt", "1\n", "2\n");
+        let change = ChangeIdentity::of(&a);
+        let mut coverage = record();
+        coverage
+            .mark(
+                CoverageMode::Manual,
+                a.id().clone(),
+                change.clone(),
+                lint_run(1),
+                10,
+            )
+            .unwrap();
+        let removed = coverage
+            .unmark_by_reviewer(CoverageMode::Manual, a.id(), &change, 20)
+            .unwrap();
+        assert!(removed.is_some());
+        assert!(coverage.is_held(a.id(), &change));
+        assert_eq!(coverage.hold_of(a.id(), &change).unwrap().at(), 20);
+        let again = coverage.mark(
+            CoverageMode::Manual,
+            a.id().clone(),
+            change.clone(),
+            lint_run(2),
+            30,
+        );
+        assert_eq!(again, Err(CoverageError::Held));
+        assert!(coverage.marks().is_empty());
+        // The automatic rule is not a plugin: its behaviour is unchanged.
+        assert_eq!(
+            coverage.mark(
+                CoverageMode::Manual,
+                a.id().clone(),
+                change.clone(),
+                CoverageSource::Automatic,
+                31,
+            ),
+            Ok(true)
+        );
+        assert!(coverage.allow(a.id(), &change));
+        assert!(!coverage.allow(a.id(), &change));
+    }
+
+    #[test]
+    fn unreviewing_a_file_nobody_marked_holds_nothing() {
+        let a = file("a.txt", "1\n", "2\n");
+        let change = ChangeIdentity::of(&a);
+        let mut coverage = record();
+        let removed = coverage
+            .unmark_by_reviewer(CoverageMode::Manual, a.id(), &change, 20)
+            .unwrap();
+        assert!(removed.is_none());
+        assert!(coverage.holds().is_empty());
+    }
+
+    #[test]
+    fn the_reviewers_own_mark_ends_the_hold_and_another_change_has_none() {
+        let before = file("a.txt", "1\n", "2\n");
+        let after = file("a.txt", "1\n", "3\n");
+        let (old, new) = (ChangeIdentity::of(&before), ChangeIdentity::of(&after));
+        let mut coverage = record();
+        coverage
+            .mark(
+                CoverageMode::Manual,
+                before.id().clone(),
+                old.clone(),
+                lint_run(1),
+                1,
+            )
+            .unwrap();
+        coverage
+            .unmark_by_reviewer(CoverageMode::Manual, before.id(), &old, 2)
+            .unwrap();
+        assert!(coverage.is_held(before.id(), &old));
+        assert!(!coverage.is_held(before.id(), &new), "a different change");
+        assert_eq!(
+            coverage.mark(
+                CoverageMode::Manual,
+                before.id().clone(),
+                new.clone(),
+                lint_run(2),
+                3
+            ),
+            Ok(true),
+            "the new change is not held"
+        );
+        coverage
+            .mark(
+                CoverageMode::Manual,
+                before.id().clone(),
+                old.clone(),
+                CoverageSource::Reviewer,
+                4,
+            )
+            .unwrap();
+        assert!(coverage.holds().is_empty(), "the reviewer marking ends it");
+    }
+
+    #[test]
+    fn holds_are_bounded_oldest_dropped_and_restore_keeps_them() {
+        let mut coverage = record();
+        let a = file("a.txt", "1\n", "2\n");
+        let change = ChangeIdentity::of(&a);
+        for number in 0..(MAX_HOLDS + 3) {
+            coverage.hold(
+                FileId::new(format!("f{number}")),
+                change.clone(),
+                number as u64,
+            );
+        }
+        assert_eq!(coverage.holds().len(), MAX_HOLDS);
+        assert_eq!(coverage.holds()[0].file().as_str(), "f3");
+        let mut restored = record();
+        restored.restore_holds(coverage.holds().to_vec());
+        assert_eq!(restored.holds(), coverage.holds());
+    }
+
+    #[test]
+    fn removing_a_plugin_mark_touches_only_that_runs_mark_and_ignores_the_mode() {
+        let a = file("a.txt", "1\n", "2\n");
+        let b = file("b.txt", "1\n", "2\n");
+        let mut coverage = record();
+        for (changed, source) in [(&a, lint_run(1)), (&b, CoverageSource::Reviewer)] {
+            coverage
+                .mark(
+                    CoverageMode::Manual,
+                    changed.id().clone(),
+                    ChangeIdentity::of(changed),
+                    source,
+                    1,
+                )
+                .unwrap();
+        }
+        assert!(
+            coverage
+                .remove_plugin_mark(b.id(), "dev.example.lint", 1)
+                .is_none()
+        );
+        assert!(
+            coverage
+                .remove_plugin_mark(a.id(), "dev.example.lint", 2)
+                .is_none()
+        );
+        assert!(
+            coverage
+                .remove_plugin_mark(a.id(), "dev.example.other", 1)
+                .is_none()
+        );
+        assert!(
+            coverage
+                .remove_plugin_mark(a.id(), "dev.example.lint", 1)
+                .is_some()
+        );
+        assert_eq!(coverage.marks().len(), 1);
+        assert!(coverage.holds().is_empty(), "an undo holds nothing off");
     }
 }

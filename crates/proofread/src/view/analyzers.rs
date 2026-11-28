@@ -53,6 +53,11 @@ pub(super) struct AnalyzerUi {
 }
 
 impl AnalyzerUi {
+    /// Say something in the status line.
+    pub(super) fn set_status(&mut self, text: String, alert: bool) {
+        self.status = Some((text, alert));
+    }
+
     pub(super) fn new() -> Self {
         Self {
             runs: Vec::new(),
@@ -133,6 +138,15 @@ impl Proofread {
             handle.focus(window, cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn analyzers_dialog_is_open(&self) -> bool {
+        self.analyzers.dialog_open
+    }
+
+    /// Close the chooser to open the list of runs from it.
+    pub(super) fn close_analyzers_for_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_analyzers(window, cx);
     }
 
     fn close_analyzers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -260,6 +274,13 @@ impl Proofread {
                 .iter()
                 .map(|note| note.chars().take(proofread_review::MAX_RUN_TEXT).collect())
                 .collect(),
+            findings_updated: applied.findings.updated,
+            findings_withdrawn: applied.findings.withdrawn,
+            findings_left: applied.findings.left,
+            marks_held: applied.marks.held,
+            effects: Some(applied.findings.effects.clone()),
+            effects_omitted: applied.findings.omitted,
+            undone: None,
         };
         let nothing = Applied::default();
         match end.outcome {
@@ -333,19 +354,48 @@ impl Proofread {
         let against = self.detail.read(cx).comparison().map(|comparison| {
             ComparisonContext::new(comparison, &scope.base_revision, &scope.head_revision)
         });
-        let findings = match against {
-            Some(against) => self.findings.contribute(&result.findings, &against, &who),
+        let mut findings = match against {
+            Some(against) => {
+                self.findings
+                    .contribute(&result.findings, &result.withdrawals, &against, &who)
+            }
             None => Default::default(),
         };
         let marks = self.coverage.mark_many(
             &result.marks,
             &CoverageSource::plugin(&who.plugin, &who.title, who.run),
         );
+        let path_of = |file: &proofread_review::FileId| {
+            self.detail
+                .read(cx)
+                .comparison()
+                .and_then(|comparison| comparison.file(file))
+                .map(|changed| changed.path().to_owned())
+                .unwrap_or_else(|| file.as_str().to_owned())
+        };
+        for file in &marks.recorded_files {
+            findings.note(proofread_review::RunEffect::Marked {
+                file: file.clone(),
+                path: path_of(file),
+            });
+        }
+        for file in &marks.held_files {
+            findings.note(proofread_review::RunEffect::LeftUnreviewed {
+                file: file.clone(),
+                path: path_of(file),
+            });
+        }
+        let mut refused = result.refused.clone();
+        for why in &findings.refused_items {
+            if refused.len() < proofread_extensions::MAX_REFUSAL_NOTES {
+                refused.push(why.clone());
+            }
+        }
         Applied {
+            refused_total: result.refused_total + findings.refused_items.len(),
+            refused,
             findings,
             marks,
-            refused_total: result.refused_total,
-            refused: result.refused.clone(),
         }
     }
 
@@ -579,13 +629,31 @@ impl Proofread {
                 }
             })
             .footer(
-                gpui_kit::base::h_flex().justify_end().child(
-                    Button::new("proofread-analyzers-close")
-                        .small()
-                        .ghost()
-                        .label("Close")
-                        .on_click(close),
-                ),
+                gpui_kit::base::h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("proofread-analyzers-runs")
+                            .small()
+                            .outline()
+                            .label("Plugin runs\u{2026}")
+                            .accessibility_label(
+                                "Plugin runs: inspect or undo what an analyzer did. Ctrl+Alt+I",
+                            )
+                            .on_click({
+                                let this = this.clone();
+                                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                    this.update(cx, |view, cx| view.open_runs(window, cx));
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("proofread-analyzers-close")
+                            .small()
+                            .ghost()
+                            .label("Close")
+                            .on_click(close),
+                    ),
             )
             .on_close(move |_, _, cx| {
                 this.update(cx, |view, cx| {

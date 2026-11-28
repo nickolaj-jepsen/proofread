@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::carry::Carried;
 use crate::comparison::{ChangedFile, Comparison, Content, FileSide};
 use crate::id::{ComparisonId, DraftId, FileId, FindingId, ReviewId, ReviewSourceId, SnapshotId};
-use crate::run::{MAX_RUNS, RunRecord};
+use crate::run::{MAX_DETAILED_RUNS, MAX_RUNS, RunRecord, RunUndone};
 
 /// The most characters one finding may hold.
 pub const MAX_FINDING_CHARS: usize = 8_000;
@@ -463,6 +463,12 @@ impl Finding {
         self
     }
 
+    /// Restores where a review update left the finding.
+    pub fn with_carried(mut self, carried: Carried) -> Self {
+        self.carried = Some(carried);
+        self
+    }
+
     /// Who contributed the finding, when a plugin did.
     pub fn origin(&self) -> Option<&FindingOrigin> {
         self.origin.as_ref()
@@ -639,15 +645,138 @@ impl ReviewDraft {
         let highest = runs.iter().map(RunRecord::number).max().unwrap_or(0);
         self.next_run = next.max(highest.saturating_add(1)).max(1);
         self.runs = runs.into_iter().rev().take(MAX_RUNS).rev().collect();
+        self.drop_old_details();
     }
 
-    /// Keeps what a run did. Only the newest [`MAX_RUNS`] records are kept.
+    /// Keeps what a run did. Only the newest [`MAX_RUNS`] records are kept, and
+    /// only the newest [`MAX_DETAILED_RUNS`] of them keep their itemized
+    /// effects.
     pub fn record_run(&mut self, record: RunRecord) {
         self.next_run = self.next_run.max(record.number.saturating_add(1));
         self.runs.retain(|held| held.number != record.number);
         self.runs.push(record);
         let excess = self.runs.len().saturating_sub(MAX_RUNS);
         self.runs.drain(..excess);
+        self.drop_old_details();
+    }
+
+    fn drop_old_details(&mut self) {
+        let old = self.runs.len().saturating_sub(MAX_DETAILED_RUNS);
+        for run in &mut self.runs[..old] {
+            run.effects = None;
+            run.effects_omitted = 0;
+        }
+    }
+
+    /// Marks a run undone, with what the undo did. Returns whether the run
+    /// exists and had not been undone before: a run is undone once.
+    pub fn mark_run_undone(&mut self, number: u64, undone: RunUndone) -> bool {
+        match self.runs.iter_mut().find(|run| run.number == number) {
+            Some(run) if run.undone.is_none() => {
+                run.undone = Some(undone);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The finding `plugin` contributed under `key`, when the draft holds it.
+    pub fn contributed_finding(&self, plugin: &str, key: &str) -> Option<&Finding> {
+        self.findings.iter().find(|finding| {
+            finding
+                .origin()
+                .is_some_and(|origin| origin.plugin == plugin && origin.key == key)
+        })
+    }
+
+    /// Whether the finding is chosen for any destination.
+    pub fn is_selected_anywhere(&self, id: &FindingId) -> bool {
+        self.selections.values().any(|chosen| chosen.contains(id))
+    }
+
+    /// Replaces the words and place of a finding a plugin contributed, and
+    /// attributes it to the run that did. The reviewer's selections are not
+    /// touched; whether the finding may be replaced is the caller's rule.
+    pub fn revise_contributed(
+        &mut self,
+        id: &FindingId,
+        text: impl Into<String>,
+        written_against: ComparisonContext,
+        target: FindingTarget,
+        origin: FindingOrigin,
+    ) -> Result<(), DraftError> {
+        let text = checked_text(text.into())?;
+        let finding = self
+            .findings
+            .iter_mut()
+            .find(|finding| finding.id() == id && finding.origin.is_some())
+            .ok_or(DraftError::Missing)?;
+        finding.text = text;
+        finding.written_against = written_against;
+        finding.target = target;
+        finding.carried = None;
+        finding.origin = Some(origin);
+        finding.edited_by_reviewer = false;
+        Ok(())
+    }
+
+    /// Removes a finding a plugin contributed because the plugin withdrew it,
+    /// and forgets that it was contributed, so the plugin may contribute it
+    /// again. Only a plugin's own finding is removed.
+    pub fn withdraw_contributed(&mut self, id: &FindingId) -> Option<Finding> {
+        let finding = self.finding(id)?;
+        let origin = finding.origin()?.clone();
+        let removed = self.remove(id)?;
+        self.forget_contribution(&origin.plugin, &origin.key);
+        Some(removed)
+    }
+
+    /// Forgets that `plugin` contributed `key`.
+    pub fn forget_contribution(&mut self, plugin: &str, key: &str) {
+        self.contributed
+            .retain(|(held_plugin, held_key)| !(held_plugin == plugin && held_key == key));
+    }
+
+    /// Puts a finding back as it was, in the place its identity sorts to, and
+    /// remembers that its plugin contributed it. Refused when the draft is full
+    /// or already holds a finding with that identity.
+    pub fn put_back(&mut self, finding: Finding) -> Result<(), DraftError> {
+        if self.findings.len() >= MAX_FINDINGS {
+            return Err(DraftError::Full);
+        }
+        if self.finding(finding.id()).is_some() {
+            return Err(DraftError::Missing);
+        }
+        let number = |finding: &Finding| {
+            finding
+                .id()
+                .as_str()
+                .strip_prefix("finding-")
+                .and_then(|number| number.parse::<u64>().ok())
+        };
+        if let Some(origin) = finding.origin().cloned() {
+            self.remember_contribution((origin.plugin, origin.key));
+        }
+        let at = number(&finding).map_or(self.findings.len(), |mine| {
+            self.findings
+                .iter()
+                .position(|held| number(held).is_some_and(|theirs| theirs > mine))
+                .unwrap_or(self.findings.len())
+        });
+        self.findings.insert(at, finding);
+        Ok(())
+    }
+
+    /// Puts a finding that has been revised back as it was. Refused when the
+    /// draft no longer holds a finding with that identity.
+    pub fn put_back_revised(&mut self, before: Finding) -> Result<(), DraftError> {
+        let held = self
+            .findings
+            .iter_mut()
+            .find(|held| held.id() == before.id())
+            .ok_or(DraftError::Missing)?;
+        *held = before;
+        Ok(())
     }
 
     /// What each run did, oldest first.
@@ -878,11 +1007,11 @@ impl ReviewDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ComparisonId;
     use crate::{
         ChangedFile, Comparison, Content, FileId, FileSide, ReviewId, ReviewSourceId, Snapshot,
         SnapshotId,
     };
+    use crate::{ComparisonId, RunEffect};
 
     fn comparison() -> Comparison {
         let before = "one\ntwo\nthree\nfour\nfive\nsix\n";
@@ -1208,6 +1337,16 @@ mod tests {
             marks_present: 0,
             marks_refused_off: 0,
             notes: Vec::new(),
+            findings_updated: 0,
+            findings_withdrawn: 0,
+            findings_left: 0,
+            marks_held: 0,
+            effects: Some(vec![RunEffect::LeftUnreviewed {
+                file: FileId::new("f"),
+                path: "f".into(),
+            }]),
+            effects_omitted: 0,
+            undone: None,
         };
         for number in 1..=(MAX_RUNS as u64 + 5) {
             draft.record_run(record(number));
@@ -1223,5 +1362,157 @@ mod tests {
             MAX_RUNS as u64 + 6,
             "never below a record"
         );
+    }
+
+    fn contributed(draft: &mut ReviewDraft, text: &str, key: &str) -> FindingId {
+        draft
+            .add_contributed(text, context(), FindingTarget::Comparison, origin(1, key))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_contributed_finding_is_found_by_plugin_and_key_and_revised_in_place() {
+        let mut draft = draft();
+        let id = contributed(&mut draft, "first words", "k");
+        assert_eq!(
+            draft
+                .contributed_finding("dev.example.lint", "k")
+                .map(Finding::id),
+            Some(&id)
+        );
+        assert!(
+            draft
+                .contributed_finding("dev.example.other", "k")
+                .is_none()
+        );
+        let c = comparison();
+        let place = FindingTarget::file(&c, &FileId::new("src/a.txt")).unwrap();
+        draft
+            .revise_contributed(
+                &id,
+                "second words",
+                context(),
+                place.clone(),
+                origin(2, "k"),
+            )
+            .unwrap();
+        let found = draft.finding(&id).unwrap();
+        assert_eq!(found.text(), "second words");
+        assert_eq!(found.target(), &place);
+        assert_eq!(found.origin().unwrap().run(), 2);
+        assert!(!found.edited_by_reviewer());
+        let own = draft
+            .add("mine", context(), FindingTarget::Comparison)
+            .unwrap();
+        assert_eq!(
+            draft.revise_contributed(
+                &own,
+                "x",
+                context(),
+                FindingTarget::Comparison,
+                origin(2, "k")
+            ),
+            Err(DraftError::Missing),
+            "the reviewer's own finding is never revised"
+        );
+    }
+
+    #[test]
+    fn a_withdrawn_finding_may_be_contributed_again_and_put_back_as_it_was() {
+        let mut draft = draft();
+        let first = contributed(&mut draft, "one", "k1");
+        let second = contributed(&mut draft, "two", "k2");
+        let own = draft
+            .add("mine", context(), FindingTarget::Comparison)
+            .unwrap();
+        assert!(
+            draft.withdraw_contributed(&own).is_none(),
+            "never the reviewer's own"
+        );
+        let gone = draft.withdraw_contributed(&first).unwrap();
+        assert!(!draft.has_contribution("dev.example.lint", "k1"));
+        assert!(draft.has_contribution("dev.example.lint", "k2"));
+        assert_eq!(draft.findings().len(), 2);
+        draft.put_back(gone.clone()).unwrap();
+        assert!(draft.has_contribution("dev.example.lint", "k1"));
+        let order: Vec<&FindingId> = draft.findings().iter().map(Finding::id).collect();
+        assert_eq!(order, vec![&first, &second, &own], "back in its place");
+        assert_eq!(draft.put_back(gone), Err(DraftError::Missing), "not twice");
+    }
+
+    #[test]
+    fn a_revised_finding_goes_back_to_what_it_was() {
+        let mut draft = draft();
+        let id = contributed(&mut draft, "one", "k");
+        let before = draft.finding(&id).unwrap().clone();
+        draft
+            .revise_contributed(
+                &id,
+                "two",
+                context(),
+                FindingTarget::Comparison,
+                origin(2, "k"),
+            )
+            .unwrap();
+        draft.put_back_revised(before.clone()).unwrap();
+        assert_eq!(draft.finding(&id), Some(&before));
+        assert_eq!(draft.put_back_revised(before.clone()), Ok(()));
+        draft.remove(&id);
+        assert_eq!(draft.put_back_revised(before), Err(DraftError::Missing));
+    }
+
+    #[test]
+    fn a_finding_chosen_for_any_destination_is_reported_so() {
+        let mut draft = draft();
+        let id = contributed(&mut draft, "one", "k");
+        assert!(!draft.is_selected_anywhere(&id));
+        draft.select(Destination::Handoff, &id, true).unwrap();
+        assert!(draft.is_selected_anywhere(&id));
+    }
+
+    #[test]
+    fn a_run_is_undone_once_and_only_recent_runs_keep_their_details() {
+        let mut draft = draft();
+        let record = |number: u64| RunRecord {
+            number,
+            plugin: "p".into(),
+            title: "P".into(),
+            analyzer: "a".into(),
+            started: 1,
+            finished: 2,
+            comparison: ComparisonId::new("c"),
+            base_revision: "b".into(),
+            head_revision: "h".into(),
+            outcome: crate::RunOutcome::Applied,
+            findings_added: 0,
+            findings_kept: 0,
+            findings_refused: 0,
+            marks_recorded: 0,
+            marks_present: 0,
+            marks_refused_off: 0,
+            notes: Vec::new(),
+            findings_updated: 0,
+            findings_withdrawn: 0,
+            findings_left: 0,
+            marks_held: 0,
+            effects: Some(Vec::new()),
+            effects_omitted: 0,
+            undone: None,
+        };
+        for number in 1..=(MAX_DETAILED_RUNS as u64 + 2) {
+            draft.record_run(record(number));
+        }
+        assert!(draft.run(1).unwrap().effects.is_none(), "details dropped");
+        assert!(draft.run(2).unwrap().effects.is_none());
+        assert!(draft.run(3).unwrap().effects.is_some());
+        let undone = RunUndone {
+            at: 5,
+            done: vec!["x".into()],
+            kept: Vec::new(),
+            not_done: Vec::new(),
+        };
+        assert!(draft.mark_run_undone(3, undone.clone()));
+        assert!(!draft.mark_run_undone(3, undone.clone()), "once only");
+        assert!(!draft.mark_run_undone(999, undone));
     }
 }

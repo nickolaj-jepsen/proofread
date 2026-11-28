@@ -1245,7 +1245,7 @@ fn items_that_break_the_contract_are_refused_one_by_one_and_the_rest_is_kept(
             "{text}"
         );
         assert!(
-            text.contains("4 items were refused for breaking the analyzer contract ("),
+            text.contains("7 items were refused for breaking the analyzer contract ("),
             "{text}"
         );
         assert!(
@@ -1260,7 +1260,11 @@ fn items_that_break_the_contract_are_refused_one_by_one_and_the_rest_is_kept(
             text.contains("finding 4: `key` \"good\" was already used"),
             "{text}"
         );
-        assert!(text.contains("coverage entry 2:"), "{text}");
+        assert!(
+            text.contains("withdrawal 1: must be a key string, got a number"),
+            "{text}"
+        );
+        assert!(text.contains("and 2 more"), "{text}");
     })
     .unwrap();
 }
@@ -2038,4 +2042,1067 @@ fn a_run_nothing_answers_ends_as_failed_and_a_later_answer_writes_nothing(cx: &m
         assert_eq!(draft_count(window), "Private draft, 0 private findings");
     })
     .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Updating and withdrawing, explicit unreviewing, inspecting and undoing a run
+// ---------------------------------------------------------------------------
+
+fn evolving() -> World {
+    World::new(&[Package::example().mode("evolve")], &[])
+}
+
+fn open_runs(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    press(cx, handle, "ctrl-alt-i");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-runs").is_some()
+    });
+}
+
+/// Open the list of runs and Inspect run `number`, as a reviewer does.
+fn inspect(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
+    open_runs(cx, handle);
+    click(cx, handle, &format!("proofread-runs-inspect/{number}"));
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-inspect-effects-heading")
+            .is_some()
+    });
+}
+
+/// Every effect Inspect shows, as a screen reader names it.
+fn effects(window: &Window) -> Vec<String> {
+    (0..)
+        .map_while(|index| label_of(window, &format!("proofread-inspect-effect/{index}")))
+        .collect()
+}
+
+fn lines(window: &Window, prefix: &str) -> Vec<String> {
+    (0..)
+        .map_while(|index| label_of(window, &format!("{prefix}/{index}")))
+        .collect()
+}
+
+fn effect_with(window: &Window, words: &str) -> String {
+    effects(window)
+        .into_iter()
+        .find(|effect| effect.contains(words))
+        .unwrap_or_else(|| panic!("an effect holding {words:?}: {:#?}", effects(window)))
+}
+
+/// From Inspect: open the undo preview.
+fn preview_undo(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    click(cx, handle, "proofread-runs-undo");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-undo-will-heading").is_some()
+    });
+}
+
+/// Inspect run `number`, preview its undo and confirm it, then close the dialog.
+fn undo_run(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
+    inspect(cx, handle, number);
+    preview_undo(cx, handle);
+    click(cx, handle, "proofread-runs-confirm");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-inspect-undone/0").is_some()
+    });
+    press(cx, handle, "escape");
+}
+
+fn edit_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, words: &str) {
+    click(cx, handle, &format!("proofread-draft-edit/{id}"));
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-a", cx);
+        window.input(words, cx);
+        window.press("ctrl-enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    settle_until(cx, handle, |window| {
+        draft_rows(window).iter().any(|row| row.contains(words))
+    });
+}
+
+fn id_of(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &'static str) -> String {
+    cx.update_window(handle, |_, window, _| finding_with(window, words))
+        .unwrap()
+}
+
+fn row_with(window: &Window, words: &str) -> Option<String> {
+    draft_rows(window)
+        .into_iter()
+        .find(|row| row.contains(words))
+}
+
+#[gpui_kit::test]
+fn a_later_run_updates_and_withdraws_its_own_untouched_findings_and_may_contribute_again(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = evolving();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    press(cx, handle, "ctrl-alt-c");
+    type_text(cx, handle, "My own note, which no analyzer can reach.");
+    press(cx, handle, "ctrl-enter");
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 2 findings");
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let note = row_with(window, "Round 1").expect("the first round's note");
+        assert!(
+            note.contains("From Example analyzer (plugin) · run 1"),
+            "{note}"
+        );
+        assert!(row_with(window, "Temporary note, round 1.").is_some());
+    })
+    .unwrap();
+
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "updated 1 finding, withdrew 1 finding");
+    cx.update_window(handle, |_, window, _| {
+        let note = row_with(window, "Round 2").expect("the updated note");
+        assert!(
+            note.contains("From Example analyzer (plugin) · run 2"),
+            "attribution shows the newer run: {note}"
+        );
+        assert!(row_with(window, "Round 1").is_none());
+        assert!(
+            row_with(window, "Temporary note").is_none(),
+            "the withdrawn finding is gone"
+        );
+        assert!(
+            row_with(window, "My own note").is_some(),
+            "never the reviewer's"
+        );
+        assert_eq!(draft_count(window), "Private draft, 2 private findings");
+    })
+    .unwrap();
+
+    // A withdrawn key may be contributed again later.
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 1 finding, updated 1 finding");
+    cx.update_window(handle, |_, window, _| {
+        assert!(row_with(window, "Temporary note, round 3.").is_some());
+        assert!(row_with(window, "Round 3").is_some());
+        assert_eq!(draft_count(window), "Private draft, 3 private findings");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_finding_the_reviewer_edited_or_selected_is_not_overwritten_or_withdrawn_and_inspect_says_so(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = evolving();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 2 findings");
+    show_draft(cx, handle);
+    let note = id_of(cx, handle, "Round 1");
+    let temp = id_of(cx, handle, "Temporary note");
+    edit_finding(cx, handle, &note, "My own words about this.");
+    click(cx, handle, &format!("proofread-draft-handoff/{temp}"));
+
+    run(cx, handle, ANALYZER);
+    wait_for_status(
+        cx,
+        handle,
+        "2 left as you have them (changed, removed, selected or sent)",
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert!(row_with(window, "My own words about this.").is_some());
+        assert!(row_with(window, "Round 2").is_none(), "not overwritten");
+        let kept = row_with(window, "Temporary note, round 1.").expect("not withdrawn");
+        assert!(kept.contains("Selected for the handoff"), "{kept}");
+        assert_eq!(draft_count(window), "Private draft, 2 private findings");
+    })
+    .unwrap();
+
+    inspect(cx, handle, 2);
+    cx.update_window(handle, |_, window, _| {
+        let said = effect_with(window, "now says something else");
+        assert!(
+            said.contains("Round 2: the analyzer's current view."),
+            "{said}"
+        );
+        assert!(said.contains("kept exactly as you have it; nothing was overwritten"));
+        assert!(said.contains("edited by you"), "{said}");
+        assert!(
+            said.contains("it says \u{201c}My own words about this.\u{201d}"),
+            "{said}"
+        );
+        let withdrawn = effect_with(window, "withdrew a finding you had touched");
+        assert!(
+            withdrawn.contains("selected by you for a handoff"),
+            "{withdrawn}"
+        );
+        assert!(withdrawn.contains("nothing was removed"), "{withdrawn}");
+    })
+    .unwrap();
+    // The reviewer removes it: it stays removed, and a withdrawal of it is
+    // already done.
+    press(cx, handle, "escape");
+    click(cx, handle, &format!("proofread-draft-remove/{note}"));
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "Example analyzer: ");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            row_with(window, "Round 3").is_none(),
+            "a removed finding stays removed"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_finding_that_was_sent_is_not_overwritten_and_inspect_says_where_and_when(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let world = World::new(&[Package::example().mode("evolve")], &[]).serving(&github);
+    let (handle, view) = world.open_view(cx);
+    connect_account(cx, &view);
+    open_pull_request(cx, handle);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 2 findings");
+    show_draft(cx, handle);
+    let note = id_of(cx, handle, "Round 1");
+    click(cx, handle, &format!("proofread-draft-select/{note}"));
+    press(cx, handle, "ctrl-alt-s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission").is_some()
+    });
+    click(cx, handle, "proofread-submission-verdict/comment");
+    press(cx, handle, "ctrl-enter");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-submission-confirmation")
+            .is_some()
+    });
+    press(cx, handle, "ctrl-shift-enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission-accepted").is_some()
+    });
+    press(cx, handle, "escape");
+    assert_eq!(github.review_posts().len(), 1);
+
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "withdrew 1 finding");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            row_with(window, "Round 1").is_some(),
+            "the sent finding keeps its words"
+        );
+        assert!(row_with(window, "Round 2").is_none());
+    })
+    .unwrap();
+    inspect(cx, handle, 2);
+    cx.update_window(handle, |_, window, _| {
+        let said = effect_with(window, "now says something else");
+        assert!(said.contains("sent to GitHub on "), "{said}");
+        assert!(
+            said.contains("octo/proofread/pull/12") || said.contains("github.com"),
+            "{said}"
+        );
+    })
+    .unwrap();
+    assert_eq!(github.review_posts().len(), 1, "nothing was sent again");
+}
+
+#[gpui_kit::test]
+fn a_withdrawal_of_a_key_it_never_contributed_or_another_plugins_is_refused_and_a_failure_deletes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = World::new(
+        &[
+            Package::example().mode("evolve"),
+            Package::second("meddle"),
+            Package::second("throw").renamed(),
+        ],
+        &[],
+    );
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    press(cx, handle, "ctrl-alt-c");
+    type_text(cx, handle, "Mine.");
+    press(cx, handle, "ctrl-enter");
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 2 findings");
+    show_draft(cx, handle);
+
+    run(cx, handle, "second-analyzer");
+    wait_for_status(
+        cx,
+        handle,
+        "3 items were refused for breaking the analyzer contract",
+    );
+    cx.update_window(handle, |_, window, _| {
+        let text = status(window).unwrap();
+        assert!(
+            text.contains("never contributed a finding with that key"),
+            "{text}"
+        );
+        assert_eq!(draft_count(window), "Private draft, 3 private findings");
+        assert!(row_with(window, "Temporary note, round 1.").is_some());
+    })
+    .unwrap();
+
+    run(cx, handle, "third-analyzer");
+    wait_for_status(cx, handle, "failed");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(draft_count(window), "Private draft, 3 private findings");
+    })
+    .unwrap();
+}
+
+fn plugin_with_marks() -> World {
+    World::bundled()
+}
+
+#[gpui_kit::test]
+fn a_file_the_reviewer_unreviewed_stays_unreviewed_until_allowed_and_the_hold_survives_a_restart(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = plugin_with_marks();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "marked 2 files reviewed");
+    open_file(cx, handle, CLEAN);
+    press(cx, handle, "u");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(lane_of(window, CLEAN), "Not reviewed");
+    })
+    .unwrap();
+
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "1 file you unreviewed was left unreviewed");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(lane_of(window, CLEAN), "Not reviewed");
+        let hold = label_of(window, "proofread-coverage-hold").expect("the hold is shown");
+        assert!(
+            hold.starts_with("You unreviewed this; analyzers will not mark it"),
+            "{hold}"
+        );
+        assert!(window.try_find("proofread-allow-analyzers").is_some());
+    })
+    .unwrap();
+    assert!(
+        world
+            .coverage_bytes()
+            .iter()
+            .any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("\"holds\""))
+    );
+
+    // The hold survives a restart.
+    let mut restarted = cx.new_app();
+    let reopened = world.open(&mut restarted);
+    settle_until(&mut restarted, reopened, |window| {
+        window.try_find("proofread-compare-branches").is_some()
+    });
+    compare(&mut restarted, reopened, "main", "topic");
+    run(&mut restarted, reopened, ANALYZER);
+    wait_for_status(
+        &mut restarted,
+        reopened,
+        "1 file you unreviewed was left unreviewed",
+    );
+
+    // Allow lets the next run mark it.
+    open_file(&mut restarted, reopened, CLEAN);
+    click(&mut restarted, reopened, "proofread-allow-analyzers");
+    run(&mut restarted, reopened, ANALYZER);
+    wait_for_status(&mut restarted, reopened, "marked 1 file reviewed");
+    restarted
+        .update_window(reopened, |_, window, _| {
+            assert!(lane_of(window, CLEAN).starts_with("Reviewed by plugin"));
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_reviewers_own_mark_ends_the_hold_and_unreviewing_their_own_mark_holds_too(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = plugin_with_marks();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "marked 2 files reviewed");
+    open_file(cx, handle, CLEAN);
+    press(cx, handle, "u");
+    assert!(
+        world
+            .coverage_bytes()
+            .iter()
+            .any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("\"holds\""))
+    );
+    // The reviewer marks it themselves: the hold ends.
+    press(cx, handle, "r");
+    assert!(
+        !world
+            .coverage_bytes()
+            .iter()
+            .any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("\"holds\"")),
+        "the reviewer's own mark ends the hold"
+    );
+    // Unreviewing their own mark holds as well, whatever the source was.
+    open_file(cx, handle, CLEAN);
+    press(cx, handle, "u");
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "1 file you unreviewed was left unreviewed");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(lane_of(window, CLEAN), "Not reviewed");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn after_an_update_the_hold_ends_for_a_changed_file_and_stays_for_an_identical_one(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = plugin_with_marks();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "marked 2 files reviewed");
+    for path in [CLEAN, UTIL] {
+        open_file(cx, handle, path);
+        press(cx, handle, "u");
+    }
+    // The author changes util.rs and leaves clean.rs as it was.
+    update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "marked 1 file reviewed");
+    cx.update_window(handle, |_, window, _| {
+        let text = status(window).unwrap();
+        assert!(
+            text.contains("1 file you unreviewed was left unreviewed"),
+            "{text}"
+        );
+        assert_eq!(lane_of(window, CLEAN), "Not reviewed");
+        assert!(lane_of(window, UTIL).starts_with("Reviewed by plugin"));
+    })
+    .unwrap();
+}
+
+/// Run the example once and give the reviewer's hands something to do to it.
+fn mixed_run(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 3 findings, marked 2 files reviewed");
+    show_draft(cx, handle);
+}
+
+#[gpui_kit::test]
+fn inspect_says_where_each_effect_of_a_run_stands_now(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = plugin_with_marks();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    mixed_run(cx, handle);
+    let fixme = id_of(cx, handle, "still has a FIXME");
+    let todo = id_of(cx, handle, "A TODO was added");
+    let summary = id_of(cx, handle, "Read ");
+    edit_finding(cx, handle, &fixme, "I will write this guide myself.");
+    click(cx, handle, &format!("proofread-draft-handoff/{todo}"));
+    click(cx, handle, &format!("proofread-draft-remove/{summary}"));
+    open_file(cx, handle, CLEAN);
+    press(cx, handle, "u");
+    open_file(cx, handle, UTIL);
+    press(cx, handle, "r");
+
+    open_runs(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = label_of(window, "proofread-run/1").expect("a row for run 1");
+        assert!(
+            row.starts_with("Example analyzer (plugin dev.proofread.fixture.analyzer) · run 1 · "),
+            "{row}"
+        );
+        assert!(row.contains("applied"), "{row}");
+        assert!(row.contains("3 findings added, 2 files marked"), "{row}");
+        assert!(!row.contains("undone"), "{row}");
+    })
+    .unwrap();
+    click(cx, handle, "proofread-runs-inspect/1");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-inspect-effects-heading")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let facts = lines(window, "proofread-inspect-fact");
+        assert!(facts[0].contains("Example analyzer"), "{facts:#?}");
+        assert!(facts.iter().any(|fact| fact.starts_with("Ran on revisions ")), "{facts:#?}");
+        assert!(facts.iter().any(|fact| fact == "Outcome: applied"), "{facts:#?}");
+        let todo = effect_with(window, "A TODO was added");
+        assert!(todo.contains("selected by you for a handoff"), "{todo}");
+        let fixme = effect_with(window, "still has a FIXME");
+        assert!(fixme.contains("edited by you"), "{fixme}");
+        assert!(fixme.contains("Example analyzer wrote \u{201c}docs/guide.md still has a FIXME.\u{201d}; now it says \u{201c}I will write this guide myself.\u{201d}"), "{fixme}");
+        let removed = effect_with(window, "Read ");
+        assert!(removed.contains("removed by you"), "{removed}");
+        let unreviewed = effect_with(window, "Marked src/clean.rs");
+        assert!(unreviewed.contains("unreviewed by you"), "{unreviewed}");
+        let replaced = effect_with(window, "Marked src/util.rs");
+        assert!(replaced.contains("replaced by your own mark"), "{replaced}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_run_recorded_without_details_loads_and_says_so_and_is_still_undone_by_attribution(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = plugin_with_marks();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    mixed_run(cx, handle);
+    // A record written by the release before effects were kept.
+    for path in world.files_in("drafts") {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for run in value["runs"].as_array_mut().unwrap() {
+            for key in ["effects", "updated", "withdrawn", "left", "held", "omitted"] {
+                run.as_object_mut().unwrap().remove(key);
+            }
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    }
+    let mut restarted = cx.new_app();
+    let reopened = world.open(&mut restarted);
+    settle_until(&mut restarted, reopened, |window| {
+        window.try_find("proofread-compare-branches").is_some()
+    });
+    compare(&mut restarted, reopened, "main", "topic");
+    show_draft(&mut restarted, reopened);
+    inspect(&mut restarted, reopened, 1);
+    restarted
+        .update_window(reopened, |_, window, _| {
+            let details = label_of(window, "proofread-inspect-details").unwrap();
+            assert!(
+                details.starts_with("Details of this run were not recorded"),
+                "{details}"
+            );
+            assert!(effects(window).len() >= 5, "{:#?}", effects(window));
+        })
+        .unwrap();
+    preview_undo(&mut restarted, reopened);
+    restarted
+        .update_window(reopened, |_, window, _| {
+            assert_eq!(lines(window, "proofread-undo-step").len(), 5);
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn undo_run_reverses_what_is_still_the_runs_and_keeps_what_the_reviewer_touched_with_the_reason(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = plugin_with_marks();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    mixed_run(cx, handle);
+    let fixme = id_of(cx, handle, "still has a FIXME");
+    edit_finding(cx, handle, &fixme, "I will write this guide myself.");
+    open_file(cx, handle, CLEAN);
+    press(cx, handle, "u");
+    open_file(cx, handle, LIB);
+    press(cx, handle, "r");
+
+    inspect(cx, handle, 1);
+    preview_undo(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let steps = lines(window, "proofread-undo-step");
+        assert_eq!(steps.len(), 3, "{steps:#?}");
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.contains("remove the finding") && s.contains("A TODO was added"))
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.contains("remove the mark on src/util.rs")),
+            "{steps:#?}"
+        );
+        let kept = lines(window, "proofread-undo-kept");
+        assert_eq!(kept.len(), 2, "{kept:#?}");
+        assert!(
+            kept.iter().any(|k| k.contains("you edited it")),
+            "{kept:#?}"
+        );
+        assert!(
+            kept.iter().any(|k| k.contains("unreviewed by you")),
+            "{kept:#?}"
+        );
+        assert!(
+            label_of(window, "proofread-undo-github")
+                .unwrap()
+                .contains("changes nothing on GitHub")
+        );
+    })
+    .unwrap();
+    click(cx, handle, "proofread-runs-confirm");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-inspect-undone/0").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let undone = lines(window, "proofread-inspect-undone");
+        assert!(undone[0].contains("This run was undone on"), "{undone:#?}");
+        assert!(
+            undone
+                .iter()
+                .any(|l| l.contains("Undone: Removed the finding")),
+            "{undone:#?}"
+        );
+        assert!(
+            undone
+                .iter()
+                .any(|l| l.contains("Kept: ") && l.contains("you edited it"))
+        );
+        assert!(
+            label_of(window, "proofread-runs-undo").is_none()
+                || label_of(window, "proofread-runs-undo")
+                    .unwrap()
+                    .contains("already undone")
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+    cx.update_window(handle, |_, window, _| {
+        assert!(row_with(window, "I will write this guide myself.").is_some());
+        assert!(row_with(window, "A TODO was added").is_none());
+        assert_eq!(draft_count(window), "Private draft, 1 private finding");
+        let total = total(window).unwrap();
+        assert_eq!(
+            total, "1 of 5 files reviewed (1 by you, manually)",
+            "{total}"
+        );
+        assert!(status(window).unwrap().starts_with(
+            "Undid run 1 of Example analyzer: removed 2 findings, removed 1 coverage mark"
+        ));
+        assert!(
+            status(window)
+                .unwrap()
+                .ends_with("Nothing on GitHub was changed.")
+        );
+    })
+    .unwrap();
+    // Once only: the run is listed as undone and Undo is not offered again.
+    open_runs(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            label_of(window, "proofread-run/1")
+                .unwrap()
+                .contains("undone on")
+        );
+    })
+    .unwrap();
+    click(cx, handle, "proofread-runs-inspect/1");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-inspect-effects-heading")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(lines(window, "proofread-inspect-undone")[0].contains("cannot be undone again"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn undoing_a_run_reverses_its_update_and_its_withdrawal_and_leaves_other_runs_alone(
+    cx: &mut TestAppContext,
+) {
+    let repository = Repository::new();
+    let world = evolving();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 2 findings");
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "updated 1 finding, withdrew 1 finding");
+    show_draft(cx, handle);
+
+    // Undoing run 1 first keeps what run 2 changed: it is run 2's now.
+    inspect(cx, handle, 1);
+    preview_undo(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let kept = lines(window, "proofread-undo-kept");
+        assert!(kept.iter().any(|k| k.contains("run 2")), "{kept:#?}");
+        assert!(kept.iter().any(|k| k.contains("already gone")), "{kept:#?}");
+        assert!(lines(window, "proofread-undo-step").is_empty());
+        assert!(label_of(window, "proofread-undo-nothing").is_some());
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+
+    undo_run(cx, handle, 2);
+    cx.update_window(handle, |_, window, _| {
+        let note = row_with(window, "Round 1").expect("the earlier words are back");
+        assert!(
+            note.contains("From Example analyzer (plugin) · run 1"),
+            "{note}"
+        );
+        assert!(row_with(window, "Round 2").is_none());
+        assert!(
+            row_with(window, "Temporary note, round 1.").is_some(),
+            "the withdrawn finding is back"
+        );
+    })
+    .unwrap();
+    // The restored findings are run 1's again, so run 1 can now take them.
+    undo_run(cx, handle, 1);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(draft_count(window), "Private draft, 0 private findings");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn undoing_one_runs_effects_leaves_another_analyzers_alone(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::new(
+        &[Package::example().mode("evolve"), Package::second("normal")],
+        &[],
+    );
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 2 findings");
+    run(cx, handle, "second-analyzer");
+    wait_for_status(cx, handle, "Second analyzer: added 3 findings");
+    show_draft(cx, handle);
+    undo_run(cx, handle, 1);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(draft_count(window), "Private draft, 3 private findings");
+        assert!(row_with(window, "Round 1").is_none());
+        assert!(
+            draft_rows(window)
+                .iter()
+                .all(|row| row.contains("From Second analyzer"))
+        );
+        assert!(total(window).unwrap().contains("2 by Second analyzer"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn undo_works_after_an_update_a_restart_and_with_the_plugin_disabled(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = plugin_with_marks();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    mixed_run(cx, handle);
+    update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
+    // Disabled: the record carries the title.
+    click(
+        cx,
+        handle,
+        &format!("proofread-plugin-unload/{ANALYZER_PLUGIN}"),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+    })
+    .unwrap();
+    settle_frames(cx, handle);
+
+    let mut restarted = cx.new_app();
+    let reopened = world.open(&mut restarted);
+    settle_until(&mut restarted, reopened, |window| {
+        window.try_find("proofread-compare-branches").is_some()
+    });
+    compare(&mut restarted, reopened, "main", "topic");
+    show_draft(&mut restarted, reopened);
+    inspect(&mut restarted, reopened, 1);
+    restarted
+        .update_window(reopened, |_, window, _| {
+            let earlier = effect_with(window, "Marked src/util.rs");
+            assert!(
+                earlier.contains("still standing") || earlier.contains("earlier change"),
+                "{earlier}"
+            );
+        })
+        .unwrap();
+    preview_undo(&mut restarted, reopened);
+    click(&mut restarted, reopened, "proofread-runs-confirm");
+    settle_until(&mut restarted, reopened, |window| {
+        window.try_find("proofread-inspect-undone/0").is_some()
+    });
+    press(&mut restarted, reopened, "escape");
+    restarted
+        .update_window(reopened, |_, window, _| {
+            assert!(total(window).is_none_or(|text| !text.contains("Example analyzer")));
+            assert!(draft_rows(window).is_empty(), "{:#?}", draft_rows(window));
+        })
+        .unwrap();
+    let text = world.draft_text();
+    assert!(text.contains("\"undone\""), "{text}");
+}
+
+#[gpui_kit::test]
+fn undoing_with_coverage_off_removes_the_runs_marks_and_says_exactly_that(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = plugin_with_marks();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    mixed_run(cx, handle);
+    press(cx, handle, "ctrl-alt-m");
+    inspect(cx, handle, 1);
+    preview_undo(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let off = label_of(window, "proofread-undo-off").expect("the preview says coverage is off");
+        assert!(
+            off.starts_with("Coverage is off. 2 marks this run made will be removed"),
+            "{off}"
+        );
+    })
+    .unwrap();
+    click(cx, handle, "proofread-runs-confirm");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-inspect-undone/0").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let undone = lines(window, "proofread-inspect-undone");
+        assert!(
+            undone
+                .iter()
+                .any(|l| l.contains("Coverage is off, so you will not see these marks go")),
+            "{undone:#?}"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+    press(cx, handle, "ctrl-alt-m");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            total(window).is_some_and(|t| t.starts_with("0 of 5 files reviewed")),
+            "{:?}",
+            total(window)
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_sent_finding_is_kept_by_an_undo_which_changes_nothing_on_github(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let world = World::bundled().serving(&github);
+    let (handle, view) = world.open_view(cx);
+    connect_account(cx, &view);
+    open_pull_request(cx, handle);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 2 findings, marked 1 file reviewed");
+    show_draft(cx, handle);
+    let todo = id_of(cx, handle, "A TODO was added");
+    click(cx, handle, &format!("proofread-draft-select/{todo}"));
+    press(cx, handle, "ctrl-alt-s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission").is_some()
+    });
+    click(cx, handle, "proofread-submission-verdict/comment");
+    press(cx, handle, "ctrl-enter");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-submission-confirmation")
+            .is_some()
+    });
+    press(cx, handle, "ctrl-shift-enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-submission-accepted").is_some()
+    });
+    press(cx, handle, "escape");
+    let received = github.received().len();
+    let publications: Vec<_> = world
+        .files_in("publications")
+        .into_iter()
+        .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+        .collect();
+    assert!(!publications.is_empty());
+
+    inspect(cx, handle, 1);
+    preview_undo(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let kept = lines(window, "proofread-undo-kept");
+        let sent = kept
+            .iter()
+            .find(|line| line.contains("A TODO was added"))
+            .unwrap_or_else(|| panic!("the sent finding is kept: {kept:#?}"));
+        assert!(sent.contains("kept, sent to GitHub on "), "{sent}");
+        assert!(
+            sent.contains("; undoing a run changes nothing on GitHub"),
+            "{sent}"
+        );
+        for word in [
+            "retract",
+            "unsent",
+            "deleted from GitHub",
+            "withdrawn from GitHub",
+        ] {
+            assert!(!sent.contains(word), "{sent}");
+        }
+    })
+    .unwrap();
+    click(cx, handle, "proofread-runs-confirm");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-inspect-undone/0").is_some()
+    });
+    press(cx, handle, "escape");
+    cx.update_window(handle, |_, window, _| {
+        assert!(row_with(window, "A TODO was added").is_some());
+        assert!(
+            row_with(window, "Read ").is_none(),
+            "the untouched one went"
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        github.received().len(),
+        received,
+        "the endpoint heard nothing more"
+    );
+    for (path, bytes) in publications {
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            bytes,
+            "publication records are untouched"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn the_keyboard_alone_opens_the_runs_inspects_one_and_undoes_it(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = plugin_with_marks();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    mixed_run(cx, handle);
+    press(cx, handle, "ctrl-alt-i");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-runs-inspect/1").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window
+                .try_find("proofread-runs-inspect/1")
+                .and_then(|e| e.focused()),
+            Some(true),
+            "the keyboard starts on the newest run's Inspect"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "enter");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-inspect-effects-heading")
+            .is_some()
+    });
+    // Enter opens the preview, which asks; Tab reaches Cancel, which backs out.
+    press(cx, handle, "enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-undo-will-heading").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        tab_to(window, cx, "proofread-runs-cancel")
+    })
+    .unwrap();
+    press(cx, handle, "enter");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-inspect-effects-heading")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            draft_count(window),
+            "Private draft, 3 private findings",
+            "nothing undone"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-undo-will-heading").is_some()
+    });
+    press(cx, handle, "enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-inspect-undone/0").is_some()
+    });
+    press(cx, handle, "escape");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(draft_count(window), "Private draft, 0 private findings");
+    })
+    .unwrap();
+}
+
+fn runs_dialog_fits_at(
+    cx: &mut TestAppContext,
+    size: impl FnOnce(&mut TestAppContext) -> gpui_kit::Size<gpui_kit::Pixels>,
+) {
+    let repository = Repository::new();
+    let world = plugin_with_marks();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    mixed_run(cx, handle);
+    let size = size(cx);
+    cx.simulate_window_resize(handle, size);
+    settle_frames(cx, handle);
+    open_runs(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            reachable(window, "proofread-runs-close"),
+            "Close at {size:?}"
+        );
+    })
+    .unwrap();
+    click(cx, handle, "proofread-runs-inspect/1");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-inspect-effects-heading")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        for id in [
+            "proofread-runs-back",
+            "proofread-runs-undo",
+            "proofread-runs-close",
+        ] {
+            assert!(reachable(window, id), "{id} at {size:?}");
+        }
+    })
+    .unwrap();
+    preview_undo(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        for id in [
+            "proofread-runs-cancel",
+            "proofread-runs-confirm",
+            "proofread-runs-close",
+        ] {
+            assert!(reachable(window, id), "{id} at {size:?}");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_runs_dialog_fits_at_1366_by_768(cx: &mut TestAppContext) {
+    runs_dialog_fits_at(cx, |_| {
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.))
+    });
+}
+
+#[gpui_kit::test]
+fn the_runs_dialog_fits_at_the_minimum_window(cx: &mut TestAppContext) {
+    runs_dialog_fits_at(cx, |cx| cx.update(|cx| proofread::min_window_size(cx)));
 }

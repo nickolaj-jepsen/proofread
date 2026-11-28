@@ -182,6 +182,23 @@ impl Proofread {
         self.push_coverage(cx);
     }
 
+    /// Let analyzers mark `file` again, after the reviewer unreviewed it.
+    pub(super) fn allow_analyzers(&mut self, file: &FileId, cx: &mut Context<Self>) {
+        self.sync_coverage(cx);
+        let path = self
+            .detail
+            .read(cx)
+            .selected_file_path()
+            .unwrap_or_default();
+        if self.coverage.allow(file) {
+            self.coverage.say_about(
+                file.clone(),
+                format!("Analyzers may mark {path} again; nothing was marked now."),
+            );
+        }
+        self.push_coverage(cx);
+    }
+
     /// Remove the mark of the selected file, without moving.
     pub(super) fn unmark_reviewed(&mut self, cx: &mut Context<Self>) {
         self.sync_coverage(cx);

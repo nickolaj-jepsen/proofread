@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use proofread_review::{
     ChangeIdentity, ComparisonId, CoverageError, CoverageMode, CoverageSource, Difference,
-    FileCoverage, FileId, ReviewCoverage, ReviewId, ReviewSourceId, Reviewed, SideIdentity,
+    FileCoverage, FileId, Hold, ReviewCoverage, ReviewId, ReviewSourceId, Reviewed, SideIdentity,
     SourceCount,
 };
 use serde::{Deserialize, Serialize};
@@ -91,11 +91,19 @@ impl CoverageStore {
                     .and_then(MarkField::into_mark)
             })
             .collect();
-        Some(ReviewCoverage::restore(
-            source.clone(),
-            review.clone(),
-            marks,
-        ))
+        let mut record = ReviewCoverage::restore(source.clone(), review.clone(), marks);
+        record.restore_holds(
+            document
+                .holds
+                .into_iter()
+                .filter_map(|value| {
+                    serde_json::from_value::<HoldField>(value)
+                        .ok()
+                        .and_then(HoldField::into_hold)
+                })
+                .collect(),
+        );
+        Some(record)
     }
 
     /// Replace the saved record of its review. An error means this change was
@@ -109,6 +117,11 @@ impl CoverageStore {
                 .marks()
                 .iter()
                 .filter_map(|mark| serde_json::to_value(MarkField::of(mark)).ok())
+                .collect(),
+            holds: record
+                .holds()
+                .iter()
+                .filter_map(|hold| serde_json::to_value(HoldField::of(hold)).ok())
                 .collect(),
         };
         let text = serde_json::to_string_pretty(&document).map_err(std::io::Error::other)?;
@@ -172,6 +185,53 @@ struct Document {
     review: String,
     /// Parsed one by one, so one bad mark is dropped alone.
     marks: Vec<serde_json::Value>,
+    /// Changes the reviewer unreviewed, which analyzers may not mark. Absent
+    /// in a file written before holds existed, which is how every older file
+    /// reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    holds: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HoldField {
+    file: String,
+    at: u64,
+    before: Option<SideField>,
+    after: Option<SideField>,
+}
+
+impl HoldField {
+    fn of(hold: &Hold) -> Self {
+        let side = |side: &SideIdentity| SideField {
+            path: side.path().to_owned(),
+            content: side.content().to_owned(),
+            mode: side.mode().map(str::to_owned),
+        };
+        Self {
+            file: hold.file().as_str().to_owned(),
+            at: hold.at(),
+            before: hold.change().before().map(side),
+            after: hold.change().after().map(side),
+        }
+    }
+
+    fn into_hold(self) -> Option<Hold> {
+        // A hold has the shape of a mark's change, so it is read the same way.
+        let mark = MarkField {
+            file: self.file,
+            by: CoverageSource::Reviewer.token(),
+            at: self.at,
+            before: self.before,
+            after: self.after,
+        }
+        .into_mark()?;
+        Some(Hold::restore(
+            mark.file().clone(),
+            mark.change().clone(),
+            mark.at(),
+        ))
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -366,6 +426,9 @@ pub(crate) struct CoverageView {
     pub(crate) mode: CoverageMode,
     /// Each file's state, by identity. Empty while coverage is off.
     pub(crate) marks: std::collections::HashMap<FileId, FileMark>,
+    /// The files that show as not reviewed because the reviewer unreviewed this
+    /// very change, so analyzers will not mark them until allowed.
+    pub(crate) held: std::collections::HashSet<FileId>,
     pub(crate) progress: Option<Progress>,
     pub(crate) notice: Option<String>,
     /// The review whose marks these are.
@@ -380,7 +443,7 @@ impl CoverageView {
 }
 
 /// What a plugin's marks became: each requested file is counted once.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MarkTally {
     /// Marks that were recorded.
     pub(crate) recorded: usize,
@@ -394,6 +457,12 @@ pub(crate) struct MarkTally {
     pub(crate) unknown: usize,
     /// Marks that could not be written to this device, so were not kept.
     pub(crate) not_saved: usize,
+    /// Files the reviewer unreviewed, so analyzers may not mark them.
+    pub(crate) held: usize,
+    /// The files whose marks were recorded.
+    pub(crate) recorded_files: Vec<FileId>,
+    /// The files left unreviewed because the reviewer unreviewed them.
+    pub(crate) held_files: Vec<FileId>,
 }
 
 /// The marks of the review on screen, the mode, and what the reviewer last
@@ -543,9 +612,21 @@ impl Coverage {
             .iter()
             .filter_map(|(file, _)| self.mark_of(file).map(|mark| (file.clone(), mark)))
             .collect();
+        let held = self
+            .changes
+            .iter()
+            .filter(|(file, change)| {
+                self.record.as_ref().is_some_and(|record| {
+                    record.is_held(file, change)
+                        && !matches!(record.coverage_of(file, change), FileCoverage::Reviewed(_))
+                })
+            })
+            .map(|(file, _)| file.clone())
+            .collect();
         Some(CoverageView {
             mode: self.mode,
             marks,
+            held,
             progress: self.progress(),
             notice: self.notice_for(selected).map(str::to_owned),
             review: self
@@ -702,9 +783,16 @@ impl Coverage {
                 continue;
             };
             match next.mark(self.mode, file.clone(), change, source.clone(), now()) {
-                Ok(true) => tally.recorded += 1,
+                Ok(true) => {
+                    tally.recorded += 1;
+                    tally.recorded_files.push(file.clone());
+                }
                 Ok(false) => tally.present += 1,
                 Err(CoverageError::Off) => tally.off += 1,
+                Err(CoverageError::Held) => {
+                    tally.held += 1;
+                    tally.held_files.push(file.clone());
+                }
                 Err(_) => tally.full += 1,
             }
         }
@@ -715,6 +803,7 @@ impl Coverage {
                 // Not kept is not shown as marked: the notice says why.
                 tally.not_saved = tally.recorded;
                 tally.recorded = 0;
+                tally.recorded_files.clear();
             }
         }
         tally
@@ -779,12 +868,71 @@ impl Coverage {
             return Ok(false);
         };
         let mut next = record.clone();
-        let removed = next.unmark(self.mode, file, &change)?.is_some();
+        let removed = next
+            .unmark_by_reviewer(self.mode, file, &change, now())?
+            .is_some();
         if removed && !self.keep(&next) {
             return Ok(false);
         }
         self.record = Some(next);
         Ok(removed)
+    }
+
+    /// Let analyzers mark `file`'s current change again. Returns whether a hold
+    /// ended; a save that fails keeps the hold and says so.
+    pub(crate) fn allow(&mut self, file: &FileId) -> bool {
+        let Some(change) = self.change_of(file).cloned() else {
+            return false;
+        };
+        let Some(record) = self.record.as_ref() else {
+            return false;
+        };
+        let mut next = record.clone();
+        if !next.allow(file, &change) {
+            return false;
+        }
+        if !self.keep(&next) {
+            return false;
+        }
+        self.record = Some(next);
+        true
+    }
+
+    /// The record of the open review, for reading what a run left in it.
+    pub(crate) fn record(&self) -> Option<&ReviewCoverage> {
+        self.record.as_ref()
+    }
+
+    /// The identity of the change each file of the comparison on screen shows.
+    pub(crate) fn change_on_screen(&self, file: &FileId) -> Option<&ChangeIdentity> {
+        self.change_of(file)
+    }
+
+    /// Remove marks a run made, by attribution, in one write. `files` are the
+    /// files whose mark of `plugin`'s run `run` is to go. Works whatever the
+    /// mode and holds nothing off. Returns the files removed, or `None` when the
+    /// change could not be kept (the record is left as it was).
+    pub(crate) fn remove_run_marks(
+        &mut self,
+        files: &[FileId],
+        plugin: &str,
+        run: u64,
+    ) -> Option<Vec<FileId>> {
+        let record = self.record.as_ref()?;
+        let mut next = record.clone();
+        let removed: Vec<FileId> = files
+            .iter()
+            .filter(|file| next.remove_plugin_mark(file, plugin, run).is_some())
+            .cloned()
+            .collect();
+        if removed.is_empty() {
+            return Some(removed);
+        }
+        if !self.keep(&next) {
+            return None;
+        }
+        self.record = Some(next);
+        Some(removed)
     }
 
     /// Save `record`; on failure say so and report that it was not kept.
@@ -854,6 +1002,42 @@ mod tests {
         let saved = record("main..topic");
         store(&dir).save(&saved).unwrap();
         assert_eq!(store(&dir).load(saved.source(), saved.review()), saved);
+    }
+
+    #[test]
+    fn a_hold_is_kept_beside_the_marks_and_a_file_without_holds_loads() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = record("main..topic");
+        let reviewed = saved.marks()[0].clone();
+        saved
+            .unmark_by_reviewer(
+                CoverageMode::Manual,
+                reviewed.file(),
+                reviewed.change(),
+                1_700_000_500,
+            )
+            .unwrap();
+        assert_eq!(saved.holds().len(), 1);
+        store(&dir).save(&saved).unwrap();
+        let loaded = store(&dir).load(saved.source(), saved.review());
+        assert_eq!(loaded, saved);
+        assert!(loaded.is_held(reviewed.file(), reviewed.change()));
+        // Nothing held: the key is not written, so an older reader's file is
+        // byte-compatible, and a file without it loads with no holds.
+        let mut none = loaded.clone();
+        none.allow(reviewed.file(), reviewed.change());
+        store(&dir).save(&none).unwrap();
+        let text = std::fs::read_dir(dir.path().join("coverage"))
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect::<String>();
+        assert!(!text.contains("\"holds\""), "{text}");
+        assert!(
+            store(&dir)
+                .load(none.source(), none.review())
+                .holds()
+                .is_empty()
+        );
     }
 
     #[test]

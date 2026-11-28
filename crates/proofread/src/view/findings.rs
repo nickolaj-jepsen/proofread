@@ -134,6 +134,7 @@ impl Proofread {
                 self.on_thread_event(event, window, cx);
             }
             DetailEvent::SetCoverageMode(mode) => self.set_coverage_mode(*mode, cx),
+            DetailEvent::AllowAnalyzers(file) => self.allow_analyzers(file, cx),
             DetailEvent::LeftAfterItsEnd {
                 review,
                 file,
@@ -1095,6 +1096,7 @@ impl Proofread {
                                 })),
                         )
                         .child(self.analyzers_button(cx))
+                        .child(self.runs_button(cx))
                         .child(
                             Button::new("proofread-draft-handoff-open")
                                 .xsmall()

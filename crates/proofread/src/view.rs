@@ -71,6 +71,7 @@ mod pull_request;
 mod reading;
 mod resume;
 mod revisions;
+mod runs;
 mod submission;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, CloseDraft, CompareBranches,
@@ -92,6 +93,7 @@ use discussion::DiscussionState;
 use findings::FindingEditor;
 use handoff::HandoffUi;
 use pull_request::{AccountDialog, PullRequestDialog};
+use runs::RunsUi;
 use submission::SubmissionState;
 
 /// The workspace context shown while no review source is open.
@@ -318,6 +320,8 @@ pub struct Proofread {
     _handoff_observer: Subscription,
     /// The trusted analyzers running on the review, and what the last said.
     analyzers: AnalyzerUi,
+    /// The dialog that inspects and undoes plugin runs.
+    runs: RunsUi,
     /// Takes the runs the host learned have ended.
     _analyzer_observer: Subscription,
     /// What the detail region asks for about findings.
@@ -669,6 +673,7 @@ impl Proofread {
             handoff: HandoffUi::default(),
             _handoff_observer: handoff_observer,
             analyzers: AnalyzerUi::new(),
+            runs: RunsUi::new(),
             _analyzer_observer: analyzer_observer,
             _detail_subscription: detail_subscription,
             _detail_observer: detail_observer,
@@ -4968,6 +4973,9 @@ impl Render for Proofread {
             }))
             .on_action(cx.listener(|this, _: &crate::OpenAnalyzers, window, cx| {
                 this.open_analyzers(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::OpenRuns, window, cx| {
+                this.open_runs(window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::OpenHandoff, window, cx| {
                 this.open_handoff(window, cx);
