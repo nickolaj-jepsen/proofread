@@ -459,6 +459,38 @@ mod tests {
         );
     }
 
+    fn applied(covered_left: usize) -> Applied {
+        Applied {
+            roles: ("target", "feature"),
+            from: ("a".to_owned(), "b".to_owned()),
+            to: ("c".to_owned(), "d".to_owned()),
+            changed: BTreeSet::new(),
+            left: 0,
+            covered_left,
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_coverage_words_of_an_update_count_files_in_plain_language() {
+        assert!(applied(0).coverage_phrases(0).is_empty());
+        assert_eq!(
+            applied(0).coverage_phrases(1),
+            ["1 file you had reviewed changed and needs another look"]
+        );
+        assert_eq!(
+            applied(2).coverage_phrases(3),
+            [
+                "3 files you had reviewed changed and need another look",
+                "2 files you had reviewed are no longer in the review"
+            ]
+        );
+        assert_eq!(
+            applied(1).coverage_phrases(0),
+            ["1 file you had reviewed is no longer in the review"]
+        );
+    }
+
     fn moved(role: &'static str, kind: MoveKind) -> Move {
         Move {
             role,

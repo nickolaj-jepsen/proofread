@@ -866,6 +866,25 @@ mod tests {
     }
 
     #[test]
+    fn the_total_says_how_many_files_need_another_look() {
+        let progress = |needs_look| Progress {
+            reviewed: 1,
+            files: 3,
+            by: Vec::new(),
+            needs_look,
+        };
+        assert_eq!(progress(0).phrase(), "1 of 3 files reviewed");
+        assert_eq!(
+            progress(1).phrase(),
+            "1 of 3 files reviewed · 1 needs another look"
+        );
+        assert_eq!(
+            progress(2).phrase(),
+            "1 of 3 files reviewed · 2 need another look"
+        );
+    }
+
+    #[test]
     fn times_are_told_in_utc() {
         assert_eq!(describe_time(0), "1970-01-01 00:00 UTC");
         assert_eq!(describe_time(1_709_543_520), "2024-03-04 09:12 UTC");

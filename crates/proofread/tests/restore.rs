@@ -3297,3 +3297,78 @@ fn the_drafts_of_two_pull_requests_stay_apart_across_restarts(cx: &mut TestAppCo
         })
         .expect("the second pull request");
 }
+
+#[gpui_kit::test]
+fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    compare(cx, handle, "main", "topic");
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "r");
+    open_file(cx, handle, "Added: src/extra.rs");
+    press(cx, handle, "r");
+
+    // The feature is edited in the library only.
+    reading.commit_on(
+        "topic",
+        "Rewrite the library",
+        &[("src/lib.rs", "fn rewritten() {}\n")],
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-revision-notice").is_some()
+    });
+    press(cx, handle, "ctrl-shift-u");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-revision-notice").is_none()
+            && label_of(window, "proofread-update-summary").is_some()
+    });
+    let flagged = "Modified: src/lib.rs, changed since your last read, needs another look: \
+                   its final content changed since it was marked";
+    let (summary, total) = cx
+        .update_window(handle, |_, window, _| {
+            assert!(sees(window, flagged));
+            assert!(sees(window, "Added: src/extra.rs, reviewed"));
+            (
+                label_of(window, "proofread-update-summary").expect("the summary"),
+                label_of(window, "proofread-coverage-total").expect("the total"),
+            )
+        })
+        .expect("flagged after the update");
+    assert_eq!(
+        total,
+        "1 of 2 files reviewed (1 by you, manually) · 1 needs another look"
+    );
+    assert!(
+        summary.contains("1 file you had reviewed changed and needs another look"),
+        "{summary}"
+    );
+    cx.run_until_parked();
+
+    // No close path at all: the next run starts from what reached the disk.
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-update-summary").is_some()
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(sees(window, flagged), "the same row states");
+            assert!(sees(window, "Added: src/extra.rs, reviewed"));
+            assert_eq!(
+                label_of(window, "proofread-coverage-total").as_deref(),
+                Some(total.as_str())
+            );
+            assert_eq!(
+                label_of(window, "proofread-update-summary").as_deref(),
+                Some(summary.as_str()),
+                "the same summary, coverage words included"
+            );
+        })
+        .expect("the restarted review");
+}
