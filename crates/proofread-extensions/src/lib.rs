@@ -166,8 +166,8 @@ pub use bridge::{
 pub use forge::{
     ForgeCapability, ForgeFailure, ForgeFailureKind, ForgeProviderContribution, ForgeRevisions,
     ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWrite, PreparedReply, PreparedSubmission,
-    ReplyRefusal, ReviewMoved, RevisionCheck, SentFinding, SentReview, SubmitRefusal,
-    WrittenComment,
+    ReplyRefusal, ReviewMoved, RevisionCheck, SentFinding, SentReview, SubmissionAttempt,
+    SubmitRefusal, WrittenComment,
 };
 pub use group::{
     GROUPING_COMPONENT, GROUPING_HOST_FUNCTION, GroupingProviderContribution, GroupingState,
@@ -175,6 +175,7 @@ pub use group::{
 };
 pub use host::{
     DiscoveryProblem, ExtensionHost, LoadFailure, PluginEntry, PluginOrigin, PluginStatus,
+    SubmissionJournal,
 };
 pub use slot::PluginSlot;
 pub use sources::ExtensionSources;

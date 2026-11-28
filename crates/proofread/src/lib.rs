@@ -19,6 +19,7 @@ mod history;
 pub mod identity;
 mod local_git;
 mod presentation;
+mod publications;
 mod review_source;
 mod revisions;
 pub mod state;

@@ -260,7 +260,14 @@ pub struct ExtensionHost {
     sending: Option<Task<()>>,
     /// The task sending a confirmed review.
     submitting: Option<Task<()>>,
+    /// Where a confirmed review is made durable before it is sent.
+    journal: Option<SubmissionJournal>,
 }
+
+/// What the application does with a review that is about to be sent, before
+/// the request is made. An error means the review is not sent.
+pub type SubmissionJournal =
+    std::rc::Rc<dyn Fn(&crate::forge::SubmissionAttempt) -> Result<(), String>>;
 
 impl ExtensionHost {
     /// Create the host and run inert discovery over its plugin directory.
@@ -404,6 +411,7 @@ impl ExtensionHost {
             side_fetches: BTreeMap::new(),
             sending: None,
             submitting: None,
+            journal: None,
         }
     }
 
@@ -435,6 +443,7 @@ impl ExtensionHost {
             side_fetches: BTreeMap::new(),
             sending: None,
             submitting: None,
+            journal: None,
         }
     }
 
@@ -946,6 +955,11 @@ impl ExtensionHost {
         cx.notify();
     }
 
+    /// Choose what makes a confirmed review durable before it is sent.
+    pub fn set_submission_journal(&mut self, journal: Option<SubmissionJournal>) {
+        self.journal = journal;
+    }
+
     /// Where the review being submitted stands.
     pub fn forge_submission(&self) -> Option<ForgeSubmission> {
         self.forge.borrow().submission().cloned()
@@ -999,6 +1013,22 @@ impl ExtensionHost {
     /// credential attached here and never given to a plugin.
     pub(crate) fn start_submission_send(&mut self, job: SendJob, cx: &mut Context<Self>) {
         let generation = job.generation;
+        // The attempt is made durable first: if the application ends while the
+        // forge holds the answer, the record is all that is known afterwards.
+        let attempt = self.forge.borrow().sending_attempt();
+        if let (Some(journal), Some(attempt)) = (self.journal.clone(), attempt)
+            && let Err(why) = journal(&attempt)
+        {
+            let why = format!(
+                "Proofread could not record this attempt on this device ({why}), so it was not \
+                 sent."
+            );
+            if self.forge.borrow_mut().refuse_send(generation, why) {
+                self.refresh_loaded_view(cx);
+                cx.notify();
+            }
+            return;
+        }
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {

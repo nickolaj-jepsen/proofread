@@ -386,6 +386,35 @@ impl PreparedSubmission {
     }
 }
 
+/// A confirmed review that is about to leave the host: what the application
+/// must make durable *before* the request is made.
+///
+/// If the application ends while the forge holds the answer, this is all that
+/// is known afterwards, which is why it is written first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmissionAttempt {
+    provider: String,
+    address: String,
+    prepared: PreparedSubmission,
+}
+
+impl SubmissionAttempt {
+    /// The provider the review is sent through.
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    /// The address of the pull request it is sent to.
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// Everything that is about to be sent.
+    pub fn prepared(&self) -> &PreparedSubmission {
+        &self.prepared
+    }
+}
+
 /// One finding as it was sent: its identity and exact words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SentFinding {
@@ -763,6 +792,33 @@ impl ForgeState {
     /// The request the host must make now, taken once.
     pub(crate) fn take_pending_send(&mut self) -> Option<SendJob> {
         self.submit.send.take()
+    }
+
+    /// The review being sent, as the application must record it first.
+    pub(crate) fn sending_attempt(&self) -> Option<SubmissionAttempt> {
+        if !matches!(self.submit.state, Some(ForgeSubmission::Sending)) {
+            return None;
+        }
+        let (provider, address) = self.opened_url()?;
+        Some(SubmissionAttempt {
+            provider,
+            address,
+            prepared: self.submit.prepared.clone()?,
+        })
+    }
+
+    /// The application could not make the attempt durable, so the review is not
+    /// sent: nothing left, and nothing is published.
+    pub(crate) fn refuse_send(&mut self, generation: u64, why: String) -> bool {
+        if self.slot_of(generation) != Some(Slot::Submit)
+            || !matches!(self.submit.state, Some(ForgeSubmission::Sending))
+        {
+            return false;
+        }
+        self.touch();
+        self.submit.state = Some(ForgeSubmission::NotSubmitted { why });
+        self.submit.job = None;
+        true
     }
 
     /// Takes where the pull request is now, for a submission that asked.
@@ -1525,6 +1581,12 @@ mod tests {
         assert!(state.store_revisions(session, asked.generation, "github", moved(BASE, HEAD)));
         assert_eq!(state.submission(), Some(&ForgeSubmission::Sending));
         let send = state.take_pending_send().expect("sent now");
+        // What the application must make durable first is the whole review,
+        // with where it goes.
+        let attempt = state.sending_attempt().expect("an attempt is being sent");
+        assert_eq!(attempt.provider(), "github");
+        assert!(attempt.address().contains("octo/proofread"), "{attempt:?}");
+        assert_eq!(attempt.prepared().commit_id(), HEAD);
         assert_eq!(send.request.path, PATH);
         assert_eq!(send.base, "https://api.github.com");
         assert!(send.token.is_some(), "the host attaches the credential");
@@ -1562,6 +1624,35 @@ mod tests {
         assert_eq!(sent.findings().len(), 1);
         assert_eq!(sent.findings()[0].text(), "Why TWO here?");
         assert!(sent.sent_at() > 0);
+    }
+
+    #[test]
+    fn a_review_that_could_not_be_recorded_first_is_not_sent_and_says_so() {
+        let mut state = submitting_state(all_operations());
+        state.connect_account("github", "ghp_token").unwrap();
+        let session = state.session_of("github");
+        state
+            .prepare_submission(submission(&[2], Verdict::Comment, "Mind this."))
+            .unwrap();
+        let asked = state.side_requests("github", session).remove(0);
+        state.store_revisions(session, asked.generation, "github", moved(BASE, HEAD));
+        let asked = state.side_requests("github", session).remove(0);
+        let write = prepared(&[2], Verdict::Comment, "Mind this.").unwrap();
+        state.store_prepared(session, asked.generation, "github", write);
+        assert!(state.sending_attempt().is_none(), "nothing is sending yet");
+        state.confirm_submission();
+        let asked = state.side_requests("github", session).remove(0);
+        state.store_revisions(session, asked.generation, "github", moved(BASE, HEAD));
+        let send = state.take_pending_send().expect("sent now");
+        assert!(!state.refuse_send(send.generation + 1, "stale".to_owned()));
+        assert!(state.refuse_send(send.generation, "the disk is full".to_owned()));
+        assert_eq!(
+            state.submission(),
+            Some(&ForgeSubmission::NotSubmitted {
+                why: "the disk is full".to_owned()
+            })
+        );
+        assert!(state.sending_attempt().is_none());
     }
 
     #[test]

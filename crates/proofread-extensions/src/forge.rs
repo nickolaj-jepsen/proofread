@@ -44,8 +44,8 @@ mod submission;
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
 pub use revisions::{ForgeRevisions, ForgeUpdate, RevisionCheck};
 pub use submission::{
-    ForgeSubmission, PreparedSubmission, ReviewMoved, SentFinding, SentReview, SubmitRefusal,
-    WrittenComment,
+    ForgeSubmission, PreparedSubmission, ReviewMoved, SentFinding, SentReview, SubmissionAttempt,
+    SubmitRefusal, WrittenComment,
 };
 
 use crate::accounts::{AccountStore, Secret};
