@@ -19,7 +19,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    div, prelude::FluentBuilder as _, px, rems,
+    div, prelude::FluentBuilder as _, rems,
 };
 use proofread_review::{ChangedFile, Content, FileId, FileSide, FileStatus};
 
@@ -483,7 +483,7 @@ pub(crate) fn file_row(
                     .top_0()
                     .bottom_0()
                     .left_0()
-                    .w(px(4.))
+                    .w_1()
                     .bg(theme.primary),
             )
         })
