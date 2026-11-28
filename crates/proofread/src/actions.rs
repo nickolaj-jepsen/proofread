@@ -110,14 +110,13 @@ pub(crate) fn suggestion_banner(pending: &Pending) -> String {
 
 #[cfg(test)]
 mod tests {
-    use proofread_review::{ReviewId, ReviewSourceId};
+    use proofread_review::{ReviewId, ReviewKey, ReviewSourceId};
 
     use super::*;
 
     fn scope(head: &str) -> ReviewScope {
         ReviewScope {
-            source: ReviewSourceId::new("s"),
-            review: ReviewId::new("r"),
+            key: ReviewKey::new(ReviewSourceId::new("s"), ReviewId::new("r")),
             base_revision: "b".to_owned(),
             head_revision: head.to_owned(),
         }
@@ -158,7 +157,7 @@ mod tests {
             Err("no review is open any more")
         );
         let other_review = ReviewScope {
-            review: ReviewId::new("other"),
+            key: ReviewKey::new(ReviewSourceId::new("s"), ReviewId::new("other")),
             ..scope("h1")
         };
         assert_eq!(

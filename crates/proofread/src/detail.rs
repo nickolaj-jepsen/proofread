@@ -25,7 +25,7 @@ use gpui_kit::{
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
     ChangeIdentity, Comparison, ComparisonId, ComparisonTools, CoverageMode, FileId, Finding,
-    FindingId, Placement, ReviewId, ReviewSourceId, Shown, Side, ThreadId,
+    FindingId, Placement, ReviewKey, Shown, Side, ThreadId,
 };
 
 use crate::coverage::{CoverageView, FileMark};
@@ -114,7 +114,7 @@ pub(crate) enum DetailEvent {
     /// displayed diff had been on screen while it was the file on show.
     LeftAfterItsEnd {
         /// The review whose coverage the file belongs to.
-        review: (ReviewSourceId, ReviewId),
+        review: ReviewKey,
         file: FileId,
         /// The change that was displayed.
         change: ChangeIdentity,
@@ -140,7 +140,7 @@ enum Leaving<'a> {
 /// over before a frame drew it has none, so mere selection cannot mark it.
 #[derive(Clone, Debug)]
 struct Visit {
-    review: (ReviewSourceId, ReviewId),
+    review: ReviewKey,
     comparison: ComparisonId,
     file: FileId,
     /// The change of the file that was displayed.

@@ -21,8 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use proofread_review::{
     ChangeIdentity, ComparisonId, CoverageError, CoverageMode, CoverageSource, Difference,
-    FileCoverage, FileId, Hold, ReviewCoverage, ReviewId, ReviewSourceId, Reviewed, SideIdentity,
-    SourceCount,
+    FileCoverage, FileId, Hold, ReviewCoverage, ReviewKey, Reviewed, SideIdentity, SourceCount,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,25 +59,25 @@ impl CoverageStore {
         }
     }
 
-    fn file(&self, source: &ReviewSourceId, review: &ReviewId) -> PathBuf {
-        let key = format!("{}\u{1f}{}", source.as_str(), review.as_str());
-        let high = digest(key.as_bytes(), 0xcbf2_9ce4_8422_2325);
-        let low = digest(key.as_bytes(), 0x8422_2325_cbf2_9ce4);
+    fn file(&self, key: &ReviewKey) -> PathBuf {
+        let name = format!("{}\u{1f}{}", key.source().as_str(), key.review().as_str());
+        let high = digest(name.as_bytes(), 0xcbf2_9ce4_8422_2325);
+        let low = digest(name.as_bytes(), 0x8422_2325_cbf2_9ce4);
         self.directory.join(format!("{high:016x}{low:016x}.json"))
     }
 
     /// The marks saved for a review, or an empty record.
-    pub(crate) fn load(&self, source: &ReviewSourceId, review: &ReviewId) -> ReviewCoverage {
-        self.read(source, review)
-            .unwrap_or_else(|| ReviewCoverage::new(source.clone(), review.clone()))
+    pub(crate) fn load(&self, key: &ReviewKey) -> ReviewCoverage {
+        self.read(key)
+            .unwrap_or_else(|| ReviewCoverage::new(key.source().clone(), key.review().clone()))
     }
 
-    fn read(&self, source: &ReviewSourceId, review: &ReviewId) -> Option<ReviewCoverage> {
-        let text = read_bounded(&self.file(source, review))?;
+    fn read(&self, key: &ReviewKey) -> Option<ReviewCoverage> {
+        let text = read_bounded(&self.file(key))?;
         let document: Document = serde_json::from_str(&text).ok()?;
         if document.version != COVERAGE_VERSION
-            || document.source != source.as_str()
-            || document.review != review.as_str()
+            || document.source != key.source().as_str()
+            || document.review != key.review().as_str()
         {
             return None;
         }
@@ -91,7 +90,7 @@ impl CoverageStore {
                     .and_then(MarkField::into_mark)
             })
             .collect();
-        let mut record = ReviewCoverage::restore(source.clone(), review.clone(), marks);
+        let mut record = ReviewCoverage::restore(key.source().clone(), key.review().clone(), marks);
         record.restore_holds(
             document
                 .holds
@@ -130,10 +129,7 @@ impl CoverageStore {
                 "the coverage exceeded its own read bound",
             ));
         }
-        replace_atomically(
-            &self.file(record.source(), record.review()),
-            text.as_bytes(),
-        )
+        replace_atomically(&self.file(&record.key()), text.as_bytes())
     }
 
     /// The reviewer's coverage mode: what was saved, else Manual.
@@ -432,7 +428,7 @@ pub(crate) struct CoverageView {
     pub(crate) progress: Option<Progress>,
     pub(crate) notice: Option<String>,
     /// The review whose marks these are.
-    pub(crate) review: Option<(ReviewSourceId, ReviewId)>,
+    pub(crate) review: Option<ReviewKey>,
 }
 
 impl CoverageView {
@@ -551,9 +547,7 @@ impl Coverage {
     /// whether the open record changed.
     pub(crate) fn follow(&mut self, scope: Option<ReviewScope>) -> bool {
         let same = match (&self.scope, &scope) {
-            (Some(open), Some(wanted)) => {
-                open.source == wanted.source && open.review == wanted.review
-            }
+            (Some(open), Some(wanted)) => open.key == wanted.key,
             (None, None) => true,
             _ => false,
         };
@@ -565,8 +559,8 @@ impl Coverage {
         self.comparison = None;
         self.changes.clear();
         self.record = scope.as_ref().map(|scope| match &self.store {
-            Some(store) => store.load(&scope.source, &scope.review),
-            None => ReviewCoverage::new(scope.source.clone(), scope.review.clone()),
+            Some(store) => store.load(&scope.key),
+            None => ReviewCoverage::new(scope.key.source().clone(), scope.key.review().clone()),
         });
         self.scope = scope;
         true
@@ -629,10 +623,7 @@ impl Coverage {
             held,
             progress: self.progress(),
             notice: self.notice_for(selected).map(str::to_owned),
-            review: self
-                .scope
-                .as_ref()
-                .map(|scope| (scope.source.clone(), scope.review.clone())),
+            review: self.scope.as_ref().map(|scope| scope.key.clone()),
         })
     }
 
@@ -815,7 +806,7 @@ impl Coverage {
     /// screen gained a mark.
     pub(crate) fn mark_in(
         &mut self,
-        review: &(ReviewSourceId, ReviewId),
+        review: &ReviewKey,
         file: &FileId,
         change: ChangeIdentity,
         source: CoverageSource,
@@ -823,12 +814,12 @@ impl Coverage {
         let open = self
             .scope
             .as_ref()
-            .is_some_and(|scope| scope.source == review.0 && scope.review == review.1);
+            .is_some_and(|scope| scope.key == *review);
         if open {
             return matches!(self.mark_change(file, change, source), Ok(true));
         }
         if let Some(store) = &self.store {
-            let mut record = store.load(&review.0, &review.1);
+            let mut record = store.load(review);
             if matches!(
                 record.mark(self.mode, file.clone(), change, source, now()),
                 Ok(true)
@@ -959,7 +950,7 @@ impl Coverage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_review::{ChangedFile, Content, FileSide};
+    use proofread_review::{ChangedFile, Content, FileSide, ReviewId, ReviewSourceId};
     use tempfile::TempDir;
 
     fn store(dir: &TempDir) -> CoverageStore {
@@ -1001,7 +992,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let saved = record("main..topic");
         store(&dir).save(&saved).unwrap();
-        assert_eq!(store(&dir).load(saved.source(), saved.review()), saved);
+        assert_eq!(store(&dir).load(&saved.key()), saved);
     }
 
     #[test]
@@ -1019,7 +1010,7 @@ mod tests {
             .unwrap();
         assert_eq!(saved.holds().len(), 1);
         store(&dir).save(&saved).unwrap();
-        let loaded = store(&dir).load(saved.source(), saved.review());
+        let loaded = store(&dir).load(&saved.key());
         assert_eq!(loaded, saved);
         assert!(loaded.is_held(reviewed.file(), reviewed.change()));
         // Nothing held: the key is not written, so an older reader's file is
@@ -1032,12 +1023,7 @@ mod tests {
             .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
             .collect::<String>();
         assert!(!text.contains("\"holds\""), "{text}");
-        assert!(
-            store(&dir)
-                .load(none.source(), none.review())
-                .holds()
-                .is_empty()
-        );
+        assert!(store(&dir).load(&none.key()).holds().is_empty());
     }
 
     #[test]
@@ -1048,13 +1034,8 @@ mod tests {
             ReviewCoverage::new(ReviewSourceId::new("git/repo"), ReviewId::new("main..two"));
         store(&dir).save(&first).unwrap();
         store(&dir).save(&second).unwrap();
-        assert_eq!(store(&dir).load(first.source(), first.review()), first);
-        assert!(
-            store(&dir)
-                .load(second.source(), second.review())
-                .marks()
-                .is_empty()
-        );
+        assert_eq!(store(&dir).load(&first.key()), first);
+        assert!(store(&dir).load(&second.key()).marks().is_empty());
     }
 
     #[test]
@@ -1072,35 +1053,20 @@ mod tests {
         let good = std::fs::read_to_string(&file).unwrap();
         for garbage in ["{ nope", "", "{\"version\":99}"] {
             std::fs::write(&file, garbage).unwrap();
-            assert!(
-                store
-                    .load(saved.source(), saved.review())
-                    .marks()
-                    .is_empty()
-            );
+            assert!(store.load(&saved.key()).marks().is_empty());
         }
         std::fs::write(&file, good.replace("main..topic", "main..other")).unwrap();
-        assert!(
-            store
-                .load(saved.source(), saved.review())
-                .marks()
-                .is_empty()
-        );
+        assert!(store.load(&saved.key()).marks().is_empty());
         std::fs::write(
             &file,
             good.replace("\"reviewer\"", "\"somebody-new\"")
                 .replace("\"automatic\"", "\"somebody-new\""),
         )
         .unwrap();
-        assert!(
-            store
-                .load(saved.source(), saved.review())
-                .marks()
-                .is_empty()
-        );
+        assert!(store.load(&saved.key()).marks().is_empty());
         let one_bad = good.replacen("\"reviewer\"", "\"somebody-new\"", 1);
         std::fs::write(&file, one_bad).unwrap();
-        let kept = store.load(saved.source(), saved.review());
+        let kept = store.load(&saved.key());
         assert_eq!(kept.marks().len(), 1);
         assert_eq!(
             *kept.marks()[0].source(),
@@ -1158,10 +1124,9 @@ mod path_pin {
     #[test]
     fn a_reviews_file_keeps_the_name_earlier_builds_gave_it() {
         let store = CoverageStore::beside(&StateStore::at("/state/workspace.json"));
-        let source = ReviewSourceId::new("git/repo");
-        let review = ReviewId::new("main..two");
+        let key = ReviewKey::new(ReviewSourceId::new("git/repo"), ReviewId::new("main..two"));
         assert_eq!(
-            store.file(&source, &review),
+            store.file(&key),
             PathBuf::from("/state/coverage/989beb5857cfc30ecc2f4bef0619dec3.json")
         );
     }

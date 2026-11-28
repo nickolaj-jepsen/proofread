@@ -23,7 +23,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::carry::Carried;
 use crate::comparison::{ChangedFile, Comparison, Content, FileSide};
-use crate::id::{ComparisonId, DraftId, FileId, FindingId, ReviewId, ReviewSourceId, SnapshotId};
+use crate::id::{
+    ComparisonId, DraftId, FileId, FindingId, ReviewId, ReviewKey, ReviewSourceId, SnapshotId,
+};
 use crate::run::{MAX_DETAILED_RUNS, MAX_RUNS, RunRecord, RunUndone};
 
 /// The most characters one finding may hold.
@@ -802,6 +804,11 @@ impl ReviewDraft {
     /// The review this is the draft of.
     pub fn review(&self) -> &ReviewId {
         &self.review
+    }
+
+    /// The source and review together, as the key it is kept under.
+    pub fn key(&self) -> ReviewKey {
+        ReviewKey::new(self.source.clone(), self.review.clone())
     }
 
     /// The counter the next finding's identity is made from; saved so an

@@ -16,7 +16,7 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
-use proofread_review::{ComparisonContext, DraftError, FindingId, FindingTarget};
+use proofread_review::{ComparisonContext, DraftError, FindingId, FindingTarget, ReviewKey};
 
 use super::*;
 use crate::detail::{DetailEvent, LinePick, LineSpan};
@@ -67,11 +67,10 @@ impl Proofread {
         if let Some(branch) = &self.branch {
             let ready = branch.ready_comparison()?;
             let repository = self.local.read(cx).summary()?.id().as_str().to_owned();
-            let (source, review) =
+            let key =
                 findings::branch_draft_key(&repository, ready.base().name(), ready.head().name());
             return Some(ReviewScope {
-                source,
-                review,
+                key,
                 base_revision: ready.base().id().to_owned(),
                 head_revision: ready.head().id().to_owned(),
             });
@@ -90,8 +89,10 @@ impl Proofread {
                 .map(|revision| revision.revision().id().to_owned())
         };
         Some(ReviewScope {
-            source: reviews.source().id().clone(),
-            review: review.metadata().id().clone(),
+            key: ReviewKey::new(
+                reviews.source().id().clone(),
+                review.metadata().id().clone(),
+            ),
             base_revision: revision("Base")?,
             head_revision: revision("Head")?,
         })

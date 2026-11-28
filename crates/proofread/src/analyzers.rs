@@ -203,12 +203,11 @@ pub(crate) fn discarded(title: &str, why: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_review::{ReviewId, ReviewSourceId};
+    use proofread_review::{ReviewId, ReviewKey, ReviewSourceId};
 
     fn scope(review: &str, head: &str) -> ReviewScope {
         ReviewScope {
-            source: ReviewSourceId::new("git/repo"),
-            review: ReviewId::new(review),
+            key: ReviewKey::new(ReviewSourceId::new("git/repo"), ReviewId::new(review)),
             base_revision: "aaa".to_owned(),
             head_revision: head.to_owned(),
         }

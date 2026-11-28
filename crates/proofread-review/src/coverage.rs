@@ -23,7 +23,7 @@
 //! repository. Its durability is the application core's concern.
 
 use crate::comparison::{ChangedFile, Content, FileSide};
-use crate::id::{FileId, ReviewId, ReviewSourceId};
+use crate::id::{FileId, ReviewId, ReviewKey, ReviewSourceId};
 
 /// The most marks one review's record may hold.
 pub const MAX_MARKS: usize = 5_000;
@@ -579,6 +579,11 @@ impl ReviewCoverage {
     /// The review this is the record of.
     pub fn review(&self) -> &ReviewId {
         &self.review
+    }
+
+    /// The source and review together, as the key it is kept under.
+    pub fn key(&self) -> ReviewKey {
+        ReviewKey::new(self.source.clone(), self.review.clone())
     }
 
     /// Every stored mark, including any for a change that is no longer shown.

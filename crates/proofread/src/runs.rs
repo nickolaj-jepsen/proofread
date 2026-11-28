@@ -1138,7 +1138,7 @@ mod tests {
                 summary: String::new(),
                 body: String::new(),
                 findings: vec![PublishedCopy {
-                    finding: id.as_str().to_owned(),
+                    finding: id.clone(),
                     text: "sent words".into(),
                     place: Place::Comparison,
                 }],

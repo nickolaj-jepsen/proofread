@@ -73,7 +73,7 @@ impl Proofread {
     /// mode, in the review the file was left in.
     pub(super) fn mark_left_file(
         &mut self,
-        review: &(proofread_review::ReviewSourceId, proofread_review::ReviewId),
+        review: &proofread_review::ReviewKey,
         file: &FileId,
         change: proofread_review::ChangeIdentity,
         cx: &mut Context<Self>,

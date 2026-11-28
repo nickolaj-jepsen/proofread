@@ -615,9 +615,7 @@ impl Replies {
     /// shown. Returns whether the open replies changed.
     pub(crate) fn follow(&mut self, scope: Option<ReviewScope>) -> bool {
         let same = match (&self.scope, &scope) {
-            (Some(open), Some(wanted)) => {
-                open.source == wanted.source && open.review == wanted.review
-            }
+            (Some(open), Some(wanted)) => open.key == wanted.key,
             (None, None) => true,
             _ => false,
         };
@@ -626,7 +624,7 @@ impl Replies {
             return false;
         }
         let saved = match (&self.store, &scope) {
-            (Some(store), Some(scope)) => store.load_replies(&scope.source, &scope.review),
+            (Some(store), Some(scope)) => store.load_replies(&scope.key),
             _ => SavedReplies::default(),
         };
         self.texts = saved.texts;
@@ -718,8 +716,7 @@ impl Replies {
         match (&self.store, &self.scope) {
             (Some(store), Some(scope)) => store
                 .save_replies(
-                    &scope.source,
-                    &scope.review,
+                    &scope.key,
                     &SavedReplies {
                         texts: self.texts.clone(),
                         attempts: self.attempts.clone(),

@@ -22,7 +22,7 @@
 use std::io::Read as _;
 use std::path::PathBuf;
 
-use proofread_review::{FindingId, ReviewId, ReviewSourceId, Side, Verdict};
+use proofread_review::{FindingId, ReviewKey, Side, Verdict};
 use serde::{Deserialize, Serialize};
 
 use crate::state::{StateStore, replace_atomically};
@@ -117,7 +117,7 @@ impl Place {
 /// and its exact words as the submission sent them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PublishedCopy {
-    pub(crate) finding: String,
+    pub(crate) finding: FindingId,
     pub(crate) text: String,
     pub(crate) place: Place,
 }
@@ -196,11 +196,7 @@ impl Standing {
     pub(crate) fn of(records: &[SubmissionAttempt], finding: &FindingId) -> Self {
         let mut standing = Self::default();
         for record in records {
-            let Some(copy) = record
-                .findings
-                .iter()
-                .find(|copy| copy.finding == finding.as_str())
-            else {
+            let Some(copy) = record.findings.iter().find(|copy| copy.finding == *finding) else {
                 continue;
             };
             if record.is_sent() {
@@ -393,16 +389,16 @@ impl PublicationStore {
         Self { directory }
     }
 
-    fn file(&self, source: &ReviewSourceId, review: &ReviewId) -> PathBuf {
-        let key = format!("{}\u{1f}{}", source.as_str(), review.as_str());
-        let high = digest(key.as_bytes(), 0xcbf2_9ce4_8422_2325);
-        let low = digest(key.as_bytes(), 0x8422_2325_cbf2_9ce4);
+    fn file(&self, key: &ReviewKey) -> PathBuf {
+        let name = format!("{}\u{1f}{}", key.source().as_str(), key.review().as_str());
+        let high = digest(name.as_bytes(), 0xcbf2_9ce4_8422_2325);
+        let low = digest(name.as_bytes(), 0x8422_2325_cbf2_9ce4);
         self.directory.join(format!("{high:016x}{low:016x}.json"))
     }
 
     /// The records a review has, or why the file cannot be trusted.
-    pub(crate) fn load(&self, source: &ReviewSourceId, review: &ReviewId) -> Loaded {
-        let path = self.file(source, review);
+    pub(crate) fn load(&self, key: &ReviewKey) -> Loaded {
+        let path = self.file(key);
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -430,7 +426,7 @@ impl PublicationStore {
                 ),
             );
         }
-        if document.source != source.as_str() || document.review != review.as_str() {
+        if document.source != key.source().as_str() || document.review != key.review().as_str() {
             return Loaded::unreadable(&path, "it belongs to another review");
         }
         let mut records = Vec::new();
@@ -457,11 +453,10 @@ impl PublicationStore {
     /// change.
     pub(crate) fn update<T>(
         &self,
-        source: &ReviewSourceId,
-        review: &ReviewId,
+        key: &ReviewKey,
         change: impl FnOnce(&mut Vec<SubmissionAttempt>) -> Result<T, String>,
     ) -> Result<(T, Vec<SubmissionAttempt>), String> {
-        let loaded = self.load(source, review);
+        let loaded = self.load(key);
         if let Some(problem) = loaded.problem {
             return Err(problem);
         }
@@ -475,8 +470,8 @@ impl PublicationStore {
         }
         let document = Document {
             version: VERSION,
-            source: source.as_str().to_owned(),
-            review: review.as_str().to_owned(),
+            source: key.source().as_str().to_owned(),
+            review: key.review().as_str().to_owned(),
             publications: records.iter().map(Wire::of).collect(),
         };
         let text = serde_json::to_string_pretty(&document).map_err(|error| error.to_string())?;
@@ -485,22 +480,15 @@ impl PublicationStore {
                 "The publication history of this review is as large as it can be kept.".to_owned(),
             );
         }
-        replace_atomically(&self.file(source, review), text.as_bytes())
-            .map_err(|error| error.to_string())?;
+        replace_atomically(&self.file(key), text.as_bytes()).map_err(|error| error.to_string())?;
         Ok((result, records))
     }
 
     /// The records of a review as it is opened. An attempt that is still
     /// pending, and is not the one this process has in flight, was cut off: it
     /// is not confirmed, and that is written down.
-    pub(crate) fn open(
-        &self,
-        source: &ReviewSourceId,
-        review: &ReviewId,
-        in_flight: Option<&str>,
-        now: u64,
-    ) -> Loaded {
-        let loaded = self.load(source, review);
+    pub(crate) fn open(&self, key: &ReviewKey, in_flight: Option<&str>, now: u64) -> Loaded {
+        let loaded = self.load(key);
         if loaded.problem.is_some()
             || !loaded.records.iter().any(|record| {
                 record.state == State::Pending && Some(record.id.as_str()) != in_flight
@@ -508,7 +496,7 @@ impl PublicationStore {
         {
             return loaded;
         }
-        match self.update(source, review, |records| {
+        match self.update(key, |records| {
             for record in records.iter_mut() {
                 if record.state == State::Pending && Some(record.id.as_str()) != in_flight {
                     record.cut_off(now);
@@ -589,9 +577,6 @@ impl SubmissionAttempt {
 // ---------------------------------------------------------------------------
 // The journal: the one place attempts are written and settled.
 
-/// A review's identity in the stores.
-pub(crate) type Key = (ReviewSourceId, ReviewId);
-
 /// How an attempt ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -611,10 +596,10 @@ pub(crate) enum Outcome {
 struct Inner {
     store: Option<PublicationStore>,
     /// The review the next attempt belongs to.
-    aimed: Option<Key>,
+    aimed: Option<ReviewKey>,
     /// The attempt this process has sent and not yet settled, and whose
     /// history it belongs to. An answer settles this one and no other.
-    in_flight: Option<(String, Key)>,
+    in_flight: Option<(String, ReviewKey)>,
     sequence: u64,
 }
 
@@ -636,12 +621,12 @@ impl Journal {
     }
 
     /// Say which review the next attempt belongs to.
-    pub(crate) fn aim(&self, key: Key) {
+    pub(crate) fn aim(&self, key: ReviewKey) {
         self.0.borrow_mut().aimed = Some(key);
     }
 
     /// The attempt this process has not heard the end of.
-    pub(crate) fn in_flight(&self) -> Option<(String, Key)> {
+    pub(crate) fn in_flight(&self) -> Option<(String, ReviewKey)> {
         self.0.borrow().in_flight.clone()
     }
 
@@ -655,7 +640,7 @@ impl Journal {
             // A host that keeps no state keeps no records either.
             return Ok(());
         };
-        let Some((source, review)) = inner.aimed.clone() else {
+        let Some(key) = inner.aimed.clone() else {
             return Err("no review is open to record it against".to_owned());
         };
         inner.sequence += 1;
@@ -686,7 +671,7 @@ impl Journal {
                 .findings()
                 .iter()
                 .map(|found| PublishedCopy {
-                    finding: found.id().as_str().to_owned(),
+                    finding: found.id().clone(),
                     text: found.text().to_owned(),
                     place: match found.place() {
                         proofread_review::SubmittedPlace::Comparison => Place::Comparison,
@@ -704,11 +689,11 @@ impl Journal {
                 })
                 .collect(),
         };
-        store.update(&source, &review, |records| {
+        store.update(&key, |records| {
             records.push(record);
             Ok(())
         })?;
-        inner.in_flight = Some((id, (source, review)));
+        inner.in_flight = Some((id, key));
         Ok(())
     }
 
@@ -717,13 +702,13 @@ impl Journal {
     pub(crate) fn settle(
         &self,
         outcome: Outcome,
-    ) -> Option<(Key, Result<Vec<SubmissionAttempt>, String>)> {
+    ) -> Option<(ReviewKey, Result<Vec<SubmissionAttempt>, String>)> {
         let mut inner = self.0.borrow_mut();
         let (id, key) = inner.in_flight.take()?;
         let store = inner.store.clone()?;
         let now = crate::coverage::now();
         let result = store
-            .update(&key.0, &key.1, |records| {
+            .update(&key, |records| {
                 let record = records
                     .iter_mut()
                     .find(|record| record.id == id)
@@ -759,7 +744,7 @@ impl Journal {
 /// What the open review's history says, kept for drawing.
 pub(crate) struct Ledger {
     journal: Journal,
-    key: Option<Key>,
+    key: Option<ReviewKey>,
     records: Vec<SubmissionAttempt>,
     problem: Option<String>,
 }
@@ -786,20 +771,20 @@ impl Ledger {
 
     /// Read the history of `key`, or none when no review is open. An attempt
     /// this process did not send and nothing settled is not confirmed.
-    pub(crate) fn follow(&mut self, key: Option<Key>) {
+    pub(crate) fn follow(&mut self, key: Option<ReviewKey>) {
         self.key = key;
         self.reload();
     }
 
     pub(crate) fn reload(&mut self) {
         let loaded = match (&self.key, self.journal.store()) {
-            (Some((source, review)), Some(store)) => {
+            (Some(key), Some(store)) => {
                 let live = self.journal.in_flight();
                 let live = live
                     .as_ref()
-                    .filter(|(_, key)| key == &(source.clone(), review.clone()))
+                    .filter(|(_, live_key)| live_key == key)
                     .map(|(id, _)| id.as_str());
-                store.open(source, review, live, crate::coverage::now())
+                store.open(key, live, crate::coverage::now())
             }
             _ => Loaded::default(),
         };
@@ -809,7 +794,7 @@ impl Ledger {
 
     /// Take the records a change to the history of `key` left, when that is the
     /// open review's; a change to another review's changes nothing on screen.
-    pub(crate) fn adopt(&mut self, key: &Key, records: Vec<SubmissionAttempt>) {
+    pub(crate) fn adopt(&mut self, key: &ReviewKey, records: Vec<SubmissionAttempt>) {
         if self.key.as_ref() == Some(key) {
             self.records = records;
             self.problem = None;
@@ -843,11 +828,11 @@ impl Ledger {
         id: &str,
         on_forge: bool,
     ) -> Result<Vec<FindingId>, String> {
-        let (Some((source, review)), Some(store)) = (self.key.clone(), self.journal.store()) else {
+        let (Some(key), Some(store)) = (self.key.clone(), self.journal.store()) else {
             return Err("There is no history to settle this in.".to_owned());
         };
         let now = crate::coverage::now();
-        let (ids, records) = store.update(&source, &review, |records| {
+        let (ids, records) = store.update(&key, |records| {
             let record = records
                 .iter_mut()
                 .find(|record| record.id == id)
@@ -858,7 +843,7 @@ impl Ledger {
             Ok(record
                 .findings
                 .iter()
-                .map(|copy| FindingId::new(copy.finding.clone()))
+                .map(|copy| copy.finding.clone())
                 .collect::<Vec<_>>())
         })?;
         self.records = records;
@@ -965,7 +950,7 @@ impl Wire {
                 .findings
                 .iter()
                 .map(|copy| WireCopy {
-                    finding: copy.finding.clone(),
+                    finding: copy.finding.as_str().to_owned(),
                     text: copy.text.clone(),
                     place: match &copy.place {
                         Place::Comparison => WirePlace::Comparison,
@@ -1027,7 +1012,7 @@ impl Wire {
                 },
             };
             findings.push(PublishedCopy {
-                finding: copy.finding,
+                finding: FindingId::new(copy.finding),
                 text: copy.text,
                 place,
             });
@@ -1058,6 +1043,8 @@ impl Wire {
 
 #[cfg(test)]
 mod tests {
+    use proofread_review::{ReviewId, ReviewSourceId};
+
     use super::*;
 
     fn record(id: &str, state: State) -> SubmissionAttempt {
@@ -1081,7 +1068,7 @@ mod tests {
             summary: "Looks good".to_owned(),
             body: "Looks good".to_owned(),
             findings: vec![PublishedCopy {
-                finding: "finding-1".to_owned(),
+                finding: FindingId::new("finding-1"),
                 text: "as sent".to_owned(),
                 place: Place::Line {
                     path: "src/lib.rs".to_owned(),
@@ -1098,8 +1085,8 @@ mod tests {
         }
     }
 
-    fn key() -> (ReviewSourceId, ReviewId) {
-        (
+    fn key() -> ReviewKey {
+        ReviewKey::new(
             ReviewSourceId::new("forge/github"),
             ReviewId::new("octo/proofread#12"),
         )
@@ -1109,23 +1096,26 @@ mod tests {
     fn records_round_trip_and_an_absent_file_is_an_empty_history() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(directory.path());
-        let (source, review) = key();
-        assert_eq!(store.load(&source, &review), Loaded::default());
+        let key = key();
+        assert_eq!(store.load(&key), Loaded::default());
         let mut confirmed = record("a", State::Confirmed);
         confirmed.review_id = Some("7000".to_owned());
         confirmed.url = Some("https://github.com/x#r".to_owned());
         confirmed.settled_at = Some(1_700_000_005);
         let (_, kept) = store
-            .update(&source, &review, |records| {
+            .update(&key, |records| {
                 records.push(confirmed.clone());
                 Ok(())
             })
             .unwrap();
         assert_eq!(kept, vec![confirmed.clone()]);
-        assert_eq!(store.load(&source, &review).records, vec![confirmed]);
+        assert_eq!(store.load(&key).records, vec![confirmed]);
         // Another review has its own history.
         assert_eq!(
-            store.load(&source, &ReviewId::new("octo/proofread#13")),
+            store.load(&ReviewKey::new(
+                key.source().clone(),
+                ReviewId::new("octo/proofread#13")
+            )),
             Loaded::default()
         );
     }
@@ -1134,8 +1124,8 @@ mod tests {
     fn an_unreadable_or_newer_file_is_kept_reported_and_never_written_over() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(directory.path());
-        let (source, review) = key();
-        let path = store.file(&source, &review);
+        let key = key();
+        let path = store.file(&key);
         for contents in [
             "not json".to_owned(),
             r#"{"version":2,"source":"forge/github","review":"octo/proofread#12","publications":[]}"#
@@ -1147,10 +1137,10 @@ mod tests {
         ] {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, &contents).unwrap();
-            let loaded = store.load(&source, &review);
+            let loaded = store.load(&key);
             assert!(loaded.problem.is_some(), "{contents}");
             assert!(loaded.records.is_empty());
-            let refused = store.update(&source, &review, |records| {
+            let refused = store.update(&key, |records| {
                 records.push(record("b", State::Pending));
                 Ok(())
             });
@@ -1163,44 +1153,41 @@ mod tests {
     fn a_pending_attempt_found_when_a_review_opens_is_not_confirmed_unless_it_is_in_flight() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(directory.path());
-        let (source, review) = key();
+        let key = key();
         store
-            .update(&source, &review, |records| {
+            .update(&key, |records| {
                 records.push(record("cut", State::Pending));
                 records.push(record("live", State::Pending));
                 Ok(())
             })
             .unwrap();
-        let loaded = store.open(&source, &review, Some("live"), 1_700_000_100);
+        let loaded = store.open(&key, Some("live"), 1_700_000_100);
         assert_eq!(loaded.records[0].state, State::NotConfirmed);
         assert_eq!(loaded.records[0].settled_at, Some(1_700_000_100));
         assert_eq!(loaded.records[1].state, State::Pending);
         // The change was written down, not just shown.
-        assert_eq!(
-            store.load(&source, &review).records[0].state,
-            State::NotConfirmed
-        );
+        assert_eq!(store.load(&key).records[0].state, State::NotConfirmed);
     }
 
     #[test]
     fn a_full_history_refuses_a_new_attempt_and_drops_nothing() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(directory.path());
-        let (source, review) = key();
+        let key = key();
         store
-            .update(&source, &review, |records| {
+            .update(&key, |records| {
                 for number in 0..MAX_RECORDS {
                     records.push(record(&format!("r{number}"), State::Confirmed));
                 }
                 Ok(())
             })
             .unwrap();
-        let refused = store.update(&source, &review, |records| {
+        let refused = store.update(&key, |records| {
             records.push(record("one-more", State::Pending));
             Ok(())
         });
         assert!(refused.unwrap_err().contains("as many records as it can"));
-        assert_eq!(store.load(&source, &review).records.len(), MAX_RECORDS);
+        assert_eq!(store.load(&key).records.len(), MAX_RECORDS);
     }
 
     #[test]
@@ -1283,18 +1270,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let journal = Journal::default();
         journal.set_store(Some(store(directory.path())));
-        let (source, review) = key();
-        let other = (source.clone(), ReviewId::new("octo/proofread#13"));
+        let key = key();
+        let other = ReviewKey::new(key.source().clone(), ReviewId::new("octo/proofread#13"));
         journal
             .store()
             .unwrap()
-            .update(&source, &review, |records| {
+            .update(&key, |records| {
                 records.push(record("sent", State::Pending));
                 Ok(())
             })
             .unwrap();
-        journal.0.borrow_mut().in_flight =
-            Some(("sent".to_owned(), (source.clone(), review.clone())));
+        journal.0.borrow_mut().in_flight = Some(("sent".to_owned(), key.clone()));
 
         // The reviewer has moved to another review when the answer comes.
         let mut ledger = Ledger::new(journal.clone());
@@ -1306,13 +1292,13 @@ mod tests {
                 at: 9,
             })
             .expect("an attempt was in flight");
-        assert_eq!(settled_key, (source.clone(), review.clone()));
+        assert_eq!(settled_key, key);
         ledger.adopt(&settled_key, result.unwrap());
         assert!(
             ledger.records().is_empty(),
             "the open review's history is not touched"
         );
-        let there = journal.store().unwrap().load(&source, &review).records;
+        let there = journal.store().unwrap().load(&key).records;
         assert_eq!(there[0].state, State::Confirmed);
         assert_eq!(there[0].review_id.as_deref(), Some("7"));
         assert!(journal.in_flight().is_none(), "settled once");
@@ -1328,7 +1314,7 @@ mod tests {
 mod path_pin {
     use std::path::PathBuf;
 
-    use proofread_review::{ReviewId, ReviewSourceId};
+    use proofread_review::{ReviewId, ReviewKey, ReviewSourceId};
 
     use super::*;
 
@@ -1337,10 +1323,9 @@ mod path_pin {
     #[test]
     fn a_reviews_file_keeps_the_name_earlier_builds_gave_it() {
         let store = PublicationStore::beside(&StateStore::at("/state/workspace.json"));
-        let source = ReviewSourceId::new("git/repo");
-        let review = ReviewId::new("main..two");
+        let key = ReviewKey::new(ReviewSourceId::new("git/repo"), ReviewId::new("main..two"));
         assert_eq!(
-            store.file(&source, &review),
+            store.file(&key),
             PathBuf::from("/state/publications/989beb5857cfc30ecc2f4bef0619dec3.json")
         );
     }

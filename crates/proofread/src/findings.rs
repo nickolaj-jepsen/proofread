@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use proofread_review::{
     Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, Destination, DraftError,
-    FileId, Finding, FindingId, FindingOrigin, FindingTarget, ReviewDraft, ReviewId,
+    FileId, Finding, FindingId, FindingOrigin, FindingTarget, ReviewDraft, ReviewId, ReviewKey,
     ReviewSourceId, RunEffect, RunRecord, Shown, Side,
 };
 use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UNDO_LINES};
@@ -196,15 +196,14 @@ fn clip(text: &str) -> String {
 /// revisions keeps its draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReviewScope {
-    pub(crate) source: ReviewSourceId,
-    pub(crate) review: ReviewId,
+    pub(crate) key: ReviewKey,
     pub(crate) base_revision: String,
     pub(crate) head_revision: String,
 }
 
 impl ReviewScope {
     pub(crate) fn same_review(&self, other: &Self) -> bool {
-        self.source == other.source && self.review == other.review
+        self.key == other.key
     }
 }
 
@@ -215,12 +214,8 @@ impl ReviewScope {
 /// revisions keeps its draft. Two repositories with the same branch names have
 /// different sources, and two comparisons in one repository have different
 /// reviews.
-pub(crate) fn branch_draft_key(
-    repository: &str,
-    base_name: &str,
-    head_name: &str,
-) -> (ReviewSourceId, ReviewId) {
-    (
+pub(crate) fn branch_draft_key(repository: &str, base_name: &str, head_name: &str) -> ReviewKey {
+    ReviewKey::new(
         ReviewSourceId::new(format!("git/{repository}")),
         ReviewId::new(format!("git/branch/{base_name}..{head_name}")),
     )
@@ -314,14 +309,11 @@ impl Findings {
         self.notice = None;
         self.released_by_update.clear();
         self.draft = scope.as_ref().map(|scope| match &self.store {
-            Some(store) => store.load(&scope.source, &scope.review),
-            None => ReviewDraft::new(scope.source.clone(), scope.review.clone()),
+            Some(store) => store.load(&scope.key),
+            None => ReviewDraft::new(scope.key.source().clone(), scope.key.review().clone()),
         });
-        self.ledger.follow(
-            scope
-                .as_ref()
-                .map(|scope| (scope.source.clone(), scope.review.clone())),
-        );
+        self.ledger
+            .follow(scope.as_ref().map(|scope| scope.key.clone()));
         self.scope = scope;
         true
     }
@@ -736,7 +728,7 @@ impl Findings {
             return;
         }
         if let Some(store) = &self.store {
-            let mut draft = store.load(&scope.source, &scope.review);
+            let mut draft = store.load(&scope.key);
             draft.record_run(record);
             let _ = store.save(&draft);
         }
@@ -1295,8 +1287,7 @@ mod tests {
 
     fn scope() -> ReviewScope {
         ReviewScope {
-            source: ReviewSourceId::new("s"),
-            review: ReviewId::new("r"),
+            key: ReviewKey::new(ReviewSourceId::new("s"), ReviewId::new("r")),
             base_revision: "a".into(),
             head_revision: "b".into(),
         }

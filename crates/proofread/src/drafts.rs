@@ -24,8 +24,7 @@ use std::path::PathBuf;
 use proofread_review::{
     Carried, CarriedPlace, ComparisonContext, ComparisonId, Destination, FileContext, FileId,
     Finding, FindingId, FindingOrigin, FindingTarget, LineContext, MAX_KEY_CHARS, ReviewDraft,
-    ReviewId, ReviewSourceId, RunEffect, RunOutcome, RunRecord, RunUndone, Side, SnapshotId,
-    UnmatchedReason,
+    ReviewKey, RunEffect, RunOutcome, RunRecord, RunUndone, Side, SnapshotId, UnmatchedReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -62,21 +61,21 @@ impl DraftStore {
     /// The file a review's draft lives in: a digest of its identity, so the
     /// name is always a safe, bounded file name. The identity itself is stored
     /// inside and checked on reading.
-    fn file(&self, source: &ReviewSourceId, review: &ReviewId) -> PathBuf {
-        let key = format!("{}\u{1f}{}", source.as_str(), review.as_str());
-        let high = digest(key.as_bytes(), 0xcbf2_9ce4_8422_2325);
-        let low = digest(key.as_bytes(), 0x8422_2325_cbf2_9ce4);
+    fn file(&self, key: &ReviewKey) -> PathBuf {
+        let name = format!("{}\u{1f}{}", key.source().as_str(), key.review().as_str());
+        let high = digest(name.as_bytes(), 0xcbf2_9ce4_8422_2325);
+        let low = digest(name.as_bytes(), 0x8422_2325_cbf2_9ce4);
         self.directory.join(format!("{high:016x}{low:016x}.json"))
     }
 
     /// The draft saved for a review, or an empty one.
-    pub(crate) fn load(&self, source: &ReviewSourceId, review: &ReviewId) -> ReviewDraft {
-        self.read(source, review)
-            .unwrap_or_else(|| ReviewDraft::new(source.clone(), review.clone()))
+    pub(crate) fn load(&self, key: &ReviewKey) -> ReviewDraft {
+        self.read(key)
+            .unwrap_or_else(|| ReviewDraft::new(key.source().clone(), key.review().clone()))
     }
 
-    fn read(&self, source: &ReviewSourceId, review: &ReviewId) -> Option<ReviewDraft> {
-        let file = std::fs::File::open(self.file(source, review)).ok()?;
+    fn read(&self, key: &ReviewKey) -> Option<ReviewDraft> {
+        let file = std::fs::File::open(self.file(key)).ok()?;
         // Bound the read before allocating: a file that grew past the cap is
         // refused even if it looked small a moment ago.
         let mut text = String::new();
@@ -87,8 +86,8 @@ impl DraftStore {
         }
         let document: Document = serde_json::from_str(&text).ok()?;
         if document.version != DRAFT_VERSION
-            || document.source != source.as_str()
-            || document.review != review.as_str()
+            || document.source != key.source().as_str()
+            || document.review != key.review().as_str()
         {
             return None;
         }
@@ -125,7 +124,8 @@ impl DraftStore {
             }
             findings.push(finding);
         }
-        let mut draft = ReviewDraft::restore(source.clone(), review.clone(), next, findings);
+        let mut draft =
+            ReviewDraft::restore(key.source().clone(), key.review().clone(), next, findings);
         for (id, placement) in carried {
             let _ = draft.restore_carried(&id, placement);
         }
@@ -175,7 +175,7 @@ impl DraftStore {
                 "the draft exceeded its own read bound",
             ));
         }
-        replace_atomically(&self.file(draft.source(), draft.review()), text.as_bytes())
+        replace_atomically(&self.file(&draft.key()), text.as_bytes())
     }
 }
 
@@ -192,15 +192,15 @@ impl DraftStore {
     /// they confirm posting it, so it is kept with the draft; it is a sibling
     /// file so the findings' own document, and every draft already on disk,
     /// stays exactly as it was.
-    fn replies_file(&self, source: &ReviewSourceId, review: &ReviewId) -> PathBuf {
-        self.file(source, review).with_extension("replies.json")
+    fn replies_file(&self, key: &ReviewKey) -> PathBuf {
+        self.file(key).with_extension("replies.json")
     }
 
     /// The replies saved for a review, by thread identity: the unsent text and
     /// the attempts to send that were never confirmed.
-    pub(crate) fn load_replies(&self, source: &ReviewSourceId, review: &ReviewId) -> SavedReplies {
+    pub(crate) fn load_replies(&self, key: &ReviewKey) -> SavedReplies {
         let read = || -> Option<RepliesDocument> {
-            let file = std::fs::File::open(self.replies_file(source, review)).ok()?;
+            let file = std::fs::File::open(self.replies_file(key)).ok()?;
             let mut text = String::new();
             file.take(MAX_DRAFT_BYTES as u64 + 1)
                 .read_to_string(&mut text)
@@ -210,8 +210,8 @@ impl DraftStore {
             }
             let document: RepliesDocument = serde_json::from_str(&text).ok()?;
             ((OLDEST_REPLIES_VERSION..=REPLIES_VERSION).contains(&document.version)
-                && document.source == source.as_str()
-                && document.review == review.as_str())
+                && document.source == key.source().as_str()
+                && document.review == key.review().as_str())
             .then_some(document)
         };
         let Some(document) = read() else {
@@ -245,11 +245,10 @@ impl DraftStore {
     /// Replace the replies saved for a review. Having none removes the file.
     pub(crate) fn save_replies(
         &self,
-        source: &ReviewSourceId,
-        review: &ReviewId,
+        key: &ReviewKey,
         saved: &SavedReplies,
     ) -> std::io::Result<()> {
-        let file = self.replies_file(source, review);
+        let file = self.replies_file(key);
         if saved.texts.is_empty() && saved.attempts.is_empty() {
             return match std::fs::remove_file(&file) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -265,8 +264,8 @@ impl DraftStore {
             } else {
                 REPLIES_VERSION
             },
-            source: source.as_str().to_owned(),
-            review: review.as_str().to_owned(),
+            source: key.source().as_str().to_owned(),
+            review: key.review().as_str().to_owned(),
             replies: saved.texts.clone(),
             unconfirmed: saved.attempts.clone(),
         })
@@ -1130,30 +1129,25 @@ mod tests {
             texts: BTreeMap::from([("github/1001".to_owned(), "I will fix it.".to_owned())]),
             attempts: BTreeMap::new(),
         };
-        store
-            .save_replies(saved.source(), saved.review(), &replies)
-            .unwrap();
-        assert_eq!(store.load_replies(saved.source(), saved.review()), replies);
+        store.save_replies(&saved.key(), &replies).unwrap();
+        assert_eq!(store.load_replies(&saved.key()), replies);
         // The findings' own file is byte-for-byte what it was, and still loads.
         for (path, bytes) in before {
             assert_eq!(std::fs::read(path).unwrap(), bytes);
         }
-        assert_eq!(store.load(saved.source(), saved.review()), saved);
+        assert_eq!(store.load(&saved.key()), saved);
 
         // Another review has its own.
         let other = ReviewId::new("another");
         assert_eq!(
-            store.load_replies(saved.source(), &other),
+            store.load_replies(&ReviewKey::new(saved.source().clone(), other)),
             SavedReplies::default()
         );
         // Clearing the last reply removes the file.
         store
-            .save_replies(saved.source(), saved.review(), &SavedReplies::default())
+            .save_replies(&saved.key(), &SavedReplies::default())
             .unwrap();
-        assert_eq!(
-            store.load_replies(saved.source(), saved.review()),
-            SavedReplies::default()
-        );
+        assert_eq!(store.load_replies(&saved.key()), SavedReplies::default());
     }
 
     #[test]
@@ -1165,16 +1159,11 @@ mod tests {
             texts: BTreeMap::from([("github/1".to_owned(), "x".to_owned())]),
             attempts: BTreeMap::new(),
         };
-        store
-            .save_replies(saved.source(), saved.review(), &replies)
-            .unwrap();
-        let file = store.replies_file(saved.source(), saved.review());
+        store.save_replies(&saved.key(), &replies).unwrap();
+        let file = store.replies_file(&saved.key());
         for garbage in [&b"{ nope"[..], b"", b"{\"version\":99}"] {
             std::fs::write(&file, garbage).unwrap();
-            assert_eq!(
-                store.load_replies(saved.source(), saved.review()),
-                SavedReplies::default()
-            );
+            assert_eq!(store.load_replies(&saved.key()), SavedReplies::default());
         }
     }
 
@@ -1195,11 +1184,9 @@ mod tests {
             texts: BTreeMap::from([("github/1001".to_owned(), "Sent text.".to_owned())]),
             attempts: BTreeMap::from([("github/1001".to_owned(), attempt.clone())]),
         };
-        store
-            .save_replies(saved.source(), saved.review(), &replies)
-            .unwrap();
-        assert_eq!(store.load_replies(saved.source(), saved.review()), replies);
-        let file = store.replies_file(saved.source(), saved.review());
+        store.save_replies(&saved.key(), &replies).unwrap();
+        assert_eq!(store.load_replies(&saved.key()), replies);
+        let file = store.replies_file(&saved.key());
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(written["version"], 2);
@@ -1210,9 +1197,7 @@ mod tests {
             attempts: BTreeMap::new(),
             ..replies
         };
-        store
-            .save_replies(saved.source(), saved.review(), &plain)
-            .unwrap();
+        store.save_replies(&saved.key(), &plain).unwrap();
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(written["version"], 1);
@@ -1225,7 +1210,7 @@ mod tests {
             saved.review().as_str()
         );
         std::fs::write(&file, old).unwrap();
-        let loaded = store.load_replies(saved.source(), saved.review());
+        let loaded = store.load_replies(&saved.key());
         assert_eq!(loaded.texts["github/7"], "Old reply.");
         assert!(loaded.attempts.is_empty());
     }
@@ -1285,7 +1270,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let saved = draft("main..topic");
         store(&dir).save(&saved).expect("saved");
-        let loaded = store(&dir).load(saved.source(), saved.review());
+        let loaded = store(&dir).load(&saved.key());
         assert_eq!(loaded, saved);
     }
 
@@ -1311,7 +1296,7 @@ mod tests {
                 .any(|finding| finding.is_unmatched())
         );
         store(&dir).save(&saved).unwrap();
-        let loaded = store(&dir).load(saved.source(), saved.review());
+        let loaded = store(&dir).load(&saved.key());
         assert_eq!(loaded, saved);
         let line = &loaded.findings()[2];
         assert!(matches!(line.target(), FindingTarget::Line(_, anchor) if anchor.text() == "B"));
@@ -1333,7 +1318,7 @@ mod tests {
         // Saved with no `carried` key at all, as every older draft is.
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("carried"), "{text}");
-        let loaded = store.load(saved.source(), saved.review());
+        let loaded = store.load(&saved.key());
         assert_eq!(loaded.findings().len(), 3);
         assert!(
             loaded
@@ -1398,7 +1383,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let saved = contributed_draft();
         store(&dir).save(&saved).unwrap();
-        let loaded = store(&dir).load(saved.source(), saved.review());
+        let loaded = store(&dir).load(&saved.key());
         assert_eq!(loaded, saved);
         let finding = &loaded.findings()[3];
         assert_eq!(finding.origin().unwrap().title(), "Lint \u{e9}");
@@ -1424,7 +1409,7 @@ mod tests {
         for key in ["origin", "edited", "next_run", "runs", "contributed"] {
             assert!(!text.contains(&format!("\"{key}\"")), "{key}: {text}");
         }
-        let loaded = store.load(saved.source(), saved.review());
+        let loaded = store.load(&saved.key());
         assert!(loaded.findings().iter().all(|f| f.origin().is_none()));
         assert!(loaded.runs().is_empty());
         assert_eq!(loaded.next_run_number(), 1);
@@ -1484,7 +1469,7 @@ mod tests {
         saved.record_run(record.clone());
         let store = store(&dir);
         store.save(&saved).unwrap();
-        let loaded = store.load(saved.source(), saved.review());
+        let loaded = store.load(&saved.key());
         assert_eq!(loaded.runs()[0], record);
     }
 
@@ -1504,7 +1489,7 @@ mod tests {
         for key in ["effects", "undone", "updated", "withdrawn", "left", "held"] {
             assert!(!text.contains(&format!("\"{key}\"")), "{key}");
         }
-        let loaded = store.load(saved.source(), saved.review());
+        let loaded = store.load(&saved.key());
         assert!(loaded.runs()[0].effects.is_none());
         assert!(loaded.runs()[0].undone.is_none());
     }
@@ -1534,7 +1519,7 @@ mod tests {
             .unwrap()
             .push(serde_json::json!({"kind": "nonsense"}));
         std::fs::write(&file, serde_json::to_string(&value).unwrap()).unwrap();
-        let loaded = store.load(saved.source(), saved.review());
+        let loaded = store.load(&saved.key());
         assert_eq!(loaded.runs()[0].effects.as_ref().unwrap().len(), 1);
         assert_eq!(loaded.runs()[0].effects_omitted, 1);
     }
@@ -1558,7 +1543,7 @@ mod tests {
             .unwrap()
             .push(serde_json::json!({"number": "x"}));
         std::fs::write(&file, serde_json::to_string(&value).unwrap()).unwrap();
-        let loaded = store.load(saved.source(), saved.review());
+        let loaded = store.load(&saved.key());
         assert_eq!(loaded.runs().len(), 1);
         assert_eq!(loaded.findings().len(), 4);
     }
@@ -1576,7 +1561,7 @@ mod tests {
             .unwrap();
         let store = store(&dir);
         store.save(&saved).unwrap();
-        let loaded = store.load(saved.source(), saved.review());
+        let loaded = store.load(&saved.key());
         assert_eq!(loaded, saved);
         assert!(loaded.is_selected(Destination::Forge, &first));
         assert!(!loaded.is_selected(Destination::Forge, saved.findings()[1].id()));
@@ -1595,7 +1580,7 @@ mod tests {
             !text.contains("selections") && !text.contains("summaries"),
             "{text}"
         );
-        let reread = store.load(plain.source(), plain.review());
+        let reread = store.load(&plain.key());
         assert!(reread.selected(Destination::Forge).is_empty());
         assert_eq!(reread.summary(Destination::Forge), "");
 
@@ -1613,9 +1598,9 @@ mod tests {
             .unwrap()
             .push("finding-99".into());
         value["selections"]["somewhere-else"] = serde_json::json!(["finding-1"]);
-        let path = store.file(saved.source(), saved.review());
+        let path = store.file(&saved.key());
         std::fs::write(path, value.to_string()).unwrap();
-        let tolerant = store.load(saved.source(), saved.review());
+        let tolerant = store.load(&saved.key());
         assert_eq!(tolerant.selected(Destination::Forge).len(), 2);
     }
 
@@ -1638,14 +1623,17 @@ mod tests {
             "\"state\": \"from-the-future\"",
         );
         std::fs::write(&file, text).unwrap();
-        let loaded = store.load(saved.source(), saved.review());
+        let loaded = store.load(&saved.key());
         assert_eq!(loaded.findings().len(), 3, "no finding is lost");
     }
 
     #[test]
     fn a_review_with_nothing_saved_has_an_empty_draft() {
         let dir = TempDir::new().unwrap();
-        let loaded = store(&dir).load(&ReviewSourceId::new("git/repo"), &ReviewId::new("x"));
+        let loaded = store(&dir).load(&ReviewKey::new(
+            ReviewSourceId::new("git/repo"),
+            ReviewId::new("x"),
+        ));
         assert!(loaded.findings().is_empty());
         assert_eq!(loaded.review().as_str(), "x");
     }
@@ -1665,8 +1653,8 @@ mod tests {
             .unwrap();
         store(&dir).save(&first).unwrap();
         store(&dir).save(&second).unwrap();
-        assert_eq!(store(&dir).load(first.source(), first.review()), first);
-        assert_eq!(store(&dir).load(second.source(), second.review()), second);
+        assert_eq!(store(&dir).load(&first.key()), first);
+        assert_eq!(store(&dir).load(&second.key()), second);
     }
 
     #[test]
@@ -1688,20 +1676,15 @@ mod tests {
             b"{\"version\":99}",
         ] {
             std::fs::write(&file, garbage).unwrap();
-            let loaded = store.load(saved.source(), saved.review());
+            let loaded = store.load(&saved.key());
             assert!(loaded.findings().is_empty(), "{garbage:?}");
         }
         let huge = vec![b' '; MAX_DRAFT_BYTES + 10];
         std::fs::write(&file, huge).unwrap();
-        assert!(
-            store
-                .load(saved.source(), saved.review())
-                .findings()
-                .is_empty()
-        );
+        assert!(store.load(&saved.key()).findings().is_empty());
         // The reviewer can keep writing: the next save replaces the bad file.
         store.save(&saved).unwrap();
-        assert_eq!(store.load(saved.source(), saved.review()), saved);
+        assert_eq!(store.load(&saved.key()), saved);
     }
 
     #[test]
@@ -1720,12 +1703,7 @@ mod tests {
             .unwrap()
             .replace("main..topic", "main..other");
         std::fs::write(&file, text).unwrap();
-        assert!(
-            store
-                .load(saved.source(), saved.review())
-                .findings()
-                .is_empty()
-        );
+        assert!(store.load(&saved.key()).findings().is_empty());
     }
 
     #[test]
@@ -1744,7 +1722,7 @@ mod tests {
             .unwrap()
             .replace("\"text\": \"file\"", "\"text\": \"  \"");
         std::fs::write(&file, text).unwrap();
-        let loaded = store.load(saved.source(), saved.review());
+        let loaded = store.load(&saved.key());
         assert_eq!(loaded.findings().len(), 2);
     }
 
@@ -1785,14 +1763,13 @@ mod path_pin {
     #[test]
     fn a_reviews_file_keeps_the_name_earlier_builds_gave_it() {
         let store = DraftStore::beside(&StateStore::at("/state/workspace.json"));
-        let source = ReviewSourceId::new("git/repo");
-        let review = ReviewId::new("main..two");
+        let key = ReviewKey::new(ReviewSourceId::new("git/repo"), ReviewId::new("main..two"));
         assert_eq!(
-            store.file(&source, &review),
+            store.file(&key),
             PathBuf::from("/state/drafts/989beb5857cfc30ecc2f4bef0619dec3.json")
         );
         assert_eq!(
-            store.replies_file(&source, &review),
+            store.replies_file(&key),
             PathBuf::from("/state/drafts/989beb5857cfc30ecc2f4bef0619dec3.replies.json")
         );
     }

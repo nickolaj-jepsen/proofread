@@ -208,8 +208,8 @@ impl Proofread {
         };
         let subject = AnalysisSubject {
             run,
-            source: scope.source.as_str().to_owned(),
-            review: scope.review.as_str().to_owned(),
+            source: scope.key.source().as_str().to_owned(),
+            review: scope.key.review().as_str().to_owned(),
             repository,
             revisions,
             comparison,

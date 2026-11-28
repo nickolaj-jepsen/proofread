@@ -62,6 +62,31 @@ review_id! {
     ReviewId
 }
 
+/// The pair that names one review everywhere it is kept: the source that
+/// supplied it and its identity inside that source.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReviewKey {
+    source: ReviewSourceId,
+    review: ReviewId,
+}
+
+impl ReviewKey {
+    /// The key of `review` as supplied by `source`.
+    pub fn new(source: ReviewSourceId, review: ReviewId) -> Self {
+        Self { source, review }
+    }
+
+    /// The source that supplied the review.
+    pub fn source(&self) -> &ReviewSourceId {
+        &self.source
+    }
+
+    /// The review inside its source.
+    pub fn review(&self) -> &ReviewId {
+        &self.review
+    }
+}
+
 review_id! {
     /// One explicit original/modified snapshot pair.
     ComparisonId

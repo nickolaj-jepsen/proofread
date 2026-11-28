@@ -60,7 +60,8 @@ pub use handoff::{
     HandoffStanding, MAX_HANDOFF_FINDINGS, MAX_HANDOFF_TEXT_BYTES, handoff_finding,
 };
 pub use id::{
-    ComparisonId, DraftId, FileId, FindingId, GroupId, ReviewId, ReviewSourceId, SnapshotId,
+    ComparisonId, DraftId, FileId, FindingId, GroupId, ReviewId, ReviewKey, ReviewSourceId,
+    SnapshotId,
 };
 pub use review::{Review, ReviewMetadata, ReviewRevision, ReviewSet};
 pub use run::{

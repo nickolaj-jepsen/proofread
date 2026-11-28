@@ -309,10 +309,7 @@ impl Proofread {
         // The attempt, if it is confirmed, is recorded against this review's
         // history, and is settled there whatever is on screen when it ends.
         if let Some(scope) = self.findings.scope() {
-            self.findings
-                .ledger()
-                .journal()
-                .aim((scope.source.clone(), scope.review.clone()));
+            self.findings.ledger().journal().aim(scope.key.clone());
         }
         let asked = self
             .extensions

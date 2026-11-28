@@ -18,7 +18,7 @@
 use std::path::PathBuf;
 
 use proofread_extensions::ForgeFailureKind;
-use proofread_review::{ReviewId, ReviewSourceId};
+use proofread_review::{ReviewId, ReviewKey, ReviewSourceId};
 
 use super::*;
 use crate::detail::DetailPosition;
@@ -87,21 +87,22 @@ impl Proofread {
         let resume = self.resume.as_ref()?;
         Some(match resume.review.subject() {
             SavedSubject::Branch(branch) => {
-                let (source, review) = branch_draft_key(
+                let key = branch_draft_key(
                     &branch.repository,
                     branch.target.name(),
                     branch.feature.name(),
                 );
                 ReviewScope {
-                    source,
-                    review,
+                    key,
                     base_revision: branch.target.id().to_owned(),
                     head_revision: branch.feature.id().to_owned(),
                 }
             }
             SavedSubject::PullRequest(pull) => ReviewScope {
-                source: ReviewSourceId::new(pull.draft_source.clone()),
-                review: ReviewId::new(pull.draft_review.clone()),
+                key: ReviewKey::new(
+                    ReviewSourceId::new(pull.draft_source.clone()),
+                    ReviewId::new(pull.draft_review.clone()),
+                ),
                 base_revision: pull.base.clone(),
                 head_revision: pull.head.clone(),
             },
@@ -164,8 +165,8 @@ impl Proofread {
                     title,
                     base: scope.base_revision,
                     head: scope.head_revision,
-                    draft_source: scope.source.as_str().to_owned(),
-                    draft_review: scope.review.as_str().to_owned(),
+                    draft_source: scope.key.source().as_str().to_owned(),
+                    draft_review: scope.key.review().as_str().to_owned(),
                 }),
                 place,
             )
