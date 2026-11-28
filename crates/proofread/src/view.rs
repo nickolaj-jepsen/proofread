@@ -340,6 +340,8 @@ pub struct Proofread {
     split: Entity<ResizableState>,
     split_viewport_width: Pixels,
     _bounds_subscription: Subscription,
+    /// The whole workspace: the keyboard is inside it, or it is in a dialog.
+    root_focus: FocusHandle,
     /// Keyboard ownership of the history pane.
     history_focus: FocusHandle,
     /// Keyboard ownership of the detail pane.
@@ -587,6 +589,7 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let root_focus = cx.focus_handle();
         let history_focus = cx.focus_handle().tab_stop(true);
         let detail_focus = cx.focus_handle().tab_stop(true);
         let groups_focus = cx.focus_handle().tab_stop(true);
@@ -743,6 +746,7 @@ impl Proofread {
             split: cx.new(|_| ResizableState::default()),
             split_viewport_width: window.viewport_size().width,
             _bounds_subscription: bounds_subscription,
+            root_focus,
             history_focus,
             detail_focus,
             detail,
@@ -5269,6 +5273,21 @@ impl Render for Proofread {
         {
             self.detail_focus.focus(window, cx);
         }
+        // The keyboard must not be left with an element that has gone (a button
+        // of a plugin that was unloaded, a control of a panel that closed):
+        // with nothing in the workspace focused, no workspace command can be
+        // reached. A dialog or sheet that is open keeps the keyboard it holds.
+        if !window.has_active_dialog(cx)
+            && !window.has_active_sheet(cx)
+            && window.focused(cx).is_some()
+            && !self.root_focus.contains_focused(window, cx)
+        {
+            if self.files_navigator(cx) && !self.files_pane_fits(window) {
+                self.detail_focus.focus(window, cx);
+            } else {
+                self.history_focus.focus(window, cx);
+            }
+        }
         // Where the file list or the picker is the navigator, each file says
         // for itself that it has no text diff.
         let listed = self.files_navigator(cx);
@@ -5293,6 +5312,7 @@ impl Render for Proofread {
         div()
             .id("proofread-window")
             .test_support()
+            .track_focus(&self.root_focus)
             .key_context(WORKSPACE_KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &OpenRepository, window, cx| {
                 this.open_repository_dialog(window, cx);

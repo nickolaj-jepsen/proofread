@@ -312,12 +312,7 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
     // Loading the provider again and opening the same pull request brings the
     // review back with its finding, and the other two packages work on it.
     load_in_sheet(cx, handle, GITHUB_ID);
-    click(cx, handle, "proofread-open-pull-request");
-    type_text(cx, handle, PR_URL);
-    press(cx, handle, "enter");
-    settle_until(cx, handle, |window| {
-        visible(window, "proofread-file-indicator") && visible(window, "proofread-draft-toggle")
-    });
+    open_pull_request(cx, handle);
     click(
         cx,
         handle,

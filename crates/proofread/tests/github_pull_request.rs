@@ -3760,6 +3760,52 @@ fn the_not_confirmed_controls_are_compact_and_keyboard_focus_brings_them_into_vi
     }
 }
 
+fn click_by_id(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.click(id.to_owned(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_handoff_chord_still_works_after_the_discussion_was_opened_and_closed_from_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let github =
+        GitHub::serving([pull_request()]).with_discussion("octo", "proofread", 12, discussion());
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open_persistent(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-thread/github/1001").is_some()
+    });
+    press(cx, handle, "ctrl-alt-t");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-outdated-thread/github/1004")
+            .is_some()
+    });
+    click_by_id(cx, handle, "proofread-discussion-close");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window
+                .try_find("proofread-outdated-thread/github/1004")
+                .is_none(),
+            "the discussion is closed"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "ctrl-alt-e");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-handoff").is_some()
+    });
+}
+
 #[gpui_kit::test]
 fn a_reply_that_got_no_answer_stays_not_confirmed_after_a_restart_and_can_be_settled(
     cx: &mut TestAppContext,
