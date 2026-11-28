@@ -33,8 +33,8 @@ use crate::catalog::PluginCatalog;
 use crate::exchange::{self, ProviderResponse};
 use crate::forge::{
     DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeFailure, ForgeProviderContribution,
-    ForgeState, ForgeThreads, ForgeWrite, PinnedRevisions, ProviderOptions,
-    REGISTER_PROVIDER_FUNCTION, ReplyRefusal,
+    ForgeState, ForgeThreads, ForgeUpdate, ForgeWrite, PinnedRevisions, ProviderOptions,
+    REGISTER_PROVIDER_FUNCTION, ReplyRefusal, RevisionCheck,
 };
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
@@ -816,6 +816,65 @@ impl ExtensionHost {
         if self.forge.borrow_mut().request_threads() {
             self.refresh_loaded_view(cx);
         }
+        cx.notify();
+    }
+
+    /// The last look at where the opened review is now.
+    pub fn forge_revision_check(&self) -> Option<RevisionCheck> {
+        self.forge.borrow().revision_check().cloned()
+    }
+
+    /// Look where the opened review is now: one read-only request through the
+    /// host. Nothing on screen changes.
+    pub fn check_forge_revisions(&mut self, cx: &mut Context<Self>) {
+        if self.forge.borrow_mut().request_revision_check() {
+            self.refresh_loaded_view(cx);
+        }
+        cx.notify();
+    }
+
+    /// Where the update of the opened review stands.
+    pub fn forge_update(&self) -> Option<ForgeUpdate> {
+        self.forge.borrow().update_state().cloned()
+    }
+
+    /// The newer review that was read and waits to replace the one shown.
+    pub fn forge_staged_reviews(&self) -> Option<ReviewSet> {
+        self.forge.borrow().staged_reviews().cloned()
+    }
+
+    /// Read the opened review at `base` and `head`, to replace it once read.
+    /// The review on screen is untouched until [`Self::apply_forge_update`].
+    pub fn update_forge_review(
+        &mut self,
+        base: &str,
+        head: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(pinned) = PinnedRevisions::new(base, head) else {
+            return Err("The newer revisions are not identities a provider can read.".to_owned());
+        };
+        if !self.forge.borrow_mut().request_update(pinned) {
+            return Err("This pull request cannot be read at newer revisions.".to_owned());
+        }
+        self.refresh_loaded_view(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Replace the opened review with the newer one that was read, in one step.
+    pub fn apply_forge_update(&mut self, cx: &mut Context<Self>) -> bool {
+        let applied = self.forge.borrow_mut().apply_update();
+        if applied {
+            self.refresh_loaded_view(cx);
+            cx.notify();
+        }
+        applied
+    }
+
+    /// Let go of an update that was asked for.
+    pub fn cancel_forge_update(&mut self, cx: &mut Context<Self>) {
+        self.forge.borrow_mut().cancel_update();
         cx.notify();
     }
 

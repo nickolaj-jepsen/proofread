@@ -200,7 +200,7 @@ pub(crate) struct Job {
 }
 
 impl Job {
-    fn new(request: ForgeRequest, responses: Vec<ProviderResponse>) -> Self {
+    pub(super) fn new(request: ForgeRequest, responses: Vec<ProviderResponse>) -> Self {
         Self {
             request,
             responses,
@@ -221,9 +221,13 @@ pub(crate) struct SendJob {
 
 /// Which slot a generation belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Slot {
+pub(super) enum Slot {
     Threads,
     Write,
+    /// Where the opened review is now.
+    Revisions,
+    /// A newer revision of the opened review, read to replace it.
+    Update,
 }
 
 // ---------------------------------------------------------------------------
@@ -617,6 +621,7 @@ impl ForgeState {
         self.threads_job = None;
         self.write = None;
         self.write_job = None;
+        self.forget_revisions();
     }
 
     /// A number that changes whenever the discussion or the reply does, so a
@@ -625,7 +630,7 @@ impl ForgeState {
         self.discussion_revision
     }
 
-    fn touch(&mut self) {
+    pub(super) fn touch(&mut self) {
         self.discussion_revision = self.discussion_revision.wrapping_add(1);
     }
 
@@ -639,7 +644,7 @@ impl ForgeState {
         self.write.as_ref()
     }
 
-    fn opened_url(&self) -> Option<(String, String)> {
+    pub(super) fn opened_url(&self) -> Option<(String, String)> {
         match self.last_open.as_ref()? {
             (provider, ForgeOperation::Open { url, .. }) => Some((provider.clone(), url.clone())),
             _ => None,
@@ -789,6 +794,18 @@ impl ForgeState {
             .is_some_and(|job| job.request.generation == generation)
         {
             Some(Slot::Write)
+        } else if self
+            .revisions_job
+            .as_ref()
+            .is_some_and(|job| job.request.generation == generation)
+        {
+            Some(Slot::Revisions)
+        } else if self
+            .update_job
+            .as_ref()
+            .is_some_and(|job| job.request.generation == generation)
+        {
+            Some(Slot::Update)
         } else {
             None
         }
@@ -798,6 +815,8 @@ impl ForgeState {
         match slot {
             Slot::Threads => self.threads_job.as_ref(),
             Slot::Write => self.write_job.as_ref(),
+            Slot::Revisions => self.revisions_job.as_ref(),
+            Slot::Update => self.update_job.as_ref(),
         }
     }
 
@@ -805,6 +824,8 @@ impl ForgeState {
         match slot {
             Slot::Threads => self.threads_job.as_mut(),
             Slot::Write => self.write_job.as_mut(),
+            Slot::Revisions => self.revisions_job.as_mut(),
+            Slot::Update => self.update_job.as_mut(),
         }
     }
 
@@ -813,7 +834,7 @@ impl ForgeState {
     }
 
     /// What the host fetched for the request of `generation` so far.
-    pub(super) fn responses_of(&self, generation: u64) -> &[ProviderResponse] {
+    pub(crate) fn responses_of(&self, generation: u64) -> &[ProviderResponse] {
         match self.slot_of(generation) {
             Some(slot) => self.job(slot).map_or(&[], |job| job.responses.as_slice()),
             None => &self.responses,
@@ -828,7 +849,7 @@ impl ForgeState {
         {
             return Vec::new();
         }
-        [Slot::Threads, Slot::Write]
+        [Slot::Threads, Slot::Write, Slot::Revisions, Slot::Update]
             .into_iter()
             .filter_map(|slot| self.job(slot))
             .filter(|job| !job.fetching && !job.answered && job.request.provider == provider)
@@ -961,11 +982,22 @@ impl ForgeState {
                 }
                 true
             }
+            Some(Slot::Revisions) => {
+                self.revisions_job = None;
+                self.revision_check = Some(RevisionCheck::Failed(failure));
+                true
+            }
+            Some(Slot::Update) => {
+                self.update_job = None;
+                self.staged = None;
+                self.update_state = Some(ForgeUpdate::Failed(failure));
+                true
+            }
             None => false,
         }
     }
 
-    fn live(&self, token: u64, generation: u64, provider: &str) -> Option<Slot> {
+    pub(super) fn live(&self, token: u64, generation: u64, provider: &str) -> Option<Slot> {
         let slot = self.slot_of(generation)?;
         let session_ok = self
             .provider(provider)

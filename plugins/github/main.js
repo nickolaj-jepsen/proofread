@@ -23,6 +23,11 @@
 // still made for the title, the description and the current revisions, which
 // the review states as "Current base" and "Current head" beside the pinned ones.
 //
+// Looking for a newer revision (`revisions`) is one read: the pull request
+// itself. It answers with the base and head the pull request has now, and
+// nothing else, so a review that fell behind can say so without being re-read.
+// Updating is an ordinary `open` at the newer revisions.
+//
 // Reading the discussion (`threads`) is also only reads. It asks for the pull
 // request's review comments, its conversation and its review summaries, a page
 // at a time by following `Link: rel="next"` up to MAX_PAGES pages of 100, and
@@ -51,6 +56,7 @@ const RESULT_SCHEMA = "proofread.forge-reviews/2";
 const THREADS_SCHEMA = "proofread.forge-threads/1";
 const WRITE_SCHEMA = "proofread.forge-write/1";
 const COMMENT_SCHEMA = "proofread.forge-comment/1";
+const REVISIONS_SCHEMA = "proofread.forge-revisions/1";
 const FETCH_SCHEMA = "proofread.forge-fetch/1";
 const FAILURE_SCHEMA = "proofread.forge-failure/1";
 
@@ -257,7 +263,10 @@ function openPullRequest(generation, provider, url, pinned, responses) {
         ],
         comparisons: [
           {
-            id,
+            // The comparison is identified by the revisions it compares, so a
+            // pull request read at newer revisions is another comparison of the
+            // same review.
+            id: `${id}@${baseSha.slice(0, 12)}..${headSha.slice(0, 12)}`,
             original: { id: mergeBase, label: `${shorten(baseName, 80)}@${mergeBase.slice(0, 7)}` },
             modified: { id: headSha, label: `${shorten(headName, 80)}@${headSha.slice(0, 7)}` },
             files: sides.map((side) => ({
@@ -465,6 +474,31 @@ function readThreads(generation, provider, url, responses) {
   });
 }
 
+// Says where the pull request is now: the revisions it has, from one GET.
+function checkRevisions(generation, provider, url, responses) {
+  const fail = (kind, message) =>
+    answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
+  const match = PULL_URL.exec(url);
+  if (!match) return fail("failed", "That is not a GitHub pull request address.");
+  const [, owner, repo, number] = match;
+  const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const pull = responses.get("pull");
+  if (!pull) {
+    return answer(generation, provider, {
+      schema: FETCH_SCHEMA,
+      requests: [{ id: "pull", path: `${base}/pulls/${number}`, accept: JSON_ACCEPT }],
+    });
+  }
+  const refused = refusal(generation, provider, pull, "pull request");
+  if (refused) return refused;
+  const pr = parse(pull);
+  return answer(generation, provider, {
+    schema: REVISIONS_SCHEMA,
+    base: { name: shorten(printable(pr.base.ref), 100), id: pr.base.sha },
+    head: { name: shorten(printable(pr.head.ref), 100), id: pr.head.sha },
+  });
+}
+
 // Prepares a reply: the one request that would post it. It sends nothing.
 function prepareReply(generation, provider, url, root, text, responses) {
   const fail = (kind, message) =>
@@ -526,6 +560,8 @@ function provide(generation, provider, operationText, responsesText, _cx) {
       return prepareReply(generation, provider, operation.url, operation.thread, operation.text, responses);
     case "written":
       return describeWritten(generation, provider, responses);
+    case "revisions":
+      return checkRevisions(generation, provider, operation.url, responses);
     default:
       return answer(generation, provider, {
         schema: FAILURE_SCHEMA,
@@ -540,7 +576,7 @@ export default class GitHubProvider extends View {
     // This plugin draws nothing of its own: it only answers the host.
     declare_headless();
     this.token = register_forge_provider(PROVIDER, PROVIDER_TITLE, {
-      operations: ["open", "threads", "reply"],
+      operations: ["open", "threads", "reply", "revisions"],
       hosts: HOSTS,
       api: API,
     });

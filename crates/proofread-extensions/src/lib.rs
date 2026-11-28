@@ -164,8 +164,8 @@ pub use bridge::{
     PluginComparisonError, PluginComparisonResult,
 };
 pub use forge::{
-    ForgeCapability, ForgeFailure, ForgeFailureKind, ForgeProviderContribution, ForgeThreads,
-    ForgeWrite, PreparedReply, ReplyRefusal,
+    ForgeCapability, ForgeFailure, ForgeFailureKind, ForgeProviderContribution, ForgeRevisions,
+    ForgeThreads, ForgeUpdate, ForgeWrite, PreparedReply, ReplyRefusal, RevisionCheck,
 };
 pub use group::{
     GROUPING_COMPONENT, GROUPING_HOST_FUNCTION, GroupingProviderContribution, GroupingState,

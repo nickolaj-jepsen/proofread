@@ -244,7 +244,12 @@ fn render_forge(
                     cx.refresh_windows();
                     empty()
                 }
-                Ok(Answer::Threads(_) | Answer::Prepared(_) | Answer::Comment(_)) => {
+                Ok(
+                    Answer::Threads(_)
+                    | Answer::Prepared(_)
+                    | Answer::Comment(_)
+                    | Answer::Revisions(_),
+                ) => {
                     let failure = "The forge provider answered a review request with a \
                                    discussion or a prepared write."
                         .to_owned();
@@ -294,7 +299,10 @@ fn answer_side_requests(
         let answer = invoke_reviews(compute, &request, &operation, &responses, window, cx)
             .map_err(|error| format!("The forge provider failed: {error:#}"))
             .and_then(|value| {
-                translate_answer(&value, &request, &[])
+                // An update's answer is a review set, whose files refer to what
+                // the host fetched for that update alone.
+                let responses = bridge.borrow().responses_of(generation).to_vec();
+                translate_answer(&value, &request, &responses)
                     .map_err(|error| format!("The forge answer was refused: {error}"))
             });
         let mut job = None;
@@ -310,19 +318,26 @@ fn answer_side_requests(
                 Ok(Answer::Comment(comment)) => {
                     state.store_comment(payload.token, generation, &provider, comment);
                 }
+                Ok(Answer::Revisions(latest)) => {
+                    state.store_revisions(payload.token, generation, &provider, latest);
+                }
                 Ok(Answer::Fetch(requests)) => {
                     job = state.begin_side_fetch(payload.token, generation, &provider, requests);
                 }
                 Ok(Answer::Failure(failure)) => {
                     state.fail_side(generation, failure);
                 }
-                Ok(Answer::Reviews(_)) => {
-                    state.fail_side(
-                        generation,
-                        crate::forge::ForgeFailure::other(
-                            "The forge provider answered with reviews instead of what was asked.",
-                        ),
-                    );
+                Ok(Answer::Reviews(reviews)) => {
+                    // Only an update asks for reviews beside the one on screen;
+                    // for any other request the answer is refused.
+                    if !state.store_staged(payload.token, generation, &provider, reviews) {
+                        state.fail_side(
+                            generation,
+                            crate::forge::ForgeFailure::other(
+                                "The forge provider answered with reviews instead of what was asked.",
+                            ),
+                        );
+                    }
                 }
                 Err(problem) => {
                     state.fail_side(generation, crate::forge::ForgeFailure::other(problem));

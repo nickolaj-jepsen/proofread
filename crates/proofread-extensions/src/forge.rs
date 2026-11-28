@@ -38,8 +38,10 @@ use proofread_review::{
 };
 
 mod discussion;
+mod revisions;
 
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
+pub use revisions::{ForgeRevisions, ForgeUpdate, RevisionCheck};
 
 use crate::accounts::{AccountStore, Secret};
 use crate::exchange::{self, BodyUse, ProviderRequest, ProviderResponse};
@@ -168,6 +170,8 @@ pub enum ForgeCapability {
     /// Prepare a reply to one thread of an opened review. The host shows the
     /// prepared request to the reviewer and sends it only once they confirm.
     Reply,
+    /// Say where an opened review is now: its base and head. Read-only.
+    Revisions,
 }
 
 impl ForgeCapability {
@@ -177,6 +181,7 @@ impl ForgeCapability {
             "open" => Some(Self::Open),
             "threads" => Some(Self::Threads),
             "reply" => Some(Self::Reply),
+            "revisions" => Some(Self::Revisions),
             _ => None,
         }
     }
@@ -204,7 +209,7 @@ impl ProviderOptions {
                     let mut operations = Vec::new();
                     for name in names {
                         operations.push(ForgeCapability::parse(&name).ok_or_else(|| {
-                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads` or `reply`")
+                            format!("unknown forge operation `{name}`; expected `list`, `open`, `threads`, `reply` or `revisions`")
                         })?);
                     }
                     options.operations = Some(operations);
@@ -307,6 +312,8 @@ pub(crate) enum ForgeOperation {
     },
     /// Read the comment the forge created from an accepted reply.
     Written { url: String, root: String },
+    /// Say where the review `url` names is now.
+    Revisions { url: String },
 }
 
 /// The base and head revision identities an opened review must be read at.
@@ -447,6 +454,8 @@ pub(crate) enum Answer {
     Prepared(discussion::PreparedWrite),
     /// The comment the forge created from an accepted reply.
     Comment(proofread_review::ThreadComment),
+    /// Where an opened review is now.
+    Revisions(ForgeRevisions),
 }
 
 /// Everything the forge bridge owns, in one place.
@@ -479,6 +488,14 @@ pub(crate) struct ForgeState {
     write: Option<ForgeWrite>,
     write_job: Option<discussion::Job>,
     discussion_revision: u64,
+    /// The last look at where the opened review is now, and the request for it.
+    revision_check: Option<RevisionCheck>,
+    revisions_job: Option<discussion::Job>,
+    /// A newer revision being read to replace the opened review, and what has
+    /// been read of it.
+    update_state: Option<ForgeUpdate>,
+    update_job: Option<discussion::Job>,
+    staged: Option<revisions::Staged>,
 }
 
 impl ForgeState {
@@ -804,6 +821,7 @@ impl ForgeState {
             ForgeOperation::Written { url, root } => {
                 json!({"kind": "written", "url": url, "thread": root})
             }
+            ForgeOperation::Revisions { url } => json!({"kind": "revisions", "url": url}),
             ForgeOperation::List => json!({"kind": "list"}),
             ForgeOperation::Open { url, pinned: None } => json!({"kind": "open", "url": url}),
             ForgeOperation::Open {
@@ -1101,6 +1119,7 @@ pub(crate) fn translate_answer(
         discussion::THREADS_SCHEMA => discussion::translate_threads(value, request),
         discussion::WRITE_SCHEMA => discussion::translate_prepared(value, request),
         discussion::COMMENT_SCHEMA => discussion::translate_comment(value, request),
+        revisions::REVISIONS_SCHEMA => revisions::translate_revisions(value, request),
         FAILURE_SCHEMA => {
             only(
                 fields,
@@ -1122,10 +1141,11 @@ pub(crate) fn translate_answer(
         }
         other => Err(format!(
             "the answer schema is `{other}`, expected `{RESULT_SCHEMA}`, `{FETCH_SCHEMA}`, \
-             `{FAILURE_SCHEMA}`, `{}`, `{}` or `{}`",
+             `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}` or `{}`",
             discussion::THREADS_SCHEMA,
             discussion::WRITE_SCHEMA,
-            discussion::COMMENT_SCHEMA
+            discussion::COMMENT_SCHEMA,
+            revisions::REVISIONS_SCHEMA
         )),
     }
 }
@@ -2251,6 +2271,73 @@ mod tests {
         );
         assert!(responses.contains(r#""authenticated":true"#));
         assert!(responses.contains(r#""text":"{\"title\":\"T\"}""#));
+    }
+
+    #[test]
+    fn a_newer_review_waits_beside_the_one_shown_and_a_stale_answer_never_lands() {
+        let (mut state, request, token) = opening_state();
+        let set = || {
+            ReviewSet::new(
+                ReviewSource::new(
+                    ReviewSourceId::new("forge/github"),
+                    "GitHub",
+                    SourceProvenance::Extension,
+                ),
+                Vec::new(),
+            )
+        };
+        assert!(state.store_result(token, request.generation(), "github", set()));
+        let shown = state.reviews().cloned();
+        let pinned = PinnedRevisions::new("aaa", "bbb").unwrap();
+        assert!(state.request_update(pinned.clone()));
+        let first = state.update_job.as_ref().unwrap().request.generation;
+        assert_eq!(state.update_state(), Some(&ForgeUpdate::Reading));
+        assert_eq!(
+            state.reviews().cloned(),
+            shown,
+            "the review on screen is untouched"
+        );
+
+        assert!(
+            !state.store_staged(token, first + 100, "github", set()),
+            "an answer for another request is dropped"
+        );
+        assert!(
+            !state.store_staged(token + 1, first, "github", set()),
+            "an answer from another load is dropped"
+        );
+        // Asking again supersedes the earlier read: its late answer is dropped.
+        assert!(state.request_update(pinned));
+        assert!(!state.store_staged(token, first, "github", set()));
+        let second = state.update_job.as_ref().unwrap().request.generation;
+        assert!(state.store_staged(token, second, "github", set()));
+        assert_eq!(state.update_state(), Some(&ForgeUpdate::Ready));
+        assert_eq!(
+            state.reviews().cloned(),
+            shown,
+            "reading the newer review does not replace the one on screen"
+        );
+
+        // Letting go drops what was read; opening something else drops it too.
+        state.cancel_update();
+        assert!(state.staged_reviews().is_none() && state.update_state().is_none());
+        assert!(state.request_update(PinnedRevisions::new("ccc", "ddd").unwrap()));
+        state
+            .request_open("https://github.com/octo/proofread/pull/13")
+            .unwrap();
+        assert!(
+            state.update_state().is_none(),
+            "another open forgets the update"
+        );
+        assert!(state.revision_check().is_none());
+    }
+
+    #[test]
+    fn a_provider_that_does_not_say_where_a_review_is_now_is_not_asked() {
+        let (mut state, _, _) = opening_state();
+        assert!(!state.request_revision_check());
+        assert_eq!(state.revision_check(), Some(&RevisionCheck::Unsupported));
+        assert!(state.side_requests("github", 0).is_empty());
     }
 
     #[test]
