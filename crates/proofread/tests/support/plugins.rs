@@ -66,6 +66,49 @@ pub struct Environment {
     forge_api: Vec<(String, String)>,
 }
 
+/// One row of the documented examples table: a package, the contract pages
+/// it points at, and the contributions the docs say it registers.
+pub struct DocumentedExample {
+    pub package: String,
+    pub pages: Vec<String>,
+    /// `(kind, id)`, for example `("comparison-tool", "line-stats")`.
+    pub registers: Vec<(String, String)>,
+}
+
+/// The examples `docs/plugins/README.md` names.
+pub fn documented_examples() -> Vec<DocumentedExample> {
+    let readme = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/plugins/README.md"),
+    )
+    .expect("the contract index exists");
+    let mut rows = Vec::new();
+    for line in readme.lines() {
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        if cells.len() != 5
+            || !(cells[1].starts_with("`fixtures/") || cells[1].starts_with("`plugins/"))
+        {
+            continue;
+        }
+        rows.push(DocumentedExample {
+            package: cells[1].trim_matches('`').to_owned(),
+            pages: cells[2]
+                .split(',')
+                .map(|page| page.trim().to_owned())
+                .collect(),
+            registers: cells[3]
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .map(|entry| {
+                    let (kind, id) = entry.split_once(':').expect("kind:id");
+                    (kind.to_owned(), id.to_owned())
+                })
+                .collect(),
+        });
+    }
+    rows
+}
+
 impl Environment {
     /// Bundled plugins are the checkout's own; GitHub's requests go to `api`.
     pub fn new(api: String) -> Self {
@@ -85,6 +128,26 @@ impl Environment {
                 &self.directory.path().join("plugins").join(name),
             );
         }
+        self
+    }
+
+    /// Install copies of the checkout's own first-party packages **manually**,
+    /// as any author's package is installed, with no bundled directory at all.
+    pub fn with_first_party_installed_manually(self, packages: &[&str]) -> Self {
+        for name in packages {
+            copy_directory(
+                &bundled_plugins().join(name),
+                &self.directory.path().join("plugins").join(name),
+            );
+        }
+        self.without_bundled()
+    }
+
+    /// A bundled directory with nothing in it: no first-party plugin loads.
+    pub fn without_bundled(mut self) -> Self {
+        let empty = self.directory.path().join("no-bundled");
+        std::fs::create_dir_all(&empty).expect("create an empty bundled directory");
+        self.bundled = Some(empty);
         self
     }
 

@@ -775,3 +775,156 @@ fn a_provider_that_does_not_take_every_verdict_shows_it_unavailable_with_the_rea
     .unwrap();
     assert!(github.writes().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// The published contracts: examples and the bundled integrations
+// ---------------------------------------------------------------------------
+
+/// What the host says is registered, as `kind:id`.
+fn registered(
+    cx: &mut TestAppContext,
+    view: &gpui_kit::Entity<proofread::Proofread>,
+) -> Vec<String> {
+    cx.update(|cx| {
+        let host = view.read(cx).extensions().read(cx);
+        let mut found = Vec::new();
+        found.extend(
+            host.forge_providers()
+                .iter()
+                .map(|entry| format!("forge-provider:{}", entry.id())),
+        );
+        found.extend(
+            host.comparison_tools()
+                .iter()
+                .map(|entry| format!("comparison-tool:{}", entry.id())),
+        );
+        found.extend(
+            host.grouping_state()
+                .provider_id()
+                .map(|id| format!("grouping-provider:{id}")),
+        );
+        found.extend(
+            host.file_filters()
+                .iter()
+                .map(|entry| format!("file-filter:{}", entry.id())),
+        );
+        found.extend(
+            host.finding_actions()
+                .iter()
+                .map(|entry| format!("finding-action:{}", entry.id())),
+        );
+        found.extend(
+            host.analyzers()
+                .iter()
+                .map(|entry| format!("analyzer:{}", entry.id())),
+        );
+        found.extend(
+            host.handoff_formats()
+                .iter()
+                .map(|entry| format!("handoff-format:{}", entry.id())),
+        );
+        found.sort();
+        found
+    })
+}
+
+#[gpui_kit::test]
+fn every_documented_example_loads_through_the_production_loader_and_registers_what_the_docs_say(
+    cx: &mut TestAppContext,
+) {
+    let examples = documented_examples();
+    assert!(examples.len() >= 8, "the docs name their examples");
+    for example in examples {
+        // One package at a time, as a plugin author tries it: installed
+        // manually into the plugin directory, approved in the sheet. The
+        // bundled packages are installed the same way, so that the same loader
+        // and registration path are what is exercised.
+        let name = example.package.rsplit('/').next().unwrap();
+        let mut app = cx.new_app();
+        let environment = Environment::new("http://127.0.0.1:9".to_owned()).without_bundled();
+        copy_directory(
+            &fixture_or_bundled(&example.package),
+            &environment.directory.path().join("plugins").join(name),
+        );
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                environment
+                    .directory
+                    .path()
+                    .join("plugins")
+                    .join(name)
+                    .join("gpui-shell.json"),
+            )
+            .expect("the package has a manifest"),
+        )
+        .expect("the manifest is JSON");
+        let id = manifest["id"].as_str().expect("an id").to_owned();
+        let (handle, view) = open(&mut app, &environment);
+        load_in_sheet(&mut app, handle, &id);
+
+        let mut expected: Vec<String> = example
+            .registers
+            .iter()
+            .map(|(kind, id)| format!("{kind}:{id}"))
+            .collect();
+        expected.sort();
+        assert_eq!(
+            registered(&mut app, &view),
+            expected,
+            "{} registers what docs/plugins/README.md says",
+            example.package
+        );
+        app.update(|cx| {
+            let host = view.read(cx).extensions().read(cx);
+            assert_eq!(
+                host.status(&id),
+                proofread_extensions::PluginStatus::Loaded,
+                "{} is loaded",
+                example.package
+            );
+        });
+    }
+}
+
+fn fixture_or_bundled(package: &str) -> std::path::PathBuf {
+    let (root, name) = package.split_once('/').expect("a repository path");
+    match root {
+        "plugins" => bundled_plugins().join(name),
+        _ => fixture(name),
+    }
+}
+
+#[gpui_kit::test]
+fn the_bundled_integrations_work_the_same_when_installed_manually(cx: &mut TestAppContext) {
+    // No bundled directory at all: the GitHub provider and the Markdown
+    // formatter are ordinary packages in the plugin directory, approved
+    // through the sheet like the viewer. The journey is the same.
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url())
+        .with_manual(&["text-viewer-plugin"])
+        .with_first_party_installed_manually(&["github", "markdown-handoff"]);
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            !visible(window, &format!("proofread-plugin-view/{GITHUB_ID}")),
+            "nothing is loaded before it is approved"
+        );
+    })
+    .unwrap();
+    for id in [VIEWER_ID, GITHUB_ID, MARKDOWN_ID] {
+        load_in_sheet(cx, handle, id);
+    }
+    compose(cx, handle);
+    assert_viewer_shows(cx, handle);
+    assert_handoff_exports(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        // The one difference is presentation: a manually installed plugin
+        // always shows its band with its identity and Unload.
+        assert!(visible(
+            window,
+            &format!("proofread-plugin-view/{GITHUB_ID}")
+        ));
+    })
+    .unwrap();
+    assert!(github.writes().is_empty());
+}
