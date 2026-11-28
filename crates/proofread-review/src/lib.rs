@@ -26,6 +26,7 @@ mod group;
 mod handoff;
 mod id;
 mod review;
+mod run;
 mod source;
 mod submission;
 mod thread;
@@ -46,8 +47,9 @@ pub use coverage::{
     MAX_MARKS, ReviewCoverage, Reviewed, SideIdentity, SourceCount,
 };
 pub use draft::{
-    ComparisonContext, Destination, DraftError, FileContext, Finding, FindingTarget, LineContext,
-    MAX_FINDING_CHARS, MAX_FINDINGS, MAX_SUMMARY_CHARS, ReviewDraft, Side,
+    ComparisonContext, Destination, DraftError, FileContext, Finding, FindingOrigin, FindingTarget,
+    LineContext, MAX_FINDING_CHARS, MAX_FINDINGS, MAX_KEY_CHARS, MAX_SUMMARY_CHARS, ReviewDraft,
+    Side,
 };
 pub use group::{
     GroupMember, GroupReference, REVIEW_GROUP_CONTRACT_VERSION, ReviewGroup, ReviewGroups,
@@ -61,6 +63,7 @@ pub use id::{
     ComparisonId, DraftId, FileId, FindingId, GroupId, ReviewId, ReviewSourceId, SnapshotId,
 };
 pub use review::{Review, ReviewMetadata, ReviewRevision, ReviewSet};
+pub use run::{MAX_RUN_TEXT, MAX_RUNS, RunOutcome, RunRecord};
 pub use source::{ReviewSource, SourceProvenance};
 pub use submission::{
     MAX_SUBMISSION_FINDINGS, MAX_SUBMISSION_TEXT_BYTES, Submission, SubmissionProblem,

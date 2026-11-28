@@ -23,8 +23,8 @@ use std::path::PathBuf;
 
 use proofread_review::{
     Carried, CarriedPlace, ComparisonContext, ComparisonId, Destination, FileContext, FileId,
-    Finding, FindingId, FindingTarget, LineContext, ReviewDraft, ReviewId, ReviewSourceId, Side,
-    SnapshotId, UnmatchedReason,
+    Finding, FindingId, FindingOrigin, FindingTarget, LineContext, MAX_KEY_CHARS, ReviewDraft,
+    ReviewId, ReviewSourceId, RunOutcome, RunRecord, Side, SnapshotId, UnmatchedReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -131,6 +131,22 @@ impl DraftStore {
         // What was chosen for a destination, and the summary being written for
         // it. A destination this build does not know is skipped; a finding
         // that is gone or has no place is not chosen.
+        draft.restore_contributions(
+            document
+                .contributed
+                .into_iter()
+                .filter(|[plugin, key]| bounded_field(plugin) && bounded_field(key))
+                .map(|[plugin, key]| (plugin, key)),
+        );
+        draft.restore_runs(
+            document.next_run,
+            document
+                .runs
+                .into_iter()
+                .filter_map(|value| serde_json::from_value::<RunField>(value).ok())
+                .filter_map(RunField::into_record)
+                .collect(),
+        );
         draft.restore_submission(
             document.selections.into_iter().filter_map(|(token, ids)| {
                 Some((
@@ -282,6 +298,123 @@ struct Document {
     /// The summary being written for each destination.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     summaries: BTreeMap<String, String>,
+    /// The number the next plugin run gets. Absent until a plugin has run.
+    #[serde(default = "first_run", skip_serializing_if = "is_first_run")]
+    next_run: u64,
+    /// What each plugin run did. Parsed one by one, like the findings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    runs: Vec<serde_json::Value>,
+    /// Which `[plugin, key]` pairs a plugin has contributed here, including ones
+    /// the reviewer has since removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    contributed: Vec<[String; 2]>,
+}
+
+fn first_run() -> u64 {
+    1
+}
+
+fn is_first_run(next: &u64) -> bool {
+    *next <= 1
+}
+
+/// The on-disk shape of one plugin run's record.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RunField {
+    number: u64,
+    plugin: String,
+    title: String,
+    analyzer: String,
+    started: u64,
+    finished: u64,
+    comparison: String,
+    base: String,
+    head: String,
+    outcome: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    message: String,
+    added: usize,
+    kept: usize,
+    refused: usize,
+    marked: usize,
+    present: usize,
+    refused_off: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
+}
+
+impl RunField {
+    fn of(run: &RunRecord) -> Self {
+        Self {
+            number: run.number,
+            plugin: run.plugin.clone(),
+            title: run.title.clone(),
+            analyzer: run.analyzer.clone(),
+            started: run.started,
+            finished: run.finished,
+            comparison: run.comparison.as_str().to_owned(),
+            base: run.base_revision.clone(),
+            head: run.head_revision.clone(),
+            outcome: run.outcome.token().to_owned(),
+            message: run.outcome.message().to_owned(),
+            added: run.findings_added,
+            kept: run.findings_kept,
+            refused: run.findings_refused,
+            marked: run.marks_recorded,
+            present: run.marks_present,
+            refused_off: run.marks_refused_off,
+            notes: run.notes.clone(),
+        }
+    }
+
+    fn into_record(self) -> Option<RunRecord> {
+        let bounded = |value: &str| !value.is_empty() && value.len() <= MAX_FIELD;
+        if self.number == 0
+            || ![
+                &self.plugin,
+                &self.title,
+                &self.analyzer,
+                &self.comparison,
+                &self.base,
+                &self.head,
+            ]
+            .into_iter()
+            .all(|value| bounded(value))
+        {
+            return None;
+        }
+        Some(RunRecord {
+            number: self.number,
+            plugin: self.plugin,
+            title: self.title,
+            analyzer: self.analyzer,
+            started: self.started,
+            finished: self.finished,
+            comparison: ComparisonId::new(self.comparison),
+            base_revision: self.base,
+            head_revision: self.head,
+            outcome: RunOutcome::from_token(&self.outcome, &self.message)?,
+            findings_added: self.added,
+            findings_kept: self.kept,
+            findings_refused: self.refused,
+            marks_recorded: self.marked,
+            marks_present: self.present,
+            marks_refused_off: self.refused_off,
+            notes: self.notes,
+        })
+    }
+}
+
+/// Who contributed a finding.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OriginField {
+    plugin: String,
+    title: String,
+    run: u64,
+    key: String,
+    at: u64,
 }
 
 impl Document {
@@ -309,6 +442,16 @@ impl Document {
                 .saved_summaries()
                 .map(|(destination, text)| (destination.token().to_owned(), text.to_owned()))
                 .collect(),
+            next_run: draft.next_run_number(),
+            runs: draft
+                .runs()
+                .iter()
+                .filter_map(|run| serde_json::to_value(RunField::of(run)).ok())
+                .collect(),
+            contributed: draft
+                .saved_contributions()
+                .map(|(plugin, key)| [plugin.to_owned(), key.to_owned()])
+                .collect(),
         }
     }
 }
@@ -324,6 +467,17 @@ struct FindingField {
     /// update has touched, which is how every older draft reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     carried: Option<serde_json::Value>,
+    /// Who contributed the finding, when a plugin did. Absent on the reviewer's
+    /// own findings, which is how every older finding reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<OriginField>,
+    /// Whether the reviewer changed a contributed finding's words.
+    #[serde(default, skip_serializing_if = "is_false")]
+    edited: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -552,6 +706,14 @@ impl FindingField {
             carried: finding
                 .carried()
                 .and_then(|carried| serde_json::to_value(CarriedField::of(carried)).ok()),
+            origin: finding.origin().map(|origin| OriginField {
+                plugin: origin.plugin().to_owned(),
+                title: origin.title().to_owned(),
+                run: origin.run(),
+                key: origin.key().to_owned(),
+                at: origin.at(),
+            }),
+            edited: finding.edited_by_reviewer(),
             target: match finding.target() {
                 FindingTarget::File(context) => TargetField::File {
                     file: file(context),
@@ -615,7 +777,26 @@ impl FindingField {
                 )
             }
         };
-        Finding::restore(
+        let origin = match self.origin {
+            Some(field) => {
+                if !bounded(&field.plugin)
+                    || !bounded(&field.title)
+                    || !bounded(&field.key)
+                    || field.key.chars().count() > MAX_KEY_CHARS
+                {
+                    return None;
+                }
+                Some(FindingOrigin::new(
+                    field.plugin,
+                    field.title,
+                    field.run,
+                    field.key,
+                    field.at,
+                ))
+            }
+            None => None,
+        };
+        let finding = Finding::restore(
             FindingId::new(self.id),
             self.text,
             ComparisonContext::restore(
@@ -627,7 +808,11 @@ impl FindingField {
             ),
             target,
         )
-        .ok()
+        .ok()?;
+        Some(match origin {
+            Some(origin) => finding.with_origin(origin, self.edited),
+            None => finding,
+        })
     }
 }
 
@@ -803,6 +988,110 @@ mod tests {
                 .iter()
                 .all(|finding| finding.carried().is_none())
         );
+    }
+
+    fn contributed_draft() -> ReviewDraft {
+        let c = comparison();
+        let mut saved = draft("main..topic");
+        let context = ComparisonContext::new(&c, "aaa111", "bbb222");
+        let number = saved.take_run_number();
+        saved
+            .add_contributed(
+                "from the linter",
+                context,
+                FindingTarget::line(&c, &FileId::new("new.txt"), Side::Modified, 2).unwrap(),
+                FindingOrigin::new(
+                    "dev.example.lint",
+                    "Lint \u{e9}",
+                    number,
+                    "rule-7",
+                    1_700_000_000,
+                ),
+            )
+            .unwrap();
+        let id = saved.findings()[3].id().clone();
+        saved.edit(&id, "from the linter, reworded").unwrap();
+        saved.record_run(RunRecord {
+            number,
+            plugin: "dev.example.lint".into(),
+            title: "Lint \u{e9}".into(),
+            analyzer: "lint".into(),
+            started: 1_700_000_000,
+            finished: 1_700_000_005,
+            comparison: ComparisonId::new("c"),
+            base_revision: "aaa111".into(),
+            head_revision: "bbb222".into(),
+            outcome: RunOutcome::Failed("it threw".into()),
+            findings_added: 1,
+            findings_kept: 2,
+            findings_refused: 3,
+            marks_recorded: 4,
+            marks_present: 5,
+            marks_refused_off: 6,
+            notes: vec!["finding 2: no such file".into()],
+        });
+        saved
+    }
+
+    #[test]
+    fn attribution_edits_runs_and_contributed_keys_survive_a_restart() {
+        let dir = TempDir::new().unwrap();
+        let saved = contributed_draft();
+        store(&dir).save(&saved).unwrap();
+        let loaded = store(&dir).load(saved.source(), saved.review());
+        assert_eq!(loaded, saved);
+        let finding = &loaded.findings()[3];
+        assert_eq!(finding.origin().unwrap().title(), "Lint \u{e9}");
+        assert!(finding.edited_by_reviewer());
+        assert!(loaded.has_contribution("dev.example.lint", "rule-7"));
+        assert_eq!(loaded.runs().len(), 1);
+        assert_eq!(loaded.next_run_number(), 2);
+    }
+
+    #[test]
+    fn a_draft_with_no_plugin_run_writes_none_of_the_new_keys_and_older_files_load() {
+        let dir = TempDir::new().unwrap();
+        let saved = draft("main..topic");
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let file = std::fs::read_dir(dir.path().join("drafts"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let text = std::fs::read_to_string(&file).unwrap();
+        for key in ["origin", "edited", "next_run", "runs", "contributed"] {
+            assert!(!text.contains(&format!("\"{key}\"")), "{key}: {text}");
+        }
+        let loaded = store.load(saved.source(), saved.review());
+        assert!(loaded.findings().iter().all(|f| f.origin().is_none()));
+        assert!(loaded.runs().is_empty());
+        assert_eq!(loaded.next_run_number(), 1);
+    }
+
+    #[test]
+    fn a_damaged_run_record_costs_only_itself() {
+        let dir = TempDir::new().unwrap();
+        let saved = contributed_draft();
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let file = std::fs::read_dir(dir.path().join("drafts"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        value["runs"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"number": "x"}));
+        std::fs::write(&file, serde_json::to_string(&value).unwrap()).unwrap();
+        let loaded = store.load(saved.source(), saved.review());
+        assert_eq!(loaded.runs().len(), 1);
+        assert_eq!(loaded.findings().len(), 4);
     }
 
     #[test]

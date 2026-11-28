@@ -87,14 +87,43 @@ pub enum CoverageSource {
     /// Proofread's automatic navigation rule: the reviewer moved on from a file
     /// after the end of its displayed diff had been on screen.
     Automatic,
+    /// A named plugin's background run. The title is the plugin's name when it
+    /// made the mark, kept so the mark stays attributed after the plugin is
+    /// disabled or removed.
+    Plugin {
+        /// The plugin's stable identity.
+        plugin: String,
+        /// The plugin's name at the time.
+        title: String,
+        /// The run, within the review, that made the mark.
+        run: u64,
+    },
 }
 
+/// Separates the parts of a plugin source's token; it cannot occur in a
+/// plugin identity and is unlikely in a title.
+const TOKEN_SEPARATOR: char = '\u{1f}';
+
 impl CoverageSource {
+    /// A source for a plugin's run.
+    pub fn plugin(plugin: impl Into<String>, title: impl Into<String>, run: u64) -> Self {
+        Self::Plugin {
+            plugin: plugin.into(),
+            title: title.into(),
+            run,
+        }
+    }
+
     /// A stable token naming the source in saved data.
     pub fn token(&self) -> String {
         match self {
             Self::Reviewer => "reviewer".to_owned(),
             Self::Automatic => "automatic".to_owned(),
+            Self::Plugin { plugin, title, run } => {
+                format!(
+                    "plugin{TOKEN_SEPARATOR}{run}{TOKEN_SEPARATOR}{plugin}{TOKEN_SEPARATOR}{title}"
+                )
+            }
         }
     }
 
@@ -103,7 +132,20 @@ impl CoverageSource {
         match token {
             "reviewer" => Some(Self::Reviewer),
             "automatic" => Some(Self::Automatic),
-            _ => None,
+            _ => {
+                let mut parts = token.splitn(4, TOKEN_SEPARATOR);
+                if parts.next()? != "plugin" {
+                    return None;
+                }
+                let run = parts.next()?.parse().ok()?;
+                let plugin = parts.next()?;
+                let title = parts.next()?;
+                (!plugin.is_empty() && !title.is_empty()).then(|| Self::Plugin {
+                    plugin: plugin.to_owned(),
+                    title: title.to_owned(),
+                    run,
+                })
+            }
         }
     }
 
@@ -112,6 +154,20 @@ impl CoverageSource {
         match self {
             Self::Reviewer => "you, manually".to_owned(),
             Self::Automatic => "Proofread's automatic rule".to_owned(),
+            Self::Plugin { title, run, .. } => format!("{title} (plugin, run {run})"),
+        }
+    }
+
+    /// Whether this is a named plugin's mark.
+    pub fn is_plugin(&self) -> bool {
+        matches!(self, Self::Plugin { .. })
+    }
+
+    /// The run that made the mark, when a plugin did.
+    pub fn run(&self) -> Option<u64> {
+        match self {
+            Self::Plugin { run, .. } => Some(*run),
+            _ => None,
         }
     }
 
@@ -120,14 +176,25 @@ impl CoverageSource {
         match self {
             Self::Reviewer => format!("{files} by you, manually"),
             Self::Automatic => format!("{files} automatically"),
+            Self::Plugin { title, .. } => format!("{files} by {title}"),
         }
     }
 
-    /// Where the source sorts in a total: the reviewer's own marks first.
+    /// What the total groups marks by: every run of one plugin is one source.
+    fn group(&self) -> String {
+        match self {
+            Self::Plugin { plugin, .. } => format!("plugin:{plugin}"),
+            other => other.token(),
+        }
+    }
+
+    /// Where the source sorts in a total: the reviewer's own marks first,
+    /// plugins last, each plugin after the one that sorts before its name.
     fn rank(&self) -> u8 {
         match self {
             Self::Reviewer => 0,
             Self::Automatic => 1,
+            Self::Plugin { .. } => 2,
         }
     }
 }
@@ -518,7 +585,26 @@ impl ReviewCoverage {
         if !mode.collects() {
             return Err(CoverageError::Off);
         }
-        if matches!(self.coverage_of(&file, &change), FileCoverage::Reviewed(_)) {
+        if let FileCoverage::Reviewed(held) = self.coverage_of(&file, &change) {
+            // The reviewer reading a file a plugin marked makes the mark theirs:
+            // the total must not go on saying a plugin's run covered what the
+            // reviewer has now read. Nothing else is ever replaced by a mark of
+            // the same change.
+            if source == CoverageSource::Reviewer && held.source.is_plugin() {
+                let position = self
+                    .marks
+                    .iter()
+                    .position(|mark| mark.file == file && mark.change == change);
+                if let Some(position) = position {
+                    self.marks[position] = Reviewed {
+                        file,
+                        change,
+                        source,
+                        at,
+                    };
+                    return Ok(true);
+                }
+            }
             return Ok(false);
         }
         // A new mark replaces the one for the change this file had before: the
@@ -588,14 +674,17 @@ impl ReviewCoverage {
         for (file, change) in files {
             if let FileCoverage::Reviewed(mark) = self.coverage_of(file, change) {
                 covered += 1;
-                let who = mark.source.who();
-                match counts.iter_mut().find(|(_, _, count)| count.who == who) {
+                let group = mark.source.group();
+                match counts
+                    .iter_mut()
+                    .find(|(_, source, _)| source.group() == group)
+                {
                     Some((_, _, count)) => count.files += 1,
                     None => counts.push((
                         mark.source.rank(),
                         mark.source.clone(),
                         SourceCount {
-                            who,
+                            who: mark.source.who(),
                             files: 1,
                             tally: String::new(),
                         },
@@ -1009,5 +1098,126 @@ mod tests {
         }
         assert_eq!(CoverageMode::default(), CoverageMode::Manual);
         assert_eq!(CoverageMode::from_token("nonsense"), None);
+    }
+
+    fn plugin(title: &str, run: u64) -> CoverageSource {
+        CoverageSource::plugin("dev.example.lint", title, run)
+    }
+
+    #[test]
+    fn a_plugin_source_round_trips_through_its_token_with_odd_titles() {
+        for source in [
+            plugin("Lint", 1),
+            plugin("A title: with : colons / and \u{e9}", 40),
+            plugin("Trailing space ", 2),
+        ] {
+            assert_eq!(CoverageSource::from_token(&source.token()), Some(source));
+        }
+        for bad in [
+            "plugin",
+            "plugin\u{1f}x\u{1f}p\u{1f}t",
+            "plugin\u{1f}1\u{1f}\u{1f}t",
+            "plugin\u{1f}1\u{1f}p\u{1f}",
+            "plugin:1:p:t",
+            "",
+        ] {
+            assert_eq!(CoverageSource::from_token(bad), None, "{bad:?}");
+        }
+        assert_eq!(plugin("Lint", 3).run(), Some(3));
+        assert_eq!(CoverageSource::Reviewer.run(), None);
+        assert!(plugin("Lint", 3).is_plugin());
+    }
+
+    #[test]
+    fn the_total_names_every_source_and_counts_a_plugin_once_across_its_runs() {
+        let files: Vec<_> = (0..6)
+            .map(|n| file(&format!("f{n}.txt"), "1\n", "2\n"))
+            .collect();
+        let mut coverage = record();
+        let sources = [
+            CoverageSource::Reviewer,
+            CoverageSource::Automatic,
+            plugin("Lint", 1),
+            plugin("Lint", 2),
+            CoverageSource::plugin("dev.example.other", "Other", 1),
+        ];
+        for (file, source) in files.iter().zip(sources) {
+            coverage
+                .mark(
+                    CoverageMode::Manual,
+                    file.id().clone(),
+                    ChangeIdentity::of(file),
+                    source,
+                    7,
+                )
+                .unwrap();
+        }
+        let changes: Vec<_> = files.iter().map(ChangeIdentity::of).collect();
+        let (covered, by) = coverage.total(files.iter().map(ChangedFile::id).zip(changes.iter()));
+        assert_eq!(covered, 5);
+        let tallies: Vec<_> = by.iter().map(|count| count.tally.as_str()).collect();
+        assert_eq!(
+            tallies,
+            [
+                "1 by you, manually",
+                "1 automatically",
+                "2 by Lint",
+                "1 by Other"
+            ]
+        );
+        assert_eq!(by[2].who, "Lint (plugin, run 1)");
+    }
+
+    #[test]
+    fn a_plugin_mark_never_replaces_another_sources_mark_but_the_reviewer_may_claim_it() {
+        let a = file("a.txt", "1\n", "2\n");
+        let change = ChangeIdentity::of(&a);
+        let mark = |coverage: &mut ReviewCoverage, source| {
+            coverage.mark(
+                CoverageMode::Manual,
+                a.id().clone(),
+                change.clone(),
+                source,
+                9,
+            )
+        };
+        for held in [CoverageSource::Reviewer, CoverageSource::Automatic] {
+            let mut coverage = record();
+            assert_eq!(mark(&mut coverage, held.clone()), Ok(true));
+            assert_eq!(mark(&mut coverage, plugin("Lint", 1)), Ok(false));
+            assert_eq!(coverage.marks().len(), 1);
+            assert_eq!(coverage.marks()[0].source(), &held);
+        }
+        let mut coverage = record();
+        assert_eq!(mark(&mut coverage, plugin("Lint", 1)), Ok(true));
+        assert_eq!(mark(&mut coverage, plugin("Other", 2)), Ok(false));
+        assert_eq!(mark(&mut coverage, CoverageSource::Automatic), Ok(false));
+        assert_eq!(coverage.marks()[0].source(), &plugin("Lint", 1));
+        assert_eq!(mark(&mut coverage, CoverageSource::Reviewer), Ok(true));
+        assert_eq!(coverage.marks().len(), 1);
+        assert_eq!(coverage.marks()[0].source(), &CoverageSource::Reviewer);
+        assert_eq!(
+            mark(&mut coverage, CoverageSource::Reviewer),
+            Ok(false),
+            "the reviewer's own mark is not claimed again"
+        );
+    }
+
+    #[test]
+    fn off_refuses_a_plugin_mark_and_changes_nothing() {
+        let a = file("a.txt", "1\n", "2\n");
+        let mut coverage = record();
+        let before = coverage.clone();
+        assert_eq!(
+            coverage.mark(
+                CoverageMode::Off,
+                a.id().clone(),
+                ChangeIdentity::of(&a),
+                plugin("Lint", 1),
+                1
+            ),
+            Err(CoverageError::Off)
+        );
+        assert_eq!(coverage, before);
     }
 }

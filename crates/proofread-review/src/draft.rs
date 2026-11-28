@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::carry::Carried;
 use crate::comparison::{ChangedFile, Comparison, Content, FileSide};
 use crate::id::{ComparisonId, DraftId, FileId, FindingId, ReviewId, ReviewSourceId, SnapshotId};
+use crate::run::{MAX_RUNS, RunRecord};
 
 /// The most characters one finding may hold.
 pub const MAX_FINDING_CHARS: usize = 8_000;
@@ -363,6 +364,75 @@ pub struct Finding {
     /// carried to a later comparison. `written_against` and `target` are the
     /// original context and never change.
     pub(crate) carried: Option<Carried>,
+    /// Who contributed the finding when it was not the reviewer: a plugin's
+    /// background run. Absent on the reviewer's own findings.
+    origin: Option<FindingOrigin>,
+    /// Whether the reviewer changed the words of a contributed finding since it
+    /// arrived. The origin is kept either way, so the two can be told apart.
+    edited_by_reviewer: bool,
+}
+
+/// The most characters a contributing plugin's key for one finding may hold.
+pub const MAX_KEY_CHARS: usize = 128;
+
+/// How many keys a draft remembers having been contributed, so that a finding
+/// the reviewer removed is not brought back by a rerun.
+const MAX_CONTRIBUTED: usize = 2_000;
+
+/// Who contributed a finding, and in which run: a plugin's name as it was at
+/// the time, the run within the review, the plugin's own stable key for the
+/// observation, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindingOrigin {
+    plugin: String,
+    title: String,
+    run: u64,
+    key: String,
+    at: u64,
+}
+
+impl FindingOrigin {
+    /// Names a contribution by its plugin, run, key and time.
+    pub fn new(
+        plugin: impl Into<String>,
+        title: impl Into<String>,
+        run: u64,
+        key: impl Into<String>,
+        at: u64,
+    ) -> Self {
+        Self {
+            plugin: plugin.into(),
+            title: title.into(),
+            run,
+            key: key.into(),
+            at,
+        }
+    }
+
+    /// The contributing plugin's stable identity.
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
+    /// The plugin's name when it contributed.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The run, within the review, that contributed it.
+    pub fn run(&self) -> u64 {
+        self.run
+    }
+
+    /// The plugin's own stable key for the observation.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// When it was contributed, in seconds since the Unix epoch.
+    pub fn at(&self) -> u64 {
+        self.at
+    }
 }
 
 impl Finding {
@@ -380,7 +450,28 @@ impl Finding {
             written_against,
             target,
             carried: None,
+            origin: None,
+            edited_by_reviewer: false,
         })
+    }
+
+    /// Restores who contributed the finding, and whether the reviewer has
+    /// changed its words since.
+    pub fn with_origin(mut self, origin: FindingOrigin, edited_by_reviewer: bool) -> Self {
+        self.origin = Some(origin);
+        self.edited_by_reviewer = edited_by_reviewer;
+        self
+    }
+
+    /// Who contributed the finding, when a plugin did.
+    pub fn origin(&self) -> Option<&FindingOrigin> {
+        self.origin.as_ref()
+    }
+
+    /// Whether the finding came from a plugin and the reviewer has changed its
+    /// words since.
+    pub fn edited_by_reviewer(&self) -> bool {
+        self.edited_by_reviewer
     }
 
     /// The finding's stable identity inside its draft.
@@ -429,6 +520,13 @@ pub struct ReviewDraft {
     selections: BTreeMap<Destination, BTreeSet<FindingId>>,
     /// The summary the reviewer is writing for each destination.
     summaries: BTreeMap<Destination, String>,
+    /// The next run's number within this review.
+    next_run: u64,
+    /// What each background run of a plugin did, oldest first.
+    runs: Vec<RunRecord>,
+    /// The `(plugin, key)` of every finding a plugin ever contributed here, kept
+    /// after the finding is removed.
+    contributed: Vec<(String, String)>,
 }
 
 impl ReviewDraft {
@@ -445,6 +543,9 @@ impl ReviewDraft {
             next: 1,
             selections: BTreeMap::new(),
             summaries: BTreeMap::new(),
+            next_run: 1,
+            runs: Vec::new(),
+            contributed: Vec::new(),
         }
     }
 
@@ -459,7 +560,104 @@ impl ReviewDraft {
         let mut draft = Self::new(source, review);
         draft.findings = findings.into_iter().take(MAX_FINDINGS).collect();
         draft.next = next.max(1);
+        let keys: Vec<(String, String)> = draft
+            .findings
+            .iter()
+            .filter_map(|finding| finding.origin())
+            .map(|origin| (origin.plugin.clone(), origin.key.clone()))
+            .collect();
+        for key in keys {
+            draft.remember_contribution(key);
+        }
         draft
+    }
+
+    fn remember_contribution(&mut self, key: (String, String)) {
+        if !self.contributed.contains(&key) {
+            if self.contributed.len() >= MAX_CONTRIBUTED {
+                self.contributed.remove(0);
+            }
+            self.contributed.push(key);
+        }
+    }
+
+    /// Writes a finding a plugin's run contributed, attributed to it. Nothing is
+    /// selected for any destination.
+    pub fn add_contributed(
+        &mut self,
+        text: impl Into<String>,
+        written_against: ComparisonContext,
+        target: FindingTarget,
+        origin: FindingOrigin,
+    ) -> Result<FindingId, DraftError> {
+        let key = (origin.plugin.clone(), origin.key.clone());
+        let id = self.add(text, written_against, target)?;
+        if let Some(finding) = self.findings.iter_mut().find(|finding| finding.id == id) {
+            finding.origin = Some(origin);
+        }
+        self.remember_contribution(key);
+        Ok(id)
+    }
+
+    /// Whether `plugin` has ever contributed a finding with `key` to this
+    /// review, one the reviewer may since have removed.
+    pub fn has_contribution(&self, plugin: &str, key: &str) -> bool {
+        self.contributed
+            .iter()
+            .any(|(held_plugin, held_key)| held_plugin == plugin && held_key == key)
+    }
+
+    /// The saved contribution keys, oldest first.
+    pub fn saved_contributions(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.contributed
+            .iter()
+            .map(|(plugin, key)| (plugin.as_str(), key.as_str()))
+    }
+
+    /// Brings back saved contribution keys.
+    pub fn restore_contributions(&mut self, keys: impl IntoIterator<Item = (String, String)>) {
+        for key in keys {
+            self.remember_contribution(key);
+        }
+    }
+
+    /// The number the next run of a plugin gets in this review. Numbers are
+    /// never reused, so a mark or finding names its run for good.
+    pub fn take_run_number(&mut self) -> u64 {
+        let number = self.next_run;
+        self.next_run += 1;
+        number
+    }
+
+    /// The counter the next run's number is made from, saved with the draft.
+    pub fn next_run_number(&self) -> u64 {
+        self.next_run
+    }
+
+    /// Brings back the run counter and the records of earlier runs.
+    pub fn restore_runs(&mut self, next: u64, runs: Vec<RunRecord>) {
+        let highest = runs.iter().map(RunRecord::number).max().unwrap_or(0);
+        self.next_run = next.max(highest.saturating_add(1)).max(1);
+        self.runs = runs.into_iter().rev().take(MAX_RUNS).rev().collect();
+    }
+
+    /// Keeps what a run did. Only the newest [`MAX_RUNS`] records are kept.
+    pub fn record_run(&mut self, record: RunRecord) {
+        self.next_run = self.next_run.max(record.number.saturating_add(1));
+        self.runs.retain(|held| held.number != record.number);
+        self.runs.push(record);
+        let excess = self.runs.len().saturating_sub(MAX_RUNS);
+        self.runs.drain(..excess);
+    }
+
+    /// What each run did, oldest first.
+    pub fn runs(&self) -> &[RunRecord] {
+        &self.runs
+    }
+
+    /// One run's record, by its number.
+    pub fn run(&self, number: u64) -> Option<&RunRecord> {
+        self.runs.iter().find(|run| run.number == number)
     }
 
     /// The draft's identity, derived from the review it is about.
@@ -522,6 +720,8 @@ impl ReviewDraft {
             written_against,
             target,
             carried: None,
+            origin: None,
+            edited_by_reviewer: false,
         });
         Ok(id)
     }
@@ -534,6 +734,9 @@ impl ReviewDraft {
             .iter_mut()
             .find(|finding| finding.id() == id)
             .ok_or(DraftError::Missing)?;
+        if finding.origin.is_some() && finding.text != text {
+            finding.edited_by_reviewer = true;
+        }
         finding.text = text;
         Ok(())
     }
@@ -911,5 +1114,114 @@ mod tests {
             .unwrap();
         assert_eq!(draft.findings_in_file(&FileId::new("src/a.txt")).count(), 2);
         assert_eq!(draft.findings_in_file(&FileId::new("moved.txt")).count(), 0);
+    }
+
+    fn origin(run: u64, key: &str) -> FindingOrigin {
+        FindingOrigin::new("dev.example.lint", "Lint", run, key, 1_000)
+    }
+
+    #[test]
+    fn a_contributed_finding_is_attributed_private_and_selected_for_nothing() {
+        let mut draft = draft();
+        let own = draft
+            .add("mine", context(), FindingTarget::Comparison)
+            .unwrap();
+        let theirs = draft
+            .add_contributed(
+                "from the linter",
+                context(),
+                FindingTarget::Comparison,
+                origin(2, "k1"),
+            )
+            .unwrap();
+        assert_eq!(draft.finding(&own).unwrap().origin(), None);
+        let found = draft.finding(&theirs).unwrap();
+        assert_eq!(found.origin().unwrap().title(), "Lint");
+        assert_eq!(found.origin().unwrap().run(), 2);
+        assert_eq!(found.origin().unwrap().key(), "k1");
+        assert!(!found.edited_by_reviewer());
+        for destination in [Destination::Forge, Destination::Handoff] {
+            assert!(draft.selected(destination).is_empty());
+        }
+        assert!(draft.has_contribution("dev.example.lint", "k1"));
+        assert!(!draft.has_contribution("dev.example.other", "k1"));
+    }
+
+    #[test]
+    fn editing_a_contributed_finding_marks_it_edited_and_keeps_the_origin() {
+        let mut draft = draft();
+        let id = draft
+            .add_contributed(
+                "from the linter",
+                context(),
+                FindingTarget::Comparison,
+                origin(1, "k"),
+            )
+            .unwrap();
+        draft.edit(&id, "from the linter").unwrap();
+        assert!(
+            !draft.finding(&id).unwrap().edited_by_reviewer(),
+            "same words"
+        );
+        draft.edit(&id, "my version").unwrap();
+        let finding = draft.finding(&id).unwrap();
+        assert!(finding.edited_by_reviewer());
+        assert_eq!(finding.origin().unwrap().run(), 1);
+        let own = draft
+            .add("mine", context(), FindingTarget::Comparison)
+            .unwrap();
+        draft.edit(&own, "still mine").unwrap();
+        assert!(!draft.finding(&own).unwrap().edited_by_reviewer());
+    }
+
+    #[test]
+    fn a_removed_contribution_is_remembered_so_a_rerun_does_not_bring_it_back() {
+        let mut draft = draft();
+        let id = draft
+            .add_contributed("x", context(), FindingTarget::Comparison, origin(1, "k"))
+            .unwrap();
+        draft.remove(&id);
+        assert!(draft.findings().is_empty());
+        assert!(draft.has_contribution("dev.example.lint", "k"));
+    }
+
+    #[test]
+    fn run_numbers_are_never_reused_and_records_are_bounded_newest_kept() {
+        let mut draft = draft();
+        assert_eq!(draft.take_run_number(), 1);
+        assert_eq!(draft.take_run_number(), 2);
+        let record = |number: u64| RunRecord {
+            number,
+            plugin: "p".into(),
+            title: "P".into(),
+            analyzer: "a".into(),
+            started: 1,
+            finished: 2,
+            comparison: ComparisonId::new("c"),
+            base_revision: "b".into(),
+            head_revision: "h".into(),
+            outcome: crate::RunOutcome::Applied,
+            findings_added: 0,
+            findings_kept: 0,
+            findings_refused: 0,
+            marks_recorded: 0,
+            marks_present: 0,
+            marks_refused_off: 0,
+            notes: Vec::new(),
+        };
+        for number in 1..=(MAX_RUNS as u64 + 5) {
+            draft.record_run(record(number));
+        }
+        assert_eq!(draft.runs().len(), MAX_RUNS);
+        assert_eq!(draft.runs()[0].number(), 6);
+        assert!(draft.run(1).is_none());
+        assert_eq!(draft.take_run_number(), MAX_RUNS as u64 + 6);
+        let mut restored = ReviewDraft::new(ReviewSourceId::new("s"), ReviewId::new("r"));
+        restored.restore_runs(1, draft.runs().to_vec());
+        assert_eq!(
+            restored.next_run_number(),
+            MAX_RUNS as u64 + 6,
+            "never below a record"
+        );
     }
 }
