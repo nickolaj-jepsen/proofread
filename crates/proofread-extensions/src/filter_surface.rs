@@ -137,6 +137,18 @@ enum Step {
     },
 }
 
+/// What the plugin's function said for the current request.
+enum Outcome<T> {
+    /// Not ready: ask again when this view next renders.
+    Working,
+    /// A valid answer, to store.
+    Answered(T),
+    /// The function failed or its answer was refused; the reason is shown.
+    Failed(String),
+    /// The answer was for an older request than the current one, and is dropped.
+    Stale,
+}
+
 fn render_surface(
     payload: &FilterPayload,
     compute: &ComponentDataCallback,
@@ -196,30 +208,30 @@ fn render_surface(
             ];
             let outcome = match compute.snapshot_with(&arguments, window, cx) {
                 // Not ready: ask again when this view next renders.
-                Ok(ComponentDataValue::Null) => None,
-                Ok(value) => Some(match validate_answer(&value, &ask) {
-                    Ok(keep) => Ok(keep),
-                    Err(Refusal::Stale) => Err(None),
-                    Err(Refusal::Refused(why)) => Err(Some(format!(
+                Ok(ComponentDataValue::Null) => Outcome::Working,
+                Ok(value) => match validate_answer(&value, &ask) {
+                    Ok(keep) => Outcome::Answered(keep),
+                    Err(Refusal::Stale) => Outcome::Stale,
+                    Err(Refusal::Refused(why)) => Outcome::Failed(format!(
                         "The {} filter's answer was refused: {why}",
                         filter.title()
-                    ))),
-                }),
-                Err(error) => Some(Err(Some(format!(
+                    )),
+                },
+                Err(error) => Outcome::Failed(format!(
                     "The {} filter failed: {}",
                     filter.title(),
                     crate::failure::message_of(&error)
-                )))),
+                )),
             };
             let (text, changed) = match outcome {
-                None => (format!("The {} filter is working.", filter.title()), false),
-                Some(Ok(keep)) => {
+                Outcome::Working => (format!("The {} filter is working.", filter.title()), false),
+                Outcome::Answered(keep) => {
                     bridge
                         .borrow_mut()
                         .store_file_filter(payload.token, generation, keep);
                     (format!("The {} filter answered.", filter.title()), true)
                 }
-                Some(Err(Some(failure))) => {
+                Outcome::Failed(failure) => {
                     bridge.borrow_mut().fail_file_filter(
                         payload.token,
                         generation,
@@ -227,7 +239,7 @@ fn render_surface(
                     );
                     (failure, true)
                 }
-                Some(Err(None)) => {
+                Outcome::Stale => {
                     bridge.borrow_mut().note_file_filter_dropped();
                     (
                         "A filter answer for an older request was dropped.".to_owned(),

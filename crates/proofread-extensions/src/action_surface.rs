@@ -137,6 +137,18 @@ enum Step {
     },
 }
 
+/// What the plugin's function said for the current request.
+enum Outcome<T> {
+    /// Not ready: ask again when this view next renders.
+    Working,
+    /// A valid answer, to store.
+    Answered(T),
+    /// The function failed or its answer was refused; the reason is shown.
+    Failed(String),
+    /// The answer was for an older request than the current one, and is dropped.
+    Stale,
+}
+
 fn render_surface(
     payload: &ActionPayload,
     compute: &ComponentDataCallback,
@@ -197,30 +209,30 @@ fn render_surface(
             ];
             let outcome = match compute.snapshot_with(&arguments, window, cx) {
                 // Not ready: ask again when this view next renders.
-                Ok(ComponentDataValue::Null) => None,
-                Ok(value) => Some(match validate_answer(&value, &ask) {
-                    Ok(effect) => Ok(effect),
-                    Err(Refusal::Stale) => Err(None),
-                    Err(Refusal::Refused(why)) => Err(Some(format!(
+                Ok(ComponentDataValue::Null) => Outcome::Working,
+                Ok(value) => match validate_answer(&value, &ask) {
+                    Ok(effect) => Outcome::Answered(effect),
+                    Err(Refusal::Stale) => Outcome::Stale,
+                    Err(Refusal::Refused(why)) => Outcome::Failed(format!(
                         "The {} action's answer was refused: {why}",
                         action.title()
-                    ))),
-                }),
-                Err(error) => Some(Err(Some(format!(
+                    )),
+                },
+                Err(error) => Outcome::Failed(format!(
                     "The {} action failed: {}",
                     action.title(),
                     crate::failure::message_of(&error)
-                )))),
+                )),
             };
             let (text, changed) = match outcome {
-                None => (format!("The {} action is working.", action.title()), false),
-                Some(Ok(effect)) => {
+                Outcome::Working => (format!("The {} action is working.", action.title()), false),
+                Outcome::Answered(effect) => {
                     bridge
                         .borrow_mut()
                         .store_finding_action(payload.token, generation, effect);
                     (format!("The {} action answered.", action.title()), true)
                 }
-                Some(Err(Some(failure))) => {
+                Outcome::Failed(failure) => {
                     bridge.borrow_mut().fail_finding_action(
                         payload.token,
                         generation,
@@ -228,7 +240,7 @@ fn render_surface(
                     );
                     (failure, true)
                 }
-                Some(Err(None)) => {
+                Outcome::Stale => {
                     bridge.borrow_mut().note_finding_action_dropped();
                     (
                         "An action answer for an older request was dropped.".to_owned(),
