@@ -19,7 +19,22 @@ First-party plugins live under `plugins/` and are bundled with the installed app
 PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app
 ```
 
-Proofread, not the GitHub plugin, keeps the access token you connect for a private pull request (a file under the app's data directory, readable only by you), and sends it only to the GitHub API address. Set `PROOFREAD_GITHUB_API_URL` to use another endpoint, such as a GitHub Enterprise server or a local test server.
+Proofread, not the GitHub plugin, keeps the access token you connect for a private pull request (a file under the app's data directory, protected as described under "Where your files are kept"), and sends it only to the GitHub API address. Set `PROOFREAD_GITHUB_API_URL` to use another endpoint, such as a GitHub Enterprise server or a local test server.
+
+### Where your files are kept
+
+Private work (drafts, coverage, replies, publication records, the workspace file) lives in the per-user **state** directory; the connected account and plugin storage live in the per-user **data** directory. One rule decides both, and it never falls back to a temporary or working directory.
+
+| Platform | State directory | Data directory |
+| --- | --- | --- |
+| Linux and other Unix | `$XDG_STATE_HOME/proofread`, else `~/.local/state/proofread` | `$XDG_DATA_HOME/proofread`, else `~/.local/share/proofread` |
+| macOS | `~/Library/Application Support/proofread/state` | `~/Library/Application Support/proofread/data` |
+| Windows | `%LOCALAPPDATA%\proofread\state` (else `%APPDATA%`, else `%USERPROFILE%\AppData\Local`) | `...\proofread\data` |
+
+An absolute `XDG_STATE_HOME` or `XDG_DATA_HOME` is honoured on every platform. Relative or empty values are ignored. If no directory can be determined, the title band says "Your drafts, coverage and account will not be kept", nothing is written, and connecting an account is refused with the reason.
+
+The access token is one file per provider under `accounts/` in the data directory, written to a sibling file and renamed into place. On Linux, macOS and other Unix it is created with mode `0600` (owner only). On Windows there are no mode bits: the file relies on the default access list of the `%LOCALAPPDATA%` tree, which admits only you, the system and administrators. The Windows and macOS rules are table-tested on any host but have not been run on those systems.
+
 
 ## Write a plugin
 
@@ -71,7 +86,7 @@ An action that fails, answers with anything else, or answers after the finding c
 
 ## Write private findings
 
-In a branch review or a pull request you can write findings that stay on this device: about a line, a file (including a rename, a binary file or one too large to show), or the whole comparison. A finding may be a question, a note or a defect. Writing, editing or removing one sends nothing and marks nothing reviewed. The draft is saved as you work, one file per review, under `drafts/` beside the workspace state file (`${XDG_STATE_HOME:-~/.local/state}/proofread/`), and an unreadable draft file is treated as an empty draft (an unreadable publication file is not: see "What was published"). The review you were reading comes back on the next start, at the same revisions, mode, file and change, even after a crash: its place is written to `workspace.json` as you read, and a branch or pull request that moved on while the application was closed is still read at the revisions you pinned. A review that cannot be reopened (the repository is gone, a revision was removed, the pull request cannot be fetched) is named with the reason and a retry, and its findings stay readable. Closing never asks you to publish or discard a draft; only a finding you are still typing, and have not saved, holds the close back.
+In a branch review or a pull request you can write findings that stay on this device: about a line, a file (including a rename, a binary file or one too large to show), or the whole comparison. A finding may be a question, a note or a defect. Writing, editing or removing one sends nothing and marks nothing reviewed. The draft is saved as you work, one file per review, under `drafts/` beside the workspace state file (the state directory above), and an unreadable draft file is treated as an empty draft (an unreadable publication file is not: see "What was published"). The review you were reading comes back on the next start, at the same revisions, mode, file and change, even after a crash: its place is written to `workspace.json` as you read, and a branch or pull request that moved on while the application was closed is still read at the revisions you pinned. A review that cannot be reopened (the repository is gone, a revision was removed, the pull request cannot be fetched) is named with the reason and a retry, and its findings stay readable. Closing never asks you to publish or discard a draft; only a finding you are still typing, and have not saved, holds the close back.
 
 | Keys | Action |
 | --- | --- |
@@ -187,7 +202,7 @@ An **analyzer** is a plugin that reads the review on screen and adds private fin
 
 A **published copy** is what GitHub was sent: the exact summary and comments, the verdict, the pull request, the full head and base ids the review was pinned to, the account, and the time. It is a copy kept on this device, apart from your private findings: editing a finding afterwards leaves it exactly as sent (the finding says "Edited since it was sent" and shows the copy that was sent), and removing a finding leaves its record in the history. **Deleting a finding, or anything else in Proofread, retracts nothing on GitHub**; there is no way here to edit, delete or withdraw a published review, and no record can be removed.
 
-- **Where it is kept**: `publications/<digest>.json` beside `drafts/` in the state directory (`${XDG_STATE_HOME:-~/.local/state}/proofread/`), one file per review, keyed by the review (provider and `owner/repo#N`), not by revision, so it survives a review update and the plugin being removed or reinstalled. The file is versioned (format 1) and replaced atomically. A review keeps at most 100 records and 8 MiB; a full history refuses a new attempt rather than drop an old record. A review update never rewrites a record: it keeps the head it was sent against.
+- **Where it is kept**: `publications/<digest>.json` beside `drafts/` in the state directory (see "Where your files are kept"), one file per review, keyed by the review (provider and `owner/repo#N`), not by revision, so it survives a review update and the plugin being removed or reinstalled. The file is versioned (format 1) and replaced atomically. A review keeps at most 100 records and 8 MiB; a full history refuses a new attempt rather than drop an old record. A review update never rewrites a record: it keeps the head it was sent against.
 - **An unreadable file is not an empty history.** A file that cannot be parsed, is larger than the bound, belongs to another review or was written by a newer Proofread is left exactly as it is and nothing is written over it. The history says why, and submitting from that review is unavailable until the file is moved or repaired (a draft, by contrast, is treated as empty).
 - **Before the request leaves**, the attempt is written to the file as pending; when the answer arrives it is settled as *submitted*, *not submitted* (GitHub refused it) or *not confirmed* (no answer). A record is written to disk before you are told the review was submitted. If the attempt cannot be recorded, the review is not sent. If Proofread ends while GitHub holds the answer, the attempt is found pending the next time the review opens and is shown as *not confirmed*.
 - **Each finding says where it stands**: "Private: never sent"; "Sent to GitHub on <date> in a review with the verdict Approve, at head <short id> (<path>, line N)" with the review's link (once for every time it was sent); or "Not confirmed: an attempt on <date> got no answer, so it may be on GitHub", with the pull request to check. A sent finding is not selected again by default, across restarts and updates; you can still select it on purpose, and the row, the submission dialog and the preview then say it was already sent on <date> and that sending again posts a second copy (GitHub is not asked to deduplicate). Editing a sent finding does not select it.

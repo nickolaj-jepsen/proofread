@@ -226,6 +226,7 @@ mod analyzer_surface;
 mod authority;
 mod bridge;
 mod catalog;
+mod directories;
 mod exchange;
 mod filter;
 mod filter_surface;
@@ -257,6 +258,7 @@ pub use bridge::{
     ComparisonResultRow, ComparisonToolContribution, ComparisonToolSelection,
     PluginComparisonError, PluginComparisonResult,
 };
+pub use directories::{Kind as DirectoryKind, Platform, app_directory, current_app_directory};
 pub use filter::{
     FILTER_COMPONENT, FILTER_CONTRACT_VERSION, FILTER_HOST_FUNCTION, FILTER_REQUEST_SCHEMA,
     FILTER_RESULT_SCHEMA, FileFilter, FilterState, FilterSubject, MAX_FILTER_FILES,

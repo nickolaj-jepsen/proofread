@@ -137,3 +137,30 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
     })
     .expect("render the Proofread window");
 }
+
+#[gpui_kit::test]
+fn a_host_with_no_state_directory_says_the_work_will_not_be_kept(cx: &mut TestAppContext) {
+    cx.update(proofread::init);
+    let (handle, _view) = cx
+        .update(|cx| {
+            proofread::open_without_state_directory(
+                proofread::ExtensionSources::in_data_directory(None),
+                cx,
+            )
+        })
+        .expect("open the production Proofread window");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let notice = window.find("proofread-state-unavailable");
+        assert!(notice.visible());
+        assert!(
+            notice
+                .label()
+                .is_some_and(|label| label.contains("will not be kept")),
+            "{:?}",
+            notice.label()
+        );
+    })
+    .expect("render the Proofread window");
+}

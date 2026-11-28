@@ -110,6 +110,10 @@ const NO_REPOSITORY: &str = "No repository";
 /// The one production action in an empty workspace.
 const SAMPLE_ACTION: &str = "Open sample review";
 
+/// Said in the title band when no per-user state directory can be determined.
+const STATE_UNAVAILABLE_NOTICE: &str = "Your drafts, coverage and account will not be kept: \
+this computer names no per-user folder for them";
+
 /// The disclosure that separates the bundled sample from a real repository.
 const SAMPLE_NOTICE: &str = "Sample data";
 
@@ -501,6 +505,9 @@ pub struct Proofread {
     /// embedding that wants no persistence supplies none. Everything else about
     /// the window is the same either way.
     state_store: Option<StateStore>,
+    /// The host names no per-user state directory: private work is held in
+    /// memory only, and the title band says so.
+    state_unavailable: bool,
     /// The history width the reviewer last chose, in rems, exactly as saved.
     ///
     /// It is the reviewer's decision, not this window's: a restored width that
@@ -788,6 +795,7 @@ impl Proofread {
             follow_landing: None,
             _local_subscription: local_subscription,
             state_store: None,
+            state_unavailable: false,
             saved_history_width_rem: None,
             history_width_rem: HISTORY_INITIAL_WIDTH.0,
             committed_context: None,
@@ -807,6 +815,12 @@ impl Proofread {
         // and overwrite a layout the reviewer has already chosen here.
         this.resume(state, cx);
         this
+    }
+
+    /// Record that this host has nowhere to keep private work.
+    pub(crate) fn mark_state_unavailable(&mut self, cx: &mut Context<Self>) {
+        self.state_unavailable = true;
+        cx.notify();
     }
 
     /// Adopt the workspace state a previous run committed.
@@ -3873,6 +3887,21 @@ impl Proofread {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(context.to_owned()),
+                )
+            })
+            .when(self.state_unavailable, |this| {
+                this.child(
+                    div()
+                        .id("proofread-state-unavailable")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(STATE_UNAVAILABLE_NOTICE)
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(STATE_UNAVAILABLE_NOTICE),
                 )
             })
             .when_some(notice, |this, (id, label)| {

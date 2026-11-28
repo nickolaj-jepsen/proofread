@@ -22,6 +22,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Said when the host has no per-user data directory to keep a token in.
+const NO_DIRECTORY: &str = "The account cannot be kept: this computer names no per-user data folder, \
+and Proofread will not store an access token anywhere else.";
+
 /// The longest access token the host accepts.
 const MAX_TOKEN_LEN: usize = 512;
 
@@ -49,18 +53,25 @@ impl fmt::Debug for Secret {
 /// The accounts the reviewer connected, keyed by provider id.
 #[derive(Clone, Debug)]
 pub(crate) struct AccountStore {
-    directory: PathBuf,
+    directory: Option<PathBuf>,
 }
 
 impl AccountStore {
     /// Keeps accounts under `data_home`, the application's own data directory.
+    #[cfg(test)]
     pub(crate) fn at(data_home: &Path) -> Self {
+        Self::in_data_home(Some(data_home))
+    }
+
+    /// Keeps accounts under the data directory when the host has one. Without
+    /// it nothing can be kept: no token is read and connecting says why.
+    pub(crate) fn in_data_home(data_home: Option<&Path>) -> Self {
         Self {
-            directory: data_home.join("accounts"),
+            directory: data_home.map(|home| home.join("accounts")),
         }
     }
 
-    fn file(&self, provider: &str) -> PathBuf {
+    fn file(&self, provider: &str) -> Option<PathBuf> {
         let name: String = provider
             .chars()
             .map(|ch| {
@@ -71,12 +82,12 @@ impl AccountStore {
                 }
             })
             .collect();
-        self.directory.join(format!("{name}.token"))
+        Some(self.directory.as_ref()?.join(format!("{name}.token")))
     }
 
     /// The connected account's token, when there is one.
     pub(crate) fn token(&self, provider: &str) -> Option<Secret> {
-        let text = fs::read_to_string(self.file(provider)).ok()?;
+        let text = fs::read_to_string(self.file(provider)?).ok()?;
         let text = text.trim();
         (!text.is_empty()).then(|| Secret::new(text))
     }
@@ -99,14 +110,20 @@ impl AccountStore {
         {
             return Err("That does not look like an access token.".to_owned());
         }
-        fs::create_dir_all(&self.directory)
-            .and_then(|()| write_private(&self.file(provider), token))
+        let (Some(directory), Some(file)) = (&self.directory, self.file(provider)) else {
+            return Err(NO_DIRECTORY.to_owned());
+        };
+        fs::create_dir_all(directory)
+            .and_then(|()| write_private(&file, token))
             .map_err(|error| format!("The account could not be kept: {error}"))
     }
 
     /// Forgets the account for `provider`.
     pub(crate) fn disconnect(&self, provider: &str) -> Result<(), String> {
-        match fs::remove_file(self.file(provider)) {
+        let Some(file) = self.file(provider) else {
+            return Ok(());
+        };
+        match fs::remove_file(file) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(format!("The account could not be removed: {error}")),
@@ -133,9 +150,15 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
     fs::rename(staging, path)
 }
 
+/// Windows (and any other non-Unix target) has no mode bits to narrow. The file
+/// is kept under the per-user `%LOCALAPPDATA%` tree, whose default access list
+/// admits only that user, the system and administrators, and is written beside
+/// the target and renamed into place like the Unix path.
 #[cfg(not(unix))]
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
-    fs::write(path, text)
+    let staging = path.with_extension("token.new");
+    fs::write(&staging, text)?;
+    fs::rename(staging, path)
 }
 
 #[cfg(test)]
@@ -159,7 +182,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = fs::metadata(store.file("github"))
+            let mode = fs::metadata(store.file("github").unwrap())
                 .unwrap()
                 .permissions()
                 .mode();
@@ -183,6 +206,15 @@ mod tests {
         assert!(store.connect("github", "   ").is_err());
         assert!(store.connect("github", "two words").is_err());
         assert!(!directory.exists(), "a refused token leaves no file behind");
+    }
+
+    #[test]
+    fn without_a_data_directory_no_token_is_kept_anywhere() {
+        let store = AccountStore::in_data_home(None);
+        let error = store.connect("github", "ghp_example").unwrap_err();
+        assert!(error.contains("per-user data folder"), "{error}");
+        assert!(!store.is_connected("github"));
+        assert!(store.disconnect("github").is_ok());
     }
 
     #[test]

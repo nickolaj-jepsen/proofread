@@ -515,12 +515,28 @@ pub fn launch(cx: &mut App) {
     // The packaged application remembers the reviewer's recent repositories,
     // last active worktree, and history width in the standard per-user state
     // directory, outside every repository.
-    open_with_state(
-        ExtensionSources::from_environment(),
-        StateStore::from_environment(),
-        cx,
-    )
+    let sources = ExtensionSources::from_environment();
+    match StateStore::from_environment() {
+        Some(store) => open_with_state(sources, Some(store), cx),
+        None => open_without_state_directory(sources, cx),
+    }
     .expect("failed to open the Proofread window");
+}
+
+/// Open the production window on a host that names no per-user state
+/// directory.
+///
+/// Nothing is written anywhere, and the window says so in its title band, so a
+/// reviewer is never left believing drafts, coverage or replies are being
+/// kept. [`launch`] uses it when [`StateStore::from_environment`] finds no
+/// location.
+pub fn open_without_state_directory(
+    sources: ExtensionSources,
+    cx: &mut App,
+) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
+    let (handle, view) = open_with_state(sources, None, cx)?;
+    view.update(cx, |view, cx| view.mark_state_unavailable(cx));
+    Ok((handle, view))
 }
 
 /// The production window: identity, initial size, minimum size, and title.

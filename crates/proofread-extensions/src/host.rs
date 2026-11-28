@@ -311,8 +311,10 @@ impl ExtensionHost {
         let mut directories = Vec::new();
         directories.extend(sources.bundled_dir().map(Path::to_path_buf));
         directories.push(sources.plugin_dir().to_path_buf());
-        let mut manager =
-            PluginManager::new(directories).with_data_home(sources.data_home().to_path_buf());
+        let mut manager = PluginManager::new(directories);
+        if let Some(data_home) = sources.data_home() {
+            manager = manager.with_data_home(data_home.to_path_buf());
+        }
 
         // Read every manifest's own `capabilities` block before anything is
         // shown or run: the resolved grant cannot enumerate every requested
@@ -352,7 +354,7 @@ impl ExtensionHost {
         ComparisonBridge::attach_owner(cx, owner);
         let forge = ForgeBridge::install(cx);
         forge.borrow_mut().configure(
-            AccountStore::at(sources.data_home()),
+            AccountStore::in_data_home(sources.data_home()),
             sources.forge_api_bases().clone(),
         );
 
