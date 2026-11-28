@@ -308,11 +308,6 @@ impl FileEntry {
         &self.path
     }
 
-    /// The path a renamed file had, when it was renamed.
-    pub(crate) fn old_path(&self) -> Option<&str> {
-        self.old_path.as_deref()
-    }
-
     pub(crate) fn change(&self) -> &FileChange {
         &self.change
     }
@@ -379,9 +374,9 @@ pub(crate) fn file_row(
     let tooltip = entry.tooltip();
     let directory = entry.directory().to_owned();
     let second = if directory.is_empty() {
-        entry.change.brief.clone()
+        entry.change.brief().to_owned()
     } else {
-        format!("{} · {directory}", entry.change.brief)
+        format!("{} · {directory}", entry.change.brief())
     };
     div()
         .id(identity::file_row(&entry.id))
