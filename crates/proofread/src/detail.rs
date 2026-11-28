@@ -27,13 +27,10 @@ use proofread_review::{
     Comparison, ComparisonId, ComparisonTools, FileId, Finding, FindingId, FindingTarget, Side,
 };
 
+use crate::GoToFile;
 use crate::files::FileEntry;
 use crate::findings::{self, FindingHandler, PRIVATE_NOTE};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
-use crate::{
-    DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
-    ShowPreviousFile, WORKSPACE_KEY_CONTEXT,
-};
 use gpui_kit::Action as _;
 use gpui_kit::base::StyledExt as _;
 
@@ -43,6 +40,12 @@ use gpui_kit::base::StyledExt as _;
 /// of commits: past this many, the least recently left comparison is forgotten
 /// and falls back to its first file and change.
 const REMEMBERED_COMPARISONS: usize = 64;
+
+/// The keys for reading the diff, said where the diff is. It wraps rather than
+/// truncates, and names each key as typed (`p`, not `P`, which reads as Shift).
+const DIFF_KEYS: &str = "Keys: [ previous file · ] next file · p previous change · n next change · \
+     Enter reads the diff · Esc back to the list · Up/Down PgUp/PgDn Home/End scroll · \
+     Shift+Down selects lines · Ctrl+G go to a file";
 
 /// One line the reviewer picked in the diff, by where it is rather than by a
 /// row: the file's displayed path, the side and the one-based line number.
@@ -966,11 +969,7 @@ impl ReviewDetail {
                     .flex_shrink_0()
                     .label("Files…")
                     .accessibility_label("Go to file")
-                    .tooltip_with_action(
-                        "Go to a changed file by name",
-                        &GoToFile,
-                        Some(WORKSPACE_KEY_CONTEXT),
-                    )
+                    .tooltip("Go to a changed file by name · press Ctrl+G")
                     .on_click(|_, window, cx| {
                         window.dispatch_action(GoToFile.boxed_clone(), cx);
                     }),
@@ -979,7 +978,7 @@ impl ReviewDetail {
                 "proofread-previous-file",
                 IconName::ChevronLeft,
                 "Previous file",
-                Some(&ShowPreviousFile),
+                "[",
                 has_previous_file,
                 cx.listener(|this, _, _, cx| this.show_previous_file(cx)),
             ))
@@ -987,7 +986,7 @@ impl ReviewDetail {
                 "proofread-next-file",
                 IconName::ChevronRight,
                 "Next file",
-                Some(&ShowNextFile),
+                "]",
                 has_next_file,
                 cx.listener(|this, _, _, cx| this.show_next_file(cx)),
             ))
@@ -1025,7 +1024,7 @@ impl ReviewDetail {
                 "proofread-previous-change",
                 IconName::ChevronUp,
                 "Previous change",
-                Some(&ShowPreviousChange),
+                "p",
                 has_previous_change,
                 cx.listener(|this, _, _, cx| this.show_previous_change(cx)),
             ))
@@ -1033,7 +1032,7 @@ impl ReviewDetail {
                 "proofread-next-change",
                 IconName::ChevronDown,
                 "Next change",
-                Some(&ShowNextChange),
+                "n",
                 has_next_change,
                 cx.listener(|this, _, _, cx| this.show_next_change(cx)),
             ))
@@ -1092,22 +1091,20 @@ fn nav_button(
     id: &'static str,
     icon: IconName,
     label: &'static str,
-    action: Option<&dyn gpui_kit::Action>,
+    key: &'static str,
     enabled: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    let button = Button::new(id)
+    // The tooltip names the key as it is typed: the Kit's own key chip shows a
+    // capital letter, which reads as Shift.
+    Button::new(id)
         .icon(Icon::new(icon))
         .xsmall()
         .ghost()
-        .accessibility_label(label);
-    // The tooltip names the key the command has in the pane that owns it.
-    match action {
-        Some(action) => button.tooltip_with_action(label, action, Some(DETAIL_KEY_CONTEXT)),
-        None => button.tooltip(label),
-    }
-    .disabled(!enabled)
-    .on_click(on_click)
+        .accessibility_label(label)
+        .tooltip(format!("{label} · press {key}"))
+        .disabled(!enabled)
+        .on_click(on_click)
 }
 
 impl Render for ReviewDetail {
@@ -1171,6 +1168,21 @@ impl Render for ReviewDetail {
             );
         }
         root = root.child(self.render_nav(nav, cx));
+        root = root.child(
+            div()
+                .id("proofread-keys-hint")
+                .role(Role::Label)
+                .test_support()
+                .aria_label(DIFF_KEYS)
+                .flex_shrink_0()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(DIFF_KEYS),
+        );
         if self.findings.is_some() {
             root = root.child(self.render_finding_strip(cx));
         }

@@ -1521,3 +1521,68 @@ fn a_change_is_a_run_of_changed_lines_marked_in_the_diff_and_leaving_the_file_is
     })
     .expect("step through the changes");
 }
+
+/// What a keyboard reviewer needs to read and move through a review.
+const KEYS: [&str; 8] = [
+    "Up/Down",
+    "Enter",
+    "Esc",
+    "[ previous file",
+    "] next file",
+    "p previous change",
+    "n next change",
+    "Ctrl+G",
+];
+
+fn assert_names_every_key(text: &str, what: &str) {
+    for key in KEYS {
+        assert!(text.contains(key), "{what} names `{key}`: {text}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_keys_for_reading_a_review_are_on_screen_without_a_pointer(cx: &mut TestAppContext) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let viewport = window.viewport_size();
+        // The list's hint wraps rather than truncates, so none of it is lost.
+        let hint = window.find("proofread-files-hint");
+        let text = hint.label().unwrap_or_default().to_owned();
+        assert_names_every_key(&text, "the file list's hint");
+        let line = window.find("proofread-file-indicator").bounds().size.height;
+        assert!(
+            hint.bounds().size.height > line * 2.,
+            "the hint takes as many lines as it needs: {:?}",
+            hint.bounds()
+        );
+        assert!(hint.bounds().bottom() <= viewport.height);
+        // The diff says the same keys beside the file and change controls.
+        let keys = window.find("proofread-keys-hint");
+        assert_names_every_key(keys.label().unwrap_or_default(), "the diff's key line");
+        assert!(
+            keys.bounds().right() <= viewport.width && keys.bounds().bottom() <= viewport.height
+        );
+    })
+    .expect("the keys at laptop width");
+
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    cx.simulate_window_resize(handle, minimum);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let viewport = window.viewport_size();
+        let keys = window.find("proofread-keys-hint");
+        assert_names_every_key(
+            keys.label().unwrap_or_default(),
+            "the key line at the minimum",
+        );
+        assert!(
+            keys.bounds().right() <= viewport.width && keys.bounds().bottom() <= viewport.height,
+            "the key line is inside the minimum window: {:?}",
+            keys.bounds()
+        );
+    })
+    .expect("the keys at the minimum window");
+}

@@ -11,7 +11,12 @@ use proofread_review::FileId;
 use super::*;
 
 /// The commands of the file list, said once where the list is.
-const FILES_HINT: &str = "↑ ↓ choose a file · Enter reads it · Esc comes back · Ctrl+G finds";
+///
+/// It wraps rather than truncates: every key a reviewer needs to read a review
+/// is on screen at any width. Keys are named as typed (`p`, not `P`).
+const FILES_HINT: &str = "Up/Down choose a file · Enter reads it · Esc back to the list · \
+     [ previous file · ] next file · p previous change · n next change · \
+     Ctrl+G go to a file by name · Ctrl+Shift+D compare branches";
 
 /// The title of the file list's pane.
 const FILES_PANE_TITLE: &str = "Changed files";
@@ -161,7 +166,6 @@ impl Proofread {
                     .py_1()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .truncate()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(FILES_HINT),
