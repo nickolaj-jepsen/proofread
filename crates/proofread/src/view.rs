@@ -3255,6 +3255,12 @@ impl Proofread {
             .flex_col()
             .gap_2()
             .min_w_0()
+            // The dialog holds the keyboard for as long as it is open, and
+            // says so with the same outline a focused pane wears.
+            .border_2()
+            .border_color(cx.theme().primary)
+            .rounded_md()
+            .p_1()
             .child(
                 Command::new(&command)
                     .items(items)
@@ -3598,7 +3604,7 @@ impl Proofread {
             ),
             Some(ActiveSource::Sample) => match &self.sample {
                 Some(review) => {
-                    self.comparison_list_body(review_source::sample_sections(review), cx)
+                    self.comparison_list_body(review_source::sample_sections(review), window, cx)
                 }
                 None => render_empty_body(
                     EmptySpec {
@@ -3662,7 +3668,7 @@ impl Proofread {
                         cx,
                     );
                 }
-                self.comparison_list_body(review_source::forge_sections(&reviews), cx)
+                self.comparison_list_body(review_source::forge_sections(&reviews), window, cx)
             }
         }
     }
@@ -3946,7 +3952,11 @@ impl Proofread {
     /// It sits above whichever list is the navigator — the comparisons of a
     /// source, or the changed files of a branch review — so a plugin's groups
     /// stay reachable in both.
-    pub(super) fn groups_outline(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn groups_outline(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let grouping = self.extensions.read(cx).grouping_state();
         if !grouping.is_available() {
             return None;
@@ -3963,6 +3973,7 @@ impl Proofread {
                 problem: self.group_problem.as_deref(),
                 member: member.as_ref(),
                 focus: &self.groups_focus,
+                keyboard: self.groups_focus.contains_focused(window, cx),
             },
             cx.listener(|this, id: &GroupId, window, cx| this.select_group(id, window, cx)),
             step_member,
@@ -3974,9 +3985,10 @@ impl Proofread {
     fn comparison_list_body(
         &self,
         sections: Vec<ReviewSection>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.comparison_list_body_with(sections, None, cx)
+        self.comparison_list_body_with(sections, None, window, cx)
     }
 
     /// The comparison list, with an optional region-owned control after it.
@@ -3984,6 +3996,7 @@ impl Proofread {
         &self,
         sections: Vec<ReviewSection>,
         trailing: Option<AnyElement>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
@@ -3993,7 +4006,7 @@ impl Proofread {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .children(self.groups_outline(cx))
+            .children(self.groups_outline(window, cx))
             .child(
                 div()
                     .id("proofread-history-scroll")
@@ -4035,6 +4048,7 @@ impl Proofread {
                 header_id: "proofread-history-header",
                 title: title.into(),
                 focus: &self.history_focus,
+                inner: &self.groups_focus,
                 key_context: if files {
                     FILES_KEY_CONTEXT
                 } else {
@@ -4059,6 +4073,7 @@ impl Proofread {
                 }),
             },
             body,
+            window,
             cx,
         )
         // The changed-file list's commands: the same file and change steps the
@@ -4142,7 +4157,7 @@ impl Proofread {
                 .children(self.render_resume_notice(cx))
                 .child(self.render_metadata(&entry, cx))
                 .children(self.render_finding_notice(cx))
-                .children(self.render_draft_panel(cx))
+                .children(self.render_draft_panel(window, cx))
                 .child(self.comparison_region(window))
                 // The plugin is an independent bounded region: approving one
                 // adds it below the comparison rather than replacing it.
@@ -4159,7 +4174,7 @@ impl Proofread {
                 .min_w_0()
                 .min_h_0()
                 .children(self.render_resume_notice(cx))
-                .children(self.render_draft_panel(cx))
+                .children(self.render_draft_panel(window, cx))
                 .child(self.comparison_region(window))
                 .child(self.plugin_slot.clone())
                 .into_any_element(),
@@ -4170,7 +4185,7 @@ impl Proofread {
                 .min_w_0()
                 .min_h_0()
                 .children(self.render_resume_notice(cx))
-                .children(self.render_draft_panel(cx))
+                .children(self.render_draft_panel(window, cx))
                 .child(render_empty_body(
                     EmptySpec {
                         id: "proofread-detail-empty",
@@ -4189,11 +4204,13 @@ impl Proofread {
                 header_id: "proofread-detail-header",
                 title: DETAIL_PANE_TITLE.into(),
                 focus: &self.detail_focus,
+                inner: &self.draft_focus,
                 key_context: DETAIL_KEY_CONTEXT,
                 trailing: (self.follow.is_some() || self.detail.read(cx).has_comparison())
                     .then(|| self.render_detail_commands(cx)),
             },
             body,
+            window,
             cx,
         )
         .on_action(cx.listener(|this, _: &ShowPreviousFile, _, cx| {
@@ -4994,6 +5011,9 @@ struct PaneSpec<'a> {
     title: gpui_kit::SharedString,
     /// The focus handle this pane owns as a tab stop.
     focus: &'a FocusHandle,
+    /// A region inside the pane that draws its own outline while it holds the
+    /// keyboard, so the pane does not claim the keyboard as well.
+    inner: &'a FocusHandle,
     /// The key context the pane's commands dispatch in.
     key_context: &'static str,
     /// A region-owned control bank at the trailing edge of the heading band.
@@ -5004,19 +5024,30 @@ struct PaneSpec<'a> {
 fn render_pane(
     spec: PaneSpec<'_>,
     body: impl IntoElement,
+    window: &Window,
     cx: &App,
 ) -> impl gpui_kit::StatefulInteractiveElement + IntoElement {
     let theme = cx.theme();
+    let has_keyboard =
+        spec.focus.contains_focused(window, cx) && !spec.inner.contains_focused(window, cx);
     div()
         .id(spec.pane_id)
         .role(Role::Region)
         .test_support()
         .track_focus(spec.focus)
         .tab_stop(true)
-        // Own the visible focus on the pane surface itself: a tint needs no
-        // inset, so focusing never shifts a pane's content and no ancestor
-        // can clip it the way it would clip an outward ring.
-        .focus(|style| style.bg(theme.muted))
+        // The pane that has the keyboard wears an inset outline in the
+        // foreground-strength `primary`. The border is always reserved (clear
+        // at rest), so focusing never shifts content, and being inside the
+        // pane's own box no clipping ancestor can cut it off. Anything inside
+        // the pane holding the keyboard (the diff's body, a button) means the
+        // pane has it.
+        .border_2()
+        .border_color(if has_keyboard {
+            theme.primary
+        } else {
+            gpui_kit::transparent_black()
+        })
         .key_context(spec.key_context)
         .aria_label(spec.title.clone())
         .flex()

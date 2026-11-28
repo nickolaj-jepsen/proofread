@@ -1851,3 +1851,460 @@ fn the_full_revision_ids_of_a_review_can_be_copied(cx: &mut TestAppContext) {
     })
     .expect("copy the ids");
 }
+
+/// A frame of the window as painted: the outlines a reviewer's eye can find.
+///
+/// GPUI paints a plain border as four solid strips that share the box's
+/// bounds and are each masked to their own side, so an outline is found as
+/// four such strips of one color around exactly the box asked about.
+mod painted {
+    use gpui_kit::{Bounds, Hsla, Pixels, Window};
+
+    /// An outline drawn on all four sides of one box.
+    pub struct Outline {
+        /// The thinnest of its four sides, in window pixels.
+        pub thickness: f32,
+        pub color: Hsla,
+        /// The solid surface the outline is drawn over.
+        pub backdrop: Hsla,
+    }
+
+    fn luminance(color: Hsla) -> f32 {
+        let rgb = gpui_kit::Rgba::from(color);
+        let channel = |value: f32| {
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
+    }
+
+    /// `top` laid over the opaque `bottom`.
+    fn over(top: Hsla, bottom: Hsla) -> Hsla {
+        let (t, b) = (gpui_kit::Rgba::from(top), gpui_kit::Rgba::from(bottom));
+        gpui_kit::Rgba {
+            r: t.r * t.a + b.r * (1. - t.a),
+            g: t.g * t.a + b.g * (1. - t.a),
+            b: t.b * t.a + b.b * (1. - t.a),
+            a: 1.,
+        }
+        .into()
+    }
+
+    /// The WCAG contrast ratio of two opaque colors.
+    pub fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        let (light, dark) = if a > b { (a, b) } else { (b, a) };
+        (light + 0.05) / (dark + 0.05)
+    }
+
+    /// `[left, top, right, bottom]` in window pixels.
+    fn edges(bounds: Bounds<Pixels>) -> [f32; 4] {
+        [
+            f32::from(bounds.left()),
+            f32::from(bounds.top()),
+            f32::from(bounds.right()),
+            f32::from(bounds.bottom()),
+        ]
+    }
+
+    /// The nearest solid surface painted before quad `first` that covers `want`.
+    fn backdrop_before(quads: &[gpui_kit::Quad], first: usize, want: [f32; 4], scale: f32) -> Hsla {
+        quads[..first]
+            .iter()
+            .rev()
+            .filter(|below| {
+                let bounds = [
+                    below.bounds.left().0 / scale,
+                    below.bounds.top().0 / scale,
+                    below.bounds.right().0 / scale,
+                    below.bounds.bottom().0 / scale,
+                ];
+                bounds[0] <= want[0] + 1.5
+                    && bounds[1] <= want[1] + 1.5
+                    && bounds[2] >= want[2] - 1.5
+                    && bounds[3] >= want[3] - 1.5
+            })
+            .filter_map(|below| below.background.as_solid())
+            .find(|solid| solid.a > 0.99)
+            .unwrap_or(gpui_kit::white())
+    }
+
+    /// The outlines of the last painted frame that surround exactly `target`.
+    pub fn outlines_around(window: &Window, target: Bounds<Pixels>, slack: f32) -> Vec<Outline> {
+        let scale = window.scale_factor();
+        let want = edges(target);
+        let near = |a: f32, b: f32| (a - b).abs() <= slack;
+        let quads = window.painted_quads();
+        // Each solid strip over the box: (side, thickness, color, index).
+        let mut strips: Vec<(usize, f32, Hsla, usize)> = Vec::new();
+        for (index, quad) in quads.iter().enumerate() {
+            let Some(color) = quad.background.as_solid().filter(|color| color.a >= 0.4) else {
+                continue;
+            };
+            let outer = [
+                quad.bounds.left().0 / scale,
+                quad.bounds.top().0 / scale,
+                quad.bounds.right().0 / scale,
+                quad.bounds.bottom().0 / scale,
+            ];
+            if !(0..4).all(|side| near(outer[side], want[side])) {
+                continue;
+            }
+            let mask = [
+                quad.content_mask.bounds.left().0 / scale,
+                quad.content_mask.bounds.top().0 / scale,
+                quad.content_mask.bounds.right().0 / scale,
+                quad.content_mask.bounds.bottom().0 / scale,
+            ];
+            let (width, height) = (want[2] - want[0], want[3] - want[1]);
+            // A strip hugs one side and spans most of it (the left and right
+            // strips stop short of the corners the top and bottom ones cover).
+            let (mask_width, mask_height) = (mask[2] - mask[0], mask[3] - mask[1]);
+            let sides = [
+                (
+                    0,
+                    near(mask[0], want[0]) && mask_height >= height / 2.,
+                    mask_width,
+                    width,
+                ),
+                (
+                    1,
+                    near(mask[1], want[1]) && mask_width >= width / 2.,
+                    mask_height,
+                    height,
+                ),
+                (
+                    2,
+                    near(mask[2], want[2]) && mask_height >= height / 2.,
+                    mask_width,
+                    width,
+                ),
+                (
+                    3,
+                    near(mask[3], want[3]) && mask_width >= width / 2.,
+                    mask_height,
+                    height,
+                ),
+            ];
+            for (side, hugs, thickness, span) in sides {
+                if hugs && thickness < span / 2. {
+                    strips.push((side, thickness, color, index));
+                }
+            }
+        }
+        let mut outlines = Vec::new();
+        // A rounded border is one quad that keeps its widths.
+        for (index, quad) in quads.iter().enumerate() {
+            let widths = quad.border_widths;
+            let thickness = [widths.top.0, widths.right.0, widths.bottom.0, widths.left.0]
+                .into_iter()
+                .fold(f32::MAX, f32::min)
+                / scale;
+            let outer = [
+                quad.bounds.left().0 / scale,
+                quad.bounds.top().0 / scale,
+                quad.bounds.right().0 / scale,
+                quad.bounds.bottom().0 / scale,
+            ];
+            if thickness > 0.
+                && quad.border_color.a >= 0.4
+                && (0..4).all(|side| near(outer[side], want[side]))
+            {
+                let backdrop = backdrop_before(&quads, index, want, scale);
+                outlines.push(Outline {
+                    thickness,
+                    color: over(quad.border_color, backdrop),
+                    backdrop,
+                });
+            }
+        }
+        for &(_, _, color, _) in &strips {
+            let same: Vec<_> = strips.iter().filter(|strip| strip.2 == color).collect();
+            if !(0..4).all(|side| same.iter().any(|strip| strip.0 == side)) {
+                continue;
+            }
+            let thickness = (0..4)
+                .map(|side| {
+                    same.iter()
+                        .filter(|strip| strip.0 == side)
+                        .map(|strip| strip.1)
+                        .fold(0., f32::max)
+                })
+                .fold(f32::MAX, f32::min);
+            let first = same.iter().map(|strip| strip.3).min().unwrap_or_default();
+            let backdrop = backdrop_before(&quads, first, want, scale);
+            outlines.push(Outline {
+                thickness,
+                color: over(color, backdrop),
+                backdrop,
+            });
+            break;
+        }
+        outlines
+    }
+}
+
+/// The least thickness, in pixels, of a focus outline, and the least contrast
+/// it has against the surface it is drawn over (WCAG 2.2 non-text contrast).
+const FOCUS_MIN_THICKNESS: f32 = 2.;
+const FOCUS_MIN_CONTRAST: f32 = 3.;
+
+/// The focus outline of the region with this element id, if it paints one that
+/// a person could see.
+fn focus_outline_of(window: &Window, id: &'static str) -> Option<painted::Outline> {
+    let bounds = window.find(id).bounds();
+    painted::outlines_around(window, bounds, 1.5)
+        .into_iter()
+        .find(|outline| {
+            outline.thickness >= FOCUS_MIN_THICKNESS
+                && painted::contrast(outline.color, outline.backdrop) >= FOCUS_MIN_CONTRAST
+        })
+}
+
+#[gpui_kit::test]
+fn the_region_that_has_the_keyboard_is_outlined_and_the_outline_moves_with_it(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-history-header", cx);
+        window.render_frame(cx);
+        assert!(
+            focus_outline_of(window, "proofread-history-pane").is_some(),
+            "the file list with the keyboard is outlined"
+        );
+        assert!(
+            focus_outline_of(window, "proofread-detail-pane").is_none(),
+            "the diff without the keyboard is not"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            focus_outline_of(window, "proofread-detail-pane").is_some(),
+            "Enter moves the outline to the diff"
+        );
+        assert!(
+            focus_outline_of(window, "proofread-history-pane").is_none(),
+            "and takes it from the list"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(focus_outline_of(window, "proofread-history-pane").is_some());
+        assert!(focus_outline_of(window, "proofread-detail-pane").is_none());
+    })
+    .expect("move the keyboard between the list and the diff");
+}
+
+/// The outline a person sees around `bounds`, whatever draws it: thick enough
+/// and in enough contrast with what is behind it.
+fn visible_outline_around(window: &Window, bounds: gpui_kit::Bounds<gpui_kit::Pixels>) -> bool {
+    painted::outlines_around(window, bounds, 6.)
+        .iter()
+        .any(|outline| {
+            outline.thickness >= FOCUS_MIN_THICKNESS
+                && painted::contrast(outline.color, outline.backdrop) >= FOCUS_MIN_CONTRAST
+        })
+}
+
+#[gpui_kit::test]
+fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_is(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-history-header", cx);
+        // With the draft open, its own buttons join the tour.
+        window.press("ctrl-alt-d", cx);
+        window.render_frame(cx);
+        let mut buttons = std::collections::BTreeSet::new();
+        for step in 0..60 {
+            window.press("tab", cx);
+            window.render_frame(cx);
+            for element in window
+                .elements()
+                .into_iter()
+                .filter(|element| element.focused() == Some(true))
+            {
+                let name = element.label().unwrap_or_default().to_owned();
+                match element.role() {
+                    Some(Role::Button) => {
+                        buttons.insert(name.clone());
+                        assert!(
+                            visible_outline_around(window, element.bounds()),
+                            "step {step}: the button {name:?} has the keyboard but shows no \
+                             outline of {FOCUS_MIN_THICKNESS}px at {FOCUS_MIN_CONTRAST}:1"
+                        );
+                    }
+                    Some(Role::Region) => {
+                        // The draft panel, inside the diff's pane, takes the
+                        // outline from the pane while it holds the keyboard.
+                        let drawn = visible_outline_around(window, element.bounds())
+                            || window
+                                .try_find("proofread-draft-panel")
+                                .is_some_and(|draft| {
+                                    draft.focused() == Some(true)
+                                        && visible_outline_around(window, draft.bounds())
+                                });
+                        assert!(
+                            drawn,
+                            "step {step}: the region {name:?} has the keyboard but shows no outline"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            buttons.len() >= 12,
+            "the tour reached the controls: {buttons:?}"
+        );
+        assert!(window.try_find("proofread-draft-panel").is_some());
+    })
+    .expect("tab through the window");
+}
+
+/// Whether the selected row carries a solid bar down its leading edge, at
+/// least 3px wide, in strong contrast with the row's own surface.
+fn selected_row_has_focus_bar(window: &Window) -> bool {
+    let scale = window.scale_factor();
+    let row = window
+        .find_all_by_role(Role::ListItem)
+        .into_iter()
+        .find(|row| row.selected() == Some(true) && row.visible())
+        .expect("a selected row")
+        .bounds();
+    let quads = window.painted_quads();
+    quads.iter().enumerate().any(|(index, quad)| {
+        let (left, top) = (quad.bounds.left().0 / scale, quad.bounds.top().0 / scale);
+        let (width, height) = (
+            quad.bounds.size.width.0 / scale,
+            quad.bounds.size.height.0 / scale,
+        );
+        let Some(color) = quad.background.as_solid().filter(|color| color.a > 0.99) else {
+            return false;
+        };
+        let surface = quads[..index]
+            .iter()
+            .rev()
+            .filter(|below| {
+                below.bounds.left().0 / scale <= left + 0.5
+                    && below.bounds.top().0 / scale <= top + 0.5
+                    && below.bounds.bottom().0 / scale >= (top + height) - 0.5
+            })
+            .find_map(|below| below.background.as_solid().filter(|c| c.a > 0.99))
+            .unwrap_or(gpui_kit::white());
+        (left - f32::from(row.left())).abs() <= 1.
+            && (top - f32::from(row.top())).abs() <= 3.
+            && (3. ..=8.).contains(&width)
+            && height >= f32::from(row.size.height) - 4.
+            && painted::contrast(color, surface) >= FOCUS_MIN_CONTRAST
+    })
+}
+
+#[gpui_kit::test]
+fn the_selected_file_looks_different_when_the_list_has_the_keyboard_than_when_it_does_not(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-history-header", cx);
+        window.render_frame(cx);
+        assert!(
+            selected_row_has_focus_bar(window),
+            "with the keyboard in the list the selected row carries a bar"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            !selected_row_has_focus_bar(window),
+            "with the keyboard in the diff the same row shows no bar: it is selected, not live"
+        );
+        assert_eq!(
+            selected_row(window).map(|_| true),
+            Some(true),
+            "it is still the selected row"
+        );
+    })
+    .expect("compare the selected row in both states");
+}
+
+#[gpui_kit::test]
+fn the_draft_panel_is_outlined_while_it_has_the_keyboard_and_gives_it_back(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-history-header", cx);
+        window.press("ctrl-alt-d", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("proofread-draft-panel").focused(), Some(true));
+        assert!(
+            focus_outline_of(window, "proofread-draft-panel").is_some(),
+            "the draft that has the keyboard is outlined"
+        );
+        assert!(
+            focus_outline_of(window, "proofread-history-pane").is_none(),
+            "and the list that lost it is not"
+        );
+        assert!(
+            focus_outline_of(window, "proofread-detail-pane").is_none(),
+            "nor is the pane around the draft: one outline says one place"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-draft-panel").is_none());
+        assert!(
+            focus_outline_of(window, "proofread-detail-pane").is_some(),
+            "closing the draft hands the outline to the diff it was written about"
+        );
+    })
+    .expect("open and close the draft");
+}
+
+#[gpui_kit::test]
+fn a_dialog_that_has_the_keyboard_is_outlined_and_the_outline_goes_when_it_closes(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the picker");
+    // Let the dialog finish appearing: a fading dialog paints nothing yet.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            visible_outline_around(window, window.find("proofread-picker").bounds()),
+            "the open picker is outlined where the keyboard is"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .expect("close the picker");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-picker").is_none());
+        assert!(
+            focus_outline_of(window, "proofread-history-pane").is_some(),
+            "closing it returns the outline to the list"
+        );
+    })
+    .expect("after the picker");
+}

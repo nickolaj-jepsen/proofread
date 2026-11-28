@@ -126,6 +126,7 @@ impl Proofread {
                 let detail = this.detail.read(cx);
                 let selected = detail.selected_file_index();
                 let entries = detail.file_entries();
+                let keyboard = this.history_focus.contains_focused(window, cx);
                 range
                     .filter_map(|index| {
                         entries.get(index).map(|entry| {
@@ -133,6 +134,7 @@ impl Proofread {
                                 entry,
                                 detail.finding_count(entry.id()),
                                 selected == Some(index),
+                                keyboard,
                                 on_select.clone(),
                                 window,
                                 cx,
@@ -151,7 +153,7 @@ impl Proofread {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .children(self.groups_outline(cx))
+            .children(self.groups_outline(window, cx))
             .child(div().flex().flex_1().min_w_0().min_h_0().child(list))
             .child(
                 // The keys a keyboard-only reviewer needs, where they are looking:

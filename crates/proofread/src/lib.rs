@@ -200,6 +200,10 @@ pub fn min_window_size(cx: &App) -> Size<Pixels> {
 /// Call this once, before opening a window.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    // The Kit's default focus ring is a pale grey at half strength, which a
+    // reviewer cannot find on a white window. Every control's ring takes the
+    // text colour instead, so it contrasts with the surface in either theme.
+    gpui_kit::component::Theme::update(cx, |theme| theme.ring = theme.foreground);
     // The script runtime needs its base layer and style surface before a
     // plugin view can be instantiated.
     proofread_extensions::init(cx);

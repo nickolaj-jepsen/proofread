@@ -19,7 +19,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _, rems,
+    prelude::FluentBuilder as _, px, rems,
 };
 use proofread_review::{ChangedFile, Content, FileId, FileSide, FileStatus};
 
@@ -364,6 +364,7 @@ pub(crate) fn file_row(
     entry: &FileEntry,
     findings: usize,
     selected: bool,
+    keyboard: bool,
     on_select: SelectHandler,
     window: &Window,
     cx: &App,
@@ -391,6 +392,7 @@ pub(crate) fn file_row(
             ),
         })
         .aria_selected(selected)
+        .relative()
         .flex_shrink_0()
         // The list gives a row the width of its viewport only if the row asks
         // for it: otherwise a long path is measured at its natural width and the
@@ -409,6 +411,20 @@ pub(crate) fn file_row(
         .when(!selected, |this| {
             this.hover(|style| style.bg(theme.list_hover))
                 .text_color(theme.foreground)
+        })
+        // The selected row is the one the keys act on only while the list has
+        // the keyboard, and then it says so with a solid bar down its leading
+        // edge and a bolder name; otherwise it is only the file on show.
+        .when(selected && keyboard, |this| {
+            this.font_semibold().child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(4.))
+                    .bg(theme.primary),
+            )
         })
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)

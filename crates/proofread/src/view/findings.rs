@@ -676,7 +676,11 @@ impl Proofread {
     }
 
     /// The private draft: every finding of this review, with a way to each.
-    pub(super) fn render_draft_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_draft_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.findings.panel_open() {
             return None;
         }
@@ -808,12 +812,17 @@ impl Proofread {
                 .track_focus(&self.draft_focus)
                 .tab_stop(true)
                 .key_context(crate::DRAFT_KEY_CONTEXT)
-                .focus(|style| style.bg(theme.muted))
+                // The outline is inset and always reserved, so the panel does
+                // not move when it takes or loses the keyboard.
+                .border_2()
+                .border_color(if self.draft_focus.contains_focused(window, cx) {
+                    theme.primary
+                } else {
+                    gpui_kit::transparent_black()
+                })
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .border_b_1()
-                .border_color(theme.border)
                 .child(
                     div()
                         .id("proofread-draft-heading")
