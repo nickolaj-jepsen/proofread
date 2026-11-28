@@ -1144,3 +1144,25 @@ mod tests {
         assert_eq!(describe_time(1_709_543_520), "2024-03-04 09:12 UTC");
     }
 }
+
+#[cfg(test)]
+mod path_pin {
+    use std::path::PathBuf;
+
+    use proofread_review::{ReviewId, ReviewSourceId};
+
+    use super::*;
+
+    /// The file a review lives in is a promise to earlier builds: a changed
+    /// digest or name would orphan what is already on disk.
+    #[test]
+    fn a_reviews_file_keeps_the_name_earlier_builds_gave_it() {
+        let store = CoverageStore::beside(&StateStore::at("/state/workspace.json"));
+        let source = ReviewSourceId::new("git/repo");
+        let review = ReviewId::new("main..two");
+        assert_eq!(
+            store.file(&source, &review),
+            PathBuf::from("/state/coverage/989beb5857cfc30ecc2f4bef0619dec3.json")
+        );
+    }
+}
