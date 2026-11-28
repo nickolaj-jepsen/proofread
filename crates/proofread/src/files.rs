@@ -82,6 +82,10 @@ fn opaque_side(side: &FileSide) -> Option<Opaque> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileChange {
     glyph: &'static str,
+    /// Whether the diff's own file header says all there is to say: a text
+    /// file added, deleted or modified. Anything else — a rename, a mode change,
+    /// a file with no text — is something an empty-looking diff could hide.
+    plain: bool,
     /// The kind of change in words: `Renamed from a.rs, no content change`.
     kind: String,
     /// Why there is no text diff, when there is none to show.
@@ -145,8 +149,14 @@ impl FileChange {
             kind.push_str(", no text diff");
         }
         let reason = no_text_diff.then(|| reason(file, opaque));
+        let plain = opaque.is_none()
+            && matches!(
+                file.status(),
+                FileStatus::Added | FileStatus::Deleted | FileStatus::Modified
+            );
         Self {
             glyph,
+            plain,
             kind,
             reason,
         }
@@ -155,6 +165,12 @@ impl FileChange {
     /// The one-letter or one-symbol mark of the change kind.
     pub(crate) fn glyph(&self) -> &'static str {
         self.glyph
+    }
+
+    /// Whether the change is an ordinary text edit the diff speaks for itself
+    /// about.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.plain
     }
 
     /// The kind of change in words.
@@ -235,6 +251,7 @@ impl FileEntry {
             old_path: None,
             change: FileChange {
                 glyph: "?",
+                plain: true,
                 kind: "Changed".to_owned(),
                 reason: None,
             },

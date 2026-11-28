@@ -610,3 +610,68 @@ fn a_narrow_window_reaches_any_file_by_name_from_the_keyboard_or_the_pointer(
     })
     .expect("the chosen file");
 }
+
+/// Select the file row with this label by a real pointer click.
+fn select_row(window: &mut Window, label: &str, cx: &mut gpui_kit::App) {
+    window.render_frame(cx);
+    let row = window
+        .find_all_by_label(label)
+        .into_iter()
+        .find(|row| row.visible() && row.role() == Some(Role::ListItem))
+        .unwrap_or_else(|| panic!("a visible row labelled `{label}`"));
+    click_element(window, &row, cx);
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppContext) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+
+    cx.update_window(handle, |_, window, cx| {
+        select_row(window, "Renamed from guide.txt, no content change: docs/guide.txt", cx);
+        assert_eq!(
+            label_of(window, "proofread-file-banner").as_deref(),
+            Some("Renamed from guide.txt, no content change: docs/guide.txt"),
+            "a rename without edits says it is a rename, not an empty diff"
+        );
+        assert!(
+            window.try_find("proofread-no-text-diff").is_none(),
+            "a rename is a text change: nothing claims the diff is missing"
+        );
+
+        select_row(window, "Mode changed 100644 → 100755, content unchanged: script.sh", cx);
+        assert_eq!(
+            label_of(window, "proofread-file-banner").as_deref(),
+            Some("Mode changed 100644 → 100755, content unchanged: script.sh")
+        );
+
+        select_row(window, "Modified, binary file, no text diff: assets/logo.bin", cx);
+        let reason = label_of(window, "proofread-no-text-diff").expect("the reason is stated");
+        assert!(
+            reason.contains("binary file")
+                && reason.contains("no text diff")
+                && reason.contains("not unchanged"),
+            "the detail says why there is nothing to read as text: {reason}"
+        );
+        assert_eq!(
+            label_of(window, "proofread-file-banner").as_deref(),
+            Some("Modified, binary file, no text diff: assets/logo.bin")
+        );
+
+        select_row(window, "Modified, too large to load, no text diff: big.txt", cx);
+        let reason = label_of(window, "proofread-no-text-diff").expect("the reason is stated");
+        assert!(
+            reason.contains("too large to load") && reason.contains("600000 bytes"),
+            "an oversized file says so and how big it is: {reason}"
+        );
+
+        select_row(window, "Modified: src/lib.rs", cx);
+        assert!(
+            window.try_find("proofread-file-banner").is_none()
+                && window.try_find("proofread-no-text-diff").is_none(),
+            "an ordinary text edit speaks through its diff"
+        );
+    })
+    .expect("read the files with no text diff");
+}

@@ -955,26 +955,27 @@ impl Render for ReviewDetail {
             );
         }
         root = root.child(self.render_nav(nav, cx));
-        let selected = self.selected_entry();
-        root = root.when_some(selected.clone(), |this, entry| {
+        // A change the diff's own header cannot be trusted to make plain — a
+        // rename, a mode change, a file with no text — is named above it, so a
+        // rename with no edits is never an empty diff and a file with no text
+        // diff is never an unchanged one.
+        let selected = self
+            .selected_entry()
+            .filter(|entry| !entry.change().is_plain());
+        root = root.when_some(selected, |this, entry| {
             this.child(Self::render_file_banner(&entry, cx))
         });
         if !self.unsupported.is_empty() {
             root = root.child(self.render_unsupported(cx));
         }
-        // A selected file with no text diff says so instead of leaving the
-        // diff of whichever file was scrolled to last under its name.
-        match selected.as_ref().and_then(|entry| entry.change().reason()) {
-            Some(reason) => root.child(Self::render_no_text_diff(reason, cx)),
-            None => root.child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(Diff::new(&self.diff)),
-            ),
-        }
+        root.child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(Diff::new(&self.diff)),
+        )
     }
 }
 
@@ -985,10 +986,10 @@ impl ReviewDetail {
         shown.entries.get(shown.selected_file).cloned()
     }
 
-    /// What the selected file is and what kind of change it is, always in view
-    /// above its diff: the path is shortened in the middle, never the end, and
-    /// what changed is said in words, so a rename with no edits is never an
-    /// empty diff and a file with no text diff is never an unchanged one.
+    /// What the selected file is and what kind of change it is, in one line
+    /// above its diff. The path is shortened in the middle, never the end, and
+    /// the kind of change — the part an empty-looking diff would hide — is the
+    /// last thing to give way.
     fn render_file_banner(entry: &FileEntry, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let tooltip = match entry.old_path() {
@@ -1002,38 +1003,36 @@ impl ReviewDetail {
             .aria_label(entry.label())
             .flex_shrink_0()
             .flex()
-            .items_center()
-            .gap_2()
+            .flex_col()
             .px_3()
             .py_1()
             .border_b_1()
             .border_color(theme.border)
+            .text_xs()
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
             .child(
                 div()
-                    .flex_shrink_0()
-                    .w(rems(1.))
-                    .text_center()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(theme.muted_foreground)
-                    .child(entry.change().glyph()),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(rems(1.))
+                            .text_center()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child(entry.change().glyph()),
+                    )
                     .child(
                         div()
                             .min_w_0()
+                            .flex_shrink(2.)
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis_middle()
-                            .text_xs()
                             .font_medium()
                             .text_color(theme.foreground)
                             .child(entry.path().to_owned()),
@@ -1041,29 +1040,27 @@ impl ReviewDetail {
                     .child(
                         div()
                             .min_w_0()
+                            .flex_shrink(1.)
                             .truncate()
-                            .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(entry.change().kind().to_owned()),
                     ),
             )
-    }
-
-    /// The statement in the diff's place for a file with no text diff.
-    fn render_no_text_diff(reason: &str, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .id("proofread-no-text-diff")
-            .role(Role::Status)
-            .test_support()
-            .aria_label(reason.to_owned())
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .p_4()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .child(reason.to_owned())
+            .when_some(entry.change().reason().map(str::to_owned), |this, reason| {
+                // Why there is no text diff, in the selected file's own band: it
+                // is not an empty diff and not an unchanged file.
+                this.child(
+                    div()
+                        .id("proofread-no-text-diff")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(reason.clone())
+                        .pl(rems(1.5))
+                        .line_clamp(2)
+                        .text_color(theme.muted_foreground)
+                        .child(reason),
+                )
+            })
     }
 
     /// A bounded band naming each file the built-in text comparison cannot
