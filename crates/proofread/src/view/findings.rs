@@ -126,9 +126,11 @@ impl Proofread {
             DetailEvent::Edit(id) => self.edit_finding(id, window, cx),
             DetailEvent::Remove(id) => self.remove_finding(id, cx),
             DetailEvent::SetCoverageMode(mode) => self.set_coverage_mode(*mode, cx),
-            DetailEvent::LeftAfterItsEnd { comparison, file } => {
-                self.mark_left_file(comparison, file, cx);
-            }
+            DetailEvent::LeftAfterItsEnd {
+                review,
+                file,
+                change,
+            } => self.mark_left_file(review, file, change.clone(), cx),
         }
     }
 

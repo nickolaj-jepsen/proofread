@@ -346,6 +346,8 @@ pub(crate) struct CoverageView {
     pub(crate) marks: std::collections::HashMap<FileId, FileMark>,
     pub(crate) progress: Option<Progress>,
     pub(crate) notice: Option<String>,
+    /// The review whose marks these are.
+    pub(crate) review: Option<(ReviewSourceId, ReviewId)>,
 }
 
 impl CoverageView {
@@ -507,6 +509,10 @@ impl Coverage {
             marks,
             progress: self.progress(),
             notice: self.notice_for(selected).map(str::to_owned),
+            review: self
+                .scope
+                .as_ref()
+                .map(|scope| (scope.source.clone(), scope.review.clone())),
         })
     }
 
@@ -589,6 +595,47 @@ impl Coverage {
         let Some(change) = self.change_of(file).cloned() else {
             return Ok(false);
         };
+        self.mark_change(file, change, source)
+    }
+
+    /// Mark `change` of `file` reviewed in the review `review`, which need not
+    /// be the one on screen: a file is marked for the review it was left in
+    /// even when leaving it opened another. Returns whether the review on
+    /// screen gained a mark.
+    pub(crate) fn mark_in(
+        &mut self,
+        review: &(ReviewSourceId, ReviewId),
+        file: &FileId,
+        change: ChangeIdentity,
+        source: CoverageSource,
+    ) -> bool {
+        let open = self
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scope.source == review.0 && scope.review == review.1);
+        if open {
+            return matches!(self.mark_change(file, change, source), Ok(true));
+        }
+        if let Some(store) = &self.store {
+            let mut record = store.load(&review.0, &review.1);
+            if matches!(
+                record.mark(self.mode, file.clone(), change, source, now()),
+                Ok(true)
+            ) {
+                // Not kept is not said: the reviewer is elsewhere, and what was
+                // never shown as marked is not lost.
+                let _ = store.save(&record);
+            }
+        }
+        false
+    }
+
+    fn mark_change(
+        &mut self,
+        file: &FileId,
+        change: ChangeIdentity,
+        source: CoverageSource,
+    ) -> Result<bool, CoverageError> {
         let Some(record) = self.record.as_mut() else {
             return Ok(false);
         };

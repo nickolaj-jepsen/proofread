@@ -69,23 +69,22 @@ impl Proofread {
     /// The reviewer moved off a file whose end the automatic rule saw: mark it,
     /// for the change that was on screen, unless it is already reviewed.
     ///
-    /// Made at the moment of leaving, only while Automatic is still the mode
-    /// and the review the file belongs to is still the one coverage follows.
+    /// Made at the moment of leaving and only while Automatic is still the
+    /// mode, in the review the file was left in.
     pub(super) fn mark_left_file(
         &mut self,
-        comparison: &proofread_review::ComparisonId,
+        review: &(proofread_review::ReviewSourceId, proofread_review::ReviewId),
         file: &FileId,
+        change: proofread_review::ChangeIdentity,
         cx: &mut Context<Self>,
     ) {
-        if self.coverage.mode() != CoverageMode::Automatic
-            || self.coverage.comparison() != Some(comparison)
-        {
+        if self.coverage.mode() != CoverageMode::Automatic {
             return;
         }
-        if matches!(
-            self.coverage.mark(file, CoverageSource::Automatic),
-            Ok(true)
-        ) {
+        if self
+            .coverage
+            .mark_in(review, file, change, CoverageSource::Automatic)
+        {
             self.push_coverage(cx);
         }
     }

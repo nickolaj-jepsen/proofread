@@ -24,8 +24,8 @@ use gpui_kit::{
 };
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
-    Comparison, ComparisonId, ComparisonTools, CoverageMode, FileId, Finding, FindingId,
-    FindingTarget, Side,
+    ChangeIdentity, Comparison, ComparisonId, ComparisonTools, CoverageMode, FileId, Finding,
+    FindingId, FindingTarget, ReviewId, ReviewSourceId, Side,
 };
 
 use crate::coverage::{CoverageView, FileMark};
@@ -84,9 +84,25 @@ pub(crate) enum DetailEvent {
     /// The reviewer moved off a file in Automatic coverage after the end of its
     /// displayed diff had been on screen while it was the file on show.
     LeftAfterItsEnd {
-        comparison: ComparisonId,
+        /// The review whose coverage the file belongs to.
+        review: (ReviewSourceId, ReviewId),
         file: FileId,
+        /// The change that was displayed.
+        change: ChangeIdentity,
     },
+}
+
+/// Why the visit to a file may have ended.
+#[derive(Clone, Copy)]
+enum Leaving<'a> {
+    /// Another file was selected, or the comparison was shown again.
+    Selection,
+    /// This comparison is being replaced by (or prepared again as) the one named.
+    Replaced(&'a ComparisonId),
+    /// The reviewer left the review altogether.
+    Cleared,
+    /// What was to be shown could not be: nothing was navigated.
+    Failed,
 }
 
 /// What Automatic coverage has seen of the one file the reviewer is on.
@@ -95,8 +111,11 @@ pub(crate) enum DetailEvent {
 /// over before a frame drew it has none, so mere selection cannot mark it.
 #[derive(Clone, Debug)]
 struct Visit {
+    review: (ReviewSourceId, ReviewId),
     comparison: ComparisonId,
     file: FileId,
+    /// The change of the file that was displayed.
+    change: ChangeIdentity,
     /// The end of the file's displayed diff was inside the diff's viewport in
     /// a painted frame of this visit.
     end_shown: bool,
@@ -413,6 +432,27 @@ impl ReviewDetail {
             .is_some_and(|view| view.mode == CoverageMode::Automatic)
     }
 
+    /// A visit to the selected file: what is needed to mark it later, or `None`
+    /// where there is no review or no change to mark.
+    fn visit_of_selected(&self, end_shown: bool, unmarked: bool) -> Option<Visit> {
+        let review = self.coverage.as_ref()?.review.clone()?;
+        let comparison = self.comparison.as_ref()?;
+        let file = self.selected_file_id()?;
+        let change = comparison
+            .files()
+            .iter()
+            .find(|changed| changed.id() == &file)
+            .map(ChangeIdentity::of)?;
+        Some(Visit {
+            review,
+            comparison: comparison.id().clone(),
+            file,
+            change,
+            end_shown,
+            unmarked,
+        })
+    }
+
     /// The end of the displayed diff of the file at `path` was painted, and was
     /// or was not inside the diff's viewport. Seeing it once is enough: having
     /// seen the end, scrolling back up does not take it back.
@@ -423,22 +463,14 @@ impl ReviewDetail {
         {
             return;
         }
-        let (Some(comparison), Some(file)) = (
-            self.comparison.as_ref().map(|held| held.id().clone()),
-            self.selected_file_id(),
-        ) else {
-            return;
-        };
-        let visit = match &mut self.visit {
-            Some(visit) if visit.file == file && visit.comparison == comparison => visit,
-            slot => slot.insert(Visit {
-                comparison,
-                file,
-                end_shown: false,
-                unmarked: false,
-            }),
-        };
-        if !visit.end_shown && !visit.unmarked {
+        let selected = self.selected_file_id();
+        if self.visit.as_ref().map(|visit| &visit.file) != selected.as_ref() {
+            self.visit = self.visit_of_selected(false, false);
+        }
+        if let Some(visit) = &mut self.visit
+            && !visit.end_shown
+            && !visit.unmarked
+        {
             visit.end_shown = true;
             cx.notify();
         }
@@ -447,41 +479,60 @@ impl ReviewDetail {
     /// The reviewer unmarked the selected file: leaving it does not mark it
     /// again, and what was seen of its end is not counted again this visit.
     pub(crate) fn note_unmarked(&mut self, cx: &mut Context<Self>) {
-        let (Some(comparison), Some(file)) = (
-            self.comparison.as_ref().map(|held| held.id().clone()),
-            self.selected_file_id(),
-        ) else {
-            return;
-        };
-        self.visit = Some(Visit {
-            comparison,
-            file,
-            end_shown: false,
-            unmarked: true,
-        });
+        self.visit = self.visit_of_selected(false, true);
         cx.notify();
     }
 
     /// End the visit if the reviewer is no longer on its file; say so when its
-    /// end had been shown. `leaving` ends it whatever is selected, for a
-    /// comparison about to be replaced.
-    fn settle_visit(&mut self, leaving: bool, cx: &mut Context<Self>) {
+    /// end had been shown.
+    ///
+    /// A visit survives the comparison being shown again as the same one (a
+    /// re-read, a restored position) while the file and its change are the
+    /// ones that were on screen; a changed change is not what was seen, so it
+    /// ends without a mark, and so does a file the comparison no longer has.
+    fn settle_visit(&mut self, why: Leaving<'_>, cx: &mut Context<Self>) {
         let Some(visit) = self.visit.as_ref() else {
             return;
         };
-        let still_there = !leaving
-            && self.selected_file_id().as_ref() == Some(&visit.file)
-            && self.comparison.as_ref().map(Comparison::id) == Some(&visit.comparison);
-        if still_there {
+        let held = self.comparison.as_ref();
+        let same_comparison = match why {
+            Leaving::Selection => held.is_some_and(|held| held.id() == &visit.comparison),
+            Leaving::Replaced(next) => next == &visit.comparison,
+            Leaving::Cleared | Leaving::Failed => false,
+        };
+        if matches!(why, Leaving::Failed) {
+            self.visit = None;
             return;
+        }
+        if same_comparison {
+            let current = held.and_then(|held| held.files().iter().find(|f| f.id() == &visit.file));
+            let on_it = self.shown.is_some()
+                && self.selected_file_id().as_ref() == Some(&visit.file)
+                && current.is_some();
+            let preparing = self.shown.is_none() && matches!(why, Leaving::Replaced(_));
+            if on_it || preparing {
+                // Still the same file of the same comparison, or it is being
+                // prepared again: nothing was left.
+                if on_it && current.map(ChangeIdentity::of).as_ref() != Some(&visit.change) {
+                    self.visit = None;
+                }
+                return;
+            }
+            if current.is_none() && self.shown.is_some() {
+                // The comparison no longer has the file: it was not left by
+                // the reviewer.
+                self.visit = None;
+                return;
+            }
         }
         if let Some(visit) = self.visit.take()
             && visit.end_shown
             && !visit.unmarked
         {
             cx.emit(DetailEvent::LeftAfterItsEnd {
-                comparison: visit.comparison,
+                review: visit.review,
                 file: visit.file,
+                change: visit.change,
             });
         }
     }
@@ -641,7 +692,7 @@ impl ReviewDetail {
             return;
         }
         self.pending = None;
-        self.reset(cx);
+        self.reset(Leaving::Replaced(comparison.id()), cx);
         // Ownership starts at the comparison boundary: any request or result
         // that belonged to the replaced comparison is invalidated before the
         // fallible presentation work below, so a failure or an empty
@@ -667,7 +718,7 @@ impl ReviewDetail {
     /// discards it, because it was chosen for the selection that was abandoned.
     pub(crate) fn begin_comparison(&mut self, comparison: &ComparisonId, cx: &mut Context<Self>) {
         claim_landing(&mut self.landing);
-        self.reset(cx);
+        self.reset(Leaving::Replaced(comparison), cx);
         self.pending = Some(comparison.clone());
         self.extensions
             .update(cx, |host, cx| host.clear_comparison(cx));
@@ -696,7 +747,7 @@ impl ReviewDetail {
             }
             return;
         }
-        self.reset(cx);
+        self.reset(Leaving::Replaced(comparison.id()), cx);
         self.extensions
             .update(cx, |host, cx| host.observe_comparison(comparison, None, cx));
         self.present(comparison, presentation, cx);
@@ -705,7 +756,7 @@ impl ReviewDetail {
     /// Report that the selected comparison could not be prepared.
     pub(crate) fn show_problem(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.pending = None;
-        self.reset(cx);
+        self.reset(Leaving::Failed, cx);
         self.extensions
             .update(cx, |host, cx| host.clear_comparison(cx));
         self.fail(message, cx);
@@ -716,8 +767,8 @@ impl ReviewDetail {
     /// The position the comparison was left on is remembered before it is
     /// cleared: navigating away and back must return the reviewer to the same
     /// file and change, not to the comparison's first one.
-    fn reset(&mut self, cx: &mut Context<Self>) {
-        self.settle_visit(true, cx);
+    fn reset(&mut self, why: Leaving<'_>, cx: &mut Context<Self>) {
+        self.settle_visit(why, cx);
         self.remember_shown();
         self.picked = None;
         self.crossed = None;
@@ -794,6 +845,9 @@ impl ReviewDetail {
         // The host receives the comparison and the explicitly selected file:
         // it never chooses a different file on its own.
         self.observe_current_file(cx);
+        // The same comparison shown again keeps a visit to the file that is
+        // still on show; any other presentation ends it.
+        self.settle_visit(Leaving::Selection, cx);
         cx.notify();
     }
 
@@ -844,7 +898,7 @@ impl ReviewDetail {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
         self.landing = None;
-        self.reset(cx);
+        self.reset(Leaving::Cleared, cx);
         self.positions.forget_all();
         self.extensions
             .update(cx, |host, cx| host.clear_comparison(cx));
@@ -877,7 +931,7 @@ impl ReviewDetail {
         // A landing intent that guided the failed comparison must not redirect
         // a later, unrelated one.
         self.landing = None;
-        self.reset(cx);
+        self.reset(Leaving::Failed, cx);
         self.error = Some(message.into());
         cx.notify();
     }
@@ -1062,7 +1116,7 @@ impl ReviewDetail {
     }
 
     fn reveal_file(&mut self, cx: &mut Context<Self>) {
-        self.settle_visit(false, cx);
+        self.settle_visit(Leaving::Selection, cx);
         self.crossed = None;
         self.sync_diff(cx);
         let Some(shown) = self.shown.as_ref() else {
@@ -1124,7 +1178,7 @@ impl ReviewDetail {
     }
 
     fn reveal_change(&mut self, cx: &mut Context<Self>) {
-        self.settle_visit(false, cx);
+        self.settle_visit(Leaving::Selection, cx);
         self.sync_diff(cx);
         self.scroll_to_change(cx);
         // Moving to another file is an explicit artifact selection too.
@@ -1888,7 +1942,7 @@ impl ReviewDetail {
                     .role(Role::Label)
                     .test_support()
                     .aria_label("Coverage is your private progress, not approval")
-                    .child("Coverage (not approval):"),
+                    .child("Coverage:"),
             )
             .child(toggle(
                 "proofread-coverage-manual",
@@ -2013,12 +2067,12 @@ impl ReviewDetail {
     fn automatic_rule_note(&self) -> Option<&'static str> {
         let file = self.selected_file_id()?;
         if self.end_of_diff().is_none() {
-            return Some("No diff end to see: mark it yourself");
+            return Some("No diff end: mark it");
         }
         let visit = self.visit.as_ref().filter(|visit| visit.file == file);
         Some(match visit {
-            Some(visit) if visit.unmarked => "Unmarked: leaving will not mark it again",
-            Some(visit) if visit.end_shown => "End shown: will be marked reviewed when you move on",
+            Some(visit) if visit.unmarked => "Unmarked: not re-marked",
+            Some(visit) if visit.end_shown => "End shown: marks on leaving",
             _ => "End not shown yet",
         })
     }
