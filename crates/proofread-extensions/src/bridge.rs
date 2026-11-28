@@ -315,6 +315,9 @@ pub(crate) struct BridgeState {
     /// The plugin that owns the comparison family: the one whose tools are
     /// offered. Other loaded plugins own other families, or none.
     plugin: Option<String>,
+    /// The names plugins are shown by, for results that must say who computed
+    /// them; a plugin's identity is the fallback.
+    names: std::collections::BTreeMap<String, String>,
     /// The plugin whose load is in progress, with its session token. Only one
     /// load runs at a time; every contribution it declares is bound to it.
     loading: Option<(String, u64)>,
@@ -370,6 +373,19 @@ impl BridgeState {
         let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         self.loading = Some((plugin.to_owned(), session));
         session
+    }
+
+    /// Records the name a plugin is shown by.
+    pub(crate) fn name_plugin(&mut self, plugin: &str, name: &str) {
+        self.names.insert(plugin.to_owned(), name.to_owned());
+    }
+
+    /// The name a plugin is shown by, or its identity.
+    pub(crate) fn plugin_name(&self, plugin: &str) -> String {
+        self.names
+            .get(plugin)
+            .cloned()
+            .unwrap_or_else(|| plugin.to_owned())
     }
 
     /// Finishes a successful load.

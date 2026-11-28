@@ -589,6 +589,9 @@ impl ExtensionHost {
         // The load session is what a contribution declared during this load is
         // bound to; module evaluation and the view's `init` run inside
         // `PluginManager::load`, before it returns.
+        if let Some(entry) = self.entries.iter().find(|entry| entry.id == id) {
+            self.bridge.borrow_mut().name_plugin(id, &entry.name);
+        }
         self.bridge.borrow_mut().begin_load(id);
         self.forge.borrow_mut().begin_load(id);
         let decisions = &self.decisions;

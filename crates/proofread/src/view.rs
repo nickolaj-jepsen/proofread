@@ -644,6 +644,7 @@ impl Proofread {
         // holds and the active review's groups are re-offered if it changed.
         let subscription = cx.observe(&extensions, |this, _, cx| {
             this.group_problem = None;
+            this.drop_review_of_unloaded_provider(cx);
             this.advance_forge_resume(cx);
             this.show_opened_review(cx);
             this.advance_forge_revisions(cx);
@@ -1071,6 +1072,38 @@ impl Proofread {
     /// Opening an address names exactly one review, so its comparison is the
     /// thing to read: nothing is left to pick. A source the reviewer browses
     /// keeps its list until they choose.
+    /// Leave the review on screen when the plugin that supplied it is turned
+    /// off.
+    ///
+    /// The history pane says the provider is gone. The comparison, and the
+    /// plugin work that described it (a viewer's result, for one), must go with
+    /// it, or a result for a review nobody can see would stay on screen. The
+    /// draft is a file on disk and is not touched; loading the plugin again and
+    /// opening the pull request again brings it back.
+    fn drop_review_of_unloaded_provider(&mut self, cx: &mut Context<Self>) {
+        let Some(ActiveSource::Forge { provider }) = self.active.clone() else {
+            return;
+        };
+        if self.selected.is_none() {
+            return;
+        }
+        let declared = self
+            .extensions
+            .read(cx)
+            .forge_providers()
+            .iter()
+            .any(|entry| entry.id() == provider);
+        if declared {
+            return;
+        }
+        self.selected = None;
+        self.selected_group = None;
+        self.group_member = 0;
+        self.observed_groups_for = None;
+        self.suspend_groups(cx);
+        self.detail.update(cx, |detail, cx| detail.clear(cx));
+    }
+
     fn show_opened_review(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.active, Some(ActiveSource::Forge { .. })) || self.selected.is_some() {
             return;

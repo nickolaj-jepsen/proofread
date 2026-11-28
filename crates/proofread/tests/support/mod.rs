@@ -1,5 +1,6 @@
 //! Native observations and physical input helpers shared by navigation tests.
 pub mod github;
+pub mod plugins;
 
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{App, MouseButton, Role, Window};

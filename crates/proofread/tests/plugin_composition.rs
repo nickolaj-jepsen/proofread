@@ -1,0 +1,437 @@
+//! UI integration tests: three distinct, separately installed packages in one
+//! review, each playing exactly one role.
+//!
+//! - the forge provider is the bundled GitHub package, reading a pull request
+//!   opened by URL from the local GitHub helper;
+//! - the comparison viewer is `fixtures/text-viewer-plugin`, installed manually
+//!   and chosen by the reviewer for a file of that same pull request;
+//! - the handoff formatter is the bundled Markdown package.
+//!
+//! These tests cover the trusted plugin contract: packages compose, unload and
+//! fail independently, and none of it costs the reviewer's draft. They are not
+//! adversarial isolation tests.
+
+mod support;
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext};
+use support::github::GitHub;
+use support::plugins::*;
+
+const VIEWER_ID: &str = "dev.proofread.example.text-viewer";
+const VIEWER_TOOL: &str = "line-stats";
+const FINDING: &str = "COMPOSED: why is there a second reader?";
+
+/// The viewer's answer for `src/lib.rs`, from the fixture's documented data
+/// (one line before, two after, one line gained).
+const VIEWER_SUMMARY: &str = "src/lib.rs: line statistics · 1 lines → 2 lines (+1 -0)";
+
+/// Open the pull request, choose the viewer's result for the first file, write
+/// one finding and select it for the handoff.
+fn compose(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    open_pull_request(cx, handle);
+    click(
+        cx,
+        handle,
+        &format!("proofread-comparison-tool/{VIEWER_TOOL}"),
+    );
+    settle_until(cx, handle, |window| {
+        visible(window, "proofread-plugin-comparison-summary")
+    });
+    write_line(cx, handle, FINDING);
+    show_draft(cx, handle);
+    click(cx, handle, "proofread-draft-handoff/finding-1");
+}
+
+/// The viewer's result for the first file is on screen.
+fn assert_viewer_shows(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-plugin-comparison-summary").as_deref(),
+            Some(VIEWER_SUMMARY)
+        );
+        assert_eq!(
+            label_of(window, "proofread-plugin-comparison-provider").as_deref(),
+            Some("Provided by the plugin Example text viewer"),
+            "the result says which package computed it"
+        );
+    })
+    .unwrap();
+}
+
+/// The handoff of the selected finding is produced by the formatter package and
+/// names this review's repository and exact revisions.
+fn assert_handoff_exports(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    begin_handoff(cx, handle);
+    settle_until(cx, handle, |window| preview_of(window).contains(FINDING));
+    cx.update_window(handle, |_, window, _| {
+        let text = preview_of(window);
+        for wanted in [
+            FINDING,
+            "src/lib.rs",
+            "octo/proofread",
+            "#12",
+            "Add the pull request reader",
+            BASE_SHA,
+            HEAD_SHA,
+            MERGE_BASE_SHA,
+        ] {
+            assert!(
+                text.contains(wanted),
+                "the handoff holds {wanted:?}:\n{text}"
+            );
+        }
+        let format = label_of(window, "proofread-handoff-format").unwrap();
+        assert!(
+            format.contains("Markdown") && format.contains(MARKDOWN_ID),
+            "the handoff names its formatter package: {format}"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+}
+
+/// The review is open and readable through the built-in text comparison.
+fn assert_review_readable(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-review-title").as_deref(),
+            Some("Add the pull request reader")
+        );
+        assert!(visible(window, "proofread-comparison-tool-text"));
+        assert!(visible(window, "proofread-file-indicator"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn three_distinct_packages_serve_one_review(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url()).with_manual(&["text-viewer-plugin"]);
+    let (handle, _view) = open(cx, &environment);
+    load_in_sheet(cx, handle, VIEWER_ID);
+    compose(cx, handle);
+
+    // The forge package supplied the review, and the window names it.
+    cx.update_window(handle, |_, window, _| {
+        let title = label_of(window, "proofread-review-title").unwrap_or_default();
+        assert!(title.contains("Add the pull request reader"), "{title}");
+        assert_eq!(
+            window.find("proofread-source-forge/github").label(),
+            Some("GitHub")
+        );
+        // The viewer package computed its result, and names itself.
+        assert_eq!(
+            label_of(window, "proofread-plugin-comparison-provider").as_deref(),
+            Some("Provided by the plugin Example text viewer")
+        );
+        // The private finding is in the draft, selected for the handoff only.
+        let row = row_with(window, FINDING);
+        assert!(row.contains("Selected for the handoff"), "{row}");
+        assert!(row.contains("Not selected for GitHub"), "{row}");
+    })
+    .unwrap();
+
+    // The formatter package produced the export of that finding from this
+    // review, and the viewer's result is still on screen.
+    assert_viewer_shows(cx, handle);
+    assert_handoff_exports(cx, handle);
+    assert!(
+        github.writes().is_empty(),
+        "nothing was sent anywhere: {:?}",
+        github.writes()
+    );
+    assert!(
+        !environment.review_files().is_empty(),
+        "the draft is on disk"
+    );
+}
+
+/// A composed review whose three packages are all loaded and in use.
+struct Composed {
+    github: GitHub,
+    environment: Environment,
+    handle: gpui_kit::AnyWindowHandle,
+    _view: gpui_kit::Entity<proofread::Proofread>,
+}
+
+fn composed(cx: &mut TestAppContext, environment: impl FnOnce(String) -> Environment) -> Composed {
+    let github = GitHub::serving([pull_request()]);
+    let environment = environment(github.url());
+    let (handle, view) = open(cx, &environment);
+    load_in_sheet(cx, handle, VIEWER_ID);
+    compose(cx, handle);
+    Composed {
+        github,
+        environment,
+        handle,
+        _view: view,
+    }
+}
+
+fn with_viewer(api: String) -> Environment {
+    Environment::new(api).with_manual(&["text-viewer-plugin"])
+}
+
+#[gpui_kit::test]
+fn disabling_the_viewer_keeps_the_draft_the_formatter_and_the_review(cx: &mut TestAppContext) {
+    let Composed {
+        environment,
+        handle,
+        github,
+        ..
+    } = composed(cx, with_viewer);
+    let before = environment.review_files();
+    assert!(!before.is_empty());
+
+    disable_in_sheet(cx, handle, VIEWER_ID);
+
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            !visible(window, "proofread-plugin-comparison-summary"),
+            "the viewer's result left with the viewer"
+        );
+        assert!(
+            window
+                .try_find(format!("proofread-comparison-tool/{VIEWER_TOOL}"))
+                .is_none(),
+            "its tool is no longer offered"
+        );
+    })
+    .unwrap();
+    assert_review_readable(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            visible_label(window, "fn two_reader() {}"),
+            "the changed line is readable through the built-in text comparison"
+        );
+    })
+    .unwrap();
+    assert_handoff_exports(cx, handle);
+    assert_eq!(
+        environment.review_files(),
+        before,
+        "draft, selections, coverage and publications are byte-identical"
+    );
+    assert!(github.writes().is_empty());
+
+    // Loading it again offers its tool again.
+    load_in_sheet(cx, handle, VIEWER_ID);
+    click(
+        cx,
+        handle,
+        &format!("proofread-comparison-tool/{VIEWER_TOOL}"),
+    );
+    settle_until(cx, handle, |window| {
+        visible(window, "proofread-plugin-comparison-summary")
+    });
+    assert_viewer_shows(cx, handle);
+    assert_eq!(environment.review_files(), before);
+}
+
+#[gpui_kit::test]
+fn disabling_the_formatter_says_no_format_is_available_and_keeps_the_rest(cx: &mut TestAppContext) {
+    let Composed {
+        environment,
+        handle,
+        ..
+    } = composed(cx, with_viewer);
+    let before = environment.review_files();
+
+    disable_in_sheet(cx, handle, MARKDOWN_ID);
+
+    assert_review_readable(cx, handle);
+    assert_viewer_shows(cx, handle);
+    press(cx, handle, "ctrl-alt-e");
+    settle_until(cx, handle, |window| visible(window, "proofread-handoff"));
+    cx.update_window(handle, |_, window, _| {
+        let format = label_of(window, "proofread-handoff-format").unwrap();
+        assert!(
+            format.starts_with("No handoff format is available"),
+            "{format}"
+        );
+        assert!(preview_of(window).is_empty(), "nothing is previewed");
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+    assert_viewer_shows(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = row_with(window, FINDING);
+        assert!(
+            row.contains("Selected for the handoff"),
+            "the selection is kept: {row}"
+        );
+    })
+    .unwrap();
+    assert_eq!(environment.review_files(), before);
+
+    load_in_sheet(cx, handle, MARKDOWN_ID);
+    assert_handoff_exports(cx, handle);
+    assert_eq!(environment.review_files(), before);
+}
+
+#[gpui_kit::test]
+fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_others(
+    cx: &mut TestAppContext,
+) {
+    let Composed {
+        environment,
+        handle,
+        github,
+        ..
+    } = composed(cx, with_viewer);
+    let before = environment.review_files();
+
+    disable_in_sheet(cx, handle, GITHUB_ID);
+
+    // The review was the forge package's: the workspace says so and shows no
+    // review, and nothing of the viewer's remains for a review nobody can see.
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-forge-unloaded").as_deref(),
+            Some(
+                "The plugin that supplied github is no longer loaded. Open the built-in sample \
+                 review to continue."
+            )
+        );
+        assert!(!visible(window, "proofread-review-title"));
+        assert!(!visible(window, "proofread-plugin-comparison-summary"));
+        // The viewer and the formatter packages are untouched.
+        assert!(visible(
+            window,
+            &format!("proofread-plugin-view/{VIEWER_ID}")
+        ));
+    })
+    .unwrap();
+    assert_eq!(
+        environment.review_files(),
+        before,
+        "the draft and its selections are byte-identical"
+    );
+
+    // Loading the provider again and opening the same pull request brings the
+    // review back with its finding, and the other two packages work on it.
+    load_in_sheet(cx, handle, GITHUB_ID);
+    click(cx, handle, "proofread-open-pull-request");
+    type_text(cx, handle, PR_URL);
+    press(cx, handle, "enter");
+    settle_until(cx, handle, |window| {
+        visible(window, "proofread-file-indicator") && visible(window, "proofread-draft-toggle")
+    });
+    click(
+        cx,
+        handle,
+        &format!("proofread-comparison-tool/{VIEWER_TOOL}"),
+    );
+    settle_until(cx, handle, |window| {
+        visible(window, "proofread-plugin-comparison-summary")
+    });
+    assert_viewer_shows(cx, handle);
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = row_with(window, FINDING);
+        assert!(row.contains("Selected for the handoff"), "{row}");
+    })
+    .unwrap();
+    assert_handoff_exports(cx, handle);
+    assert_eq!(environment.review_files(), before);
+    assert!(github.writes().is_empty());
+}
+
+/// Everything but the viewer keeps working while the viewer's computation
+/// throws, and the draft is untouched.
+#[gpui_kit::test]
+fn a_viewer_that_throws_fails_alone(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    // The fixture refuses a contract version other than the one it was written
+    // for, as a package written for another version of the contract would.
+    let environment = Environment::new(github.url()).with_manual(&["text-viewer-plugin"]);
+    let environment = environment.with_manual_changed(
+        "text-viewer-plugin",
+        "const CONTRACT = 2;",
+        "const CONTRACT = 3;",
+    );
+    let (handle, _view) = open(cx, &environment);
+    load_in_sheet(cx, handle, VIEWER_ID);
+    open_pull_request(cx, handle);
+    write_line(cx, handle, FINDING);
+    show_draft(cx, handle);
+    click(cx, handle, "proofread-draft-handoff/finding-1");
+    let before = environment.review_files();
+
+    click(
+        cx,
+        handle,
+        &format!("proofread-comparison-tool/{VIEWER_TOOL}"),
+    );
+    settle_until(cx, handle, |window| {
+        visible(window, "proofread-plugin-comparison-error")
+    });
+    cx.update_window(handle, |_, window, _| {
+        let message = label_of(window, "proofread-plugin-comparison-error").unwrap();
+        assert!(
+            message.starts_with("The comparison tool failed:")
+                && message.contains("unsupported comparison contract 2"),
+            "{message}"
+        );
+        assert!(!visible(window, "proofread-plugin-comparison-summary"));
+    })
+    .unwrap();
+
+    // The built-in comparison is one click away, and reads the same file.
+    click(cx, handle, "proofread-comparison-tool-text");
+    press(cx, handle, "ctrl-alt-d");
+    cx.update_window(handle, |_, window, _| {
+        assert!(visible_label(window, "fn two_reader() {}"));
+    })
+    .unwrap();
+
+    // The forge package's review and the formatter's export are unaffected.
+    assert_review_readable(cx, handle);
+    assert_handoff_exports(cx, handle);
+    assert_eq!(environment.review_files(), before);
+}
+
+/// A formatter whose document the host refuses fails alone: the reviewer is
+/// told, the viewer and the review work, and the draft and selection stay.
+#[gpui_kit::test]
+fn a_formatter_that_answers_badly_fails_alone(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url())
+        .with_manual(&["text-viewer-plugin"])
+        .with_bundled_changed(|bundled| {
+            rewrite_script(
+                &bundled.join("markdown-handoff"),
+                "const DOCUMENT_SCHEMA = \"proofread.handoff-document/1\";",
+                "const DOCUMENT_SCHEMA = \"proofread.handoff-document/9\";",
+            );
+        });
+    let (handle, _view) = open(cx, &environment);
+    load_in_sheet(cx, handle, VIEWER_ID);
+    compose(cx, handle);
+    let before = environment.review_files();
+
+    begin_handoff(cx, handle);
+    settle_until(cx, handle, |window| {
+        visible(window, "proofread-handoff-failed")
+    });
+    cx.update_window(handle, |_, window, _| {
+        let failed = label_of(window, "proofread-handoff-failed").unwrap();
+        assert!(failed.contains("handoff-document/9"), "{failed}");
+        assert!(
+            preview_of(window).is_empty(),
+            "nothing is previewed or copied"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+
+    assert_viewer_shows(cx, handle);
+    assert_review_readable(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let row = row_with(window, FINDING);
+        assert!(row.contains("Selected for the handoff"), "{row}");
+    })
+    .unwrap();
+    assert_eq!(environment.review_files(), before);
+}

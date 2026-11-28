@@ -337,6 +337,10 @@ fn invoke_compute(
 /// Draws one validated result. Everything here is host-owned: a plugin cannot
 /// style, replace, or reach this view.
 fn render_result(result: &PluginComparisonResult, title: &str, cx: &mut App) -> AnyElement {
+    let plugin = ComparisonBridge::state(cx).map_or_else(
+        || result.plugin().to_owned(),
+        |state| state.borrow().plugin_name(result.plugin()),
+    );
     let theme = cx.theme();
     let changed = result.rows().iter().filter(|row| row.is_changed()).count();
     let accessible = format!(
@@ -401,6 +405,15 @@ fn render_result(result: &PluginComparisonResult, title: &str, cx: &mut App) -> 
                 .font_medium()
                 .text_color(theme.muted_foreground)
                 .child(format!("{title} · computed by the plugin")),
+        )
+        .child(
+            div()
+                .id("proofread-plugin-comparison-provider")
+                .test_support()
+                .aria_label(format!("Provided by the plugin {plugin}"))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("Provided by the plugin {plugin}")),
         )
         .child(
             div()
