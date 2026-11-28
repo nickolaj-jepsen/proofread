@@ -59,13 +59,13 @@ mod reading;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, CompareBranches, DETAIL_COMPARISON_MIN_HEIGHT,
     DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT, FILES_PANE_MIN_VIEWPORT, FollowFile,
-    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
-    HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory, OpenPullRequest, OpenRepository,
-    ReturnToReview, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
-    SelectNextCommit, SelectNextGroup, SelectNextParent, SelectNextRefTip, SelectPreviousCommit,
-    SelectPreviousGroup, SelectPreviousParent, SelectPreviousRefTip, ShowNextChange, ShowNextFile,
-    ShowNextGroupMember, ShowPreviousChange, ShowPreviousFile, ShowPreviousGroupMember,
-    ToggleBranchMode, ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
+    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, InspectRef, LoadMoreHistory,
+    OpenPullRequest, OpenRepository, ReturnToReview, SelectFirstCommit, SelectFirstGroup,
+    SelectLastCommit, SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextParent,
+    SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup, SelectPreviousParent,
+    SelectPreviousRefTip, ShowNextChange, ShowNextFile, ShowNextGroupMember, ShowPreviousChange,
+    ShowPreviousFile, ShowPreviousGroupMember, ToggleBranchMode, ToggleReviewContext,
+    WORKSPACE_KEY_CONTEXT,
 };
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile};
 use pull_request::{AccountDialog, PullRequestDialog};
@@ -2720,6 +2720,11 @@ impl Proofread {
                     .flex_shrink_0()
                     .label("Compare…")
                     .accessibility_label("Compare branches")
+                    .tooltip_with_action(
+                        "Compare two branches without checking either out",
+                        &CompareBranches,
+                        Some(WORKSPACE_KEY_CONTEXT),
+                    )
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.begin_branch_choice(window, cx);
                     })),

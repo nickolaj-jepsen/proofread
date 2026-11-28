@@ -295,7 +295,10 @@ fn the_features_own_commits_are_named_and_the_targets_are_not() {
     let base = pin_revision(history.fixture.path(), "main").expect("the target resolves");
     let head = pin_revision(history.fixture.path(), "topic").expect("the feature resolves");
 
-    for mode in [BranchComparisonMode::MergeBase, BranchComparisonMode::TipToTip] {
+    for mode in [
+        BranchComparisonMode::MergeBase,
+        BranchComparisonMode::TipToTip,
+    ] {
         let review = read_branch_comparison(
             history.fixture.path(),
             &BranchRequest::new(base.clone(), head.clone(), mode),

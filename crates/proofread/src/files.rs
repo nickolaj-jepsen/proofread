@@ -294,12 +294,16 @@ impl FileEntry {
 
     /// Where the file is: its directory, empty for a file at the root.
     fn directory(&self) -> &str {
-        self.path.rsplit_once('/').map_or("", |(directory, _)| directory)
+        self.path
+            .rsplit_once('/')
+            .map_or("", |(directory, _)| directory)
     }
 
     /// The file's own name.
     fn name(&self) -> &str {
-        self.path.rsplit_once('/').map_or(&self.path, |(_, name)| name)
+        self.path
+            .rsplit_once('/')
+            .map_or(&self.path, |(_, name)| name)
     }
 }
 
@@ -413,7 +417,7 @@ pub(crate) fn row_height(window: &Window) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_review::{SideFacts};
+    use proofread_review::SideFacts;
 
     fn side(path: &str, content: Content, identity: &str, mode: &str) -> FileSide {
         FileSide::present_with(
@@ -472,8 +476,18 @@ mod tests {
     fn content_that_cannot_be_read_as_text_is_never_described_as_empty() {
         let binary = FileChange::describe(
             &file(
-                side("a.bin", Content::artifact("application/octet-stream", "git/blob", vec![0, 1]), "one", "100644"),
-                side("a.bin", Content::artifact("application/octet-stream", "git/blob", vec![0, 2]), "two", "100644"),
+                side(
+                    "a.bin",
+                    Content::artifact("application/octet-stream", "git/blob", vec![0, 1]),
+                    "one",
+                    "100644",
+                ),
+                side(
+                    "a.bin",
+                    Content::artifact("application/octet-stream", "git/blob", vec![0, 2]),
+                    "two",
+                    "100644",
+                ),
             ),
             true,
         );
@@ -484,7 +498,12 @@ mod tests {
         let large = FileChange::describe(
             &file(
                 FileSide::Missing,
-                side("big.txt", Content::unloaded("application/octet-stream", "git/blob", 900_000), "one", "100644"),
+                side(
+                    "big.txt",
+                    Content::unloaded("application/octet-stream", "git/blob", 900_000),
+                    "one",
+                    "100644",
+                ),
             ),
             true,
         );
@@ -494,7 +513,12 @@ mod tests {
         let submodule = FileChange::describe(
             &file(
                 FileSide::Missing,
-                side("vendor/lib", Content::unloaded_unknown_size(SUBMODULE_MEDIA, "git/submodule"), "one", "160000"),
+                side(
+                    "vendor/lib",
+                    Content::unloaded_unknown_size(SUBMODULE_MEDIA, "git/submodule"),
+                    "one",
+                    "160000",
+                ),
             ),
             true,
         );
@@ -505,8 +529,18 @@ mod tests {
     fn a_tool_that_presents_the_file_leaves_the_no_text_diff_claim_out() {
         let change = FileChange::describe(
             &file(
-                side("a.bin", Content::artifact("application/x-record", "record", vec![0]), "one", "100644"),
-                side("a.bin", Content::artifact("application/x-record", "record", vec![1]), "two", "100644"),
+                side(
+                    "a.bin",
+                    Content::artifact("application/x-record", "record", vec![0]),
+                    "one",
+                    "100644",
+                ),
+                side(
+                    "a.bin",
+                    Content::artifact("application/x-record", "record", vec![1]),
+                    "two",
+                    "100644",
+                ),
             ),
             false,
         );
@@ -517,13 +551,19 @@ mod tests {
     #[test]
     fn a_path_is_split_into_its_name_and_directory() {
         let entry = FileEntry::of(
-            &file(FileSide::Missing, side("a/b/c.rs", Content::text("x"), "one", "100644")),
+            &file(
+                FileSide::Missing,
+                side("a/b/c.rs", Content::text("x"), "one", "100644"),
+            ),
             false,
         );
         assert_eq!(entry.name(), "c.rs");
         assert_eq!(entry.directory(), "a/b");
         let root = FileEntry::of(
-            &file(FileSide::Missing, side("c.rs", Content::text("x"), "one", "100644")),
+            &file(
+                FileSide::Missing,
+                side("c.rs", Content::text("x"), "one", "100644"),
+            ),
             false,
         );
         assert_eq!(root.name(), "c.rs");

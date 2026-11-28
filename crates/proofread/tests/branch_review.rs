@@ -613,7 +613,8 @@ fn choosing_a_commit_leaves_the_branch_review(cx: &mut TestAppContext) {
     .expect("open the feature's commit");
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-branch-review").is_none()
-            && label_of(window, "proofread-commit-subject").as_deref() == Some("Propose the feature")
+            && label_of(window, "proofread-commit-subject").as_deref()
+                == Some("Propose the feature")
     });
 }
 

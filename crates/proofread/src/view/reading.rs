@@ -10,6 +10,9 @@ use proofread_review::FileId;
 
 use super::*;
 
+/// The commands of the file list, said once where the list is.
+const FILES_HINT: &str = "↑ ↓ choose a file · Enter reads it · Esc comes back · Ctrl+G finds";
+
 /// The title of the file list's pane.
 const FILES_PANE_TITLE: &str = "Changed files";
 
@@ -143,6 +146,24 @@ impl Proofread {
             .min_w_0()
             .min_h_0()
             .child(div().flex().flex_1().min_w_0().min_h_0().child(list))
+            .child(
+                // The keys a keyboard-only reviewer needs, where they are looking:
+                // nothing here depends on hovering a control to learn them.
+                div()
+                    .id("proofread-files-hint")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(FILES_HINT)
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(FILES_HINT),
+            )
             .into_any_element()
     }
 

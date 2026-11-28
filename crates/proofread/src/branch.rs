@@ -13,8 +13,8 @@ use gpui_kit::component::{
     button::{Button, ButtonGroup, ButtonVariants as _},
 };
 use gpui_kit::{
-    AnyElement, base::Selectable as _, base::StyledExt as _, component::scroll::ScrollableElement as _,
-    rems,
+    AnyElement, base::Selectable as _, base::StyledExt as _,
+    component::scroll::ScrollableElement as _, rems,
 };
 use gpui_kit::{
     ClickEvent, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
@@ -133,7 +133,11 @@ fn fact(id: &'static str, text: String, cx: &Context<Proofread>) -> AnyElement {
 /// aggregate review, which is the honest meaning of reading one commit.
 fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>) -> AnyElement {
     let theme = cx.theme();
-    let mut rows = div().flex().flex_col().max_h(rems(9.)).overflow_y_scrollbar();
+    let mut rows = div()
+        .flex()
+        .flex_col()
+        .max_h(rems(9.))
+        .overflow_y_scrollbar();
     if ready.commits().is_empty() {
         rows = rows.child(
             div()

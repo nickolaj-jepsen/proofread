@@ -1254,7 +1254,11 @@ fn translate_file(
     budget: &mut usize,
 ) -> Result<ChangedFile, String> {
     let fields = as_object(value, at)?;
-    only(fields, &["path", "original_path", "original", "modified"], at)?;
+    only(
+        fields,
+        &["path", "original_path", "original", "modified"],
+        at,
+    )?;
     let path = text(field(fields, "path", at)?, "path", at, MAX_PATH)?;
     // A renamed file names the path it had, so its original side is not
     // mistaken for the same file at the same path.

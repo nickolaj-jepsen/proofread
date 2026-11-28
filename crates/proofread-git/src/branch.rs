@@ -192,7 +192,9 @@ fn feature_commits(
     base: &git2::Oid,
 ) -> Result<(Vec<BranchCommit>, bool), Problem> {
     let unreadable = |error: git2::Error| {
-        Problem::new(format!("The feature's commits could not be listed: {error}"))
+        Problem::new(format!(
+            "The feature's commits could not be listed: {error}"
+        ))
     };
     let mut walk = repository.revwalk().map_err(unreadable)?;
     walk.set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)

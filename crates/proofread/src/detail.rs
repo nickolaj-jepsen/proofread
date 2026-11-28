@@ -24,13 +24,13 @@ use proofread_extensions::ExtensionHost;
 use proofread_review::{Comparison, ComparisonId, ComparisonTools, FileId};
 
 use crate::files::FileEntry;
-use gpui_kit::Action as _;
-use gpui_kit::base::StyledExt as _;
+use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 use crate::{
     DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
     ShowPreviousFile, WORKSPACE_KEY_CONTEXT,
 };
-use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
+use gpui_kit::Action as _;
+use gpui_kit::base::StyledExt as _;
 
 /// How many comparisons' navigation positions are remembered at once.
 ///
@@ -890,8 +890,8 @@ fn nav_button(
         Some(action) => button.tooltip_with_action(label, action, Some(DETAIL_KEY_CONTEXT)),
         None => button.tooltip(label),
     }
-        .disabled(!enabled)
-        .on_click(on_click)
+    .disabled(!enabled)
+    .on_click(on_click)
 }
 
 impl Render for ReviewDetail {
@@ -1046,21 +1046,24 @@ impl ReviewDetail {
                             .child(entry.change().kind().to_owned()),
                     ),
             )
-            .when_some(entry.change().reason().map(str::to_owned), |this, reason| {
-                // Why there is no text diff, in the selected file's own band: it
-                // is not an empty diff and not an unchanged file.
-                this.child(
-                    div()
-                        .id("proofread-no-text-diff")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(reason.clone())
-                        .pl(rems(1.5))
-                        .line_clamp(2)
-                        .text_color(theme.muted_foreground)
-                        .child(reason),
-                )
-            })
+            .when_some(
+                entry.change().reason().map(str::to_owned),
+                |this, reason| {
+                    // Why there is no text diff, in the selected file's own band: it
+                    // is not an empty diff and not an unchanged file.
+                    this.child(
+                        div()
+                            .id("proofread-no-text-diff")
+                            .role(Role::Status)
+                            .test_support()
+                            .aria_label(reason.clone())
+                            .pl(rems(1.5))
+                            .line_clamp(2)
+                            .text_color(theme.muted_foreground)
+                            .child(reason),
+                    )
+                },
+            )
     }
 
     /// A bounded band naming each file the built-in text comparison cannot

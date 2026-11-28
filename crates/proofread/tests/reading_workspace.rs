@@ -23,7 +23,8 @@ const LONG_PATH: &str = "packages/workspace/crates/review-reader/src/presentatio
 
 const GUIDE: &str = "guide one\nguide two\nguide three\nguide four\nguide five\nguide six\n";
 const NOTES: &str = "note 1\nnote 2\nnote 3\nnote 4\nnote 5\nnote 6\nnote 7\nnote 8\n";
-const NOTES_EDITED: &str = "note 1\nnote 2\nnote 3\nnote 4 edited\nnote 5\nnote 6\nnote 7\nnote 8\n";
+const NOTES_EDITED: &str =
+    "note 1\nnote 2\nnote 3\nnote 4 edited\nnote 5\nnote 6\nnote 7\nnote 8\n";
 
 /// ```text
 /// root --- main  (checked out; adds target-only.txt)
@@ -93,19 +94,17 @@ fn kinds_with_bulk(bulk: usize) -> Kinds {
     let executable = 0o100_755;
     let huge: Vec<u8> = "xxxxxxxxx\n".repeat(60_000).into_bytes();
 
-    let root_tree = tree(
-        &repository,
-        &[
-            ("src/lib.rs", b"fn one() {}\n".to_vec(), regular),
-            ("old.txt", b"to be deleted\n".to_vec(), regular),
-            ("guide.txt", GUIDE.as_bytes().to_vec(), regular),
-            ("notes.txt", NOTES.as_bytes().to_vec(), regular),
-            ("script.sh", b"#!/bin/sh\necho hi\n".to_vec(), regular),
-            ("assets/logo.bin", vec![0, 1, 2, 3, 255], regular),
-            ("big.txt", b"small\n".to_vec(), regular),
-            (LONG_PATH, b"fn long() {}\n".to_vec(), regular),
-        ],
-    );
+    let mut root_files: Vec<(&str, Vec<u8>, u32)> = vec![
+        ("src/lib.rs", b"fn one() {}\n".to_vec(), regular),
+        ("old.txt", b"to be deleted\n".to_vec(), regular),
+        ("guide.txt", GUIDE.as_bytes().to_vec(), regular),
+        ("notes.txt", NOTES.as_bytes().to_vec(), regular),
+        ("script.sh", b"#!/bin/sh\necho hi\n".to_vec(), regular),
+        ("assets/logo.bin", vec![0, 1, 2, 3, 255], regular),
+        ("big.txt", b"small\n".to_vec(), regular),
+        (LONG_PATH, b"fn long() {}\n".to_vec(), regular),
+    ];
+    let root_tree = tree(&repository, &root_files);
     let root = repository
         .commit(
             Some("refs/heads/main"),
@@ -125,7 +124,11 @@ fn kinds_with_bulk(bulk: usize) -> Kinds {
             regular,
         ),
         ("docs/added.md".to_owned(), b"# Added\n".to_vec(), regular),
-        ("docs/guide.txt".to_owned(), GUIDE.as_bytes().to_vec(), regular),
+        (
+            "docs/guide.txt".to_owned(),
+            GUIDE.as_bytes().to_vec(),
+            regular,
+        ),
         (
             "notes-final.txt".to_owned(),
             NOTES_EDITED.as_bytes().to_vec(),
@@ -149,8 +152,14 @@ fn kinds_with_bulk(bulk: usize) -> Kinds {
         ),
     ];
     for index in 0..bulk {
-        let lines: String = (0..40).map(|line| format!("bulk {index} line {line}\n")).collect();
-        topic_files.push((format!("bulk/file-{index:02}.txt"), lines.into_bytes(), regular));
+        let lines: String = (0..40)
+            .map(|line| format!("bulk {index} line {line}\n"))
+            .collect();
+        topic_files.push((
+            format!("bulk/file-{index:02}.txt"),
+            lines.into_bytes(),
+            regular,
+        ));
     }
     let topic_entries: Vec<(&str, Vec<u8>, u32)> = topic_files
         .iter()
@@ -168,20 +177,8 @@ fn kinds_with_bulk(bulk: usize) -> Kinds {
         )
         .expect("the topic commit");
 
-    let main_tree = tree(
-        &repository,
-        &[
-            ("src/lib.rs", b"fn one() {}\n".to_vec(), regular),
-            ("old.txt", b"to be deleted\n".to_vec(), regular),
-            ("guide.txt", GUIDE.as_bytes().to_vec(), regular),
-            ("notes.txt", NOTES.as_bytes().to_vec(), regular),
-            ("script.sh", b"#!/bin/sh\necho hi\n".to_vec(), regular),
-            ("assets/logo.bin", vec![0, 1, 2, 3, 255], regular),
-            ("big.txt", b"small\n".to_vec(), regular),
-            (LONG_PATH, b"fn long() {}\n".to_vec(), regular),
-            ("target-only.txt", b"landed on main\n".to_vec(), regular),
-        ],
-    );
+    root_files.push(("target-only.txt", b"landed on main\n".to_vec(), regular));
+    let main_tree = tree(&repository, &root_files);
     repository
         .commit(
             Some("refs/heads/main"),
@@ -192,6 +189,14 @@ fn kinds_with_bulk(bulk: usize) -> Kinds {
             &[&root_commit],
         )
         .expect("the main commit");
+    // A branch to check out, and a working tree that matches `main`: a
+    // checkout needs a clean checkout to start from.
+    repository
+        .branch("side", &root_commit, false)
+        .expect("a branch to check out");
+    repository
+        .checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .expect("populate the working tree");
     drop(root_commit);
     drop(root_tree);
     drop(topic_tree);
@@ -540,7 +545,16 @@ fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is
             assert_chrome_reachable(window, &CHROME);
             assert_chrome_reachable(
                 window,
-                &["proofread-files-open", "proofread-previous-file", "proofread-next-file"],
+                &[
+                    "proofread-files-open",
+                    "proofread-previous-file",
+                    "proofread-next-file",
+                ],
+            );
+            let region = window.find("proofread-comparison-region").bounds();
+            assert!(
+                region.size.height >= gpui_kit::rems(8.).to_pixels(window.rem_size()),
+                "at {base_font}px the diff keeps at least 8rem of height: {region:?}"
             );
         })
         .expect("the minimum window");
@@ -603,7 +617,9 @@ fn a_narrow_window_reaches_any_file_by_name_from_the_keyboard_or_the_pointer(
         window.render_frame(cx);
     })
     .expect("leave the picker");
-    settle_until(cx, handle, |window, _| support::picker_input(window).is_none());
+    settle_until(cx, handle, |window, _| {
+        support::picker_input(window).is_none()
+    });
 
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-g", cx);
@@ -613,13 +629,16 @@ fn a_narrow_window_reaches_any_file_by_name_from_the_keyboard_or_the_pointer(
         let choices = window.find_all_by_role(Role::Button);
         assert!(
             choices.iter().any(|row| row.visible()
-                && row.label() == Some("Renamed from guide.txt, no content change: docs/guide.txt")),
+                && row.label()
+                    == Some("Renamed from guide.txt, no content change: docs/guide.txt")),
             "the search matches the new path and the one it came from"
         );
         window.press("enter", cx);
     })
     .expect("choose the renamed file");
-    settle_until(cx, handle, |window, _| support::picker_input(window).is_none());
+    settle_until(cx, handle, |window, _| {
+        support::picker_input(window).is_none()
+    });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window.find("proofread-detail-pane").focused(),
@@ -653,7 +672,11 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
     let handle = review_topic(cx, &fixture);
 
     cx.update_window(handle, |_, window, cx| {
-        select_row(window, "Renamed from guide.txt, no content change: docs/guide.txt", cx);
+        select_row(
+            window,
+            "Renamed from guide.txt, no content change: docs/guide.txt",
+            cx,
+        );
         assert_eq!(
             label_of(window, "proofread-file-banner").as_deref(),
             Some("Renamed from guide.txt, no content change: docs/guide.txt"),
@@ -664,13 +687,21 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
             "a rename is a text change: nothing claims the diff is missing"
         );
 
-        select_row(window, "Mode changed 100644 → 100755, content unchanged: script.sh", cx);
+        select_row(
+            window,
+            "Mode changed 100644 → 100755, content unchanged: script.sh",
+            cx,
+        );
         assert_eq!(
             label_of(window, "proofread-file-banner").as_deref(),
             Some("Mode changed 100644 → 100755, content unchanged: script.sh")
         );
 
-        select_row(window, "Modified, binary file, no text diff: assets/logo.bin", cx);
+        select_row(
+            window,
+            "Modified, binary file, no text diff: assets/logo.bin",
+            cx,
+        );
         let reason = label_of(window, "proofread-no-text-diff").expect("the reason is stated");
         assert!(
             reason.contains("binary file")
@@ -683,7 +714,11 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
             Some("Modified, binary file, no text diff: assets/logo.bin")
         );
 
-        select_row(window, "Modified, too large to load, no text diff: big.txt", cx);
+        select_row(
+            window,
+            "Modified, too large to load, no text diff: big.txt",
+            cx,
+        );
         let reason = label_of(window, "proofread-no-text-diff").expect("the reason is stated");
         assert!(
             reason.contains("too large to load") && reason.contains("600000 bytes"),
@@ -726,7 +761,6 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
 
         // The very long path is a row like any other: it stays inside the list
         // and keeps the row's height, and selecting it leaves the diff its width.
-        let long_label = format!("Modified: {LONG_PATH}");
         window.press("ctrl-g", cx);
         window.render_frame(cx);
         window.input("remarkably", cx);
@@ -734,7 +768,9 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
         window.press("enter", cx);
     })
     .expect("choose the long path from the picker");
-    settle_until(cx, handle, |window, _| support::picker_input(window).is_none());
+    settle_until(cx, handle, |window, _| {
+        support::picker_input(window).is_none()
+    });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
@@ -762,16 +798,47 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
             diff.size.width,
             "the path does not move the divider"
         );
-        assert!(window.find("proofread-detail-pane").bounds().right() <= window.viewport_size().width);
+        assert!(
+            window.find("proofread-detail-pane").bounds().right() <= window.viewport_size().width
+        );
     })
     .expect("the laptop window");
+
+    // Zoomed in, the list keeps its column only while the diff keeps its width;
+    // past that the diff takes the window.
+    for (base_font, list_stays) in [(20., true), (24., false)] {
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(base_font))
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let diff = window.find("proofread-detail-pane").bounds();
+            assert_eq!(
+                window.try_find("proofread-history-pane").is_some(),
+                list_stays,
+                "at {base_font}px the list is {}",
+                if list_stays { "kept" } else { "given up" }
+            );
+            assert!(
+                diff.size.width >= px(36. * base_font),
+                "at {base_font}px the diff keeps 36rem: {diff:?}"
+            );
+        })
+        .expect("the zoomed laptop window");
+    }
+    cx.update(|cx| gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(16.)));
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("restore the zoom");
 
     // Scrolling the list moves the list and nothing else.
     cx.update_window(handle, |_, window, cx| {
         select_row_first(window, cx);
     })
     .expect("choose the first bulk file");
-    settle_until(cx, handle, |window, _| support::picker_input(window).is_none());
+    settle_until(cx, handle, |window, _| {
+        support::picker_input(window).is_none()
+    });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
@@ -811,7 +878,11 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
             Some(header),
             "the diff scrolled: its header moved or left the viewport"
         );
-        assert_eq!(file_row_top(window, 0), list_top, "the list did not move with the diff");
+        assert_eq!(
+            file_row_top(window, 0),
+            list_top,
+            "the list did not move with the diff"
+        );
     })
     .expect("scroll the diff");
 }
@@ -846,8 +917,7 @@ fn try_diff_header_top(window: &Window, path: &str) -> Option<gpui_kit::Pixels> 
 
 /// The top edge of a file's header in the diff.
 fn diff_header_top(window: &Window, path: &str) -> gpui_kit::Pixels {
-    try_diff_header_top(window, path)
-        .unwrap_or_else(|| panic!("the diff has a header for {path}"))
+    try_diff_header_top(window, path).unwrap_or_else(|| panic!("the diff has a header for {path}"))
 }
 
 mod pull_request_reading {
@@ -967,7 +1037,11 @@ fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
         );
 
         // The same reader: select by pointer, read the banner, move by keyboard.
-        select_row(window, "Renamed from src/old.rs, no content change: src/new.rs", cx);
+        select_row(
+            window,
+            "Renamed from src/old.rs, no content change: src/new.rs",
+            cx,
+        );
         assert_eq!(
             label_of(window, "proofread-file-banner").as_deref(),
             Some("Renamed from src/old.rs, no content change: src/new.rs"),
@@ -994,4 +1068,87 @@ fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
         );
     })
     .expect("the narrow pull request");
+}
+
+#[gpui_kit::test]
+fn a_checkout_finishing_during_a_branch_review_leaves_the_review_where_it_was(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+
+    // Read the renamed file with edits, so there is a position to keep.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        window.input("notes-final", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .expect("choose a file");
+    settle_until(cx, handle, |window, _| {
+        support::picker_input(window).is_none()
+            && label_of(window, "proofread-file-banner").is_some()
+    });
+    let reading = |window: &Window| {
+        (
+            label_of(window, "proofread-file-banner"),
+            selected_row(window),
+            file_position(window),
+            label_of(window, "proofread-branch-target"),
+            label_of(window, "proofread-branch-feature"),
+            label_of(window, "proofread-branch-merge-base"),
+            label_of(window, "proofread-comparison-target"),
+        )
+    };
+    let before = cx
+        .update_window(handle, |_, window, _| reading(window))
+        .expect("what is being read");
+    assert_eq!(
+        before.0.as_deref(),
+        Some("Renamed from notes.txt, content edited: notes-final.txt")
+    );
+
+    // The checkout is a write the review must survive.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-checkout-branch", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the checkout picker");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-checkout/refs/heads/side")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-checkout/refs/heads/side", cx);
+    })
+    .expect("choose the branch to check out");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-repository-head").as_deref() == Some("branch side")
+            && window.try_find("proofread-checkout-busy").is_none()
+            && label_of(window, "proofread-file-banner").is_some()
+    });
+
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            reading(window),
+            before,
+            "the same pinned revisions, the same file and the same position"
+        );
+        assert!(window.try_find("proofread-branch-review").is_some());
+        assert!(
+            window.try_find("proofread-detail-error").is_none()
+                && window.try_find("proofread-files-unavailable").is_none(),
+            "the review is shown, not an error"
+        );
+    })
+    .expect("the review after the checkout");
+
+    let repository = git2::Repository::open(fixture.path()).expect("the repository");
+    assert_eq!(
+        repository.head().expect("HEAD").name().expect("a name"),
+        "refs/heads/side",
+        "the checkout really happened"
+    );
 }
