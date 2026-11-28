@@ -621,6 +621,7 @@ pub struct Comparison {
     original: Snapshot,
     modified: Snapshot,
     files: Vec<ChangedFile>,
+    files_note: Option<String>,
 }
 
 impl Comparison {
@@ -636,7 +637,24 @@ impl Comparison {
             original,
             modified,
             files: files.into_iter().collect(),
+            files_note: None,
         }
+    }
+
+    /// Adds what the source says about how complete the file list is, in its
+    /// own words (a forge that lists at most so many files says its list may
+    /// have been cut off). It is shown beside the file count and changes
+    /// nothing about the files.
+    #[must_use]
+    pub fn with_files_note(mut self, note: impl Into<String>) -> Self {
+        self.files_note = Some(note.into());
+        self
+    }
+
+    /// What the source said about the completeness of the file list, if
+    /// anything.
+    pub fn files_note(&self) -> Option<&str> {
+        self.files_note.as_deref()
     }
 
     /// The stable identity of this comparison.
@@ -678,6 +696,7 @@ impl Comparison {
             original: self.original.clone(),
             modified: self.modified.clone(),
             files,
+            files_note: self.files_note.clone(),
         }
     }
 

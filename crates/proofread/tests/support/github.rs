@@ -42,6 +42,24 @@ pub fn many_files(count: usize, directories: usize) -> Vec<PrFile> {
         .collect()
 }
 
+/// `count` commits, oldest first, each the child of the one before: a pull
+/// request with a long history.
+pub fn many_commits(count: usize) -> Vec<PrCommit> {
+    (0..count)
+        .map(|index| PrCommit {
+            sha: format!("{:040x}", index + 1),
+            parents: if index == 0 {
+                vec![format!("{:040x}", 0xba5e_u64)]
+            } else {
+                vec![format!("{index:040x}")]
+            },
+            message: format!("Step {index}\n\nWhat step {index} does."),
+            author: "Ada".to_owned(),
+            date: "2026-03-04T10:00:00Z".to_owned(),
+        })
+        .collect()
+}
+
 /// One pull request the endpoint can serve.
 #[derive(Clone)]
 pub struct PullRequest {
@@ -78,6 +96,10 @@ pub enum Trees {
     Truncated,
     /// Answer every tree request with this status.
     Status(u16),
+    /// Refuse the `{sha}:{directory}` form, which GitHub's documentation does
+    /// not describe (it says only "the SHA1 value or ref name"), with this
+    /// status, and serve every other request.
+    RefuseDirectoryForm(u16),
 }
 
 /// One review comment (a comment on a line or a file of the diff).
@@ -837,6 +859,15 @@ fn tree(
             br#"{"message":"Not Found"}"#.to_vec(),
         );
     }
+    if let Trees::RefuseDirectoryForm(status) = inner.trees
+        && spec.contains(':')
+    {
+        return (
+            status,
+            "application/json",
+            br#"{"message":"Not Found"}"#.to_vec(),
+        );
+    }
     let (sha, directory) = spec.split_once(':').unwrap_or((spec, ""));
     let mut entries: Vec<(String, String, String)> = Vec::new();
     for pr in revisions {
@@ -934,8 +965,11 @@ fn tree(
     json(serde_json::json!({"sha": sha, "tree": listed, "truncated": truncated}))
 }
 
-/// Pages a comparison's `files` and `commits` as the request's `per_page` and
-/// `page` ask, after the cap GitHub puts on the files it lists in all.
+/// Pages a comparison as GitHub documents it: `per_page` and `page` page the
+/// commits; the changed files are only on the first page and are at most
+/// `compare_cap` (300) for the whole comparison, with no flag saying more
+/// existed; without either parameter the commits are limited to 250 and the
+/// last of them is the most recent of the entire comparison.
 fn page_comparison(inner: &Inner, request: &Received, host: &str, answer: &mut Answer) {
     if answer.status != 200 {
         return;
@@ -943,19 +977,33 @@ fn page_comparison(inner: &Inner, request: &Received, host: &str, answer: &mut A
     let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&answer.body) else {
         return;
     };
-    let Some(per_page) = query_number(&request.target, "per_page") else {
+    let per_page = query_number(&request.target, "per_page");
+    let page_number = query_number(&request.target, "page");
+    let page = page_number.unwrap_or(1).max(1);
+    let files: Vec<_> = value["files"].as_array().cloned().unwrap_or_default();
+    value["files"] = serde_json::Value::Array(if page == 1 {
+        files.into_iter().take(inner.compare_cap).collect()
+    } else {
+        Vec::new()
+    });
+    let commits: Vec<_> = value["commits"].as_array().cloned().unwrap_or_default();
+    if per_page.is_none() && page_number.is_none() {
+        value["commits"] = serde_json::Value::Array(if commits.len() > 250 {
+            commits[..249]
+                .iter()
+                .chain(commits.last())
+                .cloned()
+                .collect()
+        } else {
+            commits
+        });
+        answer.body = serde_json::to_vec(&value).expect("serialize");
         return;
-    };
-    let per_page = per_page.clamp(1, 100);
-    let page = query_number(&request.target, "page").unwrap_or(1).max(1);
-    let start = (page - 1) * per_page;
-    let mut more = false;
-    for (key, cap) in [("files", inner.compare_cap), ("commits", usize::MAX)] {
-        let items: Vec<_> = value[key].as_array().cloned().unwrap_or_default();
-        let items: Vec<_> = items.into_iter().take(cap).collect();
-        more |= start + per_page < items.len();
-        value[key] = items.into_iter().skip(start).take(per_page).collect();
     }
+    let per_page = per_page.unwrap_or(30).clamp(1, 100);
+    let start = (page - 1) * per_page;
+    let more = start + per_page < commits.len();
+    value["commits"] = commits.into_iter().skip(start).take(per_page).collect();
     answer.body = serde_json::to_vec(&value).expect("serialize");
     if more {
         let path = request.target.split('?').next().unwrap_or_default();

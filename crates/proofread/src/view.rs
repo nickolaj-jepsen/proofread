@@ -5602,6 +5602,20 @@ fn render_forge_metadata(
                     .child(problem),
             )
         })
+        .when_some(comparison.files_note().map(str::to_owned), |this, note| {
+            // What the source says about how complete the file list is, beside
+            // the files: not the refusal of a review too large to open.
+            this.child(
+                div()
+                    .id("proofread-files-note")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(note.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(note),
+            )
+        })
         .when(!comparison.modes_known(), |this| {
             this.child(
                 div()

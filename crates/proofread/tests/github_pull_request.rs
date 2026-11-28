@@ -17,7 +17,7 @@ mod support;
 
 use support::github::{
     ConversationComment, Discussion, GitHub, Hidden, PrFile, PullRequest, ReplyBehavior,
-    ReviewComment, ReviewSummary, many_files,
+    ReviewComment, ReviewSummary, many_commits, many_files,
 };
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
@@ -2745,10 +2745,94 @@ fn marks_carry_on_paths_and_contents_when_modes_are_not_known_and_the_update_say
     .unwrap();
 }
 
+#[gpui_kit::test]
+fn a_mark_made_while_modes_were_known_carries_when_the_update_cannot_read_them(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let (_environment, handle, _view) = open_and_wait(cx, &github);
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-modes-unknown").is_none());
+    })
+    .unwrap();
+    press(cx, handle, "r");
+    press(cx, handle, "r");
+    // The newer revisions' trees cannot be read.
+    github.on_trees(support::github::Trees::Status(404));
+    let mut pushed = pull_request();
+    pushed.head_sha = NEWER_HEAD_SHA;
+    github.advance(pushed);
+    update_pull_request(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-coverage-total").as_deref(),
+            Some("2 of 2 files reviewed (2 by you, manually)"),
+            "the marks carry on paths and contents, not claiming a mode changed"
+        );
+        let summary = label_of(window, "proofread-update-summary").unwrap();
+        assert!(
+            summary.contains("File modes are not known for this review")
+                && !summary.contains("mode changed"),
+            "{summary}"
+        );
+    })
+    .unwrap();
+}
+
+/// What opening a pull request that has a mode-only change asks of the trees
+/// endpoint when it refuses the undocumented `{sha}:{directory}` form.
+fn modes_after_the_directory_form_is_refused(cx: &mut TestAppContext, status: u16) {
+    let github = GitHub::serving([pull_request_with_a_script()]).with_modes(
+        "tools/build.sh",
+        "100644",
+        "100755",
+    );
+    github.on_trees(support::github::Trees::RefuseDirectoryForm(status));
+    let (_environment, handle, _view) = open_and_wait(cx, &github);
+    cx.update_window(handle, |_, window, _| {
+        let row = file_row(window, "tools/build.sh");
+        assert!(
+            row.contains("Mode changed 100644 → 100755 (now executable), content unchanged"),
+            "the modes were read by the documented request: {row}"
+        );
+        assert!(window.try_find("proofread-modes-unknown").is_none());
+    })
+    .unwrap();
+    let trees = sorted(
+        targets(&github)
+            .into_iter()
+            .filter(|target| target.contains("/git/trees/"))
+            .collect(),
+    );
+    let documented = |sha: &str| format!("{API}/git/trees/{sha}?recursive=1");
+    for recursive in [documented(MERGE_BASE_SHA), documented(HEAD_SHA)] {
+        assert!(trees.contains(&recursive), "{recursive} in {trees:?}");
+    }
+    assert!(
+        trees.iter().any(|target| target.contains(':')),
+        "the directory form is tried first: {trees:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn modes_are_read_by_a_documented_request_when_the_directory_form_answers_404(
+    cx: &mut TestAppContext,
+) {
+    modes_after_the_directory_form_is_refused(cx, 404);
+}
+
+#[gpui_kit::test]
+fn modes_are_read_by_a_documented_request_when_the_directory_form_answers_422(
+    cx: &mut TestAppContext,
+) {
+    modes_after_the_directory_form_is_refused(cx, 422);
+}
+
 // ---------------------------------------------------------------------------
-// A pull request of many files. GitHub's comparison lists files a page at a
-// time and at most 300 in all; the provider follows the pages, lists every
-// file, and reads a file's content only when the reviewer opens it.
+// A pull request of many files. GitHub's comparison lists all changed files (at
+// most 300) on its first page and pages its commits; the provider reads that
+// page only, lists every file, and reads a file's content only when the
+// reviewer opens it.
 // ---------------------------------------------------------------------------
 
 const API: &str = "/repos/octo/proofread";
@@ -2777,14 +2861,19 @@ fn sorted(mut targets: Vec<String>) -> Vec<String> {
     targets
 }
 
-/// The last of 250 files: it is on the third page of GitHub's comparison.
+/// The last of 250 files.
 const LAST: &str = "src/d09/file249.rs";
 
 #[gpui_kit::test]
-fn a_pull_request_of_250_files_opens_lists_every_file_and_reads_one_when_it_is_opened(
+fn a_pull_request_of_250_files_and_120_commits_lists_every_file_from_the_first_page_of_its_comparison(
     cx: &mut TestAppContext,
 ) {
-    let github = GitHub::serving([big_pull_request(250)]);
+    let github = GitHub::serving([big_pull_request(250)]).with_commits(
+        "octo",
+        "proofread",
+        HEAD_SHA,
+        many_commits(120),
+    );
     let environment = Environment::new(github.url());
     let (handle, _view) = open(cx, &environment);
     cx.update_window(handle, |_, window, cx| {
@@ -2803,7 +2892,9 @@ fn a_pull_request_of_250_files_opens_lists_every_file_and_reads_one_when_it_is_o
     })
     .unwrap();
 
-    // Opening read the pages of the comparison and the modes, and no content.
+    // Opening read the comparison once: GitHub pages its commits, and puts every
+    // changed file (up to 300) on the first page, so no later page is asked for
+    // however many commits there are, and none is mistaken for a file list.
     let opened = targets(&github);
     let compare = format!("{API}/compare/{BASE_SHA}...{HEAD_SHA}?per_page=100");
     assert_eq!(
@@ -2812,13 +2903,16 @@ fn a_pull_request_of_250_files_opens_lists_every_file_and_reads_one_when_it_is_o
             .filter(|target| target.starts_with(&format!("{API}/compare/")))
             .cloned()
             .collect::<Vec<_>>(),
-        [
-            compare.clone(),
-            format!("{compare}&page=2"),
-            format!("{compare}&page=3"),
-        ],
-        "the comparison is read page by page: {opened:?}"
+        [compare],
+        "the comparison is read once: {opened:?}"
     );
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-files-note").is_none(),
+            "the list is whole: the pull request says it changes 250 files"
+        );
+    })
+    .unwrap();
     assert_eq!(
         sorted(
             opened
@@ -2844,7 +2938,7 @@ fn a_pull_request_of_250_files_opens_lists_every_file_and_reads_one_when_it_is_o
     );
     assert!(trees.iter().all(|target| target.ends_with("?recursive=1")));
 
-    // A file on the third page: choose it and read it.
+    // The last file: choose it and read it.
     github.clear_received();
     press(cx, handle, "end");
     settle_until(cx, handle, |window| {
@@ -2869,6 +2963,8 @@ fn a_pull_request_of_250_files_opens_lists_every_file_and_reads_one_when_it_is_o
 
 #[gpui_kit::test]
 fn a_pull_request_over_what_github_lists_says_it_is_too_large_in_words(cx: &mut TestAppContext) {
+    // GitHub lists exactly 300 of the 350 files and says nothing in the
+    // comparison; the pull request itself counts all 350.
     let github = GitHub::serving([big_pull_request(350)]);
     let environment = Environment::new(github.url());
     let (handle, _view) = open(cx, &environment);
@@ -2891,17 +2987,96 @@ fn a_pull_request_over_what_github_lists_says_it_is_too_large_in_words(cx: &mut 
         assert!(window.try_find("proofread-file-indicator").is_none());
     })
     .unwrap();
-    assert!(
-        targets(&github)
-            .iter()
-            .all(|target| !target.contains("/compare/") && !target.contains("/contents/")),
-        "nothing past the pull request itself was read: {:?}",
-        targets(&github)
-    );
 }
 
 #[gpui_kit::test]
-fn a_finding_on_a_line_of_a_file_on_the_third_page_is_accepted_and_sent(cx: &mut TestAppContext) {
+fn a_comparison_listing_fewer_files_than_the_pull_request_changes_says_both_numbers(
+    cx: &mut TestAppContext,
+) {
+    // 280 files are within what a review carries, but this comparison listed
+    // only 250 of them: the list is not the pull request.
+    let github = GitHub::serving([big_pull_request(280)]).capping_compare_at(250);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-forge-too-large").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let said = label_of(window, "proofread-forge-too-large").unwrap();
+        for part in ["280 files", "250"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(window.try_find("proofread-file-indicator").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_list_of_exactly_300_files_for_revisions_that_are_not_the_current_ones_may_be_cut_off(
+    cx: &mut TestAppContext,
+) {
+    // Current revisions: the pull request counts 300 files, GitHub lists 300,
+    // so the list is whole and nothing is said.
+    let github = GitHub::serving([big_pull_request(300)]);
+    let environment = Environment::new(github.url());
+    let (handle, view) = open_persistent(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-file-indicator").as_deref(),
+            Some("File 1 of 300")
+        );
+        assert!(window.try_find("proofread-files-note").is_none());
+    })
+    .unwrap();
+    drop(view);
+
+    // It moves while the window is closed. Reopened, it is read at the
+    // revisions it was left at, whose file count GitHub's pull request no
+    // longer gives: exactly 300 listed files may be all, or the first of more.
+    let mut pushed = big_pull_request(300);
+    pushed.head_sha = NEWER_HEAD_SHA;
+    github.advance(pushed);
+    let mut restarted = cx.new_app();
+    let (reopened, _view) = open_persistent(&mut restarted, &environment);
+    settle_until(&mut restarted, reopened, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+    });
+    restarted
+        .update_window(reopened, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-file-indicator").as_deref(),
+                Some("File 1 of 300"),
+                "still read at the revisions it was left at"
+            );
+            let note =
+                label_of(window, "proofread-files-note").expect("a statement near the file count");
+            assert!(
+                note.contains("may be cut off") && note.contains("300"),
+                "{note}"
+            );
+            assert!(
+                window.try_find("proofread-forge-too-large").is_none(),
+                "not the refusal: the review is open"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_sent(
+    cx: &mut TestAppContext,
+) {
     let github = GitHub::serving([big_pull_request(250)])
         .with_patch(LAST, "@@ -1 +1,2 @@\n fn old_249() {}\n+fn new_249() {}");
     let environment = Environment::new(github.url());
@@ -2956,7 +3131,7 @@ fn a_finding_on_a_line_of_a_file_on_the_third_page_is_accepted_and_sent(cx: &mut
             window
                 .try_find("proofread-submission-confirmation")
                 .is_some(),
-            "the line is in GitHub's diff, which is read from every page: {:?}",
+            "the line is in GitHub's diff, whose files are all on its first page: {:?}",
             label_of(window, "proofread-submission-outcome")
         );
     })
@@ -2966,9 +3141,11 @@ fn a_finding_on_a_line_of_a_file_on_the_third_page_is_accepted_and_sent(cx: &mut
         .filter(|target| target.contains("/compare/"))
         .collect();
     assert_eq!(
-        checked.len(),
-        3,
-        "the diff was read page by page: {checked:?}"
+        checked,
+        [format!(
+            "{API}/compare/{BASE_SHA}...{HEAD_SHA}?per_page=100"
+        )],
+        "the diff was read once, from its first page"
     );
 
     press(cx, handle, "ctrl-shift-enter");
@@ -3029,7 +3206,7 @@ fn a_mode_only_file_of_a_large_pull_request_is_named_before_its_content_is_read(
 }
 
 #[gpui_kit::test]
-fn updating_a_large_pull_request_reads_every_page_of_the_newer_one(cx: &mut TestAppContext) {
+fn updating_a_large_pull_request_reads_the_newer_comparison_once(cx: &mut TestAppContext) {
     let github = GitHub::serving([big_pull_request(250)]);
     let (_environment, handle, _view) = open_and_wait(cx, &github);
     let mut pushed = big_pull_request(250);
@@ -3053,9 +3230,11 @@ fn updating_a_large_pull_request_reads_every_page_of_the_newer_one(cx: &mut Test
         .filter(|target| target.contains("/compare/") && target.contains(NEWER_HEAD_SHA))
         .collect();
     assert_eq!(
-        compared.len(),
-        3,
-        "three pages of the newer comparison: {compared:?}"
+        compared,
+        [format!(
+            "{API}/compare/{BASE_SHA}...{NEWER_HEAD_SHA}?per_page=100"
+        )],
+        "the newer comparison was read once, from its first page"
     );
 }
 

@@ -114,6 +114,9 @@ const MAX_SNAPSHOT_LABEL: usize = 120;
 /// more than this many, so a provider of that forge reaches the same limit.
 const MAX_FILES: usize = 300;
 
+/// The longest note a provider may make on the completeness of a file list.
+const MAX_FILES_NOTE: usize = 300;
+
 /// The longest description a review may carry.
 const MAX_DESCRIPTION: usize = 8000;
 
@@ -1405,7 +1408,7 @@ fn translate_comparison(
     let fields = as_object(value, at)?;
     only(
         fields,
-        &["id", "original", "modified", "files", "later"],
+        &["id", "original", "modified", "files", "later", "files_note"],
         at,
     )?;
 
@@ -1453,12 +1456,16 @@ fn translate_comparison(
         )?);
     }
 
-    Ok(Comparison::new(
+    let comparison = Comparison::new(
         ComparisonId::new(comparison_id),
         original,
         modified,
         changed,
-    ))
+    );
+    Ok(match optional(fields, "files_note") {
+        None => comparison,
+        Some(value) => comparison.with_files_note(text(value, "files_note", at, MAX_FILES_NOTE)?),
+    })
 }
 
 fn translate_snapshot(
@@ -2950,6 +2957,37 @@ mod tests {
             )],
         );
         translate_result(&value, &request).map(|set| set.reviews()[0].comparisons()[0].clone())
+    }
+
+    fn comparison_with_note(note: Option<ComponentDataValue>) -> Result<Comparison, String> {
+        let (_state, request) = request();
+        let mut value = comparison("c", vec![file("a.txt", text_side("a\n"), text_side("b\n"))]);
+        if let (Some(note), ComponentDataValue::Object(fields)) = (note, &mut value) {
+            fields.push(("files_note".to_owned(), note));
+        }
+        let value = result(&request, vec![review("octo/proofread#12", vec![value])]);
+        translate_result(&value, &request).map(|set| set.reviews()[0].comparisons()[0].clone())
+    }
+
+    #[test]
+    fn a_comparison_may_say_its_file_list_may_be_incomplete_in_a_bounded_note() {
+        let said = "This file list may be cut off: the forge lists at most 300 files.";
+        let comparison = comparison_with_note(Some(string(said))).expect("a note is optional");
+        assert_eq!(comparison.files_note(), Some(said));
+        assert_eq!(
+            comparison_with_note(None).unwrap().files_note(),
+            None,
+            "a provider that says nothing claims nothing"
+        );
+        for bad in [
+            string(""),
+            string(&"x".repeat(301)),
+            string("two\nlines"),
+            number(3.),
+        ] {
+            let refused = comparison_with_note(Some(bad)).expect_err("a note is short text");
+            assert!(refused.contains("files_note"), "{refused}");
+        }
     }
 
     #[test]
