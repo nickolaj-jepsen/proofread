@@ -19,7 +19,7 @@ use gpui_kit::{
 
 use super::*;
 use crate::coverage::describe_time;
-use crate::publications::{By, Place, Publication, State, state_words};
+use crate::publications::{By, Place, State, SubmissionAttempt, state_words};
 
 impl Proofread {
     /// Show the publication history of the review on screen.
@@ -183,7 +183,7 @@ impl Proofread {
     fn render_record(
         &self,
         this: &Entity<Proofread>,
-        record: &Publication,
+        record: &SubmissionAttempt,
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();

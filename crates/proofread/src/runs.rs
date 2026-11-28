@@ -1114,11 +1114,11 @@ mod tests {
 
     #[test]
     fn a_sent_finding_is_kept_and_says_undoing_changes_nothing_on_github() {
-        use crate::publications::{By, Place, Publication, SentCopy, State};
+        use crate::publications::{By, Place, PublishedCopy, State, SubmissionAttempt};
         let mut draft = draft();
         let id = add(&mut draft, "sent words", "k", 1);
-        let record_of = |state| -> Publication {
-            Publication {
+        let record_of = |state| -> SubmissionAttempt {
+            SubmissionAttempt {
                 id: "p1".into(),
                 state,
                 by: By::Forge,
@@ -1137,7 +1137,7 @@ mod tests {
                 verdict: proofread_review::Verdict::Comment,
                 summary: String::new(),
                 body: String::new(),
-                findings: vec![SentCopy {
+                findings: vec![PublishedCopy {
                     finding: id.as_str().to_owned(),
                     text: "sent words".into(),
                     place: Place::Comparison,

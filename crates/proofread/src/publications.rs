@@ -1,8 +1,8 @@
 //! What this device sent to a forge, apart from the private originals.
 //!
-//! A publication record is a *copy*: the exact summary and comments as they
-//! were sent, where, against which revisions, as which account, and when. It is
-//! written once and never recomputed from a finding, so editing or removing the
+//! A submission attempt record holds the *published copy*: the exact summary
+//! and comments as they were sent, where, against which revisions, as which
+//! account, and when. It is written once and never recomputed from a finding, so editing or removing the
 //! private original leaves it as it was. Nothing here retracts anything on the
 //! forge: deleting a finding, or a record, changes only this device.
 //!
@@ -113,18 +113,20 @@ impl Place {
     }
 }
 
-/// One finding as it was sent: the private finding it is the copy of, and its
-/// exact words.
+/// The published copy of one finding: the private original it is the copy of,
+/// and its exact words as the submission sent them.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SentCopy {
+pub(crate) struct PublishedCopy {
     pub(crate) finding: String,
     pub(crate) text: String,
     pub(crate) place: Place,
 }
 
-/// One attempt to send a review, and what came of it.
+/// One submission attempt as this device keeps it, and what came of it. It is
+/// the durable record of the same attempt the extensions host hands over as
+/// `proofread_extensions::SubmissionAttempt` just before the request leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Publication {
+pub(crate) struct SubmissionAttempt {
     pub(crate) id: String,
     pub(crate) state: State,
     /// Who settled it; meaningful for `Confirmed` and `NotSubmitted`.
@@ -148,10 +150,10 @@ pub(crate) struct Publication {
     pub(crate) summary: String,
     /// The review's body exactly as it was sent.
     pub(crate) body: String,
-    pub(crate) findings: Vec<SentCopy>,
+    pub(crate) findings: Vec<PublishedCopy>,
 }
 
-impl Publication {
+impl SubmissionAttempt {
     /// Whether the record says the forge has it, by its answer or by the
     /// reviewer's check.
     pub(crate) fn is_sent(&self) -> bool {
@@ -185,13 +187,13 @@ pub(crate) fn short(revision: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Standing {
     /// Each confirmed publication that carries it, oldest first.
-    pub(crate) sent: Vec<(Publication, SentCopy)>,
+    pub(crate) sent: Vec<(SubmissionAttempt, PublishedCopy)>,
     /// Each attempt that may have carried it and is not confirmed.
-    pub(crate) uncertain: Vec<Publication>,
+    pub(crate) uncertain: Vec<SubmissionAttempt>,
 }
 
 impl Standing {
-    pub(crate) fn of(records: &[Publication], finding: &FindingId) -> Self {
+    pub(crate) fn of(records: &[SubmissionAttempt], finding: &FindingId) -> Self {
         let mut standing = Self::default();
         for record in records {
             let Some(copy) = record
@@ -323,7 +325,7 @@ impl Standing {
 }
 
 /// One time a finding was sent, in words.
-pub(crate) fn sent_words(record: &Publication, copy: &SentCopy) -> String {
+pub(crate) fn sent_words(record: &SubmissionAttempt, copy: &PublishedCopy) -> String {
     let when = crate::coverage::describe_time(record.at());
     let verdict = record.verdict.words();
     let head = short(&record.head);
@@ -344,7 +346,7 @@ pub(crate) fn sent_words(record: &Publication, copy: &SentCopy) -> String {
 
 /// How a record reads at the top of a history row: a symbol and words, so a
 /// state is never colour alone.
-pub(crate) fn state_words(record: &Publication) -> String {
+pub(crate) fn state_words(record: &SubmissionAttempt) -> String {
     let title = &record.provider_title;
     match (record.state, record.by) {
         (State::Confirmed, By::Forge) => format!("✓ Sent to {title} · confirmed by {title}"),
@@ -375,7 +377,7 @@ pub(crate) struct PublicationStore {
 /// What a review's file held.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Loaded {
-    pub(crate) records: Vec<Publication>,
+    pub(crate) records: Vec<SubmissionAttempt>,
     /// Why the file could not be read, when it exists and could not. It is
     /// left exactly as it is, and nothing is written over it.
     pub(crate) problem: Option<String>,
@@ -457,8 +459,8 @@ impl PublicationStore {
         &self,
         source: &ReviewSourceId,
         review: &ReviewId,
-        change: impl FnOnce(&mut Vec<Publication>) -> Result<T, String>,
-    ) -> Result<(T, Vec<Publication>), String> {
+        change: impl FnOnce(&mut Vec<SubmissionAttempt>) -> Result<T, String>,
+    ) -> Result<(T, Vec<SubmissionAttempt>), String> {
         let loaded = self.load(source, review);
         if let Some(problem) = loaded.problem {
             return Err(problem);
@@ -549,7 +551,7 @@ impl Loaded {
     }
 }
 
-impl Publication {
+impl SubmissionAttempt {
     /// The attempt was cut off: no answer was ever read.
     pub(crate) fn cut_off(&mut self, now: u64) {
         self.state = State::NotConfirmed;
@@ -660,7 +662,7 @@ impl Journal {
         let now = crate::coverage::now();
         let id = format!("attempt-{now}-{}-{}", std::process::id(), inner.sequence);
         let prepared = attempt.prepared();
-        let record = Publication {
+        let record = SubmissionAttempt {
             id: id.clone(),
             state: State::Pending,
             by: By::Forge,
@@ -683,7 +685,7 @@ impl Journal {
                 .submission()
                 .findings()
                 .iter()
-                .map(|found| SentCopy {
+                .map(|found| PublishedCopy {
                     finding: found.id().as_str().to_owned(),
                     text: found.text().to_owned(),
                     place: match found.place() {
@@ -715,7 +717,7 @@ impl Journal {
     pub(crate) fn settle(
         &self,
         outcome: Outcome,
-    ) -> Option<(Key, Result<Vec<Publication>, String>)> {
+    ) -> Option<(Key, Result<Vec<SubmissionAttempt>, String>)> {
         let mut inner = self.0.borrow_mut();
         let (id, key) = inner.in_flight.take()?;
         let store = inner.store.clone()?;
@@ -758,7 +760,7 @@ impl Journal {
 pub(crate) struct Ledger {
     journal: Journal,
     key: Option<Key>,
-    records: Vec<Publication>,
+    records: Vec<SubmissionAttempt>,
     problem: Option<String>,
 }
 
@@ -807,7 +809,7 @@ impl Ledger {
 
     /// Take the records a change to the history of `key` left, when that is the
     /// open review's; a change to another review's changes nothing on screen.
-    pub(crate) fn adopt(&mut self, key: &Key, records: Vec<Publication>) {
+    pub(crate) fn adopt(&mut self, key: &Key, records: Vec<SubmissionAttempt>) {
         if self.key.as_ref() == Some(key) {
             self.records = records;
             self.problem = None;
@@ -815,7 +817,7 @@ impl Ledger {
     }
 
     /// Newest first, as the history lists them.
-    pub(crate) fn records(&self) -> &[Publication] {
+    pub(crate) fn records(&self) -> &[SubmissionAttempt] {
         &self.records
     }
 
@@ -828,7 +830,7 @@ impl Ledger {
     }
 
     /// The attempts nothing has settled, which the reviewer must look at.
-    pub(crate) fn uncertain(&self) -> Vec<&Publication> {
+    pub(crate) fn uncertain(&self) -> Vec<&SubmissionAttempt> {
         self.records
             .iter()
             .filter(|record| record.is_uncertain())
@@ -872,7 +874,7 @@ fn digest(bytes: &[u8], seed: u64) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// The wire shape: private; `Publication` is the model.
+// The wire shape: private; `SubmissionAttempt` is the model.
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -935,7 +937,7 @@ enum WirePlace {
 }
 
 impl Wire {
-    fn of(record: &Publication) -> Self {
+    fn of(record: &SubmissionAttempt) -> Self {
         Self {
             id: record.id.clone(),
             state: record.state.token().to_owned(),
@@ -983,7 +985,7 @@ impl Wire {
         }
     }
 
-    fn into_record(self) -> Result<Publication, String> {
+    fn into_record(self) -> Result<SubmissionAttempt, String> {
         let bounded = |value: &str| value.chars().count() <= MAX_FIELD;
         if self.id.is_empty()
             || ![
@@ -1024,13 +1026,13 @@ impl Wire {
                     line,
                 },
             };
-            findings.push(SentCopy {
+            findings.push(PublishedCopy {
                 finding: copy.finding,
                 text: copy.text,
                 place,
             });
         }
-        Ok(Publication {
+        Ok(SubmissionAttempt {
             id: self.id,
             state,
             by,
@@ -1058,8 +1060,8 @@ impl Wire {
 mod tests {
     use super::*;
 
-    fn record(id: &str, state: State) -> Publication {
-        Publication {
+    fn record(id: &str, state: State) -> SubmissionAttempt {
+        SubmissionAttempt {
             id: id.to_owned(),
             state,
             by: By::Forge,
@@ -1078,7 +1080,7 @@ mod tests {
             verdict: Verdict::Approve,
             summary: "Looks good".to_owned(),
             body: "Looks good".to_owned(),
-            findings: vec![SentCopy {
+            findings: vec![PublishedCopy {
                 finding: "finding-1".to_owned(),
                 text: "as sent".to_owned(),
                 place: Place::Line {

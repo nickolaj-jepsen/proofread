@@ -386,8 +386,9 @@ impl PreparedSubmission {
     }
 }
 
-/// A confirmed review that is about to leave the host: what the application
-/// must make durable *before* the request is made.
+/// A submission attempt that is about to leave the host: what the application
+/// must make durable *before* the request is made. The application keeps it as
+/// its submission attempt record, which also says what became of it.
 ///
 /// If the application ends while the forge holds the answer, this is all that
 /// is known afterwards, which is why it is written first.
