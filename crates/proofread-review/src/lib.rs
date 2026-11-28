@@ -25,6 +25,7 @@ mod group;
 mod id;
 mod review;
 mod source;
+mod thread;
 mod tool;
 
 pub use artifact::{
@@ -52,6 +53,11 @@ pub use id::{
 };
 pub use review::{Review, ReviewMetadata, ReviewRevision, ReviewSet};
 pub use source::{ReviewSource, SourceProvenance};
+pub use thread::{
+    ConversationItem, ConversationKind, LineAnchor, MAX_CONVERSATION, MAX_THREAD_COMMENTS,
+    MAX_THREADS, Placement, SharedThread, ThreadComment, ThreadId, ThreadLocation, ThreadSet,
+    Truncation,
+};
 pub use tool::{
     ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,
 };
