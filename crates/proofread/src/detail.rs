@@ -46,7 +46,7 @@ const REMEMBERED_COMPARISONS: usize = 64;
 
 /// The keys for reading the diff, said where the diff is. It wraps rather than
 /// truncates, and names each key as typed (`p`, not `P`, which reads as Shift).
-const DIFF_KEYS: &str = "Keys: [ previous file · ] next file · p previous change · n next change · \
+const DIFF_KEYS: &str = "In the diff: [ previous file · ] next file · p previous change · n next change · \
      Enter reads · Esc list · Up/Down PgUp/PgDn Home/End scroll · Ctrl+G go to a file";
 
 /// The keys for coverage, named only while coverage is collected: with it off
@@ -197,9 +197,15 @@ struct NavState {
 
 /// The comparison detail region.
 pub struct ReviewDetail {
-    /// The retained Diff component state; one state shows every file of the
-    /// current comparison and owns its scrolling.
+    /// The retained Diff component state; it owns the scrolling. It holds
+    /// every file of the comparison, or only the selected file's when the
+    /// workspace's file list is the navigator (see [`DiffHolds`]).
     diff: Entity<DiffState>,
+    /// Every parsed diff document of the comparison on screen, kept so that a
+    /// selection can hand the Diff its file without reading the comparison again.
+    documents: Vec<DiffFile>,
+    /// Which of the documents the retained Diff currently holds.
+    diff_holds: DiffHolds,
     /// The tools a comparison is presented through, shared with the background
     /// executor so a repository comparison is never prepared on the UI thread.
     tools: Arc<ComparisonTools>,
@@ -255,6 +261,21 @@ pub struct ReviewDetail {
     _diff_subscription: Subscription,
 }
 
+/// What the retained Diff holds of the comparison.
+///
+/// Where the changed-file list or the file picker is the navigator, the diff
+/// pane is one file's: the Diff is handed that file's document alone, so no
+/// other file's heading or lines are drawn, scrolled to or in the pane's
+/// accessibility tree. Elsewhere (a commit, the sample, a source that lists
+/// reviews) it holds the whole comparison as one stacked stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DiffHolds {
+    Everything,
+    /// The document of the file displayed at this path; `None` when the
+    /// selected file has no document to show (its own notice stands there).
+    File(Option<String>),
+}
+
 /// Which way a change step left its file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Crossing {
@@ -295,6 +316,8 @@ impl ReviewDetail {
         });
         Self {
             diff,
+            documents: Vec::new(),
+            diff_holds: DiffHolds::Everything,
             tools,
             extensions,
             _extensions_subscription: subscription,
@@ -590,6 +613,8 @@ impl ReviewDetail {
         self.observed_file = None;
         self.unsupported.clear();
         self.error = None;
+        self.documents.clear();
+        self.diff_holds = DiffHolds::Everything;
         self.diff
             .update(cx, |state, cx| state.set_files(Vec::new(), cx));
     }
@@ -615,6 +640,8 @@ impl ReviewDetail {
         cx: &mut Context<Self>,
     ) {
         self.unsupported = presentation.unsupported().to_vec();
+        self.documents = presentation.files();
+        self.diff_holds = DiffHolds::Everything;
         self.diff
             .update(cx, |state, cx| state.set_files(presentation.files(), cx));
         self.comparison = Some(comparison.clone());
@@ -923,6 +950,7 @@ impl ReviewDetail {
 
     fn reveal_file(&mut self, cx: &mut Context<Self>) {
         self.crossed = None;
+        self.sync_diff(cx);
         let Some(shown) = self.shown.as_ref() else {
             return;
         };
@@ -937,7 +965,60 @@ impl ReviewDetail {
         cx.notify();
     }
 
+    /// Hand the Diff what the pane must show: the selected file's document
+    /// alone where the file list is the navigator, the whole comparison
+    /// elsewhere. It changes nothing while the Diff already holds it, so
+    /// stepping through one file's changes keeps its scrolling.
+    ///
+    /// A new document set starts at the top; the change the reviewer is on is
+    /// scrolled to again, so a selection never lands somewhere else.
+    fn sync_diff(&mut self, cx: &mut Context<Self>) {
+        let wanted = if self.files_listed {
+            DiffHolds::File(self.selected_document_path())
+        } else {
+            DiffHolds::Everything
+        };
+        if wanted == self.diff_holds {
+            return;
+        }
+        let files = match &wanted {
+            DiffHolds::Everything => self.documents.clone(),
+            DiffHolds::File(Some(path)) => self
+                .documents
+                .iter()
+                .filter(|document| document.path().as_ref() == path.as_str())
+                .cloned()
+                .collect(),
+            DiffHolds::File(None) => Vec::new(),
+        };
+        self.diff_holds = wanted;
+        self.diff.update(cx, |state, cx| state.set_files(files, cx));
+        self.scroll_to_change(cx);
+    }
+
+    /// The path of the selected file's diff document, when it has one.
+    fn selected_document_path(&self) -> Option<String> {
+        let shown = self.shown.as_ref()?;
+        let file = shown.files.get(shown.selected_file)?;
+        if file.unsupported.is_some() {
+            return None;
+        }
+        self.documents
+            .iter()
+            .any(|document| document.path().as_ref() == file.path.as_str())
+            .then(|| file.path.clone())
+    }
+
     fn reveal_change(&mut self, cx: &mut Context<Self>) {
+        self.sync_diff(cx);
+        self.scroll_to_change(cx);
+        // Moving to another file is an explicit artifact selection too.
+        self.observe_current_file(cx);
+        cx.notify();
+    }
+
+    /// Scroll the Diff to the first line of the selected change.
+    fn scroll_to_change(&mut self, cx: &mut Context<Self>) {
         let Some(shown) = self.shown.as_ref() else {
             return;
         };
@@ -971,9 +1052,6 @@ impl ReviewDetail {
                     .update(cx, |state, cx| state.scroll_to_line(position, cx));
             }
         }
-        // Moving to another file is an explicit artifact selection too.
-        self.observe_current_file(cx);
-        cx.notify();
     }
 
     fn nav_state(&self) -> Option<NavState> {
@@ -1034,17 +1112,19 @@ impl ReviewDetail {
             }
             None => None,
         };
-        div()
-            .id("proofread-detail-caption")
-            .test_support()
+        let tooltip_of = |text: String| {
+            move |window: &mut Window, cx: &mut App| {
+                gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+            }
+        };
+        let row = div()
+            .id("proofread-detail-caption-row")
             .flex_shrink_0()
             .h_9()
             .px_2()
             .flex()
             .items_center()
             .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
             .text_xs()
             .text_color(muted)
             .child(
@@ -1096,34 +1176,16 @@ impl ReviewDetail {
                     .tooltip("Show or hide the keys for reading a review · press ?")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_keys(cx)))
             }))
-            // Which file the header is about, by name: the diff is one stream of
-            // every file, and a viewport scrolled into another file's block
-            // must never be mistaken for the selected one.
-            .children(selected.map(|file| {
-                div()
-                    .id("proofread-selected-path")
-                    .test_support()
-                    .aria_label(file.path.clone())
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis_middle()
-                    .font_medium()
-                    .text_color(cx.theme().foreground)
-                    .child(file.path.clone())
-            }))
+            .children(
+                (!self.files_listed)
+                    .then(|| {
+                        selected.map(|file| {
+                            Self::render_selected_path(&file.path, "proofread-selected-path", cx)
+                        })
+                    })
+                    .flatten(),
+            )
             .child(div().flex_1())
-            .children(note.map(|note| {
-                div()
-                    .id("proofread-change-note")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(note.clone())
-                    .min_w_0()
-                    .truncate()
-                    .text_color(cx.theme().foreground)
-                    .child(note)
-            }))
             .child(
                 div()
                     .id("proofread-change-indicator")
@@ -1132,6 +1194,7 @@ impl ReviewDetail {
                     .aria_label(change_label.clone())
                     .min_w_0()
                     .truncate()
+                    .tooltip(tooltip_of(change_label.clone()))
                     .child(change_label),
             )
             .child(nav_button(
@@ -1149,7 +1212,30 @@ impl ReviewDetail {
                 "n",
                 has_next_change,
                 cx.listener(|this, _, _, cx| this.show_next_change(cx)),
-            ))
+            ));
+        div()
+            .id("proofread-detail-caption")
+            .test_support()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(row)
+            // What the last step did, on a line of its own that wraps: a status
+            // is said in full, never cut to fit beside the controls.
+            .children(note.map(|note| {
+                div()
+                    .id("proofread-change-note")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(note.clone())
+                    .px_3()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(note)
+            }))
     }
 }
 
@@ -1223,6 +1309,11 @@ fn nav_button(
 
 impl Render for ReviewDetail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The workspace says whether the file list is the navigator while it
+        // renders, which can be after the comparison was presented.
+        if self.shown.is_some() {
+            self.sync_diff(cx);
+        }
         let theme = cx.theme();
         let mut root = div()
             .id("proofread-detail-content")
@@ -1262,6 +1353,7 @@ impl Render for ReviewDetail {
         let Some(nav) = self.nav_state() else {
             return root;
         };
+
         // A comparison with no changed files is an answer, not a missing one:
         // say so instead of drawing an empty diff with a file counter.
         if self
@@ -1326,9 +1418,16 @@ impl Render for ReviewDetail {
         let selected = self
             .selected_entry()
             .filter(|entry| !entry.change().is_plain());
-        root = root.when_some(selected, |this, entry| {
-            this.child(Self::render_file_banner(&entry, cx))
-        });
+        // Where the list is the navigator the file header is the one place the
+        // path is named, with room; elsewhere the caption's row names it.
+        root = match selected {
+            Some(entry) => root.child(Self::render_file_banner(&entry, self.files_listed, cx)),
+            None if self.files_listed => match self.selected_file_path() {
+                Some(path) => root.child(Self::render_file_path_row(&path, cx)),
+                None => root,
+            },
+            None => root,
+        };
         let file_findings = self.render_file_findings(cx);
         root = root.children(file_findings);
         // The diff stays in the tree, so its scrolling and focus survive; a file
@@ -1388,6 +1487,38 @@ fn diff_side(side: Side) -> DiffSide {
         Side::Original => DiffSide::Original,
         Side::Modified => DiffSide::Modified,
     }
+}
+
+/// The prefix of the identity of the marker drawn under a file's last line.
+const END_MARKER: &str = "proofread-diff-end/";
+
+/// The identity of the marker that says where one file's diff ends.
+fn end_marker_id(path: &str) -> ElementId {
+    ElementId::Name(format!("{END_MARKER}{path}").into())
+}
+
+/// The path an end marker's identity names, when it is one.
+fn end_path(id: &ElementId) -> Option<String> {
+    match id {
+        ElementId::Name(name) => name.strip_prefix(END_MARKER).map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// The line under a file's last line: the diff is over, and what comes next.
+fn end_marker(path: String, cx: &mut App) -> gpui_kit::AnyElement {
+    let text = format!("End of the diff of {path}");
+    div()
+        .id(end_marker_id(&path))
+        .role(Role::Label)
+        .test_support()
+        .aria_label(text.clone())
+        .px_3()
+        .py_1()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+        .into_any_element()
 }
 
 /// The identity of the card a line finding is drawn in beneath its line.
@@ -1450,26 +1581,45 @@ impl ReviewDetail {
                     .text_color(cx.theme().primary)
                     .child(Icon::new(IconName::ChevronRight).size_3())
             });
-        let Some(all) = self.findings.as_ref() else {
-            return diff;
-        };
-        let lines: Vec<Finding> = all
+        let lines: Vec<Finding> = self
+            .findings
             .iter()
+            .flatten()
             .filter(|finding| matches!(finding.target(), FindingTarget::Line(..)))
             .cloned()
             .collect();
-        let annotations = lines.iter().filter_map(|finding| match finding.target() {
-            FindingTarget::Line(file, line) => Some(DiffAnnotation::line(
-                line_card_id(finding.id()),
-                DiffLinePosition::new(file.path().to_owned(), diff_side(line.side()), line.line()),
-            )),
-            _ => None,
-        });
+        let mut annotations: Vec<DiffAnnotation> = lines
+            .iter()
+            .filter_map(|finding| match finding.target() {
+                FindingTarget::Line(file, line) => Some(DiffAnnotation::line(
+                    line_card_id(finding.id()),
+                    DiffLinePosition::new(
+                        file.path().to_owned(),
+                        diff_side(line.side()),
+                        line.line(),
+                    ),
+                )),
+                _ => None,
+            })
+            .collect();
+        // Where the one file on screen ends, said under its last line: the
+        // end of its diff is a thing a reviewer can see and, by its label, a
+        // check can find.
+        let end = self.end_of_diff();
+        annotations.extend(
+            end.as_ref().map(|(path, position)| {
+                DiffAnnotation::line(end_marker_id(path), position.clone())
+            }),
+        );
         let detail = cx.entity();
         let adding = detail.clone();
         let cards = std::rc::Rc::new(lines.clone());
-        diff.annotations(annotations)
+        let diff = diff
+            .annotations(annotations)
             .render_annotation(move |annotation, _, cx| {
+                if let Some(path) = end_path(annotation.id()) {
+                    return end_marker(path, cx);
+                }
                 let found = cards
                     .iter()
                     .find(|finding| &line_card_id(finding.id()) == annotation.id());
@@ -1483,15 +1633,33 @@ impl ReviewDetail {
                     ),
                     None => div().into_any_element(),
                 }
-            })
-            .on_add_annotation(move |range, _, cx| {
-                let pick = LinePick {
-                    path: range.path().to_string(),
-                    side: side_of(range.end_side()),
-                    line: range.end(),
-                };
-                adding.update(cx, |_, cx| cx.emit(DetailEvent::WriteOnLine(Some(pick))));
-            })
+            });
+        if self.findings.is_none() {
+            return diff;
+        }
+        diff.on_add_annotation(move |range, _, cx| {
+            let pick = LinePick {
+                path: range.path().to_string(),
+                side: side_of(range.end_side()),
+                line: range.end(),
+            };
+            adding.update(cx, |_, cx| cx.emit(DetailEvent::WriteOnLine(Some(pick))));
+        })
+    }
+
+    /// The last source line of the selected file's diff and the path it is in,
+    /// where the pane shows that one file alone.
+    fn end_of_diff(&self) -> Option<(String, DiffLinePosition)> {
+        if !self.files_listed || self.diff_holds == DiffHolds::Everything {
+            return None;
+        }
+        let shown = self.shown.as_ref()?;
+        let file = shown.files.get(shown.selected_file)?;
+        let (side, line) = file.last_line?;
+        Some((
+            file.path.clone(),
+            DiffLinePosition::new(file.path.clone(), diff_side(side), line),
+        ))
     }
 
     /// A marker beside each line of the change the reviewer is on, on whichever
@@ -1813,13 +1981,67 @@ impl ReviewDetail {
         shown.entries.get(shown.selected_file).cloned()
     }
 
-    /// What the selected file is and what kind of change it is, in one line
-    /// above its diff. The path is shortened in the middle, never the end, and
-    /// the kind of change — the part an empty-looking diff would hide — is the
-    /// last thing to give way.
-    fn render_file_banner(entry: &FileEntry, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The selected file's path, whole where it fits and shortened in the
+    /// middle, never at the end, where it does not; the full path is its tooltip.
+    fn render_selected_path(path: &str, id: &'static str, cx: &App) -> impl IntoElement {
+        let full = path.to_owned();
+        div()
+            .id(id)
+            .test_support()
+            .aria_label(path.to_owned())
+            .min_w_0()
+            .flex_shrink(2.)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis_middle()
+            .font_medium()
+            .text_color(cx.theme().foreground)
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+            })
+            .child(path.to_owned())
+    }
+
+    /// The header of the one file on screen where the file list is the
+    /// navigator: its path alone for a plain edit, which speaks through its diff.
+    fn render_file_path_row(path: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex_shrink_0()
+            .flex()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .child(Self::render_selected_path(
+                path,
+                "proofread-selected-path",
+                cx,
+            ))
+    }
+
+    /// What the selected file is and what kind of change it is, above its
+    /// diff. The path has the line to itself where the description would crowd
+    /// it: the description wraps onto the next line instead of cutting the path
+    /// short, and the kind of change — the part an empty-looking diff would
+    /// hide — is never truncated.
+    fn render_file_banner(
+        entry: &FileEntry,
+        names_path: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let tooltip = entry.tooltip();
+        // Where the caption's row already names the file, this does not again.
+        let path = Self::render_selected_path(
+            entry.path(),
+            if names_path {
+                "proofread-selected-path"
+            } else {
+                "proofread-banner-path"
+            },
+            cx,
+        );
         div()
             .id("proofread-file-banner")
             .role(Role::Status)
@@ -1839,8 +2061,9 @@ impl ReviewDetail {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_x_2()
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1850,22 +2073,10 @@ impl ReviewDetail {
                             .text_color(theme.muted_foreground)
                             .child(entry.change().glyph()),
                     )
+                    .child(path)
                     .child(
                         div()
                             .min_w_0()
-                            .flex_shrink(2.)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis_middle()
-                            .font_medium()
-                            .text_color(theme.foreground)
-                            .child(entry.path().to_owned()),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_shrink(1.)
-                            .truncate()
                             .text_color(theme.muted_foreground)
                             .child(entry.change().kind().to_owned()),
                     ),
@@ -1882,7 +2093,6 @@ impl ReviewDetail {
                             .test_support()
                             .aria_label(reason.clone())
                             .pl(rems(1.5))
-                            .line_clamp(2)
                             .text_color(theme.muted_foreground)
                             .child(reason),
                     )
@@ -2017,6 +2227,7 @@ mod tests {
                 .collect(),
             unsupported: None,
             summary: None,
+            last_line: None,
         }
     }
 

@@ -212,10 +212,16 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
             window.find("proofread-file-indicator").label(),
             Some("File 1 of 2")
         );
+        // The list is the navigator: the diff shows the selected file alone.
         assert!(visible_label(window, "Collapse src/lib.rs"));
-        assert!(visible_label(window, "Collapse docs/notes.md"));
         assert!(visible_label(window, "fn two_reader() {}"));
+        assert!(!visible_label(window, "Collapse docs/notes.md"));
+        assert!(!visible_label(window, "# Reader notes"));
+        window.press("]", cx);
+        window.render_frame(cx);
+        assert!(visible_label(window, "Collapse docs/notes.md"));
         assert!(visible_label(window, "# Reader notes"));
+        assert!(!visible_label(window, "Collapse src/lib.rs"));
     })
     .unwrap();
 

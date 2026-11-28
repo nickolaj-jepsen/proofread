@@ -277,6 +277,14 @@ fn label_of(window: &gpui_kit::Window, id: &'static str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
+/// Whether a row of the changed-file list names this path.
+fn list_names(window: &gpui_kit::Window, path: &str) -> bool {
+    window
+        .find_all_by_role(Role::ListItem)
+        .iter()
+        .any(|row| row.label().is_some_and(|label| label.ends_with(path)))
+}
+
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
     window
         .find_all_by_label(label)
@@ -345,7 +353,7 @@ fn a_branch_is_reviewed_from_its_merge_base_and_the_checkout_is_left_alone(
     });
     render_settled(cx, handle);
 
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             label_of(window, "proofread-branch-target").as_deref(),
             Some(format!("Target main · {}", short(&fixture.main_tip)).as_str()),
@@ -382,13 +390,23 @@ fn a_branch_is_reviewed_from_its_merge_base_and_the_checkout_is_left_alone(
             window.find("proofread-branch-mode/tip-to-tip").checked(),
             Some(false)
         );
+        // The file list is the navigator and the diff shows the selected file
+        // alone: the second file is one step away, not under the first.
         assert!(visible_label(window, "Collapse feature.txt"));
+        assert!(visible_label(window, "the proposal"));
+        assert!(!visible_label(window, "Collapse shared.txt"));
+        window.press("]", cx);
+        window.render_frame(cx);
         assert!(visible_label(window, "Collapse shared.txt"));
+        assert!(!visible_label(window, "Collapse feature.txt"));
         assert!(
             !visible_label(window, "Collapse target-only.txt"),
             "what the target gained is not presented as the feature's edit"
         );
-        assert!(visible_label(window, "the proposal"));
+        assert!(
+            !list_names(window, "target-only.txt"),
+            "nor is it listed among the feature's files"
+        );
     })
     .expect("the merge-base comparison");
 
@@ -450,11 +468,18 @@ fn tip_to_tip_is_an_explicit_choice_between_the_same_pinned_revisions(cx: &mut T
             "the merge base is still shown for context"
         );
         assert!(visible_label(window, "Collapse feature.txt"));
-        assert!(visible_label(window, "Collapse shared.txt"));
+        assert!(
+            list_names(window, "target-only.txt"),
+            "what the target gained is listed as a difference between the tips"
+        );
+        window.press("]", cx);
+        window.press("]", cx);
+        window.render_frame(cx);
         assert!(
             visible_label(window, "Collapse target-only.txt"),
-            "what the target gained appears as the difference between the tips"
+            "and shown when its file is selected"
         );
+        assert!(!visible_label(window, "Collapse feature.txt"));
 
         window.click("proofread-branch-mode/merge-base", cx);
     })

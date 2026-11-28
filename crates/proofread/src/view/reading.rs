@@ -14,7 +14,7 @@ use super::*;
 ///
 /// It wraps rather than truncates: every key a reviewer needs to read a review
 /// is on screen at any width. Keys are named as typed (`p`, not `P`).
-const FILES_HINT: &str = "Up/Down choose a file · Enter reads it · Esc back to the list · \
+const FILES_HINT: &str = "In the list: Up/Down choose a file · Enter reads it · Esc back to the list · \
      [ previous file · ] next file · p previous change · n next change · \
      Ctrl+G go to a file by name · Ctrl+Shift+D compare branches";
 

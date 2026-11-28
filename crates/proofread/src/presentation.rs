@@ -11,7 +11,7 @@
 //! the thread differs.
 
 use gpui_kit::component::diff::DiffFile;
-use proofread_review::{ChangedLines, Comparison, ComparisonTools, FileId};
+use proofread_review::{ChangedLines, Comparison, ComparisonTools, FileId, Side};
 
 /// One file of a comparison, as navigation sees it.
 #[derive(Clone, Debug)]
@@ -22,6 +22,9 @@ pub(crate) struct ShownFile {
     pub(crate) unsupported: Option<String>,
     /// What changed, when the change has no changed text line.
     pub(crate) summary: Option<String>,
+    /// The last source line the file's diff draws, which is where the end of
+    /// the displayed diff is.
+    pub(crate) last_line: Option<(Side, usize)>,
 }
 
 /// One file of a comparison the built-in text tool cannot present.
@@ -85,6 +88,7 @@ impl ComparisonPresentation {
                 changes: file.changes().to_vec(),
                 unsupported: file.unsupported_summary().map(str::to_owned),
                 summary: file.change_summary().map(str::to_owned),
+                last_line: last_line(file.patch()),
             })
             .collect();
         Ok(Self {
@@ -107,5 +111,70 @@ impl ComparisonPresentation {
     /// The files no text presentation covers.
     pub(crate) fn unsupported(&self) -> &[UnsupportedFile] {
         &self.unsupported
+    }
+}
+
+/// The last source line a unified patch draws, by side and one-based number.
+///
+/// It is read from the last hunk: its header gives where each side's run ends,
+/// and the last body line says which side that line is on (a trailing removal
+/// is an original line, anything else is a modified one).
+fn last_line(patch: &str) -> Option<(Side, usize)> {
+    let (header, body) = {
+        let at = patch
+            .rfind("\n@@ ")
+            .map(|at| at + 1)
+            .or_else(|| patch.starts_with("@@ ").then_some(0))?;
+        let hunk = &patch[at..];
+        let (header, body) = hunk.split_once('\n')?;
+        (header, body)
+    };
+    let ranges = header.strip_prefix("@@ -")?.split(" @@").next()?;
+    let (original, modified) = ranges.split_once(" +")?;
+    let end = |range: &str| -> Option<usize> {
+        let (start, count) = match range.split_once(',') {
+            Some((start, count)) => (start.parse::<usize>().ok()?, count.parse::<usize>().ok()?),
+            None => (range.parse::<usize>().ok()?, 1),
+        };
+        (count > 0).then(|| start + count - 1)
+    };
+    let last = body.lines().rfind(|line| !line.starts_with('\\'))?;
+    match last.chars().next() {
+        Some('-') => end(original).map(|line| (Side::Original, line)),
+        _ => end(modified)
+            .map(|line| (Side::Modified, line))
+            .or_else(|| end(original).map(|line| (Side::Original, line))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_line_of_a_patch_is_found_from_its_last_hunk() {
+        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n\
+                     @@ -10,3 +10,4 @@\n x\n+y\n z\n w\n";
+        assert_eq!(last_line(patch), Some((Side::Modified, 13)));
+    }
+
+    #[test]
+    fn a_patch_ending_in_a_removal_ends_on_the_original_side() {
+        let patch = "--- a/f\n+++ b/f\n@@ -1,3 +1,1 @@\n a\n-b\n-c\n";
+        assert_eq!(last_line(patch), Some((Side::Original, 3)));
+    }
+
+    #[test]
+    fn a_no_newline_marker_is_not_a_line() {
+        let patch = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file\n";
+        assert_eq!(last_line(patch), Some((Side::Modified, 1)));
+    }
+
+    #[test]
+    fn a_patch_with_no_hunk_has_no_last_line() {
+        assert_eq!(
+            last_line("diff --git a/f b/g\nrename from f\nrename to g\n"),
+            None
+        );
     }
 }
