@@ -1751,3 +1751,47 @@ fn compare_offers_the_default_branch_as_target_and_the_checked_out_branch_as_fea
     })
     .expect("the review that opened");
 }
+
+#[gpui_kit::test]
+fn with_no_repository_compare_says_why_and_leads_to_opening_one(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Opening a repository is the evident first step; the sample is the
+        // secondary way in.
+        let open = window.find("proofread-empty-open-repository");
+        assert!(open.visible());
+        assert_eq!(open.label(), Some("Open repository…"));
+        let sample = window.find("proofread-empty-open-sample");
+        assert!(sample.visible());
+        assert!(
+            open.bounds().top() < sample.bounds().top()
+                || open.bounds().left() < sample.bounds().left(),
+            "the repository comes before the sample"
+        );
+
+        // The key answers, and says why nothing can be compared yet.
+        window.press("ctrl-shift-d", cx);
+        window.render_frame(cx);
+        let reason = label_of(window, "proofread-compare-needs-repository")
+            .expect("the key says why it cannot compare yet");
+        assert!(
+            reason.contains("needs a repository") && reason.contains("Open"),
+            "{reason}"
+        );
+        assert!(
+            support::picker_input(window).is_some(),
+            "and leads to choosing a repository"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(support::picker_input(window).is_none());
+
+        // So does the button.
+        window.click("proofread-compare-branches", cx);
+        window.render_frame(cx);
+        assert!(label_of(window, "proofread-compare-needs-repository").is_some());
+        assert!(support::picker_input(window).is_some());
+    })
+    .expect("compare without a repository");
+}

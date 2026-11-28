@@ -97,12 +97,17 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
         assert_eq!(
             labels,
             vec![
+                "Compare branches".to_owned(),
                 "Open pull request".to_owned(),
+                // The history pane's heading and the empty state both offer a
+                // repository and the sample; the repository is the first step.
                 "Open repository…".to_owned(),
+                "Open repository…".to_owned(),
+                "Open sample review".to_owned(),
                 "Open sample review".to_owned(),
                 "Plugins…".to_owned()
             ],
-            "the empty workspace offers real repository and pull request commands, the sample review, and the plugin sheet"
+            "the empty workspace offers real repository, comparison and pull request commands, the sample review, and the plugin sheet"
         );
 
         for role in [

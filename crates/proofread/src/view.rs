@@ -17,7 +17,10 @@ use gpui_kit::component::{
     button::{Button, ButtonGroup, ButtonVariants as _},
     command::{Command, CommandItem, CommandState},
     dialog::Dialog,
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
+    empty::{
+        Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+        EmptyTitle,
+    },
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
 };
@@ -90,6 +93,10 @@ const EXTENSION_NOTICE: &str = "Extension data";
 /// The one command that reads a real repository.
 const OPEN_REPOSITORY_ACTION: &str = "Open repository…";
 
+/// Said by the repository picker when Compare was asked for with none open.
+const COMPARE_NEEDS_REPOSITORY: &str =
+    "Compare branches needs a repository. Open one here, then choose Compare… again.";
+
 /// The task name of the pull-request entry point.
 const OPEN_PULL_REQUEST_ACTION: &str = "Open pull request";
 
@@ -97,6 +104,9 @@ const HISTORY_PANE_TITLE: &str = "History";
 const HISTORY_EMPTY_TITLE: &str = "No commits yet";
 const HISTORY_EMPTY_DESCRIPTION: &str =
     "Open the sample review to explore the workspace with sample commits.";
+/// The empty workspace's own copy: a repository is the first step for local
+/// work, and the sample is a way to look around first.
+const HISTORY_NO_SOURCE_DESCRIPTION: &str = "Open a repository (Ctrl+O) to review your own changes, or compare two of its branches. The sample review is a way to look around first.";
 
 const DETAIL_PANE_TITLE: &str = "Details";
 const DETAIL_EMPTY_TITLE: &str = "No commit selected";
@@ -175,6 +185,9 @@ impl PickerKind {
 /// Retain one standard picker interaction owner for its whole modal lifetime.
 struct Picker {
     command: Entity<CommandState>,
+    /// Why the picker was opened, when the reviewer asked for something else
+    /// first: the picker says it, so nothing happens silently.
+    reason: Option<&'static str>,
 }
 
 /// One destination a picker offers.
@@ -1375,6 +1388,14 @@ impl Proofread {
     /// checkout, refs, index, and working files stay exactly as they were.
     fn begin_branch_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active != Some(ActiveSource::Local) || self.local.read(cx).summary().is_none() {
+            // Comparing needs a repository: say so and lead to opening one,
+            // rather than leaving the key and the button silent.
+            self.open_picker_because(
+                PickerKind::Repository,
+                Some(COMPARE_NEEDS_REPOSITORY),
+                window,
+                cx,
+            );
             return;
         }
         self.branch_target = None;
@@ -2783,9 +2804,22 @@ impl Proofread {
 
     /// Open the standard Kit command picker inside Root's modal focus scope.
     fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker_because(kind, None, window, cx);
+    }
+
+    /// Open a picker and say why, when the reviewer asked for something that
+    /// needs this choice first.
+    fn open_picker_because(
+        &mut self,
+        kind: PickerKind,
+        reason: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let command = cx.new(|cx| CommandState::new(window, cx));
         self.picker = Some(Picker {
             command: command.clone(),
+            reason,
         });
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
@@ -3178,6 +3212,17 @@ impl Proofread {
                     }),
             );
         if kind == PickerKind::Repository {
+            if let Some(reason) = self.picker.as_ref().and_then(|picker| picker.reason) {
+                content = content.child(
+                    div()
+                        .id("proofread-compare-needs-repository")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(reason)
+                        .text_sm()
+                        .child(reason),
+                );
+            }
             content = content.child(
                 div()
                     .text_xs()
@@ -3299,6 +3344,11 @@ impl Proofread {
     fn render_chrome(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let is_local = self.active == Some(ActiveSource::Local);
         let local_context = is_local.then(|| self.render_local_context(cx));
+        let can_compare = is_local
+            && matches!(
+                self.local.read(cx).state(),
+                LocalRepositoryState::Open { .. }
+            );
         // A local repository's breadcrumb REPLACES the wordmark: the window
         // title still names the application, and the band's space belongs to
         // the repository, checkout, actual branch, inspected ref, and Stop —
@@ -3367,6 +3417,29 @@ impl Proofread {
                 )
             })
             .when_some(self.render_sources(cx), |this, sources| this.child(sources))
+            // Compare answers without a repository too: it says why it cannot
+            // start and leads to opening one. (A sample or extension review
+            // leaves the room to the controls it already needs at the minimum
+            // window; the key still answers there.)
+            .when(
+                !can_compare && (self.active.is_none() || is_local),
+                |this| {
+                    this.child(
+                    Button::new("proofread-compare-branches")
+                        .xsmall()
+                        .ghost()
+                        .flex_shrink_0()
+                        .label("Compare…")
+                        .accessibility_label("Compare branches")
+                        .tooltip(
+                            "Compare two branches · needs an open repository · press Ctrl+Shift+D",
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.begin_branch_choice(window, cx);
+                        })),
+                )
+                },
+            )
             .child(div().flex_1())
             .child(
                 Button::new("proofread-open-pull-request")
@@ -3408,14 +3481,42 @@ impl Proofread {
             return self.files_body(window, cx);
         }
         match &self.active {
-            None => render_empty_body(
+            None => render_empty_body_with(
                 EmptySpec {
                     id: "proofread-history-empty",
                     icon: IconName::FolderOpen,
                     title: HISTORY_EMPTY_TITLE,
-                    description: HISTORY_EMPTY_DESCRIPTION,
+                    description: HISTORY_NO_SOURCE_DESCRIPTION,
                 },
                 "proofread-history-body",
+                Some(
+                    gpui_kit::base::v_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Button::new("proofread-empty-open-repository")
+                                .primary()
+                                .small()
+                                // Not another tab stop: the panes keep their
+                                // Tab order, and Ctrl+O is the keyboard path.
+                                .tab_stop(false)
+                                .label(OPEN_REPOSITORY_ACTION)
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.open_repository_dialog(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("proofread-empty-open-sample")
+                                .ghost()
+                                .small()
+                                .tab_stop(false)
+                                .label(SAMPLE_ACTION)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.open_sample(window, cx)),
+                                ),
+                        )
+                        .into_any_element(),
+                ),
             ),
             Some(ActiveSource::Sample) => match &self.sample {
                 Some(review) => {
@@ -4870,6 +4971,15 @@ struct EmptySpec {
 
 /// One pane body holding only its centred empty state.
 fn render_empty_body(spec: EmptySpec, body_id: &'static str) -> gpui_kit::AnyElement {
+    render_empty_body_with(spec, body_id, None)
+}
+
+/// An empty state that also offers the commands that leave it.
+fn render_empty_body_with(
+    spec: EmptySpec,
+    body_id: &'static str,
+    actions: Option<gpui_kit::AnyElement>,
+) -> gpui_kit::AnyElement {
     div()
         .id(body_id)
         .flex()
@@ -4886,16 +4996,20 @@ fn render_empty_body(spec: EmptySpec, body_id: &'static str) -> gpui_kit::AnyEle
                 .flex_1()
                 .min_w_0()
                 .child(
-                    Empty::new().header(
-                        EmptyHeader::new()
-                            .media(
-                                EmptyMedia::new()
-                                    .with_variant(EmptyMediaVariant::Icon)
-                                    .child(gpui_kit::component::Icon::new(spec.icon)),
-                            )
-                            .title(EmptyTitle::new().child(spec.title))
-                            .description(EmptyDescription::new().child(spec.description)),
-                    ),
+                    Empty::new()
+                        .header(
+                            EmptyHeader::new()
+                                .media(
+                                    EmptyMedia::new()
+                                        .with_variant(EmptyMediaVariant::Icon)
+                                        .child(gpui_kit::component::Icon::new(spec.icon)),
+                                )
+                                .title(EmptyTitle::new().child(spec.title))
+                                .description(EmptyDescription::new().child(spec.description)),
+                        )
+                        .when_some(actions, |this, actions| {
+                            this.content(EmptyContent::new().child(actions))
+                        }),
                 ),
         )
         .into_any_element()
