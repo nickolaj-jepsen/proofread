@@ -43,6 +43,10 @@ An attempt to submit whose outcome is not known: no answer arrived, or Proofread
 **Not-confirmed reply**:
 A reply the reviewer confirmed sending in a thread whose outcome is not known. It is kept with its text across restarts, shown as "sent, not confirmed: it may already be on" the forge, and settled only by the reviewer (it is there, it is not there, or discard); sending it again shows the warning first.
 
+**Thread**:
+A conversation on the forge attached to a line or a file of the review. It belongs to the forge, not to the review draft, and the reviewer answers it with a reply.
+_Avoid_: Discussion
+
 **Private original**:
 The finding as the reviewer wrote it, which stays on this device even after a copy of it was sent. The sent copy is a published copy; editing or removing the original never changes it.
 
