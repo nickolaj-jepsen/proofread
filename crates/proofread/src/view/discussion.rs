@@ -173,10 +173,15 @@ impl Proofread {
                     order,
                     ShownThread {
                         placement,
-                        unsent: self.discussion.replies.get(thread.id()).map(str::to_owned),
-                        outcome: self.discussion.outcomes.get(thread.id()).cloned(),
-                        unconfirmed: self.discussion.replies.attempt(thread.id()).map(|attempt| {
-                            UnconfirmedReply {
+                        unsent: self
+                            .review
+                            .discussion
+                            .replies
+                            .get(thread.id())
+                            .map(str::to_owned),
+                        outcome: self.review.discussion.outcomes.get(thread.id()).cloned(),
+                        unconfirmed: self.review.discussion.replies.attempt(thread.id()).map(
+                            |attempt| UnconfirmedReply {
                                 looks_posted: attempt.account.as_deref().is_some_and(|login| {
                                     thread.comments().iter().any(|comment| {
                                         comment.author() == login
@@ -184,9 +189,9 @@ impl Proofread {
                                     })
                                 }),
                                 attempt: attempt.clone(),
-                            }
-                        }),
-                        selected: self.discussion.cursor.as_ref() == Some(thread.id()),
+                            },
+                        ),
+                        selected: self.review.discussion.cursor.as_ref() == Some(thread.id()),
                         replyable,
                         reply_unsupported: reply_unsupported.clone(),
                         provider: provider.clone(),
@@ -208,14 +213,14 @@ impl Proofread {
     fn discussion_signature(&self, cx: &App) -> Signature {
         Signature {
             host: self.extensions.read(cx).forge_discussion_revision(),
-            local: self.discussion.local,
+            local: self.review.discussion.local,
             comparison: self.detail.read(cx).comparison().map(|c| c.id().clone()),
         }
     }
 
     /// Whether the detail region shows a discussion other than the current one.
     pub(super) fn discussion_is_stale(&self, cx: &App) -> bool {
-        self.discussion.pushed.as_ref() != Some(&self.discussion_signature(cx))
+        self.review.discussion.pushed.as_ref() != Some(&self.discussion_signature(cx))
             || self.replies_are_stale(cx)
     }
 
@@ -226,21 +231,21 @@ impl Proofread {
     }
 
     fn discussion_scope_differs(&self, scope: Option<&ReviewScope>) -> bool {
-        self.discussion.replies_scope() != scope
+        self.review.discussion.replies_scope() != scope
     }
 
     /// Bring the detail region, and the unsent replies, up to the discussion
     /// and the review on screen.
     pub(super) fn sync_discussion(&mut self, cx: &mut Context<Self>) {
         let scope = self.review_scope(cx);
-        if self.discussion.replies.follow(scope) {
-            self.discussion.outcomes.clear();
-            self.discussion.cursor = None;
-            self.discussion.local += 1;
+        if self.review.discussion.replies.follow(scope) {
+            self.review.discussion.outcomes.clear();
+            self.review.discussion.cursor = None;
+            self.review.discussion.local += 1;
         }
         let shown = self.shown_threads(cx);
         let provider = self.opened_provider_title(cx);
-        self.discussion.pushed = Some(self.discussion_signature(cx));
+        self.review.discussion.pushed = Some(self.discussion_signature(cx));
         self.detail
             .update(cx, |detail, cx| detail.set_threads(shown, provider, cx));
         cx.notify();
@@ -248,16 +253,16 @@ impl Proofread {
 
     /// Whether a reply is being written.
     pub(super) fn discussion_editor_open(&self) -> bool {
-        self.discussion.editor.is_some()
+        self.review.discussion.editor.is_some()
     }
 
     fn touch_discussion(&mut self, cx: &mut Context<Self>) {
-        self.discussion.local += 1;
+        self.review.discussion.local += 1;
         self.sync_discussion(cx);
     }
 
     fn say_discussion(&mut self, notice: impl Into<String>, cx: &mut Context<Self>) {
-        self.discussion.notice = Some(notice.into());
+        self.review.discussion.notice = Some(notice.into());
         cx.notify();
     }
 
@@ -280,9 +285,9 @@ impl Proofread {
             );
             return;
         }
-        if self.discussion.panel_open {
-            if self.discussion.editor.is_none() {
-                self.discussion.panel_open = false;
+        if self.review.discussion.panel_open {
+            if self.review.discussion.editor.is_none() {
+                self.review.discussion.panel_open = false;
                 window.close_dialog(cx);
                 self.detail_focus.focus(window, cx);
                 cx.notify();
@@ -293,10 +298,10 @@ impl Proofread {
     }
 
     fn open_discussion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.discussion.panel_open {
+        if self.review.discussion.panel_open {
             return;
         }
-        self.discussion.panel_open = true;
+        self.review.discussion.panel_open = true;
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
             let view = this.clone();
@@ -319,14 +324,14 @@ impl Proofread {
         }
         self.extensions
             .update(cx, |host, cx| host.refresh_forge_threads(cx));
-        self.discussion.notice = None;
+        self.review.discussion.notice = None;
         self.touch_discussion(cx);
     }
 
     /// Choose a thread, which the thread commands then act on.
     pub(super) fn select_thread(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
-        if self.discussion.cursor.as_ref() != Some(id) {
-            self.discussion.cursor = Some(id.clone());
+        if self.review.discussion.cursor.as_ref() != Some(id) {
+            self.review.discussion.cursor = Some(id.clone());
             self.touch_discussion(cx);
         }
     }
@@ -363,6 +368,7 @@ impl Proofread {
             return;
         };
         let current = self
+            .review
             .discussion
             .cursor
             .as_ref()
@@ -377,8 +383,8 @@ impl Proofread {
         let id = target.thread.id().clone();
         let placement = target.placement.clone();
         let place = target.place();
-        self.discussion.cursor = Some(id);
-        self.discussion.local += 1;
+        self.review.discussion.cursor = Some(id);
+        self.review.discussion.local += 1;
         let revealed = self
             .detail
             .update(cx, |detail, cx| detail.reveal_thread(&placement, cx));
@@ -388,7 +394,7 @@ impl Proofread {
             // Not on this comparison: the discussion is where it is.
             self.open_discussion(window, cx);
         }
-        self.discussion.notice = Some(format!(
+        self.review.discussion.notice = Some(format!(
             "{} {} of {}: {place}",
             discussion::thread_note(&self.opened_provider_title(cx)),
             next + 1,
@@ -418,11 +424,11 @@ impl Proofread {
     fn settle_reply(&mut self, id: &ThreadId, how: ReplySettle, cx: &mut Context<Self>) {
         let provider = self.opened_provider_title(cx);
         let kept = match how {
-            ReplySettle::OnForge => self.discussion.replies.settle_on_forge(id),
-            ReplySettle::NotOnForge => self.discussion.replies.settle_not_on_forge(id),
-            ReplySettle::Discard => self.discussion.replies.discard(id),
+            ReplySettle::OnForge => self.review.discussion.replies.settle_on_forge(id),
+            ReplySettle::NotOnForge => self.review.discussion.replies.settle_not_on_forge(id),
+            ReplySettle::Discard => self.review.discussion.replies.discard(id),
         };
-        self.discussion.outcomes.remove(id);
+        self.review.discussion.outcomes.remove(id);
         let mut words = match how {
             ReplySettle::OnForge => format!(
                 "Recorded as on {provider}, by you: Proofread could not confirm it. The private \
@@ -449,7 +455,7 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = id.or_else(|| self.discussion.cursor.clone()) else {
+        let Some(id) = id.or_else(|| self.review.discussion.cursor.clone()) else {
             let provider = self.hint_provider_title(cx);
             self.say_discussion(
                 format!("Choose a {provider} thread first: Ctrl+Alt+N selects the next one."),
@@ -472,15 +478,16 @@ impl Proofread {
             );
             return;
         }
-        self.discussion.notice = None;
-        self.discussion.cursor = Some(id.clone());
-        self.discussion.outcomes.remove(&id);
+        self.review.discussion.notice = None;
+        self.review.discussion.cursor = Some(id.clone());
+        self.review.discussion.outcomes.remove(&id);
         self.open_reply_editor(id, window, cx);
         self.touch_discussion(cx);
     }
 
     fn open_reply_editor(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         let text = self
+            .review
             .discussion
             .replies
             .get(&id)
@@ -506,24 +513,24 @@ impl Proofread {
                     } => this.review_reply(window, cx),
                     InputEvent::Change => {
                         let typed = input.read(cx).value().to_string();
-                        if !this.discussion.replies.set(&thread, &typed) {
-                            this.discussion.notice = Some(
+                        if !this.review.discussion.replies.set(&thread, &typed) {
+                            this.review.discussion.notice = Some(
                             "This reply could not be kept on this device. It stays in the editor \
                              for this session."
                                 .to_owned(),
                         );
                         }
-                        if let Some(editor) = &mut this.discussion.editor {
+                        if let Some(editor) = &mut this.review.discussion.editor {
                             editor.problem = None;
                         }
-                        this.discussion.local += 1;
+                        this.review.discussion.local += 1;
                         window.refresh();
                         cx.notify();
                     }
                     _ => {}
                 }
             });
-        self.discussion.editor = Some(ReplyEditor {
+        self.review.discussion.editor = Some(ReplyEditor {
             thread: id,
             input: input.clone(),
             problem: None,
@@ -541,7 +548,7 @@ impl Proofread {
     /// Ask GitHub's provider to describe the reply, so the reviewer can read it
     /// before anything is sent.
     fn review_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &self.discussion.editor else {
+        let Some(editor) = &self.review.discussion.editor else {
             return;
         };
         let thread = editor.thread.clone();
@@ -562,7 +569,7 @@ impl Proofread {
         }) {
             return;
         }
-        self.discussion.replies.set(&thread, &text);
+        self.review.discussion.replies.set(&thread, &text);
         let Some(root) = self
             .find_thread(&thread, cx)
             .map(|found| found.root().id().to_owned())
@@ -575,7 +582,7 @@ impl Proofread {
         });
         match asked {
             Ok(()) => {
-                self.discussion.outcomes.remove(&thread);
+                self.review.discussion.outcomes.remove(&thread);
                 self.touch_discussion(cx);
             }
             Err(ReplyRefusal::AccountRequired) => {
@@ -586,10 +593,10 @@ impl Proofread {
                     .read(cx)
                     .forge_opened_address()
                     .map(|(provider, _)| provider);
-                self.discussion.editor = None;
+                self.review.discussion.editor = None;
                 window.close_dialog(cx);
                 if let Some(provider) = provider {
-                    self.discussion.after_account = Some(thread);
+                    self.review.discussion.after_account = Some(thread);
                     self.open_account_dialog(provider, window, cx);
                 }
             }
@@ -600,7 +607,7 @@ impl Proofread {
     }
 
     fn set_reply_problem(&mut self, problem: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &mut self.discussion.editor {
+        if let Some(editor) = &mut self.review.discussion.editor {
             editor.problem = Some(problem.to_owned());
         }
         window.refresh();
@@ -620,6 +627,7 @@ impl Proofread {
                     at: crate::coverage::now(),
                     account: prepared.account().map(str::to_owned),
                     text: self
+                        .review
                         .discussion
                         .replies
                         .get(prepared.thread())
@@ -630,9 +638,13 @@ impl Proofread {
             _ => None,
         };
         if let Some((thread, attempt)) = attempt
-            && !self.discussion.replies.begin_attempt(&thread, attempt)
+            && !self
+                .review
+                .discussion
+                .replies
+                .begin_attempt(&thread, attempt)
         {
-            if let Some(editor) = &mut self.discussion.editor {
+            if let Some(editor) = &mut self.review.discussion.editor {
                 editor.problem = Some(
                     "This attempt could not be recorded on this device, so nothing was sent. \
                      Your text is kept."
@@ -652,7 +664,7 @@ impl Proofread {
     fn back_to_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_write(cx));
-        if let Some(editor) = &self.discussion.editor {
+        if let Some(editor) = &self.review.discussion.editor {
             editor.input.read(cx).focus_handle(cx).focus(window, cx);
         }
         window.refresh();
@@ -661,7 +673,7 @@ impl Proofread {
 
     /// Close the editor. The text stays; nothing is sent.
     fn close_reply_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.discussion.editor = None;
+        self.review.discussion.editor = None;
         window.close_dialog(cx);
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_write(cx));
@@ -693,8 +705,8 @@ impl Proofread {
             ForgeWrite::Confirm(_) => {
                 // The confirmation owns the keyboard, so Ctrl+Shift+Enter posts
                 // and Escape closes; it is not the editor's text box any more.
-                if !self.reply_focus.contains_focused(window, cx) {
-                    self.reply_focus.focus(window, cx);
+                if !self.review.reply_focus.contains_focused(window, cx) {
+                    self.review.reply_focus.focus(window, cx);
                 }
                 return;
             }
@@ -702,41 +714,43 @@ impl Proofread {
         };
         let sent = outcome == ReplyOutcome::Sent;
         if sent {
-            self.discussion.replies.clear(&thread);
+            self.review.discussion.replies.clear(&thread);
         } else if !matches!(outcome, ReplyOutcome::Unknown(_)) {
             // The forge answered and did not take it, or it never left: the
             // attempt recorded before sending was not one.
-            self.discussion.replies.forget_attempt(&thread);
+            self.review.discussion.replies.forget_attempt(&thread);
         }
         let show_in_editor = !sent
             && self
+                .review
                 .discussion
                 .editor
                 .as_ref()
                 .is_some_and(|editor| editor.thread == thread);
         if show_in_editor {
             let words = outcome.words(&self.opened_provider_title(cx));
-            if let Some(editor) = &mut self.discussion.editor {
+            if let Some(editor) = &mut self.review.discussion.editor {
                 editor.problem = Some(words);
             }
         }
         if sent
             && self
+                .review
                 .discussion
                 .editor
                 .as_ref()
                 .is_some_and(|editor| editor.thread == thread)
         {
-            self.discussion.editor = None;
+            self.review.discussion.editor = None;
             window.close_dialog(cx);
             self.detail_focus.focus(window, cx);
         }
-        self.discussion.outcomes.insert(thread, outcome);
+        self.review.discussion.outcomes.insert(thread, outcome);
         // The host has said all it will; clear it so the next reply is new.
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_write(cx));
         self.touch_discussion(cx);
-        if show_in_editor && let Some(editor) = &self.discussion.editor {
+        if show_in_editor && let Some(editor) = &self.review.discussion.editor {
             editor.input.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
@@ -744,7 +758,7 @@ impl Proofread {
     /// The reply editor and, once the provider has described the reply, the
     /// confirmation that replaces it.
     fn render_reply_editor(&self, this: Entity<Proofread>, dialog: Dialog, cx: &mut App) -> Dialog {
-        let Some(editor) = &self.discussion.editor else {
+        let Some(editor) = &self.review.discussion.editor else {
             return dialog;
         };
         let owner = editor.input.entity_id();
@@ -881,24 +895,30 @@ impl Proofread {
             }
             _ => {
                 content = content
-                    .children(self.discussion.replies.attempt(&thread).map(|attempt| {
-                        let warning = UnconfirmedReply {
-                            attempt: attempt.clone(),
-                            looks_posted: false,
-                        }
-                        .warning(&provider);
-                        div()
-                            .id("proofread-reply-unconfirmed")
-                            .role(Role::Alert)
-                            .test_support()
-                            .aria_label(warning.clone())
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_sm()
-                            .font_medium()
-                            .text_color(theme.warning)
-                            .child(warning)
-                    }))
+                    .children(
+                        self.review
+                            .discussion
+                            .replies
+                            .attempt(&thread)
+                            .map(|attempt| {
+                                let warning = UnconfirmedReply {
+                                    attempt: attempt.clone(),
+                                    looks_posted: false,
+                                }
+                                .warning(&provider);
+                                div()
+                                    .id("proofread-reply-unconfirmed")
+                                    .role(Role::Alert)
+                                    .test_support()
+                                    .aria_label(warning.clone())
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(theme.warning)
+                                    .child(warning)
+                            }),
+                    )
                     .child(
                         div()
                             .id("proofread-reply-destination")
@@ -998,15 +1018,16 @@ impl Proofread {
             .on_close(move |_, _, cx| {
                 this.update(cx, |view, cx| {
                     if view
+                        .review
                         .discussion
                         .editor
                         .as_ref()
                         .is_some_and(|editor| editor.input.entity_id() == owner)
                     {
-                        view.discussion.editor = None;
+                        view.review.discussion.editor = None;
                         view.extensions
                             .update(cx, |host, cx| host.cancel_forge_write(cx));
-                        view.discussion.local += 1;
+                        view.review.discussion.local += 1;
                     }
                     view.complete_deferred_close(cx);
                 });
@@ -1043,7 +1064,7 @@ impl Proofread {
             .role(Role::Group)
             .test_support()
             .aria_label("Confirm the reply before it is posted")
-            .track_focus(&self.reply_focus)
+            .track_focus(&self.review.reply_focus)
             .tab_stop(true)
             .key_context(crate::REPLY_CONFIRM_KEY_CONTEXT)
             .on_action(move |_: &crate::PostReply, _, cx| {
@@ -1065,7 +1086,8 @@ impl Proofread {
                 ),
             ))
             .children(
-                self.discussion
+                self.review
+                    .discussion
                     .replies
                     .attempt(prepared.thread())
                     .map(|attempt| {
@@ -1132,7 +1154,7 @@ impl Proofread {
     /// The discussion's button in the detail heading, with what it holds.
     pub(super) fn discussion_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.threads_state(cx)?;
-        let open = self.discussion.panel_open;
+        let open = self.review.discussion.panel_open;
         let provider = self.opened_provider_title(cx);
         let (label, name) = match &state {
             ForgeThreads::Loaded(set) => (
@@ -1300,7 +1322,7 @@ impl Proofread {
 
     /// What the thread commands last said, once the discussion is loaded.
     fn render_discussion_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let notice = self.discussion.notice.clone()?;
+        let notice = self.review.discussion.notice.clone()?;
         let theme = cx.theme();
         Some(
             div()
@@ -1350,7 +1372,7 @@ impl Proofread {
                             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                                 window.close_dialog(cx);
                                 this.update(cx, |view, cx| {
-                                    view.discussion.panel_open = false;
+                                    view.review.discussion.panel_open = false;
                                     view.detail_focus.focus(window, cx);
                                     cx.notify();
                                 });
@@ -1360,14 +1382,14 @@ impl Proofread {
             )
             .on_close(move |_, _, cx| {
                 this.update(cx, |view, cx| {
-                    view.discussion.panel_open = false;
+                    view.review.discussion.panel_open = false;
                     cx.notify();
                 });
             })
     }
 
     fn render_discussion_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.discussion.panel_open {
+        if !self.review.discussion.panel_open {
             return None;
         }
         let state = self.threads_state(cx)?;
@@ -1616,8 +1638,8 @@ impl Proofread {
 
     /// Go to a thread: select it and show its place.
     fn show_thread(&mut self, id: &ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        self.discussion.cursor = Some(id.clone());
-        self.discussion.local += 1;
+        self.review.discussion.cursor = Some(id.clone());
+        self.review.discussion.local += 1;
         let placement = self
             .shown_threads(cx)
             .and_then(|shown| {

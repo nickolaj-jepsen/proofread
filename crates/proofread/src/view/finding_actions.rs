@@ -20,7 +20,7 @@ impl Proofread {
     /// The actions loaded plugins offer on a finding, while a draft is open. A
     /// plugin that is not loaded (not approved, or disabled) offers none.
     pub(super) fn finding_action_offers(&self, cx: &App) -> Vec<ActionOffer> {
-        if self.findings.draft().is_none() {
+        if self.review.findings.draft().is_none() {
             return Vec::new();
         }
         self.extensions
@@ -50,12 +50,14 @@ impl Proofread {
             .into_iter()
             .find(|offer| offer.key == key)
         else {
-            self.findings
+            self.review
+                .findings
                 .say("That action is not available: its plugin is not loaded.");
             cx.notify();
             return;
         };
         let Some(finding) = self
+            .review
             .findings
             .draft()
             .and_then(|draft| draft.finding(id))
@@ -64,7 +66,7 @@ impl Proofread {
             return;
         };
         let (Some(scope), Some(comparison)) = (
-            self.findings.scope().cloned(),
+            self.review.findings.scope().cloned(),
             self.detail.read(cx).comparison().map(|c| c.id().clone()),
         ) else {
             return;
@@ -72,14 +74,14 @@ impl Proofread {
         let (repository, revisions) = match self.handoff_subject(cx) {
             Ok(subject) => subject,
             Err(why) => {
-                self.findings.say(why);
+                self.review.findings.say(why);
                 cx.notify();
                 return;
             }
         };
-        self.action.next += 1;
+        self.review.action.next += 1;
         let pending = Pending {
-            invocation: self.action.next,
+            invocation: self.review.action.next,
             finding: id.clone(),
             text: finding.text().to_owned(),
             scope: scope.clone(),
@@ -98,17 +100,18 @@ impl Proofread {
             finding.edited_by_reviewer(),
         );
         let invocation = pending.invocation;
-        self.findings.clear_notice();
-        self.action.pending = Some(pending);
+        self.review.findings.clear_notice();
+        self.review.action.pending = Some(pending);
         let asked = self.extensions.update(cx, |host, cx| {
             host.invoke_finding_action(key, subject, invocation, cx)
         });
         if let Err(why) = asked {
-            self.action.pending = None;
-            self.findings
+            self.review.action.pending = None;
+            self.review
+                .findings
                 .say(format!("The action could not be asked: {why}."));
         } else {
-            self.findings.say(format!(
+            self.review.findings.say(format!(
                 "Asking {} (plugin {})…",
                 offer.title, offer.provider
             ));
@@ -119,7 +122,7 @@ impl Proofread {
     /// Apply what the invoked action answered, or say why nothing was changed.
     pub(super) fn advance_finding_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_finding_actions(cx);
-        let Some(pending) = self.action.pending.clone() else {
+        let Some(pending) = self.review.action.pending.clone() else {
             return;
         };
         let (offered, state) = {
@@ -148,9 +151,10 @@ impl Proofread {
         let Some(effect) = effect else {
             return;
         };
-        let scope = self.findings.scope().cloned();
+        let scope = self.review.findings.scope().cloned();
         let comparison = self.detail.read(cx).comparison().map(|c| c.id().clone());
         let text = self
+            .review
             .findings
             .draft()
             .and_then(|draft| draft.finding(&pending.finding))
@@ -173,7 +177,7 @@ impl Proofread {
                 self.finish_finding_action(actions::copied(&pending), cx);
             }
             ActionEffect::SuggestText(text) => {
-                if self.finding_editor.is_some() {
+                if self.review.finding_editor.is_some() {
                     self.finish_finding_action(
                         actions::dropped(&pending, "a finding is already open in its editor"),
                         cx,
@@ -181,6 +185,7 @@ impl Proofread {
                     return;
                 }
                 let Some(finding) = self
+                    .review
                     .findings
                     .draft()
                     .and_then(|draft| draft.finding(&pending.finding))
@@ -190,7 +195,7 @@ impl Proofread {
                 };
                 let banner = actions::suggestion_banner(&pending);
                 self.finish_finding_action(String::new(), cx);
-                self.findings.clear_notice();
+                self.review.findings.clear_notice();
                 self.open_finding_editor(
                     findings::EditorPurpose::Rewrite {
                         id: pending.finding.clone(),
@@ -211,9 +216,9 @@ impl Proofread {
 
     /// End the invocation, and say how it ended when there are words for it.
     fn finish_finding_action(&mut self, words: String, cx: &mut Context<Self>) {
-        self.action.pending = None;
+        self.review.action.pending = None;
         if !words.is_empty() {
-            self.findings.say(words);
+            self.review.findings.say(words);
         }
         self.extensions
             .update(cx, |host, cx| host.release_finding_action(cx));
@@ -228,17 +233,20 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         if self.finding_action_offers(cx).is_empty() {
-            self.findings
+            self.review
+                .findings
                 .say("No loaded plugin provides a finding action. Plugins… lists what is loaded.");
             cx.notify();
             return;
         }
         if self
+            .review
             .findings
             .draft()
             .is_none_or(|draft| draft.findings().is_empty())
         {
-            self.findings
+            self.review
+                .findings
                 .say("Write a private finding first: an action works on one finding.");
             cx.notify();
             return;
@@ -249,7 +257,7 @@ impl Proofread {
     /// The chooser's rows: each action on each finding.
     pub(super) fn finding_action_rows(&self, cx: &App) -> Vec<PickerRow> {
         let offers = self.finding_action_offers(cx);
-        let Some(draft) = self.findings.draft() else {
+        let Some(draft) = self.review.findings.draft() else {
             return Vec::new();
         };
         let mut rows = Vec::new();

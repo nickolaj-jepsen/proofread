@@ -25,31 +25,31 @@ impl Proofread {
     /// Show the publication history of the review on screen.
     pub(super) fn open_publications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
-        if !self.is_forge_review() || self.findings.draft().is_none() {
-            self.findings.say(
+        if !self.is_forge_review() || self.review.findings.draft().is_none() {
+            self.review.findings.say(
                 "The publication history belongs to a pull request. Open one first; a local \
                  branch review sends nothing.",
             );
             cx.notify();
             return;
         }
-        if self.submission.history_open {
+        if self.review.submission.history_open {
             return;
         }
         // One dialog at a time: the form is closed first, with everything it
         // held kept.
-        if self.submission.dialog.is_some() {
+        if self.review.submission.dialog.is_some() {
             self.close_submission(window, cx);
         }
-        self.findings.ledger_mut().reload();
-        self.submission.history_open = true;
+        self.review.findings.ledger_mut().reload();
+        self.review.submission.history_open = true;
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
             let view = this.clone();
             this.update(cx, |this, cx| this.render_publications(view, dialog, cx))
         });
         // The keyboard starts in the history, so reading and Tab begin there.
-        self.submit_focus.focus(window, cx);
+        self.review.submit_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -62,40 +62,45 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         let provider = self.opened_provider_title(cx);
-        match self.findings.ledger_mut().settle_by_reviewer(id, on_forge) {
+        match self
+            .review
+            .findings
+            .ledger_mut()
+            .settle_by_reviewer(id, on_forge)
+        {
             Ok(ids) => {
                 if on_forge {
                     // It is there, so its findings are sent, and are no longer
                     // chosen for a second submission.
-                    self.findings.release(&ids);
-                    self.findings.say(format!(
+                    self.review.findings.release(&ids);
+                    self.review.findings.say(format!(
                         "Recorded as sent, by you: Proofread could not confirm it with \
                          {provider}. Its findings are no longer selected."
                     ));
                 } else {
-                    self.findings.say(
+                    self.review.findings.say(
                         "Recorded as not submitted, by you. Its findings stay private and \
                          selected as they were.",
                     );
                 }
                 self.push_findings(cx);
             }
-            Err(why) => self.findings.say(why),
+            Err(why) => self.review.findings.say(why),
         }
         // The button that was pressed is gone: the keyboard stays in the history.
-        self.submit_focus.focus(window, cx);
+        self.review.submit_focus.focus(window, cx);
         cx.notify();
     }
 
     fn render_publications(&self, this: Entity<Proofread>, dialog: Dialog, cx: &mut App) -> Dialog {
         let theme = cx.theme();
-        let ledger = self.findings.ledger();
+        let ledger = self.review.findings.ledger();
         let mut content = div()
             .id("proofread-history")
             .role(Role::Group)
             .test_support()
             .aria_label("Publication history")
-            .track_focus(&self.submit_focus)
+            .track_focus(&self.review.submit_focus)
             .tab_stop(true)
             .flex()
             .flex_col()
@@ -165,7 +170,7 @@ impl Proofread {
                             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                                 window.close_dialog(cx);
                                 this.update(cx, |view, cx| {
-                                    view.submission.history_open = false;
+                                    view.review.submission.history_open = false;
                                     view.complete_deferred_close(cx);
                                 });
                             }
@@ -174,7 +179,7 @@ impl Proofread {
             )
             .on_close(move |_, _, cx| {
                 this.update(cx, |view, cx| {
-                    view.submission.history_open = false;
+                    view.review.submission.history_open = false;
                     view.complete_deferred_close(cx);
                 });
             })

@@ -36,14 +36,14 @@ impl Proofread {
         CommitsView {
             state: self.extensions.read(cx).forge_commits(),
             provider: self.opened_provider_title(cx),
-            expanded: self.commits_expanded.clone(),
+            expanded: self.review.commits_expanded.clone(),
         }
     }
 
     /// Open or close one commit's details.
     pub(crate) fn toggle_commit_details(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.commits_expanded.remove(id) {
-            self.commits_expanded.insert(id.to_owned());
+        if !self.review.commits_expanded.remove(id) {
+            self.review.commits_expanded.insert(id.to_owned());
         }
         cx.notify();
     }

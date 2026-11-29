@@ -144,20 +144,22 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 impl Proofread {
     /// How many findings are selected for the handoff.
     pub(super) fn selected_for_handoff(&self) -> usize {
-        self.findings
+        self.review
+            .findings
             .draft()
             .map_or(0, |draft| draft.selected(Destination::Handoff).len())
     }
 
     /// Choose or release a finding for the handoff.
     pub(super) fn toggle_handoff_selection(&mut self, id: &FindingId, cx: &mut Context<Self>) {
-        let Some(draft) = self.findings.draft() else {
+        let Some(draft) = self.review.findings.draft() else {
             return;
         };
         let chosen = !draft.is_selected(Destination::Handoff, id);
-        if self.findings.select_for_handoff(id, chosen).is_ok() && self.findings.notice().is_none()
+        if self.review.findings.select_for_handoff(id, chosen).is_ok()
+            && self.review.findings.notice().is_none()
         {
-            self.findings.say(if chosen {
+            self.review.findings.say(if chosen {
                 format!(
                     "Selected for the handoff. Nothing is sent or started; the {} selection is \
                      not changed.",
@@ -176,7 +178,7 @@ impl Proofread {
         &self,
         cx: &App,
     ) -> Result<(HandoffRepository, HandoffRevisions), String> {
-        if let Some(branch) = &self.branch {
+        if let Some(branch) = &self.review.branch {
             let Some(ready) = branch.ready_comparison() else {
                 return Err(
                     "The comparison is still being read. Open the handoff once it is \
@@ -272,7 +274,8 @@ impl Proofread {
     /// one, otherwise the first available.
     fn handoff_format(&self, cx: &App) -> Option<HandoffFormat> {
         let formats = self.extensions.read(cx).handoff_formats();
-        self.handoff
+        self.review
+            .handoff
             .format
             .as_ref()
             .and_then(|chosen| formats.iter().find(|format| format.id() == chosen))
@@ -283,10 +286,12 @@ impl Proofread {
     /// The request the dialog describes now: the selected findings, the
     /// outcome, and the review as it was when the dialog opened.
     fn desired_handoff(&self) -> Result<HandoffRequest, String> {
-        let Some(open) = &self.handoff.dialog else {
+        let Some(open) = &self.review.handoff.dialog else {
             return Err("The handoff is not open.".to_owned());
         };
-        let (Some(draft), Some(scope)) = (self.findings.draft(), self.findings.scope()) else {
+        let (Some(draft), Some(scope)) =
+            (self.review.findings.draft(), self.review.findings.scope())
+        else {
             return Err("There is no draft to hand off.".to_owned());
         };
         if scope != &open.scope {
@@ -322,10 +327,10 @@ impl Proofread {
     pub(super) fn open_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
         let say = |this: &mut Self, words: &str, cx: &mut Context<Self>| {
-            this.findings.say(words);
+            this.review.findings.say(words);
             cx.notify();
         };
-        if self.findings.draft().is_none() {
+        if self.review.findings.draft().is_none() {
             return say(
                 self,
                 "Private findings are written in a branch review or a pull request. Open one \
@@ -333,14 +338,14 @@ impl Proofread {
                 cx,
             );
         }
-        if self.handoff.dialog.is_some() {
+        if self.review.handoff.dialog.is_some() {
             return;
         }
         let (repository, revisions) = match self.handoff_subject(cx) {
             Ok(subject) => subject,
             Err(why) => return say(self, &why, cx),
         };
-        if self.finding_editor.is_some() || self.discussion_editor_open() {
+        if self.review.finding_editor.is_some() || self.discussion_editor_open() {
             return say(
                 self,
                 "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \
@@ -348,20 +353,21 @@ impl Proofread {
                 cx,
             );
         }
-        let Some(scope) = self.findings.scope().cloned() else {
+        let Some(scope) = self.review.findings.scope().cloned() else {
             return;
         };
         // One dialog at a time, with what each held kept.
-        if self.submission.dialog.is_some() {
+        if self.review.submission.dialog.is_some() {
             self.close_submission(window, cx);
         }
-        self.findings.clear_notice();
-        self.handoff.note = None;
-        self.handoff.saving = false;
+        self.review.findings.clear_notice();
+        self.review.handoff.note = None;
+        self.review.handoff.saving = false;
         // Opening again asks afresh, which is how a failed format is retried.
         self.extensions
             .update(cx, |host, cx| host.release_handoff(cx));
         let outcome_text = self
+            .review
             .findings
             .draft()
             .map(|draft| draft.summary(Destination::Handoff).to_owned())
@@ -383,14 +389,14 @@ impl Proofread {
                     } => this.copy_handoff(cx),
                     InputEvent::Change => {
                         let typed = outcome.read(cx).value().to_string();
-                        if this.findings.set_outcome(&typed).is_err() {
-                            this.handoff.note = Some(Note {
+                        if this.review.findings.set_outcome(&typed).is_err() {
+                            this.review.handoff.note = Some(Note {
                                 text: "This outcome is too long to keep.".to_owned(),
                                 alert: true,
                                 detail: None,
                             });
                         } else {
-                            this.handoff.note = None;
+                            this.review.handoff.note = None;
                         }
                         this.advance_handoff(window, cx);
                     }
@@ -406,7 +412,7 @@ impl Proofread {
             }
         });
         let focus = outcome.read(cx).focus_handle(cx);
-        self.handoff.dialog = Some(HandoffDialog {
+        self.review.handoff.dialog = Some(HandoffDialog {
             outcome,
             preview,
             scope,
@@ -427,7 +433,7 @@ impl Proofread {
 
     /// Close the dialog. The selection and the outcome stay; nothing was sent.
     pub(super) fn close_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.handoff.dialog = None;
+        self.review.handoff.dialog = None;
         window.close_dialog(cx);
         self.extensions
             .update(cx, |host, cx| host.release_handoff(cx));
@@ -438,7 +444,7 @@ impl Proofread {
     /// Make the format prepare what the dialog describes now, and show it in
     /// the preview only once it is the answer to exactly that.
     pub(super) fn advance_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.handoff.dialog.is_none() {
+        if self.review.handoff.dialog.is_none() {
             return;
         }
         match (self.desired_handoff(), self.handoff_format(cx)) {
@@ -456,7 +462,7 @@ impl Proofread {
             .current_handoff(cx)
             .map(|document| document.text().to_owned())
             .unwrap_or_default();
-        if let Some(open) = self.handoff.dialog.as_mut()
+        if let Some(open) = self.review.handoff.dialog.as_mut()
             && open.previewed != text
         {
             let shown = text.clone();
@@ -470,11 +476,11 @@ impl Proofread {
 
     /// Put exactly the previewed text on the clipboard.
     pub(super) fn copy_handoff(&mut self, cx: &mut Context<Self>) {
-        if self.handoff.dialog.is_none() {
+        if self.review.handoff.dialog.is_none() {
             return;
         }
         let Some(document) = self.current_handoff(cx) else {
-            self.handoff.note = Some(Note {
+            self.review.handoff.note = Some(Note {
                 text: self.handoff_unavailable(cx),
                 alert: true,
                 detail: None,
@@ -485,7 +491,7 @@ impl Proofread {
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
             document.text().to_owned(),
         ));
-        self.handoff.note = Some(Note {
+        self.review.handoff.note = Some(Note {
             text: "Copied to the clipboard.".to_owned(),
             alert: false,
             detail: None,
@@ -495,11 +501,11 @@ impl Proofread {
 
     /// Ask where to save exactly the previewed text, and write it there.
     pub(super) fn save_handoff(&mut self, cx: &mut Context<Self>) {
-        if self.handoff.dialog.is_none() || self.handoff.saving {
+        if self.review.handoff.dialog.is_none() || self.review.handoff.saving {
             return;
         }
         let Some(document) = self.current_handoff(cx) else {
-            self.handoff.note = Some(Note {
+            self.review.handoff.note = Some(Note {
                 text: self.handoff_unavailable(cx),
                 alert: true,
                 detail: None,
@@ -509,8 +515,8 @@ impl Proofread {
         };
         let text = document.text().to_owned();
         let prompt = cx.prompt_for_new_path(&save_directory(), Some(document.file_name()));
-        self.handoff.saving = true;
-        self.handoff.note = None;
+        self.review.handoff.saving = true;
+        self.review.handoff.note = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let chosen = prompt.await;
@@ -545,8 +551,8 @@ impl Proofread {
                 }),
             };
             this.update(cx, |this, cx| {
-                this.handoff.saving = false;
-                this.handoff.note = outcome;
+                this.review.handoff.saving = false;
+                this.review.handoff.note = outcome;
                 cx.notify();
             })
             .ok();
@@ -581,13 +587,13 @@ impl Proofread {
             .iter()
             .position(|format| Some(format.id()) == current.as_deref())
             .unwrap_or(0);
-        self.handoff.format = Some(formats[(at + 1) % formats.len()].id().to_owned());
-        self.handoff.note = None;
+        self.review.handoff.format = Some(formats[(at + 1) % formats.len()].id().to_owned());
+        self.review.handoff.note = None;
         self.advance_handoff(window, cx);
     }
 
     fn render_handoff(&self, this: Entity<Proofread>, dialog: Dialog, cx: &mut App) -> Dialog {
-        let Some(open) = &self.handoff.dialog else {
+        let Some(open) = &self.review.handoff.dialog else {
             return dialog;
         };
         let owner = open.outcome.entity_id();
@@ -597,6 +603,7 @@ impl Proofread {
         let formats = host.handoff_formats();
         let format = self.handoff_format(cx);
         let selected = self
+            .review
             .findings
             .draft()
             .map_or_else(Vec::new, |draft| draft.selected(Destination::Handoff));
@@ -757,7 +764,7 @@ impl Proofread {
             .text_xs()
             .text_color(theme.muted_foreground),
         );
-        if let Some(behind) = self.revisions.behind() {
+        if let Some(behind) = self.review.revisions.behind() {
             content = content.child(alert(
                 "proofread-handoff-newer",
                 format!(
@@ -785,7 +792,7 @@ impl Proofread {
                 false,
             ));
         }
-        if let Some(note) = &self.handoff.note {
+        if let Some(note) = &self.review.handoff.note {
             content = content.child(alert(
                 "proofread-handoff-note",
                 note.text.clone(),
@@ -857,7 +864,7 @@ impl Proofread {
                  Esc closes",
             ));
 
-        let ready = document.is_some() && !self.handoff.saving;
+        let ready = document.is_some() && !self.review.handoff.saving;
         let close = {
             let this = this.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -924,12 +931,13 @@ impl Proofread {
             .on_close(move |_, _, cx| {
                 this.update(cx, |view, cx| {
                     if view
+                        .review
                         .handoff
                         .dialog
                         .as_ref()
                         .is_some_and(|open| open.outcome.entity_id() == owner)
                     {
-                        view.handoff.dialog = None;
+                        view.review.handoff.dialog = None;
                         view.extensions
                             .update(cx, |host, cx| host.release_handoff(cx));
                     }

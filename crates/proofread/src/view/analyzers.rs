@@ -103,7 +103,8 @@ impl Proofread {
     }
 
     fn analyzer_is_running(&self, id: &str) -> bool {
-        self.analyzers
+        self.review
+            .analyzers
             .runs
             .iter()
             .any(|run| run.analyzer.id() == id)
@@ -114,24 +115,24 @@ impl Proofread {
     /// background.
     pub(super) fn open_analyzers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
-        if self.analyzers.dialog_open {
+        if self.review.analyzers.dialog_open {
             return;
         }
-        if self.finding_editor.is_some() || self.discussion_editor_open() {
-            self.findings.say(
+        if self.review.finding_editor.is_some() || self.discussion_editor_open() {
+            self.review.findings.say(
                 "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \
                  cancel it first; nothing is lost either way.",
             );
             cx.notify();
             return;
         }
-        if self.submission.dialog.is_some() {
+        if self.review.submission.dialog.is_some() {
             self.close_submission(window, cx);
         }
-        if self.handoff.dialog.is_some() {
+        if self.review.handoff.dialog.is_some() {
             self.close_handoff(window, cx);
         }
-        self.analyzers.dialog_open = true;
+        self.review.analyzers.dialog_open = true;
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
             let view = this.clone();
@@ -139,14 +140,14 @@ impl Proofread {
         });
         // The keyboard starts on the first analyzer's Run.
         if let Some(first) = self.available_analyzers(cx).first() {
-            let handle = self.analyzers.handle_for(first.id(), cx);
+            let handle = self.review.analyzers.handle_for(first.id(), cx);
             handle.focus(window, cx);
         }
         cx.notify();
     }
 
     pub(super) fn analyzers_dialog_is_open(&self) -> bool {
-        self.analyzers.dialog_open
+        self.review.analyzers.dialog_open
     }
 
     /// Close the chooser to open the list of runs from it.
@@ -155,8 +156,8 @@ impl Proofread {
     }
 
     fn close_analyzers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.analyzers.dialog_open {
-            self.analyzers.dialog_open = false;
+        if self.review.analyzers.dialog_open {
+            self.review.analyzers.dialog_open = false;
             window.close_dialog(cx);
         }
         self.detail_focus.focus(window, cx);
@@ -167,7 +168,7 @@ impl Proofread {
     pub(super) fn run_analyzer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_analyzers(window, cx);
         if let Err(why) = self.start_analyzer(id, cx) {
-            self.analyzers.status = Some((why, true));
+            self.review.analyzers.status = Some((why, true));
         }
         cx.notify();
     }
@@ -199,7 +200,7 @@ impl Proofread {
             return Err("There is no review on screen to analyze.".to_owned());
         };
         let (repository, revisions) = self.handoff_subject(cx)?;
-        let Some(run) = self.findings.take_run_number() else {
+        let Some(run) = self.review.findings.take_run_number() else {
             return Err("There is no draft for this review to keep the run in.".to_owned());
         };
         let started = Started {
@@ -217,8 +218,8 @@ impl Proofread {
         let generation = self
             .extensions
             .update(cx, |host, cx| host.start_analysis(id, &subject, cx))?;
-        self.analyzers.status = Some((analyzers::running(analyzer.title()), false));
-        self.analyzers.runs.push(ActiveAnalysis {
+        self.review.analyzers.status = Some((analyzers::running(analyzer.title()), false));
+        self.review.analyzers.runs.push(ActiveAnalysis {
             generation,
             run,
             started,
@@ -245,6 +246,7 @@ impl Proofread {
 
     fn finish_analysis(&mut self, end: AnalysisEnd, cx: &mut Context<Self>) {
         let Some(position) = self
+            .review
             .analyzers
             .runs
             .iter()
@@ -252,7 +254,7 @@ impl Proofread {
         else {
             return;
         };
-        let active = self.analyzers.runs.remove(position);
+        let active = self.review.analyzers.runs.remove(position);
         let title = active.analyzer.title().to_owned();
         let finished = now();
         let record = |outcome: RunOutcome, applied: &Applied| RunRecord {
@@ -294,18 +296,18 @@ impl Proofread {
                     .chars()
                     .take(proofread_review::MAX_RUN_TEXT)
                     .collect::<String>();
-                self.findings.record_run_in(
+                self.review.findings.record_run_in(
                     &active.started.scope,
                     record(RunOutcome::Failed(why.clone()), &nothing),
                 );
-                self.analyzers.status = Some((analyzers::failed(&title, &why), true));
+                self.review.analyzers.status = Some((analyzers::failed(&title, &why), true));
             }
             AnalysisOutcome::Dropped(why) => {
-                self.findings.record_run_in(
+                self.review.findings.record_run_in(
                     &active.started.scope,
                     record(RunOutcome::Discarded(why.clone()), &nothing),
                 );
-                self.analyzers.status = Some((analyzers::discarded(&title, &why), false));
+                self.review.analyzers.status = Some((analyzers::discarded(&title, &why), false));
             }
             AnalysisOutcome::Answered(result) => {
                 self.sync_findings(cx);
@@ -319,19 +321,21 @@ impl Proofread {
                 match analyzers::still_wanted(&active.started, scope.as_ref(), comparison.as_ref())
                 {
                     Err(why) => {
-                        self.findings.record_run_in(
+                        self.review.findings.record_run_in(
                             &active.started.scope,
                             record(RunOutcome::Discarded(why.to_owned()), &nothing),
                         );
-                        self.analyzers.status = Some((analyzers::discarded(&title, why), false));
+                        self.review.analyzers.status =
+                            Some((analyzers::discarded(&title, why), false));
                     }
                     Ok(()) => {
                         let applied = self.apply_result(&active, &result, finished, cx);
-                        self.findings.record_run_in(
+                        self.review.findings.record_run_in(
                             &active.started.scope,
                             record(RunOutcome::Applied, &applied),
                         );
-                        self.analyzers.status = Some((analyzers::applied(&title, &applied), false));
+                        self.review.analyzers.status =
+                            Some((analyzers::applied(&title, &applied), false));
                     }
                 }
             }
@@ -360,13 +364,15 @@ impl Proofread {
             ComparisonContext::new(comparison, &scope.base_revision, &scope.head_revision)
         });
         let mut findings = match against {
-            Some(against) => {
-                self.findings
-                    .contribute(&result.findings, &result.withdrawals, &against, &who)
-            }
+            Some(against) => self.review.findings.contribute(
+                &result.findings,
+                &result.withdrawals,
+                &against,
+                &who,
+            ),
             None => Default::default(),
         };
-        let marks = self.coverage.mark_many(
+        let marks = self.review.coverage.mark_many(
             &result.marks,
             &CoverageSource::plugin(&who.plugin, &who.title, who.run),
         );
@@ -406,7 +412,7 @@ impl Proofread {
 
     /// The quiet status of the last run, where the reviewer is looking.
     pub(super) fn render_analyzer_status(&self, cx: &App) -> Option<gpui_kit::AnyElement> {
-        let (text, alert) = self.analyzers.status.clone()?;
+        let (text, alert) = self.review.analyzers.status.clone()?;
         let theme = cx.theme();
         Some(
             div()
@@ -456,7 +462,7 @@ impl Proofread {
         let analyzers = self.extensions.read(cx).analyzers();
         let handles: Vec<FocusHandle> = analyzers
             .iter()
-            .map(|analyzer| self.analyzers.handle_for(analyzer.id(), cx))
+            .map(|analyzer| self.review.analyzers.handle_for(analyzer.id(), cx))
             .collect();
         let bundled: Vec<bool> = {
             let host = self.extensions.read(cx);
@@ -611,7 +617,7 @@ impl Proofread {
                 // Enter runs the analyzer whose Run has the keyboard, or the
                 // first that can be run.
                 let this = this.clone();
-                let handles = self.analyzers.focus.clone();
+                let handles = self.review.analyzers.focus.clone();
                 let order: Vec<String> = analyzers
                     .iter()
                     .filter(|analyzer| !self.analyzer_is_running(analyzer.id()))
@@ -662,7 +668,7 @@ impl Proofread {
             )
             .on_close(move |_, _, cx| {
                 this.update(cx, |view, cx| {
-                    view.analyzers.dialog_open = false;
+                    view.review.analyzers.dialog_open = false;
                     view.complete_deferred_close(cx);
                 });
             })

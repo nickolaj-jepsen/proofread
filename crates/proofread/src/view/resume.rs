@@ -73,8 +73,8 @@ impl Proofread {
         }
         self.keep_forge_through_restore =
             matches!(review.subject(), SavedSubject::PullRequest(_)) && worktree.is_some();
-        self.committed_review = Some(review.clone());
-        self.resume = Some(Resume {
+        self.review.committed_review = Some(review.clone());
+        self.review.resume = Some(Resume {
             review,
             worktree,
             phase: Phase::Waiting,
@@ -84,7 +84,7 @@ impl Proofread {
 
     /// The draft the resumed review keeps, before the review itself is shown.
     pub(super) fn resume_scope(&self) -> Option<ReviewScope> {
-        let resume = self.resume.as_ref()?;
+        let resume = self.review.resume.as_ref()?;
         Some(match resume.review.subject() {
             SavedSubject::Branch(branch) => {
                 let key = branch_draft_key(
@@ -112,7 +112,7 @@ impl Proofread {
     /// Whether a resumed review is not yet on screen, so a finding cannot be
     /// written against a comparison.
     pub(super) fn is_resuming(&self) -> bool {
-        self.resume.is_some()
+        self.review.resume.is_some()
     }
 
     /// The review on screen as the state file records it.
@@ -121,10 +121,10 @@ impl Proofread {
     /// from stands: opening the application must not forget the review it is
     /// still bringing back.
     pub(super) fn current_saved_review(&self, cx: &App) -> Option<SavedReview> {
-        if let Some(resume) = &self.resume {
+        if let Some(resume) = &self.review.resume {
             return Some(resume.review.clone());
         }
-        if let Some(branch) = &self.branch {
+        if let Some(branch) = &self.review.branch {
             let request = branch.request();
             let repository = self.local.read(cx).summary()?.id().as_str().to_owned();
             let place = self.current_place(&request.comparison_id(), cx);
@@ -177,7 +177,7 @@ impl Proofread {
 
     /// What the last update did, as the state file keeps it.
     fn saved_update(&self) -> Option<SavedUpdate> {
-        let applied = self.revisions.applied.as_ref()?;
+        let applied = self.review.revisions.applied.as_ref()?;
         Some(SavedUpdate {
             from: applied.from.clone(),
             changed: applied.changed.iter().cloned().collect(),
@@ -206,7 +206,7 @@ impl Proofread {
             }
         };
         let changed: std::collections::BTreeSet<String> = update.changed.iter().cloned().collect();
-        self.revisions.applied = Some(Applied {
+        self.review.revisions.applied = Some(Applied {
             roles,
             from: update.from.clone(),
             to,
@@ -242,10 +242,10 @@ impl Proofread {
     /// so a session that is killed comes back to where it was.
     pub(super) fn note_review(&mut self, cx: &mut Context<Self>) {
         let current = self.current_saved_review(cx);
-        if current == self.committed_review {
+        if current == self.review.committed_review {
             return;
         }
-        self.committed_review = current;
+        self.review.committed_review = current;
         self.persist_workspace(cx);
     }
 
@@ -262,7 +262,12 @@ impl Proofread {
 
     /// Open a resumed local review once its repository is open.
     pub(super) fn advance_resume_for_repository(&mut self, cx: &mut Context<Self>) {
-        let Some(resume) = self.resume.as_ref().filter(|resume| resume.is_waiting()) else {
+        let Some(resume) = self
+            .review
+            .resume
+            .as_ref()
+            .filter(|resume| resume.is_waiting())
+        else {
             return;
         };
         let SavedSubject::Branch(branch) = resume.review.subject().clone() else {
@@ -301,7 +306,7 @@ impl Proofread {
             Repository::Open(_) => {
                 let pin = |revision: &SavedRevision| PinnedRevision::new(revision.name(), revision.id());
                 let request = BranchRequest::new(pin(&branch.target), pin(&branch.feature), branch.mode);
-                if let Some(resume) = self.resume.as_mut() {
+                if let Some(resume) = self.review.resume.as_mut() {
                     resume.phase = Phase::Reading;
                 }
                 self.land_on_saved_place(&place, cx);
@@ -312,7 +317,7 @@ impl Proofread {
 
     /// The resumed branch comparison is on screen: the review is back.
     pub(super) fn finish_branch_resume(&mut self, request: &BranchRequest, cx: &mut Context<Self>) {
-        let Some(resume) = &self.resume else {
+        let Some(resume) = &self.review.resume else {
             return;
         };
         let SavedSubject::Branch(branch) = resume.review.subject() else {
@@ -323,7 +328,7 @@ impl Proofread {
             && branch.mode == request.mode();
         if same {
             let review = resume.review.clone();
-            self.resume = None;
+            self.review.resume = None;
             self.restore_update_record(&review, cx);
             // The branch may have moved while the application was closed.
             self.check_for_revisions(false, cx);
@@ -337,7 +342,7 @@ impl Proofread {
         message: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(resume) = &self.resume else {
+        let Some(resume) = &self.review.resume else {
             return;
         };
         let SavedSubject::Branch(branch) = resume.review.subject() else {
@@ -354,7 +359,7 @@ impl Proofread {
     /// Open a resumed pull request as soon as its provider is declared, and
     /// follow what the host says about it.
     pub(super) fn advance_forge_resume(&mut self, cx: &mut Context<Self>) {
-        let Some(resume) = self.resume.as_ref() else {
+        let Some(resume) = self.review.resume.as_ref() else {
             return;
         };
         let SavedSubject::PullRequest(pull) = resume.review.subject().clone() else {
@@ -376,7 +381,7 @@ impl Proofread {
                 });
                 match opened {
                     Ok(provider) => {
-                        if let Some(resume) = self.resume.as_mut() {
+                        if let Some(resume) = self.review.resume.as_mut() {
                             resume.phase = Phase::Reading;
                         }
                         self.enter_source(ActiveSource::Forge { provider }, None, cx);
@@ -390,7 +395,7 @@ impl Proofread {
                     Some(failure) => {
                         let (reason, account) = forge_reason(&pull.provider, &failure);
                         let changed = !matches!(
-                            &self.resume.as_ref().map(|resume| &resume.phase),
+                            &self.review.resume.as_ref().map(|resume| &resume.phase),
                             Some(Phase::Failed { reason: held, .. }) if *held == reason
                         );
                         if changed {
@@ -398,7 +403,7 @@ impl Proofread {
                         }
                     }
                     None => {
-                        if let Some(resume) = self.resume.as_mut()
+                        if let Some(resume) = self.review.resume.as_mut()
                             && matches!(resume.phase, Phase::Failed { .. })
                         {
                             resume.phase = Phase::Reading;
@@ -415,7 +420,7 @@ impl Proofread {
     /// request as it is now must not replace what the reviewer was reading, so
     /// the answer is refused with the reason. Returns whether to show it.
     pub(super) fn accept_resumed_review(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(resume) = &self.resume else {
+        let Some(resume) = &self.review.resume else {
             return true;
         };
         let SavedSubject::PullRequest(pull) = resume.review.subject().clone() else {
@@ -447,12 +452,13 @@ impl Proofread {
     /// The pull request is on screen at the revisions that were read.
     pub(super) fn finish_forge_resume(&mut self, cx: &mut Context<Self>) {
         let review = self
+            .review
             .resume
             .as_ref()
             .filter(|resume| matches!(resume.review.subject(), SavedSubject::PullRequest(_)))
             .map(|resume| resume.review.clone());
         if let Some(review) = review {
-            self.resume = None;
+            self.review.resume = None;
             self.restore_update_record(&review, cx);
             // The pull request may have moved while the application was closed.
             self.check_for_revisions(false, cx);
@@ -461,20 +467,20 @@ impl Proofread {
 
     /// State why the review cannot be shown, and bring its draft within reach.
     fn fail_resume(&mut self, reason: String, account: Option<String>, cx: &mut Context<Self>) {
-        let Some(resume) = self.resume.as_mut() else {
+        let Some(resume) = self.review.resume.as_mut() else {
             return;
         };
         resume.phase = Phase::Failed { reason, account };
         // The draft belongs to the review, not to the comparison: it is opened
         // from the record, its panel is shown, and nothing in it is touched.
         self.sync_findings(cx);
-        self.findings.show_panel();
+        self.review.findings.show_panel();
         cx.notify();
     }
 
     /// Stop bringing the review back. The draft stays saved on this device.
     pub(super) fn leave_resume(&mut self, cx: &mut Context<Self>) {
-        if self.resume.take().is_some() {
+        if self.review.resume.take().is_some() {
             self.keep_forge_through_restore = false;
             self.sync_findings(cx);
             self.note_review(cx);
@@ -483,7 +489,7 @@ impl Proofread {
 
     /// Ask for the review again.
     fn retry_resume(&mut self, cx: &mut Context<Self>) {
-        let Some(resume) = self.resume.as_mut() else {
+        let Some(resume) = self.review.resume.as_mut() else {
             return;
         };
         resume.phase = Phase::Waiting;
@@ -495,7 +501,7 @@ impl Proofread {
             }
             SavedSubject::PullRequest(_) => {
                 if self.extensions.read(cx).forge_opened_address().is_some() {
-                    if let Some(resume) = self.resume.as_mut() {
+                    if let Some(resume) = self.review.resume.as_mut() {
                         resume.phase = Phase::Reading;
                     }
                     self.extensions
@@ -510,7 +516,7 @@ impl Proofread {
 
     /// What the reviewer was reading, in words.
     fn resume_subject_words(&self) -> String {
-        let Some(resume) = &self.resume else {
+        let Some(resume) = &self.review.resume else {
             return String::new();
         };
         match resume.review.subject() {
@@ -552,7 +558,7 @@ impl Proofread {
     /// the context they were written against, so they can be read without the
     /// diff.
     pub(super) fn render_resume_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let resume = self.resume.as_ref()?;
+        let resume = self.review.resume.as_ref()?;
         let subject = self.resume_subject_words();
         let theme = cx.theme();
         let (reason, account) = match &resume.phase {

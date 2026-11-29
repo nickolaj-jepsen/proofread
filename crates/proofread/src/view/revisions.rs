@@ -53,17 +53,17 @@ impl Proofread {
     /// The workspace's slow clock: called every [`LOCAL_CHECK_INTERVAL`].
     pub(super) fn on_revision_tick(&mut self, cx: &mut Context<Self>) {
         self.revision_ticks = self.revision_ticks.wrapping_add(1);
-        if self.branch.is_some() || self.revision_ticks.is_multiple_of(FORGE_CHECK_EVERY) {
+        if self.review.branch.is_some() || self.revision_ticks.is_multiple_of(FORGE_CHECK_EVERY) {
             self.check_for_revisions(false, cx);
         }
     }
 
     /// Whether a review is on screen that can be behind its source.
     fn reviewing_a_moving_source(&self, cx: &App) -> bool {
-        if self.resume.is_some() {
+        if self.review.resume.is_some() {
             return false;
         }
-        if let Some(branch) = &self.branch {
+        if let Some(branch) = &self.review.branch {
             return branch.ready_comparison().is_some();
         }
         matches!(self.active, Some(ActiveSource::Forge { .. }))
@@ -76,28 +76,28 @@ impl Proofread {
     /// `explicit` is the reviewer's own command: it answers even when nothing
     /// is newer. A check never changes what is on screen.
     pub(super) fn check_for_revisions(&mut self, explicit: bool, cx: &mut Context<Self>) {
-        if !self.reviewing_a_moving_source(cx) || self.pending_update.is_some() {
+        if !self.reviewing_a_moving_source(cx) || self.review.pending_update.is_some() {
             return;
         }
         if explicit {
-            self.revisions.explicit = true;
-            self.revisions.checked = None;
+            self.review.revisions.explicit = true;
+            self.review.revisions.checked = None;
         }
-        if let Some(branch) = &self.branch {
+        if let Some(branch) = &self.review.branch {
             let (base, head) = (
                 branch.request().base().clone(),
                 branch.request().head().clone(),
             );
             if explicit {
-                self.revisions.check = Progress::Working;
+                self.review.revisions.check = Progress::Working;
             }
             let started = self
                 .local
                 .update(cx, |local, cx| local.check_tips(base, head, cx));
             if let Err(problem) = started {
-                self.revisions.check =
+                self.review.revisions.check =
                     Progress::Failed(format!("Could not check for new revisions: {problem}"));
-                self.revisions.explicit = false;
+                self.review.revisions.explicit = false;
             }
         } else {
             self.check_forge_revisions(explicit, cx);
@@ -114,20 +114,20 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         // Only the review that was looked up still counts.
-        let Some(branch) = &self.branch else {
+        let Some(branch) = &self.review.branch else {
             return;
         };
         if branch.request().base() != base || branch.request().head() != head {
             return;
         }
-        if self.pending_update.is_some() {
+        if self.review.pending_update.is_some() {
             return;
         }
-        let explicit = std::mem::take(&mut self.revisions.explicit);
+        let explicit = std::mem::take(&mut self.review.revisions.explicit);
         let tips = match result {
             Ok(tips) => tips,
             Err(problem) => {
-                self.revisions.check =
+                self.review.revisions.check =
                     Progress::Failed(format!("Could not check for new revisions: {problem}"));
                 cx.notify();
                 return;
@@ -158,14 +158,14 @@ impl Proofread {
             });
         }
         if moves.is_empty() {
-            self.revisions.found(None);
+            self.review.revisions.found(None);
             if explicit {
-                self.revisions.checked = Some(
+                self.review.revisions.checked = Some(
                     "Checked just now: the branches are where this review is pinned.".to_owned(),
                 );
             }
         } else {
-            self.revisions.found(Some(Behind {
+            self.review.revisions.found(Some(Behind {
                 origin: Origin::Local,
                 moves,
             }));
@@ -175,26 +175,26 @@ impl Proofread {
 
     /// Put the gap aside until it changes.
     pub(super) fn dismiss_revision_notice(&mut self, cx: &mut Context<Self>) {
-        self.revisions.dismiss();
-        self.revisions.checked = None;
+        self.review.revisions.dismiss();
+        self.review.revisions.checked = None;
         // A failure the reviewer put aside is not shown again until the next
         // attempt.
-        if matches!(self.revisions.update, Progress::Failed(_)) {
-            self.revisions.update = Progress::Idle;
+        if matches!(self.review.revisions.update, Progress::Failed(_)) {
+            self.review.revisions.update = Progress::Idle;
         }
         cx.notify();
     }
 
     /// Bring a put-aside gap back into the notice.
     pub(super) fn restore_revision_notice(&mut self, cx: &mut Context<Self>) {
-        self.revisions.restore();
+        self.review.revisions.restore();
         cx.notify();
     }
 
     /// Forget what the last update marked: the markers are about that update
     /// alone.
     pub(super) fn clear_update_marks(&mut self, cx: &mut Context<Self>) {
-        self.revisions.applied = None;
+        self.review.revisions.applied = None;
         self.detail.update(cx, |detail, cx| {
             detail.set_updated_paths(Default::default(), cx)
         });
@@ -208,7 +208,7 @@ impl Proofread {
     /// holds, so it waits until the reviewer has saved or cancelled it. The
     /// words stay exactly where they are.
     fn unsaved_words(&self) -> Option<&'static str> {
-        if self.finding_editor.is_some() {
+        if self.review.finding_editor.is_some() {
             return Some(
                 "Save or cancel the private finding you are writing before updating the review. \
                  Nothing you typed is lost.",
@@ -225,28 +225,28 @@ impl Proofread {
 
     /// The Update review command.
     pub(super) fn update_review(&mut self, cx: &mut Context<Self>) {
-        let Some(behind) = self.revisions.behind().cloned() else {
-            self.revisions.refused =
+        let Some(behind) = self.review.revisions.behind().cloned() else {
+            self.review.revisions.refused =
                 Some("This review is up to date: there is nothing to update to.".to_owned());
             cx.notify();
             return;
         };
         if !behind.is_updatable() {
-            self.revisions.refused = Some(
+            self.review.revisions.refused = Some(
                 "A branch of this review was deleted, so there is nothing to update to.".to_owned(),
             );
             cx.notify();
             return;
         }
-        if self.pending_update.is_some() {
+        if self.review.pending_update.is_some() {
             return;
         }
         if let Some(why) = self.unsaved_words() {
-            self.revisions.refused = Some(why.to_owned());
+            self.review.revisions.refused = Some(why.to_owned());
             cx.notify();
             return;
         }
-        self.revisions.refused = None;
+        self.review.revisions.refused = None;
         match behind.origin {
             Origin::Local => self.start_local_update(&behind, cx),
             Origin::Forge => self.start_forge_update(&behind, cx),
@@ -255,7 +255,7 @@ impl Proofread {
     }
 
     fn start_local_update(&mut self, behind: &Behind, cx: &mut Context<Self>) {
-        let Some(branch) = &self.branch else {
+        let Some(branch) = &self.review.branch else {
             return;
         };
         let current = branch.request().clone();
@@ -275,14 +275,14 @@ impl Proofread {
             moved("feature branch", current.head()),
             current.mode(),
         );
-        self.pending_update = Some(PendingUpdate::Branch {
+        self.review.pending_update = Some(PendingUpdate::Branch {
             request: request.clone(),
             from: (
                 current.base().id().to_owned(),
                 current.head().id().to_owned(),
             ),
         });
-        self.revisions.update = Progress::Working;
+        self.review.revisions.update = Progress::Working;
         let started = self
             .local
             .update(cx, |local, cx| local.request_branch(request, cx));
@@ -293,14 +293,14 @@ impl Proofread {
 
     /// Give up an update that was asked for and has not been applied.
     pub(super) fn fail_update(&mut self, message: String) {
-        self.pending_update = None;
-        self.revisions.update = Progress::Failed(message);
+        self.review.pending_update = None;
+        self.review.revisions.update = Progress::Failed(message);
     }
 
     /// Forget an update that a newer request made moot.
     pub(super) fn cancel_update(&mut self) {
-        if self.pending_update.take().is_some() {
-            self.revisions.update = Progress::Idle;
+        if self.review.pending_update.take().is_some() {
+            self.review.revisions.update = Progress::Idle;
         }
     }
 
@@ -311,7 +311,7 @@ impl Proofread {
         let Some(PendingUpdate::Branch {
             request: pending,
             from,
-        }) = &self.pending_update
+        }) = &self.review.pending_update
         else {
             return false;
         };
@@ -364,21 +364,21 @@ impl Proofread {
         };
         let covered_left = self.covered_files_leaving(&comparison, cx);
         let against = ComparisonContext::new(&comparison, request.base().id(), request.head().id());
-        self.findings.carry_forward(&comparison, &against);
+        self.review.findings.carry_forward(&comparison, &against);
         let mut notes = plan.notes.clone();
         notes.extend(crate::findings::released_words(
-            self.findings.released_by_update(),
+            self.review.findings.released_by_update(),
         ));
 
         let mut next = BranchReview::preparing(request.clone());
-        if let Some(earlier) = self.branch.as_ref() {
+        if let Some(earlier) = self.review.branch.as_ref() {
             next.keep_disclosure_of(earlier);
         }
         next.ready(review);
-        self.branch = Some(next);
+        self.review.branch = Some(next);
         self.selected = Some(request.comparison_id());
-        self.pending_update = None;
-        self.revisions.updated(Applied {
+        self.review.pending_update = None;
+        self.review.revisions.updated(Applied {
             roles: ("target", "feature"),
             from,
             to: (
@@ -419,7 +419,7 @@ impl Proofread {
 
     pub(super) fn render_revision_notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
-        if let Some(applied) = &self.revisions.applied {
+        if let Some(applied) = &self.review.revisions.applied {
             rows.push(self.render_applied(applied, cx));
         }
         if let Some(row) = self.render_gap(cx) {
@@ -476,13 +476,13 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) -> usize {
         self.sync_coverage(cx);
-        self.coverage.covered_files_leaving(next)
+        self.review.coverage.covered_files_leaving(next)
     }
 
     fn render_applied(&self, applied: &Applied, cx: &mut Context<Self>) -> AnyElement {
         let mut text = applied.summary();
         // Only while coverage is shown: Off says nothing about it.
-        if let Some(attention) = self.coverage.needing_another_look() {
+        if let Some(attention) = self.review.coverage.needing_another_look() {
             for phrase in applied.coverage_phrases(attention) {
                 text.push_str(" · ");
                 text.push_str(&phrase);
@@ -512,8 +512,8 @@ impl Proofread {
     }
 
     fn render_gap(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let revisions = &self.revisions;
-        if self.pending_update.is_some() || revisions.update == Progress::Working {
+        let revisions = &self.review.revisions;
+        if self.review.pending_update.is_some() || revisions.update == Progress::Working {
             return Some(
                 Self::notice_row(
                     "proofread-revision-notice",
@@ -668,7 +668,7 @@ impl Proofread {
             .label("Dismiss")
             .accessibility_label("Dismiss this message")
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.revisions.refused = None;
+                this.review.revisions.refused = None;
                 cx.notify();
             }))
     }
@@ -683,7 +683,7 @@ impl Proofread {
     /// host, answered beside the review on screen.
     pub(super) fn check_forge_revisions(&mut self, explicit: bool, cx: &mut Context<Self>) {
         if explicit {
-            self.revisions.check = Progress::Working;
+            self.review.revisions.check = Progress::Working;
         }
         self.extensions
             .update(cx, |host, cx| host.check_forge_revisions(cx));
@@ -693,9 +693,9 @@ impl Proofread {
     /// stated beside the pinned ones when it was opened, and the answer of the
     /// last look.
     pub(super) fn advance_forge_revisions(&mut self, cx: &mut Context<Self>) {
-        if self.resume.is_some()
+        if self.review.resume.is_some()
             || !matches!(self.active, Some(ActiveSource::Forge { .. }))
-            || self.pending_update.is_some()
+            || self.review.pending_update.is_some()
         {
             return;
         }
@@ -737,10 +737,10 @@ impl Proofread {
             }
             Some(RevisionCheck::Failed(failure)) => failed = Some(failure),
             Some(RevisionCheck::Unsupported) => {
-                if std::mem::take(&mut self.revisions.explicit) {
-                    self.revisions.check = Progress::Idle;
+                if std::mem::take(&mut self.review.revisions.explicit) {
+                    self.review.revisions.check = Progress::Idle;
                     let title = self.opened_provider_title(cx);
-                    self.revisions.checked = Some(format!(
+                    self.review.revisions.checked = Some(format!(
                         "{title} cannot say whether the pull request moved."
                     ));
                     cx.notify();
@@ -750,9 +750,9 @@ impl Proofread {
         }
         if let Some(failure) = failed {
             let message = format!("Could not check for new revisions: {}", failure.message());
-            if self.revisions.check != Progress::Failed(message.clone()) {
-                self.revisions.explicit = false;
-                self.revisions.check = Progress::Failed(message);
+            if self.review.revisions.check != Progress::Failed(message.clone()) {
+                self.review.revisions.explicit = false;
+                self.review.revisions.check = Progress::Failed(message);
                 cx.notify();
             }
             return;
@@ -779,19 +779,19 @@ impl Proofread {
             origin: Origin::Forge,
             moves,
         });
-        if behind.as_ref() != self.revisions.behind() {
-            self.revisions.found(behind);
+        if behind.as_ref() != self.review.revisions.behind() {
+            self.review.revisions.found(behind);
             cx.notify();
         }
         if latest_known {
-            let explicit = std::mem::take(&mut self.revisions.explicit);
-            if self.revisions.behind().is_none() && explicit {
-                self.revisions.checked = Some(
+            let explicit = std::mem::take(&mut self.review.revisions.explicit);
+            if self.review.revisions.behind().is_none() && explicit {
+                self.review.revisions.checked = Some(
                     "Checked just now: the pull request is where this review is pinned.".to_owned(),
                 );
             }
-            if self.revisions.check != Progress::Idle {
-                self.revisions.check = Progress::Idle;
+            if self.review.revisions.check != Progress::Idle {
+                self.review.revisions.check = Progress::Idle;
             }
             cx.notify();
         }
@@ -810,8 +810,8 @@ impl Proofread {
                 .unwrap_or(pinned)
         };
         let (base, head) = (moved("base", base), moved("head", head));
-        self.pending_update = Some(PendingUpdate::Forge);
-        self.revisions.update = Progress::Working;
+        self.review.pending_update = Some(PendingUpdate::Forge);
+        self.review.revisions.update = Progress::Working;
         let started = self
             .extensions
             .update(cx, |host, cx| host.update_forge_review(&base, &head, cx));
@@ -823,7 +823,7 @@ impl Proofread {
     /// The host answered an update: apply the newer pull request, or say why
     /// it cannot be read.
     pub(super) fn advance_forge_update(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.pending_update, Some(PendingUpdate::Forge)) {
+        if !matches!(self.review.pending_update, Some(PendingUpdate::Forge)) {
             return;
         }
         match self.extensions.read(cx).forge_update() {
@@ -880,10 +880,10 @@ impl Proofread {
         };
         let covered_left = self.covered_files_leaving(&comparison, cx);
         let against = ComparisonContext::new(&comparison, base.clone(), head.clone());
-        self.findings.carry_forward(&comparison, &against);
+        self.review.findings.carry_forward(&comparison, &against);
         let mut notes = plan.notes.clone();
         notes.extend(crate::findings::released_words(
-            self.findings.released_by_update(),
+            self.review.findings.released_by_update(),
         ));
         if !comparison.modes_known() {
             notes.push(
@@ -896,10 +896,9 @@ impl Proofread {
             host.apply_forge_update(cx);
         });
         self.selected = Some(comparison.id().clone());
-        self.selected_group = None;
-        self.group_member = 0;
-        self.pending_update = None;
-        self.revisions.updated(Applied {
+        self.review.leave_group();
+        self.review.pending_update = None;
+        self.review.revisions.updated(Applied {
             roles: ("base", "head"),
             from,
             to: (base, head),

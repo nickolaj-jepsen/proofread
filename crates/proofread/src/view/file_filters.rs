@@ -65,7 +65,7 @@ impl Proofread {
 
     /// Open the chooser of file filters.
     pub(super) fn open_file_filter_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_filters_offered(cx).is_empty() && self.file_filter.active.is_none() {
+        if self.file_filters_offered(cx).is_empty() && self.review.file_filter.active.is_none() {
             return;
         }
         self.open_picker(PickerKind::Filter, window, cx);
@@ -75,6 +75,7 @@ impl Proofread {
     /// plugin that provides it.
     pub(super) fn filter_rows(&self, cx: &App) -> Vec<PickerRow> {
         let active = self
+            .review
             .file_filter
             .active
             .as_ref()
@@ -104,9 +105,9 @@ impl Proofread {
 
     /// Apply the filter the reviewer chose, or list every file again.
     pub(super) fn choose_file_filter(&mut self, key: Option<String>, cx: &mut Context<Self>) {
-        self.file_filter.note = None;
+        self.review.file_filter.note = None;
         let Some(key) = key else {
-            if self.file_filter.active.is_some() {
+            if self.review.file_filter.active.is_some() {
                 self.clear_file_filter(Some("All files are listed again.".to_owned()), cx);
             }
             return;
@@ -131,7 +132,7 @@ impl Proofread {
         let subject = match subject {
             Some(Ok(subject)) => subject,
             Some(Err(why)) => {
-                self.file_filter.note = Some(format!(
+                self.review.file_filter.note = Some(format!(
                     "{} (plugin {provider}) was not asked: {why}.",
                     filter.title()
                 ));
@@ -140,7 +141,7 @@ impl Proofread {
             }
             None => return,
         };
-        self.file_filter.active = Some(Active {
+        self.review.file_filter.active = Some(Active {
             key: filter.key(),
             title: filter.title().to_owned(),
             provider,
@@ -159,8 +160,8 @@ impl Proofread {
 
     /// List every file again, with a note when there is something to say.
     fn clear_file_filter(&mut self, note: Option<String>, cx: &mut Context<Self>) {
-        self.file_filter.active = None;
-        self.file_filter.note = note;
+        self.review.file_filter.active = None;
+        self.review.file_filter.note = note;
         self.detail
             .update(cx, |detail, cx| detail.set_listed_files(None, cx));
         self.extensions
@@ -172,7 +173,7 @@ impl Proofread {
     /// filter's answer, its plugin going away, and the review moving to another
     /// comparison.
     pub(super) fn advance_file_filter(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.file_filter.active.as_ref() else {
+        let Some(active) = self.review.file_filter.active.as_ref() else {
             return;
         };
         if !self.files_navigator(cx) {
@@ -219,6 +220,7 @@ impl Proofread {
             }
         };
         let current = self
+            .review
             .file_filter
             .active
             .as_ref()
@@ -226,7 +228,7 @@ impl Proofread {
         if current != Some(&subject) {
             // The review moved to another comparison: ask again about it. An
             // answer for the earlier one is refused by its generation.
-            if let Some(active) = self.file_filter.active.as_mut() {
+            if let Some(active) = self.review.file_filter.active.as_mut() {
                 active.subject = subject.clone();
                 active.keeps = None;
             }
@@ -247,6 +249,7 @@ impl Proofread {
                 keep,
             } if answered == key && for_comparison == comparison.id().as_str() => {
                 let already = self
+                    .review
                     .file_filter
                     .active
                     .as_ref()
@@ -256,14 +259,14 @@ impl Proofread {
                 }
                 let keeps: BTreeSet<FileId> =
                     keep.iter().map(|id| FileId::new(id.as_str())).collect();
-                if let Some(active) = self.file_filter.active.as_mut() {
+                if let Some(active) = self.review.file_filter.active.as_mut() {
                     active.keeps = Some(keeps.clone());
                 }
                 let comparison_id = comparison.id().clone();
                 let moved = self.detail.update(cx, |detail, cx| {
                     detail.set_listed_files(Some((comparison_id, keeps)), cx)
                 });
-                self.file_filter.note = moved.map(|path| {
+                self.review.file_filter.note = moved.map(|path| {
                     format!(
                         "The file you were on is hidden by the filter, so the selection moved to \
                          {path}. Show all brings every file back."
@@ -290,7 +293,7 @@ impl Proofread {
 
     /// What the file picker says about the filter it is listing through.
     pub(super) fn file_filter_picker_line(&self, cx: &App) -> Option<String> {
-        let active = self.file_filter.active.as_ref()?;
+        let active = self.review.file_filter.active.as_ref()?;
         let keeps = active.keeps.as_ref()?;
         let detail = self.detail.read(cx);
         let shown = detail
@@ -314,8 +317,8 @@ impl Proofread {
     /// nothing while no filter is offered, applied or worth a note.
     pub(super) fn render_file_filter_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let offered = self.file_filters_offered(cx);
-        let active = self.file_filter.active.as_ref();
-        let note = self.file_filter.note.clone();
+        let active = self.review.file_filter.active.as_ref();
+        let note = self.review.file_filter.note.clone();
         if offered.is_empty() && active.is_none() && note.is_none() {
             return None;
         }

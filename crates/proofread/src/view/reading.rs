@@ -31,7 +31,7 @@ impl Proofread {
     /// file picker.
     pub(super) fn files_navigator(&self, cx: &App) -> bool {
         match &self.active {
-            Some(ActiveSource::Local) => self.branch.is_some(),
+            Some(ActiveSource::Local) => self.review.branch.is_some(),
             Some(ActiveSource::Forge { provider }) => {
                 let host = self.extensions.read(cx);
                 if host.forge_selected().as_deref() != Some(provider.as_str()) {
@@ -275,7 +275,8 @@ impl Proofread {
         let detail = self.detail.read(cx);
         let selected = detail.selected_file_index();
         let filtering = self.files_navigator(cx)
-            && (!self.file_filters_offered(cx).is_empty() || self.file_filter.active.is_some());
+            && (!self.file_filters_offered(cx).is_empty()
+                || self.review.file_filter.active.is_some());
         let mut rows = if filtering {
             self.filter_rows(cx)
         } else {

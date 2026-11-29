@@ -100,30 +100,31 @@ impl Proofread {
     /// Whether the review on screen is a pull request, whose forge a review can
     /// be submitted to.
     pub(super) fn is_forge_review(&self) -> bool {
-        self.branch.is_none() && matches!(self.active, Some(ActiveSource::Forge { .. }))
+        self.review.branch.is_none() && matches!(self.active, Some(ActiveSource::Forge { .. }))
     }
 
     /// How many findings are selected for the forge.
     pub(super) fn selected_for_github(&self) -> usize {
-        self.findings
+        self.review
+            .findings
             .draft()
             .map_or(0, |draft| draft.selected(Destination::Forge).len())
     }
 
     /// Choose or release a finding for the forge review.
     pub(super) fn toggle_selection(&mut self, id: &FindingId, cx: &mut Context<Self>) {
-        let Some(draft) = self.findings.draft() else {
+        let Some(draft) = self.review.findings.draft() else {
             return;
         };
         let provider = self.opened_provider_title(cx);
         let chosen = !draft.is_selected(Destination::Forge, id);
         let warning = chosen
-            .then(|| self.findings.standing(id).resend_warning())
+            .then(|| self.review.findings.standing(id).resend_warning())
             .flatten();
-        match self.findings.select(id, chosen) {
+        match self.review.findings.select(id, chosen) {
             Ok(()) => {
-                if self.findings.notice().is_none() {
-                    self.findings.say(match (chosen, warning) {
+                if self.review.findings.notice().is_none() {
+                    self.review.findings.say(match (chosen, warning) {
                         (true, Some(warning)) => format!(
                             "Selected again, on purpose. {warning} Nothing is sent until you \
                              submit and confirm."
@@ -136,7 +137,7 @@ impl Proofread {
                     });
                 }
             }
-            Err(_) => self.findings.say(
+            Err(_) => self.review.findings.say(
                 "This finding cannot be selected: its line was not found in the updated \
                  review. Place it on a line, keep it as it is, or remove it.",
             ),
@@ -148,10 +149,10 @@ impl Proofread {
     pub(super) fn open_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
         let say = |this: &mut Self, words: &str, cx: &mut Context<Self>| {
-            this.findings.say(words);
+            this.review.findings.say(words);
             cx.notify();
         };
-        if self.branch.is_some() {
+        if self.review.branch.is_some() {
             return say(
                 self,
                 "A local branch review has no pull request to submit to. Your findings stay \
@@ -159,7 +160,7 @@ impl Proofread {
                 cx,
             );
         }
-        if !self.is_forge_review() || self.findings.draft().is_none() {
+        if !self.is_forge_review() || self.review.findings.draft().is_none() {
             return say(
                 self,
                 "Open a pull request first: a review is submitted to the pull request on screen.",
@@ -171,11 +172,11 @@ impl Proofread {
         }
         // A history that cannot be read cannot be added to, and a review that
         // cannot be recorded is not sent.
-        if let Some(problem) = self.findings.ledger().problem() {
+        if let Some(problem) = self.review.findings.ledger().problem() {
             let problem = problem.to_owned();
             return say(self, &problem, cx);
         }
-        if self.finding_editor.is_some() || self.discussion_editor_open() {
+        if self.review.finding_editor.is_some() || self.discussion_editor_open() {
             return say(
                 self,
                 "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \
@@ -183,17 +184,18 @@ impl Proofread {
                 cx,
             );
         }
-        let Some(scope) = self.findings.scope().cloned() else {
+        let Some(scope) = self.review.findings.scope().cloned() else {
             return;
         };
-        self.findings.clear_notice();
-        self.submission.accepted = None;
-        self.submission.record_problem = None;
-        self.submission.problem = None;
-        self.findings.ledger_mut().reload();
+        self.review.findings.clear_notice();
+        self.review.submission.accepted = None;
+        self.review.submission.record_problem = None;
+        self.review.submission.problem = None;
+        self.review.findings.ledger_mut().reload();
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_submission(cx));
         let summary = self
+            .review
             .findings
             .draft()
             .map(|draft| draft.summary(Destination::Forge).to_owned())
@@ -215,11 +217,11 @@ impl Proofread {
                     } => this.review_submission(window, cx),
                     InputEvent::Change => {
                         let typed = input.read(cx).value().to_string();
-                        if this.findings.set_summary(&typed).is_err() {
-                            this.submission.problem =
+                        if this.review.findings.set_summary(&typed).is_err() {
+                            this.review.submission.problem =
                                 Some("This summary is too long to keep or send.".to_owned());
                         } else {
-                            this.submission.problem = None;
+                            this.review.submission.problem = None;
                         }
                         window.refresh();
                         cx.notify();
@@ -228,7 +230,7 @@ impl Proofread {
                 },
             );
         let focus = input.read(cx).focus_handle(cx);
-        self.submission.dialog = Some(SubmissionDialog {
+        self.review.submission.dialog = Some(SubmissionDialog {
             summary: input,
             scope,
             _subscription: subscription,
@@ -250,7 +252,7 @@ impl Proofread {
             .forge_submit_support()
             .is_ok_and(|verdicts| verdicts.contains(&verdict));
         if !offered {
-            self.submission.problem = Some(format!(
+            self.review.submission.problem = Some(format!(
                 "{} does not take the verdict {}, so it is not offered. Choose one of the \
                  others.",
                 self.opened_provider_title(cx),
@@ -259,18 +261,20 @@ impl Proofread {
             cx.notify();
             return;
         }
-        self.submission.verdict = Some(verdict);
-        self.submission.problem = None;
+        self.review.submission.verdict = Some(verdict);
+        self.review.submission.problem = None;
         cx.notify();
     }
 
     /// The submission as the draft, the verdict and the pinned revisions say
     /// it, or what stops it.
     fn plan_submission(&self) -> Result<Submission, Vec<String>> {
-        let Some(verdict) = self.submission.verdict else {
+        let Some(verdict) = self.review.submission.verdict else {
             return Err(vec!["Choose a verdict first.".to_owned()]);
         };
-        let (Some(draft), Some(scope)) = (self.findings.draft(), self.findings.scope()) else {
+        let (Some(draft), Some(scope)) =
+            (self.review.findings.draft(), self.review.findings.scope())
+        else {
             return Err(vec!["There is no draft to submit.".to_owned()]);
         };
         Submission::of_draft(
@@ -286,13 +290,14 @@ impl Proofread {
     /// Ask for the review to be prepared, so the reviewer can read it before
     /// anything is sent.
     fn review_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dialog) = &self.submission.dialog else {
+        let Some(dialog) = &self.review.submission.dialog else {
             return;
         };
         // What is in the box is what is kept and sent.
         let typed = dialog.summary.read(cx).value().to_string();
-        if self.findings.set_summary(&typed).is_err() {
-            self.submission.problem = Some("This summary is too long to keep or send.".to_owned());
+        if self.review.findings.set_summary(&typed).is_err() {
+            self.review.submission.problem =
+                Some("This summary is too long to keep or send.".to_owned());
             window.refresh();
             cx.notify();
             return;
@@ -300,7 +305,7 @@ impl Proofread {
         let submission = match self.plan_submission() {
             Ok(submission) => submission,
             Err(problems) => {
-                self.submission.problem = Some(problems.join(" "));
+                self.review.submission.problem = Some(problems.join(" "));
                 window.refresh();
                 cx.notify();
                 return;
@@ -308,26 +313,30 @@ impl Proofread {
         };
         // The attempt, if it is confirmed, is recorded against this review's
         // history, and is settled there whatever is on screen when it ends.
-        if let Some(scope) = self.findings.scope() {
-            self.findings.ledger().journal().aim(scope.key.clone());
+        if let Some(scope) = self.review.findings.scope() {
+            self.review
+                .findings
+                .ledger()
+                .journal()
+                .aim(scope.key.clone());
         }
         let asked = self
             .extensions
             .update(cx, |host, cx| host.prepare_forge_submission(submission, cx));
         match asked {
             Ok(()) => {
-                self.submission.problem = None;
-                self.submission.in_flight = self.findings.scope().cloned();
+                self.review.submission.problem = None;
+                self.review.submission.in_flight = self.review.findings.scope().cloned();
             }
             Err(SubmitRefusal::AccountRequired) => {
-                self.submission.problem = Some(format!(
+                self.review.submission.problem = Some(format!(
                     "A review is posted as your {} account, and none is connected on this \
                      device. Connect one, then review the submission again. Your summary, \
                      verdict and selection are kept.",
                     self.opened_provider_title(cx)
                 ));
             }
-            Err(SubmitRefusal::Unavailable(why)) => self.submission.problem = Some(why),
+            Err(SubmitRefusal::Unavailable(why)) => self.review.submission.problem = Some(why),
         }
         window.refresh();
         cx.notify();
@@ -337,7 +346,7 @@ impl Proofread {
     fn back_to_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_submission(cx));
-        if let Some(dialog) = &self.submission.dialog {
+        if let Some(dialog) = &self.review.submission.dialog {
             dialog.summary.read(cx).focus_handle(cx).focus(window, cx);
         }
         window.refresh();
@@ -356,8 +365,8 @@ impl Proofread {
     pub(super) fn close_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Opened and closed: the reviewer has seen what the update took out of
         // the selection.
-        self.findings.acknowledge_released();
-        self.submission.dialog = None;
+        self.review.findings.acknowledge_released();
+        self.review.submission.dialog = None;
         window.close_dialog(cx);
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_submission(cx));
@@ -374,7 +383,7 @@ impl Proofread {
             .map(|(provider, _)| provider);
         self.close_submission(window, cx);
         if let Some(provider) = provider {
-            self.submission.returning_after_account = true;
+            self.review.submission.returning_after_account = true;
             self.open_account_dialog(provider, window, cx);
         }
     }
@@ -395,13 +404,13 @@ impl Proofread {
             | ForgeSubmission::Sending => 2,
             _ => 3,
         };
-        if stage != self.submission.focused_for {
-            self.submission.focused_for = stage;
-            if let Some(dialog) = &self.submission.dialog {
+        if stage != self.review.submission.focused_for {
+            self.review.submission.focused_for = stage;
+            if let Some(dialog) = &self.review.submission.dialog {
                 match stage {
                     // The preview owns the keyboard, so Ctrl+Shift+Enter
                     // submits and Escape closes.
-                    1 => self.submit_focus.focus(window, cx),
+                    1 => self.review.submit_focus.focus(window, cx),
                     // What came of it takes the keyboard back to the form.
                     3 => dialog.summary.read(cx).focus_handle(cx).focus(window, cx),
                     _ => {}
@@ -417,36 +426,37 @@ impl Proofread {
                     .map(|found| found.id().clone())
                     .collect();
                 let same_draft = self
+                    .review
                     .submission
                     .in_flight
                     .as_ref()
-                    .zip(self.findings.scope())
+                    .zip(self.review.findings.scope())
                     .is_some_and(|(sent_from, open)| sent_from.same_review(open));
                 if same_draft {
                     // The private originals stay as they are; only the choice of
                     // them for this review is released, so a second submission
                     // does not send them again by default.
-                    self.findings.release(&ids);
-                    let _ = self.findings.set_summary("");
-                    if let Some(dialog) = &self.submission.dialog {
+                    self.review.findings.release(&ids);
+                    let _ = self.review.findings.set_summary("");
+                    if let Some(dialog) = &self.review.submission.dialog {
                         dialog
                             .summary
                             .update(cx, |input, cx| input.set_value("", window, cx));
                     }
                     self.push_findings(cx);
                 }
-                self.submission.in_flight = None;
-                self.submission.verdict = None;
-                self.submission.focused_for = 0;
-                if self.submission.dialog.is_some() {
+                self.review.submission.in_flight = None;
+                self.review.submission.verdict = None;
+                self.review.submission.focused_for = 0;
+                if self.review.submission.dialog.is_some() {
                     // The result is read where the reviewer is, and Escape or
                     // Close ends it.
-                    self.submit_focus.focus(window, cx);
+                    self.review.submit_focus.focus(window, cx);
                 }
                 let words = accepted_words(&sent, &self.opened_provider_title(cx));
-                self.submission.accepted = Some(*sent);
-                if self.submission.dialog.is_none() {
-                    self.findings.say(words);
+                self.review.submission.accepted = Some(*sent);
+                if self.review.submission.dialog.is_none() {
+                    self.review.findings.say(words);
                 }
                 self.extensions
                     .update(cx, |host, cx| host.cancel_forge_submission(cx));
@@ -455,11 +465,11 @@ impl Proofread {
             | ForgeSubmission::Unknown { .. }
             | ForgeSubmission::Paused(_)
             | ForgeSubmission::Failed(_) => {
-                if self.submission.dialog.is_none() {
+                if self.review.submission.dialog.is_none() {
                     // The dialog was closed while the review was on its way:
                     // say what came of it where the reviewer is looking.
                     if let Some(words) = self.outcome_words(&state, cx) {
-                        self.findings.say(words);
+                        self.review.findings.say(words);
                     }
                     self.extensions
                         .update(cx, |host, cx| host.cancel_forge_submission(cx));
@@ -477,7 +487,7 @@ impl Proofread {
     /// history, whichever review is on screen now. A review that stopped being
     /// followed with no answer read is not confirmed: it may have arrived.
     fn settle_attempt(&mut self, state: Option<&ForgeSubmission>, cx: &mut Context<Self>) {
-        let journal = self.findings.ledger().journal().clone();
+        let journal = self.review.findings.ledger().journal().clone();
         if journal.in_flight().is_none() {
             return;
         }
@@ -501,7 +511,7 @@ impl Proofread {
             return;
         };
         match result {
-            Ok(records) => self.findings.ledger_mut().adopt(&key, records),
+            Ok(records) => self.review.findings.ledger_mut().adopt(&key, records),
             Err(why) => {
                 let words = format!(
                     "The answer could not be written to the publication history ({why}). {}",
@@ -514,8 +524,8 @@ impl Proofread {
                         "The attempt stays recorded as not confirmed.".to_owned()
                     }
                 );
-                self.submission.record_problem = Some(words.clone());
-                self.findings.say(words);
+                self.review.submission.record_problem = Some(words.clone());
+                self.review.findings.say(words);
             }
         }
         self.push_findings(cx);
@@ -582,7 +592,7 @@ impl Proofread {
     /// The submission dialog: the form, the preview that replaces it once the
     /// review is prepared, and what came of it.
     fn render_submission(&self, this: Entity<Proofread>, dialog: Dialog, cx: &mut App) -> Dialog {
-        let Some(open) = &self.submission.dialog else {
+        let Some(open) = &self.review.submission.dialog else {
             return dialog;
         };
         let owner = open.summary.entity_id();
@@ -645,7 +655,7 @@ impl Proofread {
                 this.update(cx, |view, cx| view.close_submission(window, cx));
             }
         };
-        let (dialog_title, footer) = if let Some(sent) = &self.submission.accepted {
+        let (dialog_title, footer) = if let Some(sent) = &self.review.submission.accepted {
             content = content.child(self.render_accepted(sent, cx));
             (
                 format!("Review submitted to {provider_title}"),
@@ -824,13 +834,14 @@ impl Proofread {
             .on_close(move |_, _, cx| {
                 this.update(cx, |view, cx| {
                     if view
+                        .review
                         .submission
                         .dialog
                         .as_ref()
                         .is_some_and(|open| open.summary.entity_id() == owner)
                     {
-                        view.findings.acknowledge_released();
-                        view.submission.dialog = None;
+                        view.review.findings.acknowledge_released();
+                        view.review.submission.dialog = None;
                         view.extensions
                             .update(cx, |host, cx| host.cancel_forge_submission(cx));
                     }
@@ -855,11 +866,11 @@ impl Proofread {
     ) -> AnyElement {
         let theme = cx.theme();
         let mut content = div().flex().flex_col().gap_2().min_w_0();
-        let Some(open) = &self.submission.dialog else {
+        let Some(open) = &self.review.submission.dialog else {
             return content.into_any_element();
         };
         let scope = &open.scope;
-        let (draft, verdict) = (self.findings.draft(), self.submission.verdict);
+        let (draft, verdict) = (self.review.findings.draft(), self.review.submission.verdict);
         let line = |id: &'static str, text: String| {
             div()
                 .id(id)
@@ -891,7 +902,7 @@ impl Proofread {
         let blocked = self.plan_submission().err();
         let outcome = state.and_then(|state| self.outcome_words(state, cx));
         let mut alerts: Vec<(&'static str, String, bool)> = Vec::new();
-        if let Some(problem) = &self.submission.problem {
+        if let Some(problem) = &self.review.submission.problem {
             alerts.push(("proofread-submission-problem", problem.clone(), true));
         }
         if let Some(outcome) = outcome {
@@ -902,7 +913,7 @@ impl Proofread {
         }
         // An earlier attempt that may have reached GitHub is said before
         // anything else is sent: the reviewer checks the pull request first.
-        let uncertain = self.findings.ledger().uncertain();
+        let uncertain = self.review.findings.ledger().uncertain();
         if !uncertain.is_empty() {
             let attempts: Vec<String> = uncertain
                 .iter()
@@ -940,6 +951,7 @@ impl Proofread {
             );
         }
         if self
+            .review
             .submission
             .problem
             .as_deref()
@@ -1077,7 +1089,8 @@ impl Proofread {
                 plural(selected.len(), "finding", "findings")
             )
         };
-        if let Some(narrowed) = crate::findings::released_words(self.findings.released_by_update())
+        if let Some(narrowed) =
+            crate::findings::released_words(self.review.findings.released_by_update())
         {
             content = content.child(
                 div()
@@ -1108,7 +1121,7 @@ impl Proofread {
                 crate::findings::place(finding),
                 crate::discussion::first_words(finding.text(), 80)
             );
-            let again = self.findings.standing(finding.id()).resend_warning();
+            let again = self.review.findings.standing(finding.id()).resend_warning();
             if let Some(again) = &again {
                 words = format!("{words} · {again}");
             }
@@ -1199,7 +1212,7 @@ impl Proofread {
             .role(Role::Group)
             .test_support()
             .aria_label("Confirm the review before it is submitted")
-            .track_focus(&self.submit_focus)
+            .track_focus(&self.review.submit_focus)
             .tab_stop(true)
             .key_context(crate::SUBMIT_CONFIRM_KEY_CONTEXT)
             .on_action(move |_: &crate::SendReview, _, cx| {
@@ -1282,7 +1295,7 @@ impl Proofread {
         // A finding that was sent before, or may have been, is said plainly: a
         // second submission posts a second copy.
         for found in prepared.submission().findings() {
-            let Some(again) = self.findings.standing(found.id()).resend_warning() else {
+            let Some(again) = self.review.findings.standing(found.id()).resend_warning() else {
                 continue;
             };
             let words = format!(
@@ -1376,18 +1389,23 @@ impl Proofread {
     fn render_accepted(&self, sent: &SentReview, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let words = accepted_words(sent, &self.opened_provider_title(cx));
-        let problem = self.submission.record_problem.clone().map(|problem| {
-            div()
-                .id("proofread-submission-record-problem")
-                .role(Role::Alert)
-                .test_support()
-                .aria_label(problem.clone())
-                .min_w_0()
-                .whitespace_normal()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(problem)
-        });
+        let problem = self
+            .review
+            .submission
+            .record_problem
+            .clone()
+            .map(|problem| {
+                div()
+                    .id("proofread-submission-record-problem")
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(problem.clone())
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(problem)
+            });
         div()
             .flex()
             .flex_col()
@@ -1397,7 +1415,7 @@ impl Proofread {
             .child(
                 div()
                     .id("proofread-submission-accepted")
-                    .track_focus(&self.submit_focus)
+                    .track_focus(&self.review.submit_focus)
                     .tab_stop(true)
                     .role(Role::Status)
                     .test_support()

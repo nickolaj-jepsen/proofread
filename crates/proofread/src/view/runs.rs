@@ -96,14 +96,14 @@ impl Proofread {
         cx: &App,
         read: impl FnOnce(&ReviewDraft, &World) -> R,
     ) -> Option<R> {
-        let draft = self.findings.draft()?;
-        let standings = self.findings.standings();
-        let changes = |file: &FileId| self.coverage.change_on_screen(file).cloned();
+        let draft = self.review.findings.draft()?;
+        let standings = self.review.findings.standings();
+        let changes = |file: &FileId| self.review.coverage.change_on_screen(file).cloned();
         let provider_title = self.hint_provider_title(cx);
         let world = World {
             draft,
             standings: &standings,
-            coverage: self.coverage.record(),
+            coverage: self.review.coverage.record(),
             changes: &changes,
             provider_title: &provider_title,
         };
@@ -117,26 +117,26 @@ impl Proofread {
         if self.analyzers_dialog_is_open() {
             self.close_analyzers_for_runs(window, cx);
         }
-        if self.runs.dialog_open {
+        if self.review.runs.dialog_open {
             return;
         }
-        if self.finding_editor.is_some() || self.discussion_editor_open() {
-            self.findings.say(
+        if self.review.finding_editor.is_some() || self.discussion_editor_open() {
+            self.review.findings.say(
                 "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \
                  cancel it first; nothing is lost either way.",
             );
             cx.notify();
             return;
         }
-        if self.submission.dialog.is_some() {
+        if self.review.submission.dialog.is_some() {
             self.close_submission(window, cx);
         }
-        if self.handoff.dialog.is_some() {
+        if self.review.handoff.dialog.is_some() {
             self.close_handoff(window, cx);
         }
-        self.runs.dialog_open = true;
-        self.runs.mode = RunsMode::List;
-        self.runs.problem.clear();
+        self.review.runs.dialog_open = true;
+        self.review.runs.mode = RunsMode::List;
+        self.review.runs.problem.clear();
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
             let view = this.clone();
@@ -147,8 +147,8 @@ impl Proofread {
     }
 
     fn close_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.runs.dialog_open {
-            self.runs.dialog_open = false;
+        if self.review.runs.dialog_open {
+            self.review.runs.dialog_open = false;
             window.close_dialog(cx);
         }
         self.detail_focus.focus(window, cx);
@@ -156,16 +156,17 @@ impl Proofread {
     }
 
     fn show_runs(&mut self, mode: RunsMode, window: &mut Window, cx: &mut Context<Self>) {
-        self.runs.mode = mode;
-        self.runs.problem.clear();
+        self.review.runs.mode = mode;
+        self.review.runs.problem.clear();
         self.focus_runs(window, cx);
         cx.notify();
     }
 
     /// Put the keyboard on the primary control of what the dialog shows.
     fn focus_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = match self.runs.mode {
+        let name = match self.review.runs.mode {
             RunsMode::List => self
+                .review
                 .findings
                 .draft()
                 .and_then(|draft| draft.runs().last())
@@ -173,6 +174,7 @@ impl Proofread {
                 .unwrap_or_else(|| "close".to_owned()),
             RunsMode::Inspect(number) => {
                 let undone = self
+                    .review
                     .findings
                     .draft()
                     .and_then(|draft| draft.run(number))
@@ -181,7 +183,7 @@ impl Proofread {
             }
             RunsMode::Undo(_) => "confirm".to_owned(),
         };
-        let handle = self.runs.handle_for(&name, cx);
+        let handle = self.review.runs.handle_for(&name, cx);
         handle.focus(window, cx);
     }
 
@@ -199,6 +201,7 @@ impl Proofread {
         self.sync_findings(cx);
         self.sync_coverage(cx);
         let Some(run) = self
+            .review
             .findings
             .draft()
             .and_then(|draft| draft.run(number))
@@ -215,12 +218,13 @@ impl Proofread {
         if plan.is_empty() {
             return;
         }
-        let off = self.coverage.mode() == CoverageMode::Off;
+        let off = self.review.coverage.mode() == CoverageMode::Off;
         let mut done_before = Vec::new();
         let mut not_done = Vec::new();
         let files = plan.mark_files();
         if !files.is_empty() {
             match self
+                .review
                 .coverage
                 .remove_run_marks(&files, &run.plugin, run.number)
             {
@@ -249,7 +253,7 @@ impl Proofread {
                 )),
             }
         }
-        let applied = self.findings.undo_steps(
+        let applied = self.review.findings.undo_steps(
             &plan.steps,
             Some(Finish {
                 number,
@@ -315,7 +319,7 @@ impl Proofread {
                 ". Nothing on {} was changed.",
                 self.hint_provider_title(cx)
             ));
-            self.analyzers.set_status(text, false);
+            self.review.analyzers.set_status(text, false);
             self.show_runs(RunsMode::Inspect(number), window, cx);
         } else {
             let mut done: Vec<String> = done_before;
@@ -328,9 +332,9 @@ impl Proofread {
                 " Not undone: {}. The run is still listed and can be undone again.",
                 problem.join("; ")
             ));
-            self.analyzers.set_status(text, true);
-            self.runs.mode = RunsMode::Undo(number);
-            self.runs.problem = problem;
+            self.review.analyzers.set_status(text, true);
+            self.review.runs.mode = RunsMode::Undo(number);
+            self.review.runs.problem = problem;
         }
         self.push_findings(cx);
         self.sync_coverage(cx);
@@ -357,7 +361,7 @@ impl Proofread {
     }
 
     fn render_runs(&self, this: Entity<Proofread>, dialog: Dialog, cx: &mut App) -> Dialog {
-        let mode = self.runs.mode;
+        let mode = self.review.runs.mode;
         let mut content = div()
             .id("proofread-runs")
             .test_support()
@@ -368,7 +372,7 @@ impl Proofread {
         let mut footer = gpui_kit::base::h_flex().justify_end().gap_2();
         let title;
         let button = |name: &str, label: &str, access: String, cx: &mut App| {
-            let handle = self.runs.handle_for(name, cx);
+            let handle = self.review.runs.handle_for(name, cx);
             Button::new(ElementId::Name(format!("proofread-runs-{name}").into()))
                 .small()
                 .outline()
@@ -376,7 +380,7 @@ impl Proofread {
                 .accessibility_label(access)
                 .track_focus(&handle)
         };
-        let no_review = self.findings.draft().is_none();
+        let no_review = self.review.findings.draft().is_none();
         match mode {
             RunsMode::List => {
                 title = "Plugin runs".to_owned();
@@ -392,6 +396,7 @@ impl Proofread {
                     cx,
                 ));
                 let rows: Vec<_> = self
+                    .review
                     .findings
                     .draft()
                     .map(|draft| draft.runs().iter().rev().cloned().collect())
@@ -467,7 +472,7 @@ impl Proofread {
                     return dialog.title(title).child(content).footer(footer).on_close(
                         move |_, _, cx| {
                             this.update(cx, |view, cx| {
-                                view.runs.dialog_open = false;
+                                view.review.runs.dialog_open = false;
                                 view.complete_deferred_close(cx);
                             });
                         },
@@ -476,7 +481,7 @@ impl Proofread {
                 if let RunsMode::Undo(_) = mode {
                     title = format!("Undo run {number} of {}?", run.title);
                     let plan = self.undo_plan(number, cx).unwrap_or_default();
-                    let off = self.coverage.mode() == CoverageMode::Off;
+                    let off = self.review.coverage.mode() == CoverageMode::Off;
                     content = content.child(Self::text_line(
                         "proofread-undo-intro".to_owned(),
                         "This is one action: it reverses together everything below that is still \
@@ -487,7 +492,7 @@ impl Proofread {
                         true,
                         cx,
                     ));
-                    for (index, line) in self.runs.problem.iter().enumerate() {
+                    for (index, line) in self.review.runs.problem.iter().enumerate() {
                         content = content.child(Self::text_line(
                             format!("proofread-undo-problem/{index}"),
                             format!("\u{2717} Not undone: {line}"),
@@ -768,7 +773,7 @@ impl Proofread {
                 this.update(cx, |view, cx| view.close_runs(window, cx));
             }
         };
-        let close_handle = self.runs.handle_for("close", cx);
+        let close_handle = self.review.runs.handle_for("close", cx);
         footer = footer.child(
             Button::new("proofread-runs-close")
                 .small()
@@ -779,11 +784,12 @@ impl Proofread {
                 .on_click(close),
         );
         let newest = self
+            .review
             .findings
             .draft()
             .and_then(|draft| draft.runs().last())
             .map(|run| run.number);
-        let focus = self.runs.focus.clone();
+        let focus = self.review.runs.focus.clone();
         dialog
             .title(title)
             .child(
@@ -802,8 +808,8 @@ impl Proofread {
                         .find(|(_, handle)| handle.is_focused(window))
                         .map(|(name, _)| name.clone());
                     this.update(cx, |view, cx| {
-                        let focused = focused.or_else(|| view.runs.focused(window));
-                        match (view.runs.mode, focused.as_deref()) {
+                        let focused = focused.or_else(|| view.review.runs.focused(window));
+                        match (view.review.runs.mode, focused.as_deref()) {
                             (_, Some("close")) => view.close_runs(window, cx),
                             (RunsMode::List, Some(name)) if name.starts_with("inspect/") => {
                                 if let Ok(number) = name["inspect/".len()..].parse() {
@@ -820,6 +826,7 @@ impl Proofread {
                             }
                             (RunsMode::Inspect(number), _) => {
                                 let undone = view
+                                    .review
                                     .findings
                                     .draft()
                                     .and_then(|draft| draft.run(number))
@@ -840,7 +847,7 @@ impl Proofread {
             .footer(footer)
             .on_close(move |_, _, cx| {
                 this.update(cx, |view, cx| {
-                    view.runs.dialog_open = false;
+                    view.review.runs.dialog_open = false;
                     view.complete_deferred_close(cx);
                 });
             })
@@ -848,7 +855,11 @@ impl Proofread {
 
     /// The Plugin runs… button beside Analyzers… in the private draft's heading.
     pub(super) fn runs_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let count = self.findings.draft().map_or(0, |draft| draft.runs().len());
+        let count = self
+            .review
+            .findings
+            .draft()
+            .map_or(0, |draft| draft.runs().len());
         Button::new("proofread-draft-runs")
             .xsmall()
             .ghost()

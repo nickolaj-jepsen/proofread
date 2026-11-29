@@ -64,7 +64,7 @@ impl Proofread {
 
     /// The draft of the review that is on screen, and only that one.
     pub(super) fn shown_scope(&self, cx: &App) -> Option<ReviewScope> {
-        if let Some(branch) = &self.branch {
+        if let Some(branch) = &self.review.branch {
             let ready = branch.ready_comparison()?;
             let repository = self.local.read(cx).summary()?.id().as_str().to_owned();
             let key =
@@ -102,19 +102,23 @@ impl Proofread {
     /// detail region. Cheap when nothing changed.
     pub(super) fn sync_findings(&mut self, cx: &mut Context<Self>) {
         let scope = self.review_scope(cx);
-        if self.findings.follow(scope) {
+        if self.review.findings.follow(scope) {
             // What was said about the review that was closed or replaced is not
             // said about this one: the draft's and the coverage's own notices
             // are dropped by their `follow`, and these are the window's.
-            self.analyzers.clear_status();
-            self.file_filter.note = None;
+            self.review.analyzers.clear_status();
+            self.review.file_filter.note = None;
         }
         self.push_findings(cx);
     }
 
     pub(super) fn push_findings(&mut self, cx: &mut Context<Self>) {
-        let shown = self.findings.draft().map(|draft| draft.findings().to_vec());
-        let marks = self.findings.marks();
+        let shown = self
+            .review
+            .findings
+            .draft()
+            .map(|draft| draft.findings().to_vec());
+        let marks = self.review.findings.marks();
         self.detail.update(cx, |detail, cx| {
             detail.set_findings(shown, cx);
             detail.set_marks(marks, cx);
@@ -125,7 +129,7 @@ impl Proofread {
 
     /// Whether the open draft is not the one of the review on screen.
     pub(super) fn findings_are_stale(&self, cx: &App) -> bool {
-        self.findings.scope() != self.review_scope(cx).as_ref()
+        self.review.findings.scope() != self.review_scope(cx).as_ref()
     }
 
     /// Answer what the detail region asked about findings.
@@ -164,8 +168,8 @@ impl Proofread {
     /// to write in.
     fn writing_context(&mut self, cx: &mut Context<Self>) -> Option<ComparisonContext> {
         self.sync_findings(cx);
-        let Some(scope) = self.findings.scope().cloned() else {
-            self.findings.say(
+        let Some(scope) = self.review.findings.scope().cloned() else {
+            self.review.findings.say(
                 "Private findings are written in a branch review or a pull request. \
                  Open one first.",
             );
@@ -175,14 +179,15 @@ impl Proofread {
         let comparison = self.detail.read(cx).comparison().cloned();
         let Some(comparison) = comparison else {
             if self.is_resuming() {
-                self.findings.say(
+                self.review.findings.say(
                     "This review is not shown yet, so a new finding cannot be written against \
                      it. Your saved findings are kept.",
                 );
                 cx.notify();
                 return None;
             }
-            self.findings
+            self.review
+                .findings
                 .say("The comparison is still being prepared. Write the finding once it is shown.");
             cx.notify();
             return None;
@@ -226,7 +231,7 @@ impl Proofread {
             FindingTarget::file(comparison, &file)
         };
         let Some(target) = target else {
-            self.findings.say("Choose a file first.");
+            self.review.findings.say("Choose a file first.");
             cx.notify();
             return;
         };
@@ -250,22 +255,22 @@ impl Proofread {
     /// said about the selection, say what is selected now, or drop them when
     /// nothing is.
     fn restate_selection(&mut self, span: Option<&LineSpan>, cx: &mut Context<Self>) {
-        let Some(said) = self.selection_hint.clone() else {
+        let Some(said) = self.review.selection_hint.clone() else {
             return;
         };
-        if self.findings.notice() != Some(said.as_str()) {
-            self.selection_hint = None;
+        if self.review.findings.notice() != Some(said.as_str()) {
+            self.review.selection_hint = None;
             return;
         }
         match span {
             Some(span) => {
                 let words = selection_words(&span.path, span.first, span.last, span.target);
-                self.selection_hint = Some(words.clone());
-                self.findings.say(words);
+                self.review.selection_hint = Some(words.clone());
+                self.review.findings.say(words);
             }
             None => {
-                self.selection_hint = None;
-                self.findings.clear_notice();
+                self.review.selection_hint = None;
+                self.review.findings.clear_notice();
             }
         }
         cx.notify();
@@ -299,8 +304,8 @@ impl Proofread {
                          choose one, or write the finding on the file."
                     .to_owned(),
             };
-            self.selection_hint = selected.then(|| words.clone());
-            self.findings.say(words);
+            self.review.selection_hint = selected.then(|| words.clone());
+            self.review.findings.say(words);
             cx.notify();
             return;
         };
@@ -314,7 +319,8 @@ impl Proofread {
                 })
         };
         let Some(target) = target else {
-            self.findings
+            self.review
+                .findings
                 .say("That line has no text to write a finding on. Write one on the file instead.");
             cx.notify();
             return;
@@ -346,6 +352,7 @@ impl Proofread {
 
     fn edit_finding(&mut self, id: &FindingId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(finding) = self
+            .review
             .findings
             .draft()
             .and_then(|draft| draft.finding(id))
@@ -375,7 +382,7 @@ impl Proofread {
         };
         let pick = self.detail.read(cx).selected_line(cx);
         let Some(pick) = pick else {
-            self.findings.say(
+            self.review.findings.say(
                 "Select the line first: click its line number in the diff, then choose Place on                  selected line again.",
             );
             cx.notify();
@@ -388,25 +395,30 @@ impl Proofread {
                 .zip(detail.comparison().cloned())
         };
         let Some((file, comparison)) = target else {
-            self.findings
+            self.review
+                .findings
                 .say("That line is not in a file of this review.");
             cx.notify();
             return;
         };
-        match self
-            .findings
-            .place_on_line(id, &comparison, &against, &file, pick.side, pick.line)
-        {
+        match self.review.findings.place_on_line(
+            id,
+            &comparison,
+            &against,
+            &file,
+            pick.side,
+            pick.line,
+        ) {
             Ok(()) => {
-                if self.findings.notice().is_none() {
-                    self.findings.say(format!(
+                if self.review.findings.notice().is_none() {
+                    self.review.findings.say(format!(
                         "The private finding is now on line {} of {}. What it was written on is \
                          kept with it.",
                         pick.line, pick.path
                     ));
                 }
             }
-            Err(_) => self.findings.say(
+            Err(_) => self.review.findings.say(
                 "That line has no text to place a finding on, or the finding is not waiting for \
                  a place. Choose another line.",
             ),
@@ -417,8 +429,11 @@ impl Proofread {
     /// Keep an unmatched finding as it is: still a line finding, labelled, and
     /// not placed anywhere.
     pub(super) fn keep_unmatched(&mut self, id: &FindingId, cx: &mut Context<Self>) {
-        if self.findings.keep_unmatched(id).is_ok() && self.findings.notice().is_none() {
-            self.findings
+        if self.review.findings.keep_unmatched(id).is_ok()
+            && self.review.findings.notice().is_none()
+        {
+            self.review
+                .findings
                 .say("The private finding is kept as it is, not placed on any line.");
         }
         self.push_findings(cx);
@@ -436,10 +451,10 @@ impl Proofread {
     }
 
     fn remove_finding(&mut self, id: &FindingId, cx: &mut Context<Self>) {
-        if self.findings.remove(id).is_some() {
+        if self.review.findings.remove(id).is_some() {
             // The notice from the save, when it failed, is the one to keep.
-            if self.findings.notice().is_none() {
-                self.findings.say("Private finding removed.");
+            if self.review.findings.notice().is_none() {
+                self.review.findings.say("Private finding removed.");
             }
             self.push_findings(cx);
         }
@@ -453,7 +468,7 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.findings.clear_notice();
+        self.review.findings.clear_notice();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("What did you notice? A question, a note or a defect.")
@@ -466,7 +481,7 @@ impl Proofread {
                     secondary: true, ..
                 } => this.save_finding(window, cx),
                 InputEvent::Change => {
-                    if let Some(editor) = &mut this.finding_editor
+                    if let Some(editor) = &mut this.review.finding_editor
                         && editor.problem.take().is_some()
                     {
                         window.refresh();
@@ -476,7 +491,7 @@ impl Proofread {
                 _ => {}
             }
         });
-        self.finding_editor = Some(FindingEditor {
+        self.review.finding_editor = Some(FindingEditor {
             input: input.clone(),
             purpose,
             problem: None,
@@ -497,7 +512,7 @@ impl Proofread {
         dialog: Dialog,
         cx: &mut App,
     ) -> Dialog {
-        let Some(editor) = &self.finding_editor else {
+        let Some(editor) = &self.review.finding_editor else {
             return dialog;
         };
         let owner = editor.input.entity_id();
@@ -602,7 +617,7 @@ impl Proofread {
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
                 this.update(cx, |view, cx| {
-                    view.finding_editor = None;
+                    view.review.finding_editor = None;
                     view.complete_deferred_close(cx);
                 });
             }
@@ -637,11 +652,12 @@ impl Proofread {
             .on_close(move |_, _, cx| {
                 this.update(cx, |view, cx| {
                     if view
+                        .review
                         .finding_editor
                         .as_ref()
                         .is_some_and(|editor| editor.input.entity_id() == owner)
                     {
-                        view.finding_editor = None;
+                        view.review.finding_editor = None;
                     }
                     view.complete_deferred_close(cx);
                 });
@@ -656,12 +672,13 @@ impl Proofread {
     /// editor says why. Saving them, or cancelling them, completes the close
     /// the reviewer asked for.
     pub(super) fn finding_text_blocks_close(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(editor) = &self.finding_editor else {
+        let Some(editor) = &self.review.finding_editor else {
             return false;
         };
         let typed = editor.input.read(cx).value().to_string();
         let unchanged = match &editor.purpose {
             EditorPurpose::Rewrite { id, .. } => self
+                .review
                 .findings
                 .draft()
                 .and_then(|draft| draft.finding(id))
@@ -671,7 +688,7 @@ impl Proofread {
         if typed.trim().is_empty() || unchanged {
             return false;
         }
-        if let Some(editor) = &mut self.finding_editor {
+        if let Some(editor) = &mut self.review.finding_editor {
             editor.problem = Some(
                 "This finding is not saved yet. Save it with Ctrl+Enter, or cancel to \
                  discard it, then close the window."
@@ -684,7 +701,7 @@ impl Proofread {
 
     /// Keep what the editor holds, and close it when the draft took it.
     fn save_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &self.finding_editor else {
+        let Some(editor) = &self.review.finding_editor else {
             return;
         };
         let text = editor.input.read(cx).value().to_string();
@@ -692,14 +709,15 @@ impl Proofread {
             EditorPurpose::Write {
                 target, against, ..
             } => self
+                .review
                 .findings
                 .add(&text, (**against).clone(), (**target).clone())
                 .map(|_| ()),
-            EditorPurpose::Rewrite { id, .. } => self.findings.edit(id, &text),
+            EditorPurpose::Rewrite { id, .. } => self.review.findings.edit(id, &text),
         };
         match outcome {
             Ok(()) => {
-                self.finding_editor = None;
+                self.review.finding_editor = None;
                 window.close_dialog(cx);
                 self.push_findings(cx);
                 self.detail_focus.focus(window, cx);
@@ -708,7 +726,7 @@ impl Proofread {
                 self.complete_deferred_close(cx);
             }
             Err(error) => {
-                if let Some(editor) = &mut self.finding_editor {
+                if let Some(editor) = &mut self.review.finding_editor {
                     editor.problem = Some(
                         match error {
                             DraftError::Empty => "Write something first, or cancel.",
@@ -728,17 +746,17 @@ impl Proofread {
     /// Show or hide the draft panel.
     pub(super) fn toggle_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
-        if self.findings.draft().is_none() {
-            self.findings.say(
+        if self.review.findings.draft().is_none() {
+            self.review.findings.say(
                 "Private findings are written in a branch review or a pull request. \
                  Open one first.",
             );
             cx.notify();
             return;
         }
-        self.findings.toggle_panel();
-        if self.findings.panel_open() {
-            self.draft_focus.focus(window, cx);
+        self.review.findings.toggle_panel();
+        if self.review.findings.panel_open() {
+            self.review.draft_focus.focus(window, cx);
         } else {
             self.detail_focus.focus(window, cx);
         }
@@ -747,8 +765,8 @@ impl Proofread {
 
     /// Hide the draft panel and return the keyboard to the diff.
     pub(super) fn close_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.findings.panel_open() {
-            self.findings.toggle_panel();
+        if self.review.findings.panel_open() {
+            self.review.findings.toggle_panel();
             self.detail_focus.focus(window, cx);
             cx.notify();
         }
@@ -757,6 +775,7 @@ impl Proofread {
     /// Go to where a finding is written: its file, and its line.
     fn show_finding(&mut self, id: &FindingId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(finding) = self
+            .review
             .findings
             .draft()
             .and_then(|draft| draft.finding(id))
@@ -768,10 +787,11 @@ impl Proofread {
             .detail
             .update(cx, |detail, cx| detail.reveal_finding(&finding, cx));
         if shown {
-            self.findings.clear_notice();
+            self.review.findings.clear_notice();
             self.detail_focus.focus(window, cx);
         } else {
-            self.findings
+            self.review
+                .findings
                 .say("That file is not part of the comparison on screen.");
         }
         cx.notify();
@@ -779,8 +799,8 @@ impl Proofread {
 
     /// The draft-panel button of the detail pane's heading, with its count.
     pub(super) fn draft_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let count = self.findings.draft()?.findings().len();
-        let open = self.findings.panel_open();
+        let count = self.review.findings.draft()?.findings().len();
+        let open = self.review.findings.panel_open();
         Some(
             Button::new("proofread-draft-toggle")
                 .xsmall()
@@ -799,7 +819,7 @@ impl Proofread {
 
     /// What the findings commands last said, where the reviewer is looking.
     pub(super) fn render_finding_notice(&self, cx: &App) -> Option<AnyElement> {
-        let notice = self.findings.notice()?.to_owned();
+        let notice = self.review.findings.notice()?.to_owned();
         let theme = cx.theme();
         Some(
             div()
@@ -825,10 +845,10 @@ impl Proofread {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.findings.panel_open() {
+        if !self.review.findings.panel_open() {
             return None;
         }
-        let draft = self.findings.draft()?;
+        let draft = self.review.findings.draft()?;
         let offers = self.finding_action_offers(cx);
         let mut action_rows: Vec<Option<AnyElement>> = draft
             .findings()
@@ -912,7 +932,7 @@ impl Proofread {
             });
             // What became of it on GitHub, in words, ahead of the rest: where
             // it was sent, or that it never was.
-            let standing = self.findings.standing(finding.id());
+            let standing = self.review.findings.standing(finding.id());
             let chosen_now = selection.as_deref() == Some(selected_words.as_str());
             let mut became = standing.summary(finding.text());
             if forge
@@ -1109,7 +1129,7 @@ impl Proofread {
         let sent_count = draft
             .findings()
             .iter()
-            .filter(|finding| self.findings.standing(finding.id()).was_sent())
+            .filter(|finding| self.review.findings.standing(finding.id()).was_sent())
             .count();
         let handoff_count = self.selected_for_handoff();
         // A provider that does not take reviews says so where the reviewer
@@ -1140,13 +1160,13 @@ impl Proofread {
                 .role(Role::Group)
                 .test_support()
                 .aria_label("Private draft")
-                .track_focus(&self.draft_focus)
+                .track_focus(&self.review.draft_focus)
                 .tab_stop(true)
                 .key_context(crate::DRAFT_KEY_CONTEXT)
                 // The outline is inset and always reserved, so the panel does
                 // not move when it takes or loses the keyboard.
                 .border_2()
-                .border_color(if self.draft_focus.contains_focused(window, cx) {
+                .border_color(if self.review.draft_focus.contains_focused(window, cx) {
                     theme.primary
                 } else {
                     gpui_kit::transparent_black()

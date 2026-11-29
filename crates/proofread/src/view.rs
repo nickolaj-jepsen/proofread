@@ -44,14 +44,12 @@ use proofread_review::{
 };
 use proofread_sample::{SampleCommit, SampleReview};
 
-use crate::actions::ActionUi;
 use crate::branch::{self, BranchReview};
 use crate::close_guard::CloseGuard;
 use crate::coverage::{Coverage, CoverageStore};
 use crate::detail::{DetailPosition, ReviewDetail};
 use crate::drafts::DraftStore;
 use crate::files;
-use crate::filters::FilterUi;
 use crate::findings::Findings;
 use crate::follow::{self, FollowOrigin, FollowScope};
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
@@ -60,7 +58,7 @@ use crate::identity;
 use crate::local_git::{self, KnownRepository, LocalGit, LocalGitEvent, LocalRepositoryState};
 use crate::publications::PublicationStore;
 use crate::review_source::{self, ActiveSource, ReviewSection};
-use crate::state::{SavedRepository, SavedReview, SavedWorkspace, SavedWorktree, StateStore};
+use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
 
 mod analyzers;
@@ -71,6 +69,7 @@ mod file_filters;
 mod finding_actions;
 mod findings;
 mod handoff;
+mod open_review;
 mod publications;
 mod pull_request;
 mod reading;
@@ -93,13 +92,9 @@ use crate::{
 };
 use crate::{CheckForNewRevisions, UpdateReview};
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, ToggleKeys};
-use analyzers::AnalyzerUi;
 use discussion::DiscussionState;
-use findings::FindingEditor;
-use handoff::HandoffUi;
+use open_review::OpenReview;
 use pull_request::{AccountDialog, PullRequestDialog};
-use runs::RunsUi;
-use submission::SubmissionState;
 
 /// The workspace context shown while no review source is open.
 /// What the checkout crumb says when the checkout folder carries the repository's
@@ -330,9 +325,9 @@ fn groups_fingerprint(
 
 /// The application's root view.
 ///
-/// It composes, rather than owns, the review: the active source and selected
-/// comparison are workspace state, the commit list is a region of it, and the
-/// retained Diff state belongs to [`ReviewDetail`]. It also composes the
+/// It owns the repository's side of the window (history, refs, file following,
+/// the selected comparison) and composes the review on screen, whose state is
+/// one [`OpenReview`]. The retained Diff state belongs to [`ReviewDetail`]. It also composes the
 /// extension host without owning its runtime; an approved plugin view is one
 /// bounded region of the detail pane.
 pub struct Proofread {
@@ -348,46 +343,19 @@ pub struct Proofread {
     history_focus: FocusHandle,
     /// Keyboard ownership of the detail pane.
     detail_focus: FocusHandle,
+    /// Everything that belongs to the review on screen, apart from the
+    /// repository: replaced or dropped as one unit.
+    review: OpenReview,
     /// The comparison detail region and its retained Diff state.
     detail: Entity<ReviewDetail>,
-    /// The reviewer's private draft of the review on screen, and what its last
-    /// change said. It is local to this device and never sent.
-    findings: Findings,
-    /// The reviewer's private coverage marks of the review on screen and the
-    /// coverage mode. Local to this device and never sent.
-    coverage: Coverage,
-    /// The finding editor, while one is open.
-    finding_editor: Option<FindingEditor>,
-    /// Keyboard ownership of the private draft panel.
-    draft_focus: FocusHandle,
-    /// The pull request's GitHub discussion, and the replies being written to
-    /// it. Shared threads are kept apart from the private draft above.
-    discussion: DiscussionState,
-    /// Keyboard ownership of the reply confirmation.
-    reply_focus: FocusHandle,
     /// Takes what the host learned about a reply in flight.
     _reply_observer: Subscription,
-    /// The review being submitted to GitHub: the verdict chosen, the dialog,
-    /// and what GitHub last accepted.
-    submission: SubmissionState,
-    /// Keyboard ownership of the preview that precedes a submission.
-    submit_focus: FocusHandle,
     /// Takes what the host learned about a review in flight.
     _submit_observer: Subscription,
-    /// The agent handoff: its dialog and what the last copy or save said.
-    handoff: HandoffUi,
-    /// The plugin file filter on the changed-file list, and what was said of it.
-    file_filter: FilterUi,
     _filter_observer: Subscription,
-    /// The plugin finding action being asked about, if one is.
-    action: ActionUi,
     _action_observer: Subscription,
     /// Takes what the format learned about the handoff in preparation.
     _handoff_observer: Subscription,
-    /// The trusted analyzers running on the review, and what the last said.
-    analyzers: AnalyzerUi,
-    /// The dialog that inspects and undoes plugin runs.
-    runs: RunsUi,
     /// Takes the runs the host learned have ended.
     _analyzer_observer: Subscription,
     /// What the detail region asks for about findings.
@@ -408,18 +376,6 @@ pub struct Proofread {
     _extensions_subscription: Subscription,
     /// Keyboard ownership of the review outline.
     groups_focus: FocusHandle,
-    /// The review group the user selected, by its stable identity.
-    selected_group: Option<GroupId>,
-    /// Which of that group's ordered destinations is shown. Only navigation
-    /// uses this position; the destination itself is always resolved by
-    /// comparison, snapshot, and file identity.
-    group_member: usize,
-    /// A group whose reference no longer resolves, with the outcome.
-    group_problem: Option<String>,
-    /// The review the grouping provider was last asked about, so a host
-    /// notification that changed nothing about the review does not re-request
-    /// groups.
-    observed_groups_for: Option<String>,
     /// The provider whose review's plugin work was dropped when the provider
     /// was turned off, so one unload drops it once.
     comparison_work_dropped_for: Option<String>,
@@ -443,11 +399,6 @@ pub struct Proofread {
     /// selected row whenever it differs from this, and leaves the reviewer's own
     /// scrolling alone otherwise.
     files_revealed: std::cell::Cell<Option<usize>>,
-    /// Whether the pull request's description is shown under its band. It is
-    /// within reach, not part of the default view.
-    description_open: bool,
-    /// The commits of the pull request whose details are open.
-    commits_expanded: std::collections::BTreeSet<String>,
     /// The reference the reviewer explicitly asked to inspect.
     ///
     /// Inspection is an intent, not an inference: a clone whose `origin/main`
@@ -461,10 +412,6 @@ pub struct Proofread {
     pending_ref_tip: Option<RefTip>,
     /// What the history region last refused to do, if it refused anything.
     history_notice: Option<String>,
-    /// The words last said about the lines selected for a finding, so a later
-    /// change of the selection can restate exactly those words and no other
-    /// notice.
-    selection_hint: Option<String>,
     /// The selected commit's own facts, so its band is shown even while its
     /// comparison is being prepared or after one failed.
     local_description: Option<CommitDescription>,
@@ -495,15 +442,6 @@ pub struct Proofread {
     follow_landing: Option<FollowTarget>,
     /// What the last comparison attempt for the selected commit produced.
     local_outcome: Option<LocalOutcome>,
-    /// The branch comparison on screen, when the reviewer is reading a branch
-    /// rather than a commit. Its pinned revisions, not any branch name, say
-    /// what is shown.
-    branch: Option<BranchReview>,
-    /// The target the reviewer chose while the feature is still to be chosen.
-    branch_target: Option<RefTip>,
-    /// The commit that was selected when the branch review began, so closing
-    /// the review returns to it.
-    before_branch: Option<ComparisonId>,
     /// The repository identity the workspace last entered, so a late history
     /// page for an already-shown repository does not re-enter its source.
     observed_repository: Option<String>,
@@ -542,20 +480,9 @@ pub struct Proofread {
     /// without replacing the callback a later owner (a native checkout write)
     /// also contributes to.
     close_guard: Option<CloseGuard>,
-    /// The review a previous run was reading, while it is being brought back or
-    /// cannot be: its notice, retry and draft live here until the review is on
-    /// screen again or the reviewer leaves it.
-    resume: Option<resume::Resume>,
-    /// The review the state file says is open, so a write is made only when the
-    /// review, its mode, its file or its change really moved.
-    committed_review: Option<SavedReview>,
     /// Whether the checkout that is being reopened must leave a resumed pull
     /// request on screen when it arrives.
     keep_forge_through_restore: bool,
-    /// What the workspace knows about the review being behind its source.
-    revisions: crate::revisions::Revisions,
-    /// The update that was asked for and has not been applied yet.
-    pending_update: Option<revisions::PendingUpdate>,
     /// How many slow-clock ticks have passed.
     revision_ticks: u32,
     /// The slow clock that looks for newer revisions.
@@ -620,9 +547,6 @@ impl Proofread {
             this.advance_file_filter(cx);
             this.read_shown_forge_file(cx);
         });
-        let draft_focus = cx.focus_handle().tab_stop(true);
-        let reply_focus = cx.focus_handle().tab_stop(true);
-        let submit_focus = cx.focus_handle().tab_stop(true);
         let local = cx.new(|cx| LocalGit::new(tools, cx));
         // Owners may have to finish something before this window goes away: a
         // checkout that has started writing a repository must not lose the window
@@ -666,7 +590,7 @@ impl Proofread {
         // forge answer), so the refusal about the previous outline no longer
         // holds and the active review's groups are re-offered if it changed.
         let subscription = cx.observe(&extensions, |this, _, cx| {
-            this.group_problem = None;
+            this.review.group_problem = None;
             this.drop_review_of_unloaded_provider(cx);
             this.advance_forge_resume(cx);
             this.show_opened_review(cx);
@@ -753,41 +677,22 @@ impl Proofread {
             history_focus,
             detail_focus,
             detail,
-            findings: Findings::with_store(None, journal),
-            coverage: Coverage::default(),
-            finding_editor: None,
-            draft_focus,
-            discussion: DiscussionState::default(),
-            reply_focus,
+            review: OpenReview::new(Findings::with_store(None, journal), cx),
             _reply_observer: reply_observer,
-            submission: SubmissionState::default(),
-            submit_focus,
             _submit_observer: submit_observer,
-            handoff: HandoffUi::default(),
             _handoff_observer: handoff_observer,
-            file_filter: FilterUi::default(),
             _filter_observer: filter_observer,
-            action: ActionUi::default(),
             _action_observer: action_observer,
-            analyzers: AnalyzerUi::new(),
-            runs: RunsUi::new(),
             _analyzer_observer: analyzer_observer,
             _detail_subscription: detail_subscription,
             _detail_observer: detail_observer,
             sample: None,
             active: None,
             selected: None,
-            branch: None,
-            branch_target: None,
-            before_branch: None,
             extensions,
             plugin_slot,
             _extensions_subscription: subscription,
             groups_focus,
-            selected_group: None,
-            group_member: 0,
-            group_problem: None,
-            observed_groups_for: None,
             comparison_work_dropped_for: None,
             local,
             picker: None,
@@ -796,12 +701,9 @@ impl Proofread {
             history_scroll: VirtualListScrollHandle::new(),
             files_scroll: VirtualListScrollHandle::new(),
             files_revealed: std::cell::Cell::new(None),
-            description_open: false,
-            commits_expanded: std::collections::BTreeSet::new(),
             inspected_ref: None,
             pending_ref_tip: None,
             history_notice: None,
-            selection_hint: None,
             local_description: None,
             local_outcome: None,
             observed_repository: None,
@@ -820,11 +722,7 @@ impl Proofread {
             pending_state: None,
             state_write: None,
             close_guard: Some(close_guard),
-            resume: None,
-            committed_review: None,
             keep_forge_through_restore: false,
-            revisions: crate::revisions::Revisions::default(),
-            pending_update: None,
             revision_ticks: 0,
             _revision_clock: revision_clock,
             _activation: activation,
@@ -854,11 +752,11 @@ impl Proofread {
         };
         let saved = store.load();
         // Private drafts live beside the workspace state, one file per review.
-        let journal = self.findings.ledger().journal().clone();
+        let journal = self.review.findings.ledger().journal().clone();
         journal.set_store(Some(PublicationStore::beside(&store)));
-        self.findings = Findings::with_store(Some(DraftStore::beside(&store)), journal);
-        self.discussion = DiscussionState::with_store(Some(DraftStore::beside(&store)));
-        self.coverage = Coverage::with_store(Some(CoverageStore::beside(&store)));
+        self.review.findings = Findings::with_store(Some(DraftStore::beside(&store)), journal);
+        self.review.discussion = DiscussionState::with_store(Some(DraftStore::beside(&store)));
+        self.review.coverage = Coverage::with_store(Some(CoverageStore::beside(&store)));
         self.state_store = Some(store);
         let recents: Vec<KnownRepository> = saved
             .recents()
@@ -989,7 +887,7 @@ impl Proofread {
             )
         });
         SavedWorkspace::new(recents, active, self.saved_history_width_rem)
-            .with_review(self.committed_review.clone())
+            .with_review(self.review.committed_review.clone())
     }
 
     /// Whether the workspace state the reviewer just changed is on disk.
@@ -1276,15 +1174,7 @@ impl Proofread {
         }
         self.active = Some(source);
         self.selected = None;
-        self.description_open = false;
-        self.commits_expanded.clear();
-        self.branch = None;
-        self.pending_update = None;
-        self.revisions.clear();
-        self.branch_target = None;
-        self.before_branch = None;
-        self.selected_group = None;
-        self.group_problem = None;
+        self.review.leave_source();
         // A ref tip belongs to the repository that was showing; another source
         // must not inherit a reveal or an inspection requested for it.
         self.inspected_ref = None;
@@ -1296,7 +1186,7 @@ impl Proofread {
         // The outline described the previous source. It is suspended until the
         // new source has data, so an old group can never navigate content the
         // workspace no longer shows.
-        self.observed_groups_for = None;
+        self.review.observed_groups_for = None;
         self.suspend_groups(cx);
         self.detail.update(cx, |detail, cx| detail.clear(cx));
         // The command may have been activated from the keyboard: move the
@@ -1486,7 +1376,7 @@ impl Proofread {
                 // Only the branch comparison the workspace still shows may
                 // replace what the detail holds: an answer for another pair of
                 // revisions, or another mode, is dropped.
-                let Some(branch) = self.branch.as_mut() else {
+                let Some(branch) = self.review.branch.as_mut() else {
                     return;
                 };
                 if branch.request() != &request {
@@ -1503,7 +1393,7 @@ impl Proofread {
                 cx.notify();
             }
             LocalGitEvent::BranchPreparationFailed { request, message } => {
-                let Some(branch) = self.branch.as_mut() else {
+                let Some(branch) = self.review.branch.as_mut() else {
                     return;
                 };
                 if branch.request() != &request {
@@ -1557,7 +1447,12 @@ impl Proofread {
                 // re-enter the source (and drop the reviewer's own scope).
                 self.observed_repository = identity;
                 self.pending_ref_tip = None;
-                if let Some(request) = self.branch.as_ref().map(|branch| branch.request().clone()) {
+                if let Some(request) = self
+                    .review
+                    .branch
+                    .as_ref()
+                    .map(|branch| branch.request().clone())
+                {
                     // A branch comparison is pinned to commits, so a checkout
                     // cannot change what it shows; its read was dropped with the
                     // old context and is simply asked for again.
@@ -1597,10 +1492,9 @@ impl Proofread {
                         self.local_description = None;
                         self.local_outcome = None;
                         self.selected = None;
-                        self.selected_group = None;
-                        self.group_member = 0;
-                        self.group_problem = None;
-                        self.observed_groups_for = None;
+                        self.review.leave_group();
+                        self.review.group_problem = None;
+                        self.review.observed_groups_for = None;
                         self.suspend_groups(cx);
                         self.detail.update(cx, |detail, cx| detail.clear(cx));
                         if self.active == Some(ActiveSource::Local)
@@ -1704,10 +1598,10 @@ impl Proofread {
             self.suspend_groups(cx);
             return;
         };
-        if self.observed_groups_for.as_deref() == Some(fingerprint.as_str()) {
+        if self.review.observed_groups_for.as_deref() == Some(fingerprint.as_str()) {
             return;
         }
-        self.observed_groups_for = Some(fingerprint);
+        self.review.observed_groups_for = Some(fingerprint);
         self.extensions.update(cx, |host, cx| {
             host.observe_review(&source, comparisons.iter(), cx)
         });
@@ -1718,10 +1612,10 @@ impl Proofread {
     /// The empty fingerprint means "already suspended": a host notification
     /// cannot make the workspace suspend the same review twice.
     fn suspend_groups(&mut self, cx: &mut Context<Self>) {
-        if self.observed_groups_for.as_deref() == Some("") {
+        if self.review.observed_groups_for.as_deref() == Some("") {
             return;
         }
-        self.observed_groups_for = Some(String::new());
+        self.review.observed_groups_for = Some(String::new());
         self.extensions
             .update(cx, |host, cx| host.suspend_review(cx));
     }
@@ -1790,8 +1684,7 @@ impl Proofread {
         // The comparison changed: a group that described the previous one is no
         // longer the outline's selection. Group navigation re-establishes its
         // own selection after this call.
-        self.selected_group = None;
-        self.group_member = 0;
+        self.review.leave_group();
         self.detail
             .update(cx, |detail, cx| detail.show(&comparison, cx));
         cx.notify();
@@ -1813,13 +1706,13 @@ impl Proofread {
             );
             return;
         }
-        self.branch_target = None;
+        self.review.branch_target = None;
         self.open_picker(PickerKind::BranchTarget, window, cx);
     }
 
     /// Remember the target and ask for the feature.
     fn choose_branch_target(&mut self, tip: RefTip, window: &mut Window, cx: &mut Context<Self>) {
-        self.branch_target = Some(tip);
+        self.review.branch_target = Some(tip);
         self.open_picker(PickerKind::BranchFeature, window, cx);
     }
 
@@ -1827,7 +1720,7 @@ impl Proofread {
     /// base, which is where every branch review starts.
     fn choose_branch_feature(&mut self, feature: RefTip, cx: &mut Context<Self>) {
         self.picker = None;
-        let Some(target) = self.branch_target.take() else {
+        let Some(target) = self.review.branch_target.take() else {
             return;
         };
         let pin = |tip: &RefTip| PinnedRevision::new(tip.display(), tip.oid());
@@ -1847,14 +1740,15 @@ impl Proofread {
             return;
         }
         if self
+            .review
             .branch
             .as_ref()
             .is_some_and(|branch| branch.request() == &request && branch.is_current())
         {
             return;
         }
-        if self.branch.is_none() {
-            self.before_branch = self.selected.clone();
+        if self.review.branch.is_none() {
+            self.review.before_branch = self.selected.clone();
         }
         self.leave_follow_scope();
         self.pending_ref_tip = None;
@@ -1871,15 +1765,14 @@ impl Proofread {
         self.cancel_update();
         let id = request.comparison_id();
         self.selected = Some(id.clone());
-        self.selected_group = None;
-        self.group_member = 0;
+        self.review.leave_group();
         let mut review = BranchReview::preparing(request.clone());
-        if let Some(earlier) = self.branch.as_ref() {
+        if let Some(earlier) = self.review.branch.as_ref() {
             // The same review read again — in the other mode, or after a
             // checkout — keeps what the reviewer chose to have open.
             review.keep_disclosure_of(earlier);
         }
-        self.branch = Some(review);
+        self.review.branch = Some(review);
         self.detail
             .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
         let started = self
@@ -1888,7 +1781,7 @@ impl Proofread {
         if let Err(problem) = started {
             // The detail was just told this comparison is being prepared, so a
             // request that could not start is answered here.
-            if let Some(branch) = self.branch.as_mut() {
+            if let Some(branch) = self.review.branch.as_mut() {
                 branch.failed();
             }
             self.detail
@@ -1900,7 +1793,7 @@ impl Proofread {
 
     /// Compare the same two pinned revisions in another mode.
     pub(crate) fn set_branch_mode(&mut self, mode: BranchComparisonMode, cx: &mut Context<Self>) {
-        let Some(branch) = self.branch.as_ref() else {
+        let Some(branch) = self.review.branch.as_ref() else {
             return;
         };
         let request = branch.request().in_mode(mode);
@@ -1909,7 +1802,7 @@ impl Proofread {
 
     /// Switch between the merge-base and the tip-to-tip comparison.
     fn toggle_branch_mode(&mut self, cx: &mut Context<Self>) {
-        let Some(branch) = self.branch.as_ref() else {
+        let Some(branch) = self.review.branch.as_ref() else {
             return;
         };
         let mode = match branch.request().mode() {
@@ -1922,11 +1815,13 @@ impl Proofread {
     /// Show or hide what stands behind the review on screen: a branch's own
     /// commits, or a pull request's description and then its commits.
     pub(crate) fn toggle_review_context(&mut self, cx: &mut Context<Self>) {
-        if let Some(branch) = self.branch.as_mut() {
+        if let Some(branch) = self.review.branch.as_mut() {
             branch.toggle_commits();
         } else {
-            self.description_open = !self.description_open;
-            if self.description_open && matches!(self.active, Some(ActiveSource::Forge { .. })) {
+            self.review.description_open = !self.review.description_open;
+            if self.review.description_open
+                && matches!(self.active, Some(ActiveSource::Forge { .. }))
+            {
                 // The commits are read the first time they are wanted, and a
                 // provider that does not list them is never asked.
                 self.extensions
@@ -1949,6 +1844,7 @@ impl Proofread {
         }
         let order = self.comparison_order(cx);
         let target = self
+            .review
             .before_branch
             .take()
             .filter(|id| order.contains(id))
@@ -1964,18 +1860,17 @@ impl Proofread {
     /// Returns whether there was one. The caller decides what is shown next:
     /// the history navigations that call this select a comparison of their own.
     fn drop_branch_review(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.branch.take().is_none() {
+        if self.review.branch.take().is_none() {
             return false;
         }
-        self.pending_update = None;
-        self.revisions.clear();
+        self.review.pending_update = None;
+        self.review.revisions.clear();
         self.detail.update(cx, |detail, cx| {
             detail.set_updated_paths(Default::default(), cx)
         });
         self.local.update(cx, |local, _| local.cancel_branch());
         self.selected = None;
-        self.selected_group = None;
-        self.group_member = 0;
+        self.review.leave_group();
         self.detail.update(cx, |detail, cx| detail.clear(cx));
         self.note_review(cx);
         true
@@ -1996,8 +1891,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         self.selected = Some(commit.clone());
-        self.selected_group = None;
-        self.group_member = 0;
+        self.review.leave_group();
         self.local_description = None;
         self.local_outcome = None;
         self.detail
@@ -2034,7 +1928,7 @@ impl Proofread {
         // return is for, which is the one thing the scope promises not to lose.
         if self.active != Some(ActiveSource::Local)
             || self.follow.is_some()
-            || self.branch.is_some()
+            || self.review.branch.is_some()
         {
             return;
         }
@@ -2365,7 +2259,7 @@ impl Proofread {
     /// the fallible read starts, and the local capability drops a late answer
     /// for a parent the user has already replaced.
     fn select_parent(&mut self, parent: &ComparisonParent, cx: &mut Context<Self>) {
-        if self.active != Some(ActiveSource::Local) || self.branch.is_some() {
+        if self.active != Some(ActiveSource::Local) || self.review.branch.is_some() {
             return;
         }
         let Some(commit) = self.selected.clone() else {
@@ -2409,7 +2303,7 @@ impl Proofread {
     /// baseline: the command does nothing instead of presenting a choice that
     /// does not exist.
     fn step_parent(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.active != Some(ActiveSource::Local) || self.branch.is_some() {
+        if self.active != Some(ActiveSource::Local) || self.review.branch.is_some() {
             return;
         }
         let Some(description) = self.local_description.as_ref() else {
@@ -2518,7 +2412,7 @@ impl Proofread {
 
     /// The group the outline currently selects, from the current host state.
     fn selected_group_view(&self, cx: &App) -> Option<ReviewGroup> {
-        let selected = self.selected_group.as_ref()?;
+        let selected = self.review.selected_group.as_ref()?;
         match self.extensions.read(cx).grouping_state() {
             GroupingState::Ready { groups, .. } => groups.group(selected).cloned(),
             _ => None,
@@ -2600,18 +2494,18 @@ impl Proofread {
             Err(problem) => {
                 // A destination that no longer resolves leaves the shown
                 // content and the group's position exactly where they are.
-                self.group_problem = Some(problem);
+                self.review.group_problem = Some(problem);
                 cx.notify();
                 return false;
             }
         };
-        self.group_problem = None;
+        self.review.group_problem = None;
         self.select_comparison(resolved.comparison, cx);
         // The group stays selected while its destination changes: the outline
         // names the meaning being reviewed, and the strip names the exact
         // comparison and file.
-        self.selected_group = Some(group.id().clone());
-        self.group_member = index;
+        self.review.selected_group = Some(group.id().clone());
+        self.review.group_member = index;
         self.groups_focus.focus(window, cx);
         if let Some(file) = resolved.file {
             self.detail
@@ -2634,13 +2528,13 @@ impl Proofread {
             _ => None,
         };
         let Some(group) = group else {
-            self.group_problem =
+            self.review.group_problem =
                 Some("This group is no longer part of the loaded plugin's outline.".to_owned());
             cx.notify();
             return;
         };
         if group.member_count() == 0 {
-            self.group_problem = Some(format!(
+            self.review.group_problem = Some(format!(
                 "The group “{}” does not refer to any comparison.",
                 group.title()
             ));
@@ -2660,8 +2554,9 @@ impl Proofread {
         if count == 0 {
             return;
         }
-        let target = (self.group_member as isize + delta).clamp(0, count as isize - 1) as usize;
-        if target == self.group_member {
+        let target =
+            (self.review.group_member as isize + delta).clamp(0, count as isize - 1) as usize;
+        if target == self.review.group_member {
             return;
         }
         self.show_group_member(&group, target, window, cx);
@@ -2674,7 +2569,7 @@ impl Proofread {
         if count == 0 {
             return None;
         }
-        let position = self.group_member.min(count - 1);
+        let position = self.review.group_member.min(count - 1);
         let label = self.resolve_group_member(&group, position, cx).map_or_else(
             |_| "This destination no longer resolves.".to_owned(),
             |held| held.label,
@@ -2700,6 +2595,7 @@ impl Proofread {
             return;
         }
         let current = self
+            .review
             .selected_group
             .as_ref()
             .and_then(|selected| ids.iter().position(|id| id == selected));
@@ -2998,7 +2894,9 @@ impl Proofread {
     fn selected_entry(&self, cx: &App) -> Option<SelectedEntry> {
         let id = self.selected.as_ref()?;
         match &self.active {
-            Some(ActiveSource::Local) if self.branch.is_some() => Some(SelectedEntry::Branch),
+            Some(ActiveSource::Local) if self.review.branch.is_some() => {
+                Some(SelectedEntry::Branch)
+            }
             Some(ActiveSource::Local) => {
                 let description = self
                     .local_description
@@ -3099,7 +2997,7 @@ impl Proofread {
         // The crumb names the checkout, which a review leaves where it was; while
         // one is open the crumb says so, so "branch main" is not read as the
         // review's branch.
-        let actual = if self.branch.is_some() {
+        let actual = if self.review.branch.is_some() {
             format!("checked out {actual}")
         } else {
             actual
@@ -3393,6 +3291,7 @@ impl Proofread {
         };
         let feature = kind == PickerKind::BranchFeature;
         let excluded = self
+            .review
             .branch_target
             .as_ref()
             .filter(|_| feature)
@@ -4517,8 +4416,8 @@ impl Proofread {
         Some(groups::review_groups(
             GroupsSpec {
                 state: &grouping,
-                selected: self.selected_group.as_ref(),
-                problem: self.group_problem.as_deref(),
+                selected: self.review.selected_group.as_ref(),
+                problem: self.review.group_problem.as_deref(),
                 member: member.as_ref(),
                 focus: &self.groups_focus,
                 keyboard: self.groups_focus.contains_focused(window, cx),
@@ -4759,7 +4658,7 @@ impl Proofread {
                 header_id: "proofread-detail-header",
                 title: DETAIL_PANE_TITLE.into(),
                 focus: &self.detail_focus,
-                inner: &self.draft_focus,
+                inner: &self.review.draft_focus,
                 key_context: DETAIL_KEY_CONTEXT,
                 trailing: (self.follow.is_some() || self.detail.read(cx).has_comparison())
                     .then(|| self.render_detail_commands(cx)),
@@ -4807,7 +4706,7 @@ impl Proofread {
         let following = self.follow.is_some();
         let showing = self.detail.read(cx).has_comparison();
         let can_follow = !following
-            && self.branch.is_none()
+            && self.review.branch.is_none()
             && self.active == Some(ActiveSource::Local)
             && showing
             && self.detail.read(cx).selected_file_path().is_some();
@@ -5072,11 +4971,11 @@ impl Proofread {
                         .read(cx)
                         .forge_file_problem(comparison.id(), &file)
                 });
-                let commits = self.description_open.then(|| self.commits_view(cx));
+                let commits = self.review.description_open.then(|| self.commits_view(cx));
                 render_forge_metadata(
                     review,
                     comparison,
-                    self.description_open,
+                    self.review.description_open,
                     commits,
                     unsupported.as_deref(),
                     file_problem,
@@ -5087,7 +4986,7 @@ impl Proofread {
                 let state = self.band_state(cx);
                 render_commit_metadata(description, &state, cx)
             }
-            SelectedEntry::Branch => match &self.branch {
+            SelectedEntry::Branch => match &self.review.branch {
                 Some(branch) => branch::render_branch_band(branch, cx),
                 None => div().into_any_element(),
             },
