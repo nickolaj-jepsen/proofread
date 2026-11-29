@@ -25,8 +25,11 @@ A file-level coverage mark for the particular change shown to the reviewer. Its 
 **Needs another look**:
 A file the reviewer or the automatic rule had marked Reviewed whose change after a review update is different from the marked one: a rename, a changed final content, a changed baseline under an identical final file, or a changed mode. It counts as not reviewed, keeps the earlier mark inspectable, and counts again if the change returns to the marked one.
 
+**Share**:
+The step in which the reviewer picks one destination for a review's findings and settles the selection for it. Sharing with a forge ends in a submission; sharing with an agent ends in a handoff that is copied or saved.
+
 **Selection**:
-The reviewer's choice of which findings go to one destination, such as a GitHub review. Each destination has its own selection, saved with the draft; a new finding is selected for none, and choosing a finding for a destination copies nothing out of the draft. A line finding that is unmatched cannot be selected for a forge review, because it has no line to be published on, but it can be selected for an agent handoff, which quotes what it was written on.
+The reviewer's choice, made when sharing, of which findings go to one destination, such as a GitHub review. It starts as every finding not already sent there, the reviewer leaves findings out, and each destination keeps its own with the draft; choosing a finding copies nothing out of the draft. A line finding that is unmatched cannot be selected for a forge review, because it has no line to be published on, but it can be selected for an agent handoff, which quotes what it was written on.
 
 **Submission**:
 The one GitHub review a reviewer sends from a pull request: the selected findings, a summary and a verdict, attached to the head the review is pinned to. It is previewed from the prepared request, sent only after confirmation, and paused when the pull request has moved. A failed or uncertain submission is never shown as sent.
@@ -57,7 +60,7 @@ The reviewer’s explicit choice to comment, approve, or request changes when su
 One execution of a plugin’s task. Its contributions can be inspected and undone together without reversing later human edits or retracting published feedback.
 
 **Touched finding**:
-A contributed finding the reviewer has made theirs: they edited it, removed it, selected it for a destination, or it was sent (or an attempt is not confirmed). A later run never overwrites or withdraws it, and Undo run keeps it.
+A contributed finding the reviewer has made theirs: they edited it, removed it, or it was sent (or an attempt is not confirmed). A later run never overwrites or withdraws it, and Undo run keeps it.
 
 **Unreview hold**:
 What remains after the reviewer unreviews a file: analyzers may not mark that change of the file again until the reviewer marks it, allows analyzers, or the file's change becomes a different one.
@@ -66,7 +69,7 @@ What remains after the reviewer unreviews a file: analyzers may not mark that ch
 Reversing together every effect of one plugin run that is still attributable to it and untouched since, after showing what will be undone and what kept. It never changes anything already sent to GitHub.
 
 **Analyzer**:
-A trusted plugin contribution that reads the review on screen and, in the background, adds findings and coverage marks to it. The reviewer starts it; it never selects, sends or chooses a verdict. What it adds is private to the reviewer, attributed to it and its run, and selected for nothing. A result for a comparison the review has moved past is discarded.
+A trusted plugin contribution that reads the review on screen and, in the background, adds findings and coverage marks to it. The reviewer starts it; it never selects, sends or chooses a verdict. What it adds is private to the reviewer and attributed to it and its run. A result for a comparison the review has moved past is discarded.
 
 **Contributed finding**:
 A finding an analyzer added, as opposed to one the reviewer wrote. It says which plugin (by the name it had then) and which run, and keeps that when the reviewer edits its words, which it then says too.
