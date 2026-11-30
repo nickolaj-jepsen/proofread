@@ -1123,13 +1123,21 @@ mod tests {
 
     fn submission(select: &[usize], verdict: Verdict, summary: &str) -> Submission {
         let (mut draft, ids) = draft();
-        for index in select {
-            draft
-                .select(Destination::Forge, &ids[*index], true)
-                .unwrap();
+        for (index, id) in ids.iter().enumerate() {
+            if !select.contains(&index) {
+                draft.leave_out(Destination::Forge, id).unwrap();
+            }
         }
         draft.set_summary(Destination::Forge, summary).unwrap();
-        Submission::of_draft(&draft, Destination::Forge, verdict, BASE, HEAD).unwrap()
+        Submission::of_draft(
+            &draft,
+            Destination::Forge,
+            &proofread_review::Delivered::none(),
+            verdict,
+            BASE,
+            HEAD,
+        )
+        .unwrap()
     }
 
     fn request(submission: Submission) -> ForgeRequest {

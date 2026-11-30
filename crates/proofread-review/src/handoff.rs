@@ -15,7 +15,9 @@
 
 use crate::branch::PinnedRevision;
 use crate::carry::{CarriedPlace, Shown};
-use crate::draft::{Destination, Finding, FindingTarget, LineContext, ReviewDraft, Side};
+use crate::draft::{
+    Delivered, Destination, Finding, FindingTarget, LineContext, ReviewDraft, Side,
+};
 
 /// The version of the handoff request and document contract.
 pub const HANDOFF_CONTRACT_VERSION: u32 = 1;
@@ -194,7 +196,7 @@ impl HandoffProblem {
     pub fn message(&self) -> String {
         match self {
             Self::NothingSelected => {
-                "No finding is selected for the handoff. Select one in the private draft first."
+                "No finding is in the handoff. Write one, or put one back in the private draft."
                     .to_owned()
             }
             Self::TooMany(count) => format!(
@@ -236,7 +238,7 @@ impl HandoffRequest {
     ) -> Result<Self, HandoffProblem> {
         let outcome = draft.summary(Destination::Handoff).trim().to_owned();
         let findings: Vec<HandoffFinding> = draft
-            .selected(Destination::Handoff)
+            .selected(Destination::Handoff, &Delivered::none())
             .into_iter()
             .map(|finding| handoff_finding(finding, current_base, current_head))
             .collect();
@@ -411,30 +413,30 @@ mod tests {
     }
 
     #[test]
-    fn only_findings_chosen_for_the_handoff_are_in_the_request() {
+    fn the_handoff_carries_its_own_selection_and_not_githubs() {
         let mut draft = draft();
-        let private = draft
-            .add("private", against(HEAD), FindingTarget::Comparison)
+        let both = draft
+            .add("for both", against(HEAD), FindingTarget::Comparison)
             .unwrap();
-        let forge = draft
-            .add("for github", against(HEAD), FindingTarget::Comparison)
+        let forge_only = draft
+            .add("for github only", against(HEAD), FindingTarget::Comparison)
             .unwrap();
         let handoff = draft
             .add("for the agent", against(HEAD), line_target())
             .unwrap();
-        draft.select(Destination::Forge, &forge, true).unwrap();
-        draft.select(Destination::Handoff, &handoff, true).unwrap();
+        draft.leave_out(Destination::Handoff, &forge_only).unwrap();
+        draft.leave_out(Destination::Forge, &handoff).unwrap();
+        let _ = both;
         draft
             .set_summary(Destination::Forge, "the github summary")
             .unwrap();
         draft
             .set_summary(Destination::Handoff, "  Please fix it.\n")
             .unwrap();
-        let _ = private;
 
         let request = request(&draft).unwrap();
-        assert_eq!(request.findings().len(), 1);
-        assert_eq!(request.findings()[0].text, "for the agent");
+        let texts: Vec<&str> = request.findings().iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(texts, ["for both", "for the agent"]);
         assert_eq!(
             request.outcome(),
             "Please fix it.",
@@ -446,7 +448,7 @@ mod tests {
             line,
             snippet,
             ..
-        } = &request.findings()[0].place
+        } = &request.findings()[1].place
         else {
             panic!("a line finding");
         };
@@ -465,26 +467,27 @@ mod tests {
         let id = draft
             .add("words", against(HEAD), FindingTarget::Comparison)
             .unwrap();
+        assert!(request(&draft).is_ok(), "a new finding is in the handoff");
+        draft.leave_out(Destination::Handoff, &id).unwrap();
         assert_eq!(request(&draft), Err(HandoffProblem::NothingSelected));
-        draft.select(Destination::Forge, &id, true).unwrap();
-        assert_eq!(
-            request(&draft),
-            Err(HandoffProblem::NothingSelected),
-            "choosing it for GitHub does not choose it for the handoff"
+        assert!(
+            draft.is_selected(Destination::Forge, &id, &Delivered::none()),
+            "leaving it out of the handoff leaves it in GitHub's selection"
         );
-        draft.select(Destination::Handoff, &id, true).unwrap();
-        draft.select(Destination::Forge, &id, false).unwrap();
-        assert!(draft.is_selected(Destination::Handoff, &id));
+        draft
+            .put_in(Destination::Handoff, &id, &Delivered::none())
+            .unwrap();
+        draft.leave_out(Destination::Forge, &id).unwrap();
+        assert!(draft.is_selected(Destination::Handoff, &id, &Delivered::none()));
         assert!(request(&draft).is_ok());
     }
 
     #[test]
     fn a_finding_written_against_other_revisions_says_which() {
         let mut draft = draft();
-        let id = draft
+        draft
             .add("older", against(NEWER), FindingTarget::Comparison)
             .unwrap();
-        draft.select(Destination::Handoff, &id, true).unwrap();
         let request = request(&draft).unwrap();
         assert_eq!(
             request.findings()[0].written_against,
@@ -497,10 +500,9 @@ mod tests {
         let mut draft = draft();
         let big = "x".repeat(crate::MAX_FINDING_CHARS);
         for _ in 0..40 {
-            let id = draft
+            draft
                 .add(&big, against(HEAD), FindingTarget::Comparison)
                 .unwrap();
-            draft.select(Destination::Handoff, &id, true).unwrap();
         }
         assert!(matches!(request(&draft), Err(HandoffProblem::TooLarge(_))));
     }

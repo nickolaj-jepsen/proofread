@@ -20,9 +20,9 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder as _,
 };
 use proofread_review::{
-    Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, Destination, DraftError,
-    FileId, Finding, FindingId, FindingOrigin, FindingTarget, ReviewDraft, ReviewId, ReviewKey,
-    ReviewSourceId, RunEffect, RunRecord, Shown, Side,
+    Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, Delivered, Delivery,
+    Destination, DraftError, FileId, Finding, FindingId, FindingOrigin, FindingTarget, Inclusion,
+    ReviewDraft, ReviewId, ReviewKey, ReviewSourceId, RunEffect, RunRecord, Shown, Side,
 };
 use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UNDO_LINES};
 
@@ -74,7 +74,7 @@ pub(crate) struct Contributed {
     /// unchanged, left as they are.
     pub(crate) kept: usize,
     /// Findings whose update or withdrawal was not applied because the reviewer
-    /// had changed, removed, selected or sent them.
+    /// had changed, removed or sent them.
     pub(crate) left: usize,
     /// Findings not written because the draft holds as many as it can.
     pub(crate) full: usize,
@@ -167,8 +167,6 @@ fn bounded_lines(mut lines: Vec<String>) -> Vec<String> {
 pub(crate) struct Touched {
     /// The reviewer changed its words.
     pub(crate) edited: bool,
-    /// The reviewer chose it for GitHub or for a handoff.
-    pub(crate) selected: bool,
     /// A confirmed publication carries it.
     pub(crate) sent: bool,
     /// An attempt that may have carried it is not confirmed.
@@ -177,7 +175,7 @@ pub(crate) struct Touched {
 
 impl Touched {
     pub(crate) fn any(self) -> bool {
-        self.edited || self.selected || self.sent || self.unconfirmed
+        self.edited || self.sent || self.unconfirmed
     }
 }
 
@@ -379,26 +377,62 @@ impl Findings {
         Some(removed)
     }
 
-    /// Choose or release a finding for the forge, and keep the draft.
-    pub(crate) fn select(&mut self, id: &FindingId, chosen: bool) -> Result<(), DraftError> {
+    /// What the forge already has, or may: the findings out of its selection by
+    /// default, from what the history says.
+    pub(crate) fn held(&self) -> Delivered {
+        let mut held = Delivered::none();
+        for finding in self.draft.iter().flat_map(|draft| draft.findings()) {
+            let standing = self.ledger.standing(finding.id());
+            if standing.was_sent() {
+                held.hold(finding.id().clone(), Delivery::Sent);
+            }
+            if !standing.uncertain.is_empty() {
+                held.hold(finding.id().clone(), Delivery::NotConfirmed);
+            }
+        }
+        held
+    }
+
+    /// Where a finding stands in `destination`'s selection.
+    pub(crate) fn inclusion(&self, destination: Destination, id: &FindingId) -> Option<Inclusion> {
+        self.draft
+            .as_ref()?
+            .inclusion(destination, id, &self.held())
+    }
+
+    /// The findings in `destination`'s selection, in the order they were
+    /// written.
+    pub(crate) fn selected(&self, destination: Destination) -> Vec<&Finding> {
+        self.draft
+            .as_ref()
+            .map_or_else(Vec::new, |draft| draft.selected(destination, &self.held()))
+    }
+
+    /// Leave a finding out of `destination`'s selection, and keep the draft.
+    /// Neither the other destination's selection nor the finding changes.
+    pub(crate) fn leave_out(
+        &mut self,
+        destination: Destination,
+        id: &FindingId,
+    ) -> Result<(), DraftError> {
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
-        draft.select(Destination::Forge, id, chosen)?;
+        draft.leave_out(destination, id)?;
         self.released_by_update.clear();
         self.keep();
         Ok(())
     }
 
-    /// Choose or release a finding for the agent handoff, and keep the draft.
-    ///
-    /// This is a separate selection from the forge's: neither changes the
-    /// other, and choosing a finding for a handoff publishes nothing.
-    pub(crate) fn select_for_handoff(
+    /// Put a finding back into `destination`'s selection, and keep the draft.
+    /// A finding the forge already has is put in to be sent again.
+    pub(crate) fn put_in(
         &mut self,
+        destination: Destination,
         id: &FindingId,
-        chosen: bool,
     ) -> Result<(), DraftError> {
+        let held = self.held();
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
-        draft.select(Destination::Handoff, id, chosen)?;
+        draft.put_in(destination, id, &held)?;
+        self.released_by_update.clear();
         self.keep();
         Ok(())
     }
@@ -411,12 +445,12 @@ impl Findings {
         Ok(())
     }
 
-    /// Release the findings that were sent, and keep the draft. The findings
-    /// themselves are not changed.
-    pub(crate) fn release(&mut self, ids: &[FindingId]) {
+    /// The findings were carried by a submission: any choice to send them
+    /// again is spent, so a second submission does not include them by default.
+    /// The findings themselves are not changed.
+    pub(crate) fn settle_send_again(&mut self, ids: &[FindingId]) {
         if let Some(draft) = self.draft.as_mut() {
-            draft.release(Destination::Forge, ids);
-            self.keep();
+            draft.settle_send_again(ids);
         }
     }
 
@@ -532,17 +566,13 @@ impl Findings {
         let standing = self.ledger.standing(finding.id());
         Touched {
             edited: finding.edited_by_reviewer(),
-            selected: self
-                .draft
-                .as_ref()
-                .is_some_and(|draft| draft.is_selected_anywhere(finding.id())),
             sent: standing.was_sent(),
             unconfirmed: !standing.uncertain.is_empty(),
         }
     }
 
     /// Apply what a plugin's run offered, each finding attributed to it and
-    /// selected for nothing, and keep the draft once.
+    /// in the selection like any other, and keep the draft once.
     ///
     /// A key the plugin already contributed here is the same observation: if it
     /// says something else now and the reviewer has not touched the finding, its
@@ -740,17 +770,21 @@ impl Findings {
         &mut self,
         comparison: &Comparison,
         against: &ComparisonContext,
+        forge: bool,
     ) -> Option<CarryReport> {
+        let held = self.held();
         let draft = self.draft.as_mut()?;
         let before: Vec<FindingId> = draft
-            .selected(Destination::Forge)
+            .selected(Destination::Forge, &held)
             .iter()
             .map(|finding| finding.id().clone())
             .collect();
         let report = draft.carry_forward(comparison, against);
+        // A review with no forge has no GitHub selection to drop out of.
         self.released_by_update = before
             .iter()
-            .filter(|id| !draft.is_selected(Destination::Forge, id))
+            .filter(|_| forge)
+            .filter(|id| !draft.is_selected(Destination::Forge, id, &held))
             .filter_map(|id| draft.finding(id))
             .map(|finding| finding.text().to_owned())
             .collect();
@@ -1201,9 +1235,10 @@ pub(crate) fn released_words(released: &[String]) -> Option<String> {
         count => (format!("{count} findings"), "are no longer placed and were"),
     };
     Some(format!(
-        "{count} selected before the update {verb} not carried into this review: {}. Select \
-         again after placing {}.",
+        "{count} in the GitHub review before the update {verb} left out of it: {}. A finding \
+         with no line cannot be sent to GitHub; place {} on a line to send {}.",
         quoted.join(", "),
+        if released.len() == 1 { "it" } else { "them" },
         if released.len() == 1 { "it" } else { "them" }
     ))
 }
@@ -1339,12 +1374,12 @@ mod tests {
     }
 
     #[test]
-    fn the_touched_rule_edited_selected_or_removed_is_never_overwritten() {
+    fn the_touched_rule_edited_or_removed_is_never_overwritten_but_leaving_out_is_not_touching() {
         let mut findings = open();
         findings.contribute(
             &[
                 item("edited", "a"),
-                item("chosen", "b"),
+                item("left out", "b"),
                 item("removed", "c"),
             ],
             &[],
@@ -1359,28 +1394,38 @@ mod tests {
             .map(|f| f.id().clone())
             .collect();
         findings.edit(&ids[0], "mine").unwrap();
-        findings.select_for_handoff(&ids[1], true).unwrap();
+        findings.leave_out(Destination::Forge, &ids[1]).unwrap();
+        findings.leave_out(Destination::Handoff, &ids[1]).unwrap();
         findings.remove(&ids[2]);
         let tally = findings.contribute(
             &[
                 item("edited", "a2"),
-                item("chosen", "b2"),
+                item("left out", "b2"),
                 item("removed", "c2"),
             ],
             &[],
             &context(),
             &who(2),
         );
-        assert_eq!((tally.updated, tally.left, tally.added), (0, 3, 0));
+        assert_eq!(
+            (tally.updated, tally.left, tally.added),
+            (1, 2, 0),
+            "a finding the reviewer only left out is still the run's to update"
+        );
         let held = findings.draft().unwrap().findings();
         assert_eq!(held.len(), 2);
         assert_eq!(held[0].text(), "mine");
-        assert_eq!(held[1].text(), "b");
+        assert_eq!(held[1].text(), "b2");
         assert!(matches!(
             &tally.effects[0],
             RunEffect::Disagreed { text, .. } if text == "a2"
         ));
         assert_eq!(tally.effects.len(), 2, "a removed one has nothing to say");
+        assert_eq!(
+            findings.inclusion(Destination::Forge, &ids[1]),
+            Some(Inclusion::LeftOut),
+            "an update keeps the choice"
+        );
     }
 
     #[test]
@@ -1393,7 +1438,7 @@ mod tests {
             &who(1),
         );
         let b = findings.draft().unwrap().findings()[1].id().clone();
-        findings.select(&b, true).unwrap();
+        findings.edit(&b, "two, mine").unwrap();
         let own = findings
             .add("reviewer's", context(), FindingTarget::Comparison)
             .unwrap();

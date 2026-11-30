@@ -1,6 +1,6 @@
 # Background analyzers
 
-**Purpose.** An analyzer reads **one comparison** and answers with findings and coverage marks, in the background, so useful local work (a lint, a rule, a checklist) does not need every item accepted by hand. Only the reviewer starts a run (**Run <title>**, Ctrl-Alt-A, or the Analyzers button of the draft); the reviewer keeps working meanwhile. Everything an analyzer adds is private, attributed to the plugin and the run, selected for nothing, and can be inspected and **undone as one run**.
+**Purpose.** An analyzer reads **one comparison** and answers with findings and coverage marks, in the background, so useful local work (a lint, a rule, a checklist) does not need every item accepted by hand. Only the reviewer starts a run (**Run <title>**, Ctrl-Alt-A, or the Analyzers button of the draft); the reviewer keeps working meanwhile. Everything an analyzer adds is private, attributed to the plugin and the run, in the selection like any finding of the reviewer (who can leave it out of a destination), and can be inspected and **undone as one run**.
 
 **Registration and element.**
 
@@ -62,7 +62,7 @@ Return `null` while not ready (call `cx.notify()` when you are), or one object w
 
 `findings`, `withdraw` and `coverage` may each be absent. `key` (at most 128 characters, no control characters, no leading or trailing space) is yours and must be stable: it names one observation across runs. `text` is at most 8000 characters. `file` is required for the file and line scopes, `side` and `line` (one-based, a real line of that side) for the line scope. At most 100 findings, 100 withdrawals and 1000 coverage entries per result, and at most 25 findings updated or withdrawn by one run.
 
-- **Update.** Offer a key you contributed before with other words or place, and the host replaces that finding **only if the reviewer has not touched it** (edited, removed, selected, or sent it). A touched finding stays as the reviewer has it, and the run's record says you now say something else.
+- **Update.** Offer a key you contributed before with other words or place, and the host replaces that finding **only if the reviewer has not touched it** (edited, removed, or sent it; including it in or leaving it out of a selection does not count). A touched finding stays as the reviewer has it, and the run's record says you now say something else.
 - **Withdraw.** List the keys you no longer stand by. Absence never withdraws: a partial result, a failed run or a run that found nothing deletes nothing. A key you cannot withdraw is refused as an item, with the reason that is true: the key was never contributed by this plugin, it was contributed and has since been withdrawn, it was contributed by a run that was undone, or it was contributed by another plugin. A key the reviewer removed changes nothing. A withdrawn key may be contributed again by a later run, and an update that names one adds it again.
 - A key the reviewer removed is not brought back by a rerun.
 

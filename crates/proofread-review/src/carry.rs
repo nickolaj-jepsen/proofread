@@ -376,10 +376,17 @@ impl ReviewDraft {
         against: &ComparisonContext,
     ) -> CarryReport {
         let mut report = CarryReport::default();
+        let left_out = self.left_out.get(&Destination::Forge);
         for finding in &mut self.findings {
+            let was_placed = !finding.is_unmatched();
             let carried = carry(finding, comparison, against.clone());
             match carried.place() {
-                CarriedPlace::Unmatched { .. } => report.unmatched += 1,
+                CarriedPlace::Unmatched { .. } => {
+                    report.unmatched += 1;
+                    if was_placed && !left_out.is_some_and(|left| left.contains(finding.id())) {
+                        report.released += 1;
+                    }
+                }
                 CarriedPlace::Line {
                     moved_from: Some(_),
                     ..
@@ -388,7 +395,6 @@ impl ReviewDraft {
             }
             finding.carried = Some(carried);
         }
-        report.released = self.release_unplaced(Destination::Forge);
         report
     }
 
@@ -454,6 +460,7 @@ impl ReviewDraft {
 mod tests {
     use super::*;
     use crate::comparison::{Content, FileSide, Snapshot};
+    use crate::draft::{Delivered, Inclusion};
     use crate::id::{ComparisonId, FileId, ReviewId, ReviewSourceId, SnapshotId};
 
     fn file(
@@ -753,34 +760,47 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_that_lost_its_place_is_released_from_the_forge_and_cannot_be_chosen_again() {
+    fn a_finding_that_lost_its_place_leaves_the_forge_selection_but_not_the_handoff() {
         use crate::submission::{Submission, SubmittedPlace, Verdict};
+        let none = Delivered::none();
         let (mut draft, line, file, all) = written();
-        for id in [&line, &file, &all] {
-            draft.select(Destination::Forge, id, true).unwrap();
-        }
+        assert_eq!(draft.selected(Destination::Forge, &none).len(), 3);
         let (_, report) = carried_to(&mut draft, "a\nb\nc\nD changed\ne\nf\ng\n");
         assert_eq!(report.unmatched, 1);
         assert_eq!(
             report.released, 1,
-            "the unplaced line is no longer selected"
+            "the unplaced line is no longer in the forge selection"
         );
-        assert!(!draft.is_selected(Destination::Forge, &line));
-        assert!(draft.is_selected(Destination::Forge, &file));
         assert_eq!(
-            draft.select(Destination::Forge, &line, true),
-            Err(DraftError::Unplaced),
-            "an unplaced line is not chosen for inline publication"
+            draft.inclusion(Destination::Forge, &line, &none),
+            Some(Inclusion::Unplaced)
         );
-        // Releasing it never fails, and keeping it does not give it a place.
-        draft.select(Destination::Forge, &line, false).unwrap();
+        assert!(draft.is_selected(Destination::Forge, &file, &none));
+        assert!(draft.is_selected(Destination::Forge, &all, &none));
+        assert!(
+            draft.is_selected(Destination::Handoff, &line, &none),
+            "a handoff quotes what it was written on"
+        );
+        assert_eq!(
+            draft.put_in(Destination::Forge, &line, &none),
+            Err(DraftError::Unplaced),
+            "an unplaced line is not put in for inline publication"
+        );
+        // Keeping it does not give it a place.
         draft.keep_unmatched(&line).unwrap();
         assert_eq!(
-            draft.select(Destination::Forge, &line, true),
+            draft.put_in(Destination::Forge, &line, &none),
             Err(DraftError::Unplaced)
         );
-        let submission =
-            Submission::of_draft(&draft, Destination::Forge, Verdict::Comment, "b", "h").unwrap();
+        let submission = Submission::of_draft(
+            &draft,
+            Destination::Forge,
+            &Delivered::none(),
+            Verdict::Comment,
+            "b",
+            "h",
+        )
+        .unwrap();
         assert_eq!(
             submission.findings().len(),
             2,
@@ -805,9 +825,15 @@ mod tests {
                 4,
             )
             .unwrap();
-        draft.select(Destination::Forge, &line, true).unwrap();
-        let placed =
-            Submission::of_draft(&draft, Destination::Forge, Verdict::Comment, "b", "h").unwrap();
+        let placed = Submission::of_draft(
+            &draft,
+            Destination::Forge,
+            &Delivered::none(),
+            Verdict::Comment,
+            "b",
+            "h",
+        )
+        .unwrap();
         assert!(matches!(
             placed.findings()[0].place(),
             SubmittedPlace::Line {
@@ -820,14 +846,45 @@ mod tests {
     }
 
     #[test]
+    fn what_was_left_out_of_each_destination_survives_an_update() {
+        let none = Delivered::none();
+        let (mut draft, line, file, all) = written();
+        draft.leave_out(Destination::Forge, &file).unwrap();
+        draft.leave_out(Destination::Handoff, &all).unwrap();
+        // A line finding that was left out stays left out when it loses its
+        // place, and is not counted as dropped from the selection.
+        draft.leave_out(Destination::Forge, &line).unwrap();
+        let (_, report) = carried_to(&mut draft, "a\nb\nc\nD changed\ne\nf\ng\n");
+        assert_eq!(report.unmatched, 1);
+        assert_eq!(report.released, 0, "it was not in the forge selection");
+        assert_eq!(
+            draft.inclusion(Destination::Forge, &file, &none),
+            Some(Inclusion::LeftOut)
+        );
+        assert_eq!(
+            draft.inclusion(Destination::Handoff, &all, &none),
+            Some(Inclusion::LeftOut)
+        );
+        assert!(draft.is_selected(Destination::Forge, &all, &none));
+        assert!(draft.is_selected(Destination::Handoff, &file, &none));
+        assert_eq!(draft.saved_left_out().count(), 2);
+    }
+
+    #[test]
     fn a_moved_line_is_sent_at_its_new_line_and_says_where_it_was() {
         use crate::submission::{Submission, SubmittedPlace, Verdict};
-        let (mut draft, line, _, _) = written();
-        draft.select(Destination::Forge, &line, true).unwrap();
+        let (mut draft, _, _, _) = written();
         let (_, report) = carried_to(&mut draft, "new\na\nb\nc\nd\ne\nf\ng\n");
         assert_eq!(report.moved, 1);
-        let submission =
-            Submission::of_draft(&draft, Destination::Forge, Verdict::Comment, "b", "h").unwrap();
+        let submission = Submission::of_draft(
+            &draft,
+            Destination::Forge,
+            &Delivered::none(),
+            Verdict::Comment,
+            "b",
+            "h",
+        )
+        .unwrap();
         assert_eq!(
             submission.findings()[0].place(),
             &SubmittedPlace::Line {

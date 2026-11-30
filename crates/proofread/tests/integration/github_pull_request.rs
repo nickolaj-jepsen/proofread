@@ -3452,7 +3452,7 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
         visible_label(window, "fn new_249() {}")
     });
 
-    // A finding on the first changed line of that file, selected for GitHub.
+    // A finding on the first changed line of that file, in the GitHub selection.
     press(cx, handle, "ctrl-alt-l");
     press(cx, handle, "ctrl-alt-l");
     type_text(cx, handle, "THIRD: why is this renamed?");
@@ -3461,11 +3461,6 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
     settle_until(cx, handle, |window| {
         window.try_find("proofread-draft-panel").is_some()
     });
-    cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-draft-select/finding-1", cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
     press(cx, handle, "ctrl-alt-s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-submission").is_some()

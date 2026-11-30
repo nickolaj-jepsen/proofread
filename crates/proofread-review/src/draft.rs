@@ -57,8 +57,9 @@ pub enum DraftError {
     Unplaced,
 }
 
-/// Where selected findings can go. Each destination has its own selection: a
-/// finding chosen for one is not thereby chosen for another.
+/// Where selected findings can go. Each destination has its own selection, and
+/// the draft keeps what the reviewer left out of each: leaving a finding out of
+/// one does not leave it out of another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Destination {
@@ -66,8 +67,8 @@ pub enum Destination {
     Forge,
     /// An agent handoff: a self-contained task a reviewer copies or saves.
     ///
-    /// Choosing a finding for it publishes nothing, so a line finding that no
-    /// longer has a place in the review can still be chosen: the handoff quotes
+    /// Selecting a finding for it publishes nothing, so a line finding that no
+    /// longer has a place in the review can still be in it: the handoff quotes
     /// what it was written on rather than anchoring a comment.
     Handoff,
 }
@@ -89,6 +90,58 @@ impl Destination {
             _ => None,
         }
     }
+}
+
+/// Why a finding already shared with the forge is out of the forge's selection
+/// until the reviewer asks for it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The finding was sent to the forge.
+    Sent,
+    /// An attempt that carried the finding is not confirmed: it may have reached
+    /// the forge.
+    NotConfirmed,
+}
+
+/// The findings the forge already has, or may have, and why. The draft cannot
+/// know this itself: it is the record of what was published that does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Delivered(BTreeMap<FindingId, Delivery>);
+
+impl Delivered {
+    /// Nothing is held: what a handoff, which records no delivery, always has.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Records that `id` is held for `hold`. A finding that was sent stays
+    /// [`Delivery::Sent`] when an unconfirmed attempt also carried it.
+    pub fn hold(&mut self, id: FindingId, hold: Delivery) {
+        let entry = self.0.entry(id).or_insert(hold);
+        if hold == Delivery::Sent {
+            *entry = Delivery::Sent;
+        }
+    }
+
+    /// Why `id` is held, when it is.
+    pub fn of(&self, id: &FindingId) -> Option<Delivery> {
+        self.0.get(id).copied()
+    }
+}
+
+/// Where a finding stands in one destination's selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inclusion {
+    /// In the selection.
+    In,
+    /// Out because the reviewer left it out.
+    LeftOut,
+    /// Out because the forge already has it, or may: it goes only if the
+    /// reviewer puts it in on purpose.
+    Delivered(Delivery),
+    /// Cannot be in the selection: it is a line finding with no line in the
+    /// review now, which a forge review has nowhere to publish.
+    Unplaced,
 }
 
 /// The most characters a destination's summary may hold.
@@ -523,9 +576,12 @@ pub struct ReviewDraft {
     review: ReviewId,
     pub(crate) findings: Vec<Finding>,
     next: u64,
-    /// The findings chosen for each destination. A new finding is chosen for
-    /// none.
-    selections: BTreeMap<Destination, BTreeSet<FindingId>>,
+    /// The findings the reviewer left out of each destination's selection. A
+    /// finding is in a selection unless it is here, held, or unplaced.
+    pub(crate) left_out: BTreeMap<Destination, BTreeSet<FindingId>>,
+    /// The held findings the reviewer put into the forge's selection on
+    /// purpose. Not saved: a restart asks again before a second copy is sent.
+    send_again: BTreeSet<FindingId>,
     /// The summary the reviewer is writing for each destination.
     summaries: BTreeMap<Destination, String>,
     /// The next run's number within this review.
@@ -549,7 +605,8 @@ impl ReviewDraft {
             review,
             findings: Vec::new(),
             next: 1,
-            selections: BTreeMap::new(),
+            left_out: BTreeMap::new(),
+            send_again: BTreeSet::new(),
             summaries: BTreeMap::new(),
             next_run: 1,
             runs: Vec::new(),
@@ -589,8 +646,8 @@ impl ReviewDraft {
         }
     }
 
-    /// Writes a finding a plugin's run contributed, attributed to it. Nothing is
-    /// selected for any destination.
+    /// Writes a finding a plugin's run contributed, attributed to it. It is in
+    /// the selections like any other finding.
     pub fn add_contributed(
         &mut self,
         text: impl Into<String>,
@@ -691,14 +748,9 @@ impl ReviewDraft {
         })
     }
 
-    /// Whether the finding is chosen for any destination.
-    pub fn is_selected_anywhere(&self, id: &FindingId) -> bool {
-        self.selections.values().any(|chosen| chosen.contains(id))
-    }
-
     /// Replaces the words and place of a finding a plugin contributed, and
-    /// attributes it to the run that did. The reviewer's selections are not
-    /// touched; whether the finding may be replaced is the caller's rule.
+    /// attributes it to the run that did. The reviewer's left-out findings
+    /// are not touched; whether the finding may be replaced is the caller's rule.
     pub fn revise_contributed(
         &mut self,
         id: &FindingId,
@@ -883,75 +935,101 @@ impl ReviewDraft {
             .findings
             .iter()
             .position(|finding| finding.id() == id)?;
-        for chosen in self.selections.values_mut() {
-            chosen.remove(id);
+        for left in self.left_out.values_mut() {
+            left.remove(id);
         }
+        self.send_again.remove(id);
         Some(self.findings.remove(index))
     }
 
-    /// Whether the finding is chosen for `destination`.
-    pub fn is_selected(&self, destination: Destination, id: &FindingId) -> bool {
-        self.selections
+    /// Where the finding stands in `destination`'s selection, or `None` when the
+    /// draft has no such finding. `held` is what the forge already has; it
+    /// matters for [`Destination::Forge`] only.
+    pub fn inclusion(
+        &self,
+        destination: Destination,
+        id: &FindingId,
+        held: &Delivered,
+    ) -> Option<Inclusion> {
+        let finding = self.finding(id)?;
+        if destination == Destination::Forge && finding.is_unmatched() {
+            return Some(Inclusion::Unplaced);
+        }
+        if self
+            .left_out
             .get(&destination)
-            .is_some_and(|chosen| chosen.contains(id))
+            .is_some_and(|left| left.contains(id))
+        {
+            return Some(Inclusion::LeftOut);
+        }
+        if destination == Destination::Forge
+            && let Some(hold) = held.of(id)
+            && !self.send_again.contains(id)
+        {
+            return Some(Inclusion::Delivered(hold));
+        }
+        Some(Inclusion::In)
     }
 
-    /// The findings chosen for `destination`, in the order they were written.
-    pub fn selected(&self, destination: Destination) -> Vec<&Finding> {
+    /// Whether the finding is in `destination`'s selection.
+    pub fn is_selected(&self, destination: Destination, id: &FindingId, held: &Delivered) -> bool {
+        self.inclusion(destination, id, held) == Some(Inclusion::In)
+    }
+
+    /// The selection for `destination`: every finding that is not left out, not
+    /// held and can be sent there, in the order they were written.
+    pub fn selected(&self, destination: Destination, held: &Delivered) -> Vec<&Finding> {
         self.findings
             .iter()
-            .filter(|finding| self.is_selected(destination, finding.id()))
+            .filter(|finding| self.is_selected(destination, finding.id(), held))
             .collect()
     }
 
-    /// Choose or release a finding for `destination`.
-    ///
-    /// Choosing a finding that has no place in the review (a line that was not
-    /// found after an update) is refused: it cannot be sent as a comment on a
-    /// line, and it is not turned into anything else. Releasing never fails.
-    pub fn select(
+    /// Leave a finding out of `destination`'s selection. It stays in the draft
+    /// and in the other destination's selection.
+    pub fn leave_out(
         &mut self,
         destination: Destination,
         id: &FindingId,
-        chosen: bool,
     ) -> Result<(), DraftError> {
-        let finding = self.finding(id).ok_or(DraftError::Missing)?;
-        if !chosen {
-            if let Some(set) = self.selections.get_mut(&destination) {
-                set.remove(id);
-            }
-            return Ok(());
-        }
-        if destination == Destination::Forge && finding.is_unmatched() {
-            return Err(DraftError::Unplaced);
-        }
-        self.selections
+        self.finding(id).ok_or(DraftError::Missing)?;
+        self.send_again.remove(id);
+        self.left_out
             .entry(destination)
             .or_default()
             .insert(id.clone());
         Ok(())
     }
 
-    /// Release these findings for `destination`, as after they were sent.
-    pub fn release(&mut self, destination: Destination, ids: &[FindingId]) {
-        if let Some(set) = self.selections.get_mut(&destination) {
-            for id in ids {
-                set.remove(id);
-            }
+    /// Put a finding back into `destination`'s selection. A held finding is put
+    /// in on purpose, to be sent again. A finding with no place in the review
+    /// cannot be put into the forge's selection: it is not turned into
+    /// anything else.
+    pub fn put_in(
+        &mut self,
+        destination: Destination,
+        id: &FindingId,
+        held: &Delivered,
+    ) -> Result<(), DraftError> {
+        let finding = self.finding(id).ok_or(DraftError::Missing)?;
+        if destination == Destination::Forge && finding.is_unmatched() {
+            return Err(DraftError::Unplaced);
         }
+        if let Some(left) = self.left_out.get_mut(&destination) {
+            left.remove(id);
+        }
+        if destination == Destination::Forge && held.of(id).is_some() {
+            self.send_again.insert(id.clone());
+        }
+        Ok(())
     }
 
-    /// Release every finding of `destination` that has no place in the review.
-    /// Returns how many were released.
-    pub(crate) fn release_unplaced(&mut self, destination: Destination) -> usize {
-        let unplaced: Vec<FindingId> = self
-            .findings
-            .iter()
-            .filter(|finding| finding.is_unmatched() && self.is_selected(destination, finding.id()))
-            .map(|finding| finding.id().clone())
-            .collect();
-        self.release(destination, &unplaced);
-        unplaced.len()
+    /// Forget that these findings were put in to be sent again, as after a
+    /// submission carried them: they are held now, and out by default.
+    pub fn settle_send_again(&mut self, ids: &[FindingId]) {
+        for id in ids {
+            self.send_again.remove(id);
+        }
     }
 
     /// The summary the reviewer is writing for `destination`, as typed.
@@ -978,12 +1056,13 @@ impl ReviewDraft {
         Ok(())
     }
 
-    /// The saved selections and summaries, for writing the draft down.
-    pub fn saved_selections(&self) -> impl Iterator<Item = (Destination, &BTreeSet<FindingId>)> {
-        self.selections
+    /// What the reviewer left out of each destination, for writing the draft
+    /// down.
+    pub fn saved_left_out(&self) -> impl Iterator<Item = (Destination, &BTreeSet<FindingId>)> {
+        self.left_out
             .iter()
-            .filter(|(_, chosen)| !chosen.is_empty())
-            .map(|(destination, chosen)| (*destination, chosen))
+            .filter(|(_, left)| !left.is_empty())
+            .map(|(destination, left)| (*destination, left))
     }
 
     /// The destinations that have a summary kept, with it.
@@ -993,16 +1072,16 @@ impl ReviewDraft {
             .map(|(destination, text)| (*destination, text.as_str()))
     }
 
-    /// Bring back saved selections and summaries. Only findings the draft
-    /// holds, and only choices the destination would accept now, are kept.
+    /// Bring back what was left out and the summaries. Only findings the draft
+    /// holds are kept.
     pub fn restore_submission(
         &mut self,
-        selections: impl IntoIterator<Item = (Destination, Vec<FindingId>)>,
+        left_out: impl IntoIterator<Item = (Destination, Vec<FindingId>)>,
         summaries: impl IntoIterator<Item = (Destination, String)>,
     ) {
-        for (destination, ids) in selections {
+        for (destination, ids) in left_out {
             for id in ids {
-                let _ = self.select(destination, &id, true);
+                let _ = self.leave_out(destination, &id);
             }
         }
         for (destination, text) in summaries {
@@ -1257,7 +1336,7 @@ mod tests {
     }
 
     #[test]
-    fn a_contributed_finding_is_attributed_private_and_selected_for_nothing() {
+    fn a_contributed_finding_is_attributed_private_and_selected_like_any_other() {
         let mut draft = draft();
         let own = draft
             .add("mine", context(), FindingTarget::Comparison)
@@ -1277,7 +1356,8 @@ mod tests {
         assert_eq!(found.origin().unwrap().key(), "k1");
         assert!(!found.edited_by_reviewer());
         for destination in [Destination::Forge, Destination::Handoff] {
-            assert!(draft.selected(destination).is_empty());
+            assert_eq!(draft.selected(destination, &Delivered::none()).len(), 2);
+            assert!(draft.is_selected(destination, &theirs, &Delivered::none()));
         }
         assert!(draft.has_contribution("dev.example.lint", "k1"));
         assert!(!draft.has_contribution("dev.example.other", "k1"));
@@ -1468,13 +1548,138 @@ mod tests {
         assert_eq!(draft.put_back_revised(before), Err(DraftError::Missing));
     }
 
+    fn written(draft: &mut ReviewDraft, words: &str) -> FindingId {
+        draft
+            .add(words, context(), FindingTarget::Comparison)
+            .unwrap()
+    }
+
+    fn ids(found: Vec<&Finding>) -> Vec<&str> {
+        found
+            .into_iter()
+            .map(|finding| finding.id().as_str())
+            .collect()
+    }
+
     #[test]
-    fn a_finding_chosen_for_any_destination_is_reported_so() {
+    fn a_finding_just_written_is_in_every_selection() {
         let mut draft = draft();
-        let id = contributed(&mut draft, "one", "k");
-        assert!(!draft.is_selected_anywhere(&id));
-        draft.select(Destination::Handoff, &id, true).unwrap();
-        assert!(draft.is_selected_anywhere(&id));
+        let id = written(&mut draft, "new");
+        for destination in [Destination::Forge, Destination::Handoff] {
+            assert_eq!(
+                draft.inclusion(destination, &id, &Delivered::none()),
+                Some(Inclusion::In)
+            );
+            assert_eq!(draft.selected(destination, &Delivered::none()).len(), 1);
+        }
+        assert_eq!(
+            draft.inclusion(
+                Destination::Forge,
+                &FindingId::new("nope"),
+                &Delivered::none()
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn leaving_a_finding_out_is_per_destination_and_putting_it_back_undoes_it() {
+        let mut draft = draft();
+        let kept = written(&mut draft, "kept");
+        let out = written(&mut draft, "out");
+        let none = Delivered::none();
+        draft.leave_out(Destination::Forge, &out).unwrap();
+        assert_eq!(
+            draft.inclusion(Destination::Forge, &out, &none),
+            Some(Inclusion::LeftOut)
+        );
+        assert_eq!(
+            ids(draft.selected(Destination::Forge, &none)),
+            [kept.as_str()]
+        );
+        assert_eq!(
+            draft.selected(Destination::Handoff, &none).len(),
+            2,
+            "the other destination is not changed"
+        );
+        assert_eq!(draft.saved_left_out().count(), 1);
+        draft.put_in(Destination::Forge, &out, &none).unwrap();
+        assert_eq!(draft.selected(Destination::Forge, &none).len(), 2);
+        assert_eq!(draft.saved_left_out().count(), 0);
+        draft.leave_out(Destination::Handoff, &out).unwrap();
+        assert_eq!(draft.selected(Destination::Forge, &none).len(), 2);
+        assert_eq!(draft.selected(Destination::Handoff, &none).len(), 1);
+        draft.remove(&out).unwrap();
+        assert_eq!(draft.saved_left_out().count(), 0, "removing forgets it");
+        assert_eq!(
+            draft.leave_out(Destination::Forge, &out),
+            Err(DraftError::Missing)
+        );
+        assert_eq!(
+            draft.put_in(Destination::Forge, &out, &none),
+            Err(DraftError::Missing)
+        );
+    }
+
+    #[test]
+    fn a_sent_finding_is_out_of_the_forge_selection_until_put_in_on_purpose() {
+        let mut draft = draft();
+        let sent = written(&mut draft, "sent");
+        let fresh = written(&mut draft, "fresh");
+        let mut held = Delivered::none();
+        held.hold(sent.clone(), Delivery::Sent);
+        assert_eq!(
+            draft.inclusion(Destination::Forge, &sent, &held),
+            Some(Inclusion::Delivered(Delivery::Sent))
+        );
+        assert_eq!(
+            ids(draft.selected(Destination::Forge, &held)),
+            [fresh.as_str()]
+        );
+        assert!(
+            draft.is_selected(Destination::Handoff, &sent, &held),
+            "a handoff records no delivery, so a sent finding is in it"
+        );
+        draft.put_in(Destination::Forge, &sent, &held).unwrap();
+        assert!(draft.is_selected(Destination::Forge, &sent, &held));
+        assert_eq!(
+            draft.saved_left_out().count(),
+            0,
+            "sending again is not saved"
+        );
+        // Once the submission carried it, it is held again.
+        draft.settle_send_again(std::slice::from_ref(&sent));
+        assert_eq!(
+            draft.inclusion(Destination::Forge, &sent, &held),
+            Some(Inclusion::Delivered(Delivery::Sent))
+        );
+        // Leaving a put-in finding out takes it out again.
+        draft.put_in(Destination::Forge, &sent, &held).unwrap();
+        draft.leave_out(Destination::Forge, &sent).unwrap();
+        assert_eq!(
+            draft.inclusion(Destination::Forge, &sent, &held),
+            Some(Inclusion::LeftOut)
+        );
+    }
+
+    #[test]
+    fn a_finding_in_a_not_confirmed_attempt_is_held_until_the_attempt_is_settled() {
+        let mut draft = draft();
+        let unsure = written(&mut draft, "unsure");
+        let mut held = Delivered::none();
+        held.hold(unsure.clone(), Delivery::NotConfirmed);
+        assert_eq!(
+            draft.inclusion(Destination::Forge, &unsure, &held),
+            Some(Inclusion::Delivered(Delivery::NotConfirmed))
+        );
+        assert!(draft.selected(Destination::Forge, &held).is_empty());
+        // Settled as not on the forge: nothing holds it, and it is back in
+        // without the reviewer doing anything.
+        assert!(draft.is_selected(Destination::Forge, &unsure, &Delivered::none()));
+        // Sent wins over not confirmed.
+        held.hold(unsure.clone(), Delivery::Sent);
+        held.hold(unsure.clone(), Delivery::NotConfirmed);
+        assert_eq!(held.of(&unsure), Some(Delivery::Sent));
     }
 
     #[test]

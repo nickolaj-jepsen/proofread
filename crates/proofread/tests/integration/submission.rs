@@ -359,9 +359,15 @@ fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Select a finding for GitHub with the pointer, from the shown draft.
-fn select(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+/// Press a finding's GitHub control with the pointer, from the shown draft:
+/// it leaves a finding out of the review, or puts it back.
+fn leave_out(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     click(cx, handle, &format!("proofread-draft-select/{id}"));
+}
+
+/// The same control, pressed to put a finding back (or in again).
+fn put_back(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    leave_out(cx, handle, id);
 }
 
 /// Open the submission dialog from the keyboard.
@@ -427,9 +433,7 @@ fn everything_received(github: &GitHub) -> String {
 }
 
 #[gpui_kit::test]
-fn only_the_selected_finding_is_submitted_at_the_pinned_head_with_its_verdict(
-    cx: &mut TestAppContext,
-) {
+fn only_the_selection_is_submitted_at_the_pinned_head_with_its_verdict(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
     let Reviewer {
         github,
@@ -453,26 +457,26 @@ fn only_the_selected_finding_is_submitted_at_the_pinned_head_with_its_verdict(
         for words in [FIRST, SECOND] {
             let row = rows.iter().find(|row| row.contains(words)).expect("a row");
             assert!(
-                row.contains("Not selected for GitHub"),
-                "a new finding is not selected, in words: {row}"
+                row.contains("Selected for GitHub"),
+                "a new finding is in the selection without any action, in words: {row}"
             );
         }
         assert!(
             label_of(window, "proofread-draft-heading")
                 .unwrap()
-                .contains("0 selected for GitHub")
+                .contains("2 selected for GitHub")
         );
     })
     .unwrap();
 
-    // Only the first goes to GitHub.
-    select(cx, handle, "finding-1");
+    // Only the first goes to GitHub: the reviewer leaves the second out.
+    leave_out(cx, handle, "finding-2");
     cx.update_window(handle, |_, window, _| {
         let rows = labels_of(window, Role::ListItem);
         let first = rows.iter().find(|row| row.contains(FIRST)).unwrap();
         let second = rows.iter().find(|row| row.contains(SECOND)).unwrap();
         assert!(first.contains("Selected for GitHub"), "{first}");
-        assert!(second.contains("Not selected for GitHub"), "{second}");
+        assert!(second.contains("Left out of the GitHub review"), "{second}");
     })
     .unwrap();
 
@@ -588,13 +592,17 @@ fn only_the_selected_finding_is_submitted_at_the_pinned_head_with_its_verdict(
         "the second finding is in no request at all: {all}"
     );
 
-    // Both originals are still in the private draft, and neither is selected.
+    // Both originals are still in the private draft: the first was sent, the
+    // second was left out.
     cx.update_window(handle, |_, window, _| {
         let rows = labels_of(window, Role::ListItem);
-        for words in [FIRST, SECOND] {
-            let row = rows.iter().find(|row| row.contains(words)).expect("kept");
-            assert!(row.contains("Not selected for GitHub"), "{row}");
-        }
+        let first = rows.iter().find(|row| row.contains(FIRST)).expect("kept");
+        assert!(
+            first.contains("Not selected: already sent to GitHub"),
+            "{first}"
+        );
+        let second = rows.iter().find(|row| row.contains(SECOND)).expect("kept");
+        assert!(second.contains("Left out of the GitHub review"), "{second}");
         assert_eq!(
             window.find("proofread-draft-toggle").label(),
             Some("Private draft, 2 private findings")
@@ -807,8 +815,6 @@ fn findings_on_the_comparison_and_on_a_file_are_sent_in_the_summary_as_the_previ
     write_with(cx, handle, "ctrl-alt-c", "GENERAL: split this up.");
     write_with(cx, handle, "ctrl-alt-f", "FILE: this file needs a header.");
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
-    select(cx, handle, "finding-2");
 
     prepare(cx, handle, "request-changes", Some("Some changes please."));
     preview(cx, handle);
@@ -867,7 +873,6 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
 
     prepare(cx, handle, "comment", Some("Kept for later."));
     preview(cx, handle);
@@ -955,7 +960,6 @@ fn a_pull_request_that_moved_pauses_the_submission_and_an_update_resumes_it_at_t
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
 
     // Someone pushes before the reviewer submits.
     github.advance(pushed_pull_request());
@@ -1100,7 +1104,6 @@ fn a_finding_whose_line_was_not_found_after_an_update_cannot_be_submitted(cx: &m
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
     github.advance(rewritten_pull_request());
     update_review(cx, handle);
     show_draft(cx, handle);
@@ -1161,7 +1164,6 @@ fn a_line_outside_githubs_diff_is_named_and_blocked_never_moved_elsewhere(cx: &m
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
     prepare(cx, handle, "comment", Some("Have a look."));
     press(cx, handle, "ctrl-enter");
     settle_until(cx, handle, |window| {
@@ -1233,7 +1235,6 @@ fn a_line_githubs_own_answer_refuses_is_shown_and_the_draft_is_kept(cx: &mut Tes
     github.reject_reviews_with(422, "Line could not be resolved");
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
     prepare(cx, handle, "request-changes", Some("Please look."));
     preview(cx, handle);
     confirm(cx, handle);
@@ -1278,7 +1279,6 @@ fn a_review_github_refuses_is_never_shown_as_submitted_and_a_retry_sends_once(
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
     github.reject_reviews_with(422, "Can not approve your own pull request");
     prepare(cx, handle, "approve", Some("Looks good."));
     preview(cx, handle);
@@ -1336,7 +1336,6 @@ fn a_dropped_connection_is_not_known_to_have_been_received_and_nothing_is_resent
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
     github.on_review(ReplyBehavior::Drop);
     prepare(cx, handle, "comment", Some("Hello."));
     preview(cx, handle);
@@ -1368,7 +1367,10 @@ fn a_dropped_connection_is_not_known_to_have_been_received_and_nothing_is_resent
     cx.update_window(handle, |_, window, _| {
         let rows = labels_of(window, Role::ListItem);
         let row = rows.iter().find(|row| row.contains(FIRST)).unwrap();
-        assert!(row.contains("Selected for GitHub"), "kept selected: {row}");
+        assert!(
+            row.contains("Not selected: an earlier attempt may have reached GitHub"),
+            "out of the selection until the attempt is settled: {row}"
+        );
     })
     .unwrap();
 }
@@ -1413,7 +1415,6 @@ fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestA
     open_pull_request(cx, handle);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
     prepare(cx, handle, "comment", Some("Anonymous so far."));
     press(cx, handle, "ctrl-enter");
     cx.update_window(handle, |_, window, _| {
@@ -1500,7 +1501,7 @@ fn the_selection_and_the_summary_survive_a_restart_and_the_verdict_is_chosen_aga
     press(cx, handle, "]");
     write_line(cx, handle, SECOND);
     show_draft(cx, handle);
-    select(cx, handle, "finding-2");
+    leave_out(cx, handle, "finding-1");
     prepare(
         cx,
         handle,
@@ -1519,7 +1520,7 @@ fn the_selection_and_the_summary_survive_a_restart_and_the_verdict_is_chosen_aga
             let rows = labels_of(window, Role::ListItem);
             let first = rows.iter().find(|row| row.contains(FIRST)).unwrap();
             let second = rows.iter().find(|row| row.contains(SECOND)).unwrap();
-            assert!(first.contains("Not selected for GitHub"), "{first}");
+            assert!(first.contains("Left out of the GitHub review"), "{first}");
             assert!(second.contains("Selected for GitHub"), "{second}");
             assert!(
                 label_of(window, "proofread-draft-heading")
@@ -1558,9 +1559,22 @@ fn a_review_is_selected_chosen_and_confirmed_from_the_keyboard_alone(cx: &mut Te
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     press(cx, handle, "ctrl-alt-d");
-    // Select it with Tab and Enter.
+    // Leave it out with Tab and Enter, and put it back with Enter again.
     cx.update_window(handle, |_, window, cx| {
         tab_to(window, cx, "proofread-draft-select/finding-1");
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let rows = labels_of(window, Role::ListItem);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(FIRST) && row.contains("Left out of the GitHub review")),
+            "{rows:?}"
+        );
         window.press("enter", cx);
         window.render_frame(cx);
     })
@@ -1626,7 +1640,6 @@ fn a_long_preview_scrolls_inside_the_dialog_at_the_smallest_window(cx: &mut Test
     let long = "a long line of review words, ".repeat(16);
     write_line(cx, handle, &long);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
     press(cx, handle, "escape");
     cx.simulate_window_resize(
         handle,
@@ -1824,7 +1837,7 @@ fn first_of_two_sent(cx: &mut TestAppContext, github: GitHub) -> Reviewer {
     press(cx, handle, "]");
     write_line(cx, handle, SECOND);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
+    leave_out(cx, handle, "finding-2");
     prepare(cx, handle, "approve", None);
     preview(cx, handle);
     confirm(cx, handle);
@@ -1832,10 +1845,9 @@ fn first_of_two_sent(cx: &mut TestAppContext, github: GitHub) -> Reviewer {
     reviewer
 }
 
-/// Submit `finding` with the verdict Comment and a summary, from the draft.
-fn submit_comment(cx: &mut TestAppContext, handle: AnyWindowHandle, finding: &str, summary: &str) {
+/// Submit the selection with the verdict Comment and a summary, from the draft.
+fn submit_comment(cx: &mut TestAppContext, handle: AnyWindowHandle, summary: &str) {
     show_draft(cx, handle);
-    select(cx, handle, finding);
     prepare(cx, handle, "comment", Some(summary));
     preview(cx, handle);
     confirm(cx, handle);
@@ -1854,7 +1866,7 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
         let row = draft_row(window, FIRST);
         assert!(row.contains("Sent to GitHub"), "{row}");
         assert!(
-            row.contains("Not selected for GitHub"),
+            row.contains("Not selected: already sent to GitHub"),
             "a sent finding is not selected again: {row}"
         );
         assert!(
@@ -1890,7 +1902,10 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
             first.contains("#pullrequestreview-7000"),
             "the link: {first}"
         );
-        assert!(first.contains("Not selected for GitHub"), "{first}");
+        assert!(
+            first.contains("Not selected: already sent to GitHub"),
+            "{first}"
+        );
         assert!(second.contains("Private: never sent"), "{second}");
     })
     .unwrap();
@@ -1927,7 +1942,9 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
     close_dialog(&mut app, handle);
 
     // A second submission of only the second finding sends only the second.
-    submit_comment(&mut app, handle, "finding-2", "The second one.");
+    show_draft(&mut app, handle);
+    put_back(&mut app, handle, "finding-2");
+    submit_comment(&mut app, handle, "The second one.");
     let bodies = posted(&github);
     assert_eq!(bodies.len(), 2, "one review each, nothing resent");
     let second = bodies[1].to_string();
@@ -1959,7 +1976,7 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
         let row = draft_row(window, "reworded after sending");
         assert!(row.contains("Edited since it was sent"), "{row}");
         assert!(
-            row.contains("Not selected for GitHub"),
+            row.contains("Not selected: already sent to GitHub"),
             "editing does not select it: {row}"
         );
     })
@@ -2024,7 +2041,7 @@ fn selecting_a_sent_finding_again_on_purpose_warns_in_the_row_and_the_preview(
     } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
     let (mut app, handle) = restart(cx, &environment);
     show_draft(&mut app, handle);
-    select(&mut app, handle, "finding-1");
+    put_back(&mut app, handle, "finding-1");
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
         assert!(row.contains("Selected for GitHub"), "{row}");
@@ -2061,6 +2078,10 @@ fn selecting_a_sent_finding_again_on_purpose_warns_in_the_row_and_the_preview(
         assert!(
             row.contains("Sent to GitHub 2 times"),
             "listed each time: {row}"
+        );
+        assert!(
+            row.contains("Not selected: already sent to GitHub"),
+            "putting it in was for that submission only: {row}"
         );
     })
     .unwrap();
@@ -2111,7 +2132,7 @@ fn a_review_github_refused_is_remembered_as_not_submitted_and_never_as_sent(
         ..
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
-    submit_comment(cx, handle, "finding-1", "Please look.");
+    submit_comment(cx, handle, "Please look.");
     assert_eq!(records(&environment)[0]["state"], "not-submitted");
     let (mut app, handle) = restart(cx, &environment);
     open_history(&mut app, handle);
@@ -2152,7 +2173,7 @@ fn dropped_and_restarted(
         handle,
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
-    submit_comment(cx, handle, "finding-1", "Please look.");
+    submit_comment(cx, handle, "Please look.");
     assert_eq!(records(&environment)[0]["state"], "not-confirmed");
     let (app, handle) = restart(cx, &environment);
     (github, environment, app, handle)
@@ -2183,6 +2204,10 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
         assert!(row.contains("Not confirmed:"), "{row}");
+        assert!(
+            row.contains("Not selected: an earlier attempt may have reached GitHub"),
+            "{row}"
+        );
         assert!(!row.contains("Sent to GitHub on"), "{row}");
         assert!(
             label_of(window, "proofread-draft-heading")
@@ -2191,7 +2216,9 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
         );
     })
     .unwrap();
-    // Submitting again says so, in the dialog and in the preview.
+    // Submitting again is the reviewer's choice, and says so in the dialog and
+    // in the preview.
+    put_back(&mut app, handle, "finding-1");
     prepare(&mut app, handle, "comment", Some("Trying again."));
     app.update_window(handle, |_, window, _| {
         let uncertain = label_of(window, "proofread-submission-uncertain").unwrap();
@@ -2232,7 +2259,10 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
         assert!(row.contains("Sent to GitHub"), "{row}");
-        assert!(row.contains("Not selected for GitHub"), "released: {row}");
+        assert!(
+            row.contains("Not selected: already sent to GitHub"),
+            "out of the selection: {row}"
+        );
     })
     .unwrap();
 }
@@ -2295,7 +2325,6 @@ fn an_application_that_ended_while_github_held_the_answer_reopens_with_it_not_co
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
     prepare(cx, handle, "comment", Some("Please look."));
     preview(cx, handle);
 
@@ -2422,7 +2451,7 @@ fn an_unreadable_publication_file_is_kept_reported_and_nothing_is_submitted_over
     .unwrap();
     close_history(&mut app, handle);
     show_draft(&mut app, handle);
-    select(&mut app, handle, "finding-2");
+    put_back(&mut app, handle, "finding-2");
     press(&mut app, handle, "ctrl-alt-s");
     app.run_until_parked();
     app.update_window(handle, |_, window, cx| {
@@ -2543,8 +2572,8 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
 
     // The first finding goes to GitHub, the second to a handoff.
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
-    click(cx, handle, "proofread-draft-handoff/finding-2");
+    leave_out(cx, handle, "finding-2");
+    click(cx, handle, "proofread-draft-handoff/finding-1");
     prepare(cx, handle, "comment", Some("One question."));
     preview(cx, handle);
     confirm(cx, handle);
@@ -2620,7 +2649,7 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
             "{first}"
         );
         assert!(
-            first.contains("Not selected for GitHub"),
+            first.contains("Not selected: already sent to GitHub"),
             "the sent finding is no longer selected for the forge: {first}"
         );
         assert!(second.contains("Private: never sent"), "{second}");
@@ -2749,7 +2778,6 @@ fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewe
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
     github.advance(rewritten_pull_request());
     update_review(cx, handle);
 
@@ -2758,8 +2786,8 @@ fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewe
         let summary = label_of(window, "proofread-update-summary").expect("the update summary");
         assert!(
             summary.contains(
-                "1 finding selected before the update is no longer placed and was not carried \
-                 into this review"
+                "1 finding in the GitHub review before the update is no longer placed and was \
+                 left out of it"
             ) && summary.contains("FIRST: why are there two readers"),
             "{summary}"
         );
@@ -2772,7 +2800,7 @@ fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewe
         let narrowed = label_of(window, "proofread-submission-narrowed")
             .expect("the dialog says the selection was narrowed");
         assert!(
-            narrowed.contains("no longer placed and was not carried into this review")
+            narrowed.contains("no longer placed and was left out of it")
                 && narrowed.contains("FIRST: why are there two readers"),
             "{narrowed}"
         );
@@ -2801,7 +2829,6 @@ fn a_server_error_on_submit_is_said_in_one_clear_sentence_with_its_status(cx: &m
     github.reject_reviews_with(500, "Server Error");
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    select(cx, handle, "finding-1");
     prepare(cx, handle, "comment", Some("Please look."));
     preview(cx, handle);
     confirm(cx, handle);

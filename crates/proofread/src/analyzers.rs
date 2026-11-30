@@ -119,7 +119,7 @@ pub(crate) fn applied(title: &str, applied: &Applied) -> String {
     }
     if findings.left > 0 {
         extras.push(format!(
-            "{} left as you have {} (changed, removed, selected or sent)",
+            "{} left as you have {} (changed, removed or sent)",
             findings.left,
             if findings.left == 1 { "it" } else { "them" },
         ));
@@ -328,7 +328,7 @@ mod tests {
         done.marks.held = 1;
         let text = applied("Lint", &done);
         assert!(
-            text.contains("1 left as you have it (changed, removed, selected or sent)"),
+            text.contains("1 left as you have it (changed, removed or sent)"),
             "{text}"
         );
         assert!(

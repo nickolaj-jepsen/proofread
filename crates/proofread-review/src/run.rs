@@ -201,7 +201,7 @@ pub struct RunRecord {
     /// Findings it withdrew, which the reviewer had not touched.
     pub findings_withdrawn: usize,
     /// Findings whose update or withdrawal it asked for that were left as the
-    /// reviewer has them (changed, removed, selected or sent).
+    /// reviewer has them (changed, removed or sent).
     pub findings_left: usize,
     /// Files it asked to mark that the reviewer had unreviewed, left so.
     pub marks_held: usize,

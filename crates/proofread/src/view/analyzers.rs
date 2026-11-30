@@ -450,7 +450,7 @@ impl Proofread {
             })
             .tooltip(
                 "Run a trusted analyzer on this review in the background. Its findings are \
-                 private to you and selected for nothing. Ctrl+Alt+A",
+                 private to you and in the selection like any finding of yours. Ctrl+Alt+A",
             )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.open_analyzers(window, cx);
@@ -495,8 +495,8 @@ impl Proofread {
                 .child(
                     "An analyzer is a plugin you trust with this review. It runs in the \
                      background while you keep reading and writing. What it adds is private to \
-                     you, attributed to it, and selected for nothing: it never sends anything, \
-                     chooses a verdict or asks you about each item. Its coverage marks follow \
+                     you, attributed to it, and in the selection like any finding of yours: it \
+                     never sends anything, chooses a verdict or asks you about each item. Its coverage marks follow \
                      your coverage setting and appear in the total under its name.",
                 ),
         );

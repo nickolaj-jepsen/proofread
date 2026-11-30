@@ -34,7 +34,7 @@ use gpui_kit::{
 use proofread_extensions::{HandoffDocument, HandoffFormat, HandoffState};
 use proofread_review::{
     BranchComparisonMode, Destination, FindingId, HandoffComparison, HandoffRemote,
-    HandoffRepository, HandoffRequest, HandoffRevisions,
+    HandoffRepository, HandoffRequest, HandoffRevisions, Inclusion,
 };
 
 use super::*;
@@ -142,31 +142,31 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 impl Proofread {
-    /// How many findings are selected for the handoff.
+    /// How many findings are in the handoff's selection.
     pub(super) fn selected_for_handoff(&self) -> usize {
-        self.review
-            .findings
-            .draft()
-            .map_or(0, |draft| draft.selected(Destination::Handoff).len())
+        self.review.findings.selected(Destination::Handoff).len()
     }
 
-    /// Choose or release a finding for the handoff.
+    /// Leave a finding out of the handoff, or put it back.
     pub(super) fn toggle_handoff_selection(&mut self, id: &FindingId, cx: &mut Context<Self>) {
-        let Some(draft) = self.review.findings.draft() else {
+        let Some(state) = self.review.findings.inclusion(Destination::Handoff, id) else {
             return;
         };
-        let chosen = !draft.is_selected(Destination::Handoff, id);
-        if self.review.findings.select_for_handoff(id, chosen).is_ok()
-            && self.review.findings.notice().is_none()
-        {
-            self.review.findings.say(if chosen {
+        let leaving = state == Inclusion::In;
+        let result = if leaving {
+            self.review.findings.leave_out(Destination::Handoff, id)
+        } else {
+            self.review.findings.put_in(Destination::Handoff, id)
+        };
+        if result.is_ok() && self.review.findings.notice().is_none() {
+            self.review.findings.say(if leaving {
+                "Left out of the handoff.".to_owned()
+            } else {
                 format!(
-                    "Selected for the handoff. Nothing is sent or started; the {} selection is \
-                     not changed.",
+                    "Back in the handoff. Nothing is sent or started; the {} selection is not \
+                     changed.",
                     self.opened_provider_title(cx)
                 )
-            } else {
-                "No longer selected for the handoff.".to_owned()
             });
         }
         cx.notify();
@@ -602,11 +602,7 @@ impl Proofread {
         let state = host.handoff_state();
         let formats = host.handoff_formats();
         let format = self.handoff_format(cx);
-        let selected = self
-            .review
-            .findings
-            .draft()
-            .map_or_else(Vec::new, |draft| draft.selected(Destination::Handoff));
+        let selected = self.review.findings.selected(Destination::Handoff);
         let desired = self.desired_handoff();
         let document = self.current_handoff(cx);
 
@@ -661,7 +657,7 @@ impl Proofread {
 
         // What is being handed off, and where the words come from.
         let count_words = if selected.is_empty() {
-            "No findings are selected for the handoff. Select findings in the private draft \
+            "No findings are in the handoff. Write one, or put one back in the private draft \
              (Ctrl+Alt+D); Copy and Save are not available until one is."
                 .to_owned()
         } else {

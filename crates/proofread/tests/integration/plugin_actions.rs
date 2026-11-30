@@ -2022,11 +2022,12 @@ fn an_effect_outside_the_closed_set_is_refused_and_nothing_is_selected_or_change
             "{notice}"
         );
         assert!(
-            draft_row_with(window, "Rename this module.").contains("Not selected for the handoff")
+            draft_row_with(window, "Rename this module.").contains("Selected for the handoff"),
+            "the selection is as it was"
         );
     })
     .unwrap();
-    assert_eq!(world.draft_text(), before, "nothing was selected");
+    assert_eq!(world.draft_text(), before, "no selection changed");
 }
 
 #[gpui_kit::test]
@@ -2151,16 +2152,16 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     let selection = |window: &Window| {
         let row = draft_row_with(window, "Rename this module.");
         (
-            row.contains("Not selected for GitHub"),
-            row.contains("Not selected for the handoff"),
+            row.contains("Selected for GitHub"),
+            row.contains("Selected for the handoff"),
         )
     };
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(selection(window), (true, true));
+        assert_eq!(selection(window), (true, true), "in both selections");
     })
     .unwrap();
 
-    // Using the plugin's actions selects nothing and sends nothing.
+    // Using the plugin's actions changes no selection and sends nothing.
     click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, TODO));
     settle_until(cx, handle, |window| {
         notice_of(window).is_some_and(|text| text.starts_with("Copied the text from"))
@@ -2169,17 +2170,18 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
         assert_eq!(
             selection(window),
             (true, true),
-            "still private and unselected"
+            "still private, and in both selections as before"
         );
         assert_eq!(listed_paths(window), [DOCS], "the filter is still on");
     })
     .unwrap();
     assert!(github.writes().is_empty());
 
-    // The reviewer's own controls still decide what is shared.
-    click(cx, handle, &format!("proofread-draft-select/{id}"));
+    // The reviewer's own controls still decide what is shared: leaving the
+    // finding out of the handoff is theirs to do, and leaves GitHub's alone.
+    click(cx, handle, &format!("proofread-draft-handoff/{id}"));
     cx.update_window(handle, |_, window, _| {
-        assert!(draft_row_with(window, "Rename this module.").contains("Selected for GitHub"));
+        assert_eq!(selection(window), (true, false));
     })
     .unwrap();
     begin_submission(cx, handle);
@@ -2241,6 +2243,10 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     // The handoff is still copied or saved only when the reviewer says so.
     cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into())));
     click(cx, handle, &format!("proofread-draft-handoff/{id}"));
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(selection(window), (false, true), "put back for the handoff");
+    })
+    .unwrap();
     press(cx, handle, "ctrl-alt-e");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-handoff").is_some()

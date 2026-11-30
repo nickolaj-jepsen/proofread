@@ -676,7 +676,7 @@ fn a_run_adds_attributed_private_findings_and_named_coverage_in_the_background(
                 row.contains("From Example analyzer (plugin) · run 1"),
                 "attributed to the analyzer, not the reviewer: {row}"
             );
-            assert!(row.contains("Not selected for the handoff"), "{row}");
+            assert!(row.contains("Selected for the handoff"), "{row}");
         }
         assert!(
             total(window).is_some_and(|text| text.contains("2 by Example analyzer")),
@@ -1962,15 +1962,14 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
                 "{row}"
             );
             assert!(
-                row.contains("Not selected for GitHub")
-                    && row.contains("Not selected for the handoff"),
-                "{row}"
+                row.contains("Selected for GitHub") && row.contains("Selected for the handoff"),
+                "a contributed finding is in both selections like any other: {row}"
             );
         }
         let heading = label_of(window, "proofread-draft-heading").unwrap();
         assert!(
-            heading.contains("0 selected for GitHub")
-                && heading.contains("0 selected for the handoff"),
+            heading.contains("2 selected for GitHub")
+                && heading.contains("2 selected for the handoff"),
             "{heading}"
         );
         assert_eq!(
@@ -1980,7 +1979,7 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
     })
     .unwrap();
 
-    // The submission dialog has no verdict chosen and nothing selected.
+    // The submission dialog has no verdict chosen, though the findings are in.
     press(cx, handle, "ctrl-alt-s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-submission").is_some()
@@ -1992,7 +1991,7 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
         );
         assert_eq!(
             label_of(window, "proofread-submission-selected").as_deref(),
-            Some("No findings selected. A verdict can be submitted on its own.")
+            Some("2 findings selected for GitHub:")
         );
         assert_eq!(
             label_of(window, "proofread-submission-blocked").as_deref(),
@@ -2002,7 +2001,7 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
     .unwrap();
     press(cx, handle, "escape");
 
-    // The handoff has nothing selected either.
+    // The handoff has them too, and exporting is the reviewer's to do.
     press(cx, handle, "ctrl-alt-e");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-handoff").is_some()
@@ -2011,7 +2010,7 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
         assert!(
             label_of(window, "proofread-handoff-selected")
                 .unwrap()
-                .starts_with("No findings are selected for the handoff"),
+                .starts_with("2 findings selected for the handoff"),
         );
     })
     .unwrap();
@@ -2029,7 +2028,7 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
 }
 
 #[gpui_kit::test]
-fn findings_from_an_analyzer_are_selected_and_sent_like_any_other_when_the_reviewer_says_so(
+fn findings_from_an_analyzer_are_in_the_selection_like_any_other_and_the_reviewer_can_leave_one_out(
     cx: &mut TestAppContext,
 ) {
     let github = GitHub::serving([pull_request()]);
@@ -2045,13 +2044,26 @@ fn findings_from_an_analyzer_are_selected_and_sent_like_any_other_when_the_revie
             finding_with(window, "A TODO was added")
         })
         .unwrap();
-    click(cx, handle, &format!("proofread-draft-select/{id}"));
     cx.update_window(handle, |_, window, _| {
         let row = draft_rows(window)
             .into_iter()
             .find(|row| row.contains("A TODO was added"))
             .unwrap();
         assert!(row.contains("Selected for GitHub"), "{row}");
+        assert!(
+            label_of(window, "proofread-draft-heading")
+                .unwrap()
+                .contains("2 selected for GitHub")
+        );
+    })
+    .unwrap();
+    click(cx, handle, &format!("proofread-draft-select/{id}"));
+    cx.update_window(handle, |_, window, _| {
+        let row = draft_rows(window)
+            .into_iter()
+            .find(|row| row.contains("A TODO was added"))
+            .unwrap();
+        assert!(row.contains("Left out of the GitHub review"), "{row}");
         assert!(
             label_of(window, "proofread-draft-heading")
                 .unwrap()
@@ -2242,7 +2254,7 @@ fn a_later_run_updates_and_withdraws_its_own_untouched_findings_and_may_contribu
 }
 
 #[gpui_kit::test]
-fn a_finding_the_reviewer_edited_or_selected_is_not_overwritten_or_withdrawn_and_inspect_says_so(
+fn a_finding_the_reviewer_edited_is_not_overwritten_or_withdrawn_but_leaving_one_out_is_not_touching_it(
     cx: &mut TestAppContext,
 ) {
     let repository = Repository::new();
@@ -2255,20 +2267,24 @@ fn a_finding_the_reviewer_edited_or_selected_is_not_overwritten_or_withdrawn_and
     let note = id_of(cx, handle, "Round 1");
     let temp = id_of(cx, handle, "Temporary note");
     edit_finding(cx, handle, &note, "My own words about this.");
+    // Leaving a finding out of a destination is not touching it: the run may
+    // still withdraw it.
     click(cx, handle, &format!("proofread-draft-handoff/{temp}"));
 
     run(cx, handle, ANALYZER);
     wait_for_status(
         cx,
         handle,
-        "2 left as you have them (changed, removed, selected or sent)",
+        "withdrew 1 finding \u{b7} 1 left as you have it (changed, removed or sent)",
     );
     cx.update_window(handle, |_, window, _| {
         assert!(row_with(window, "My own words about this.").is_some());
         assert!(row_with(window, "Round 2").is_none(), "not overwritten");
-        let kept = row_with(window, "Temporary note, round 1.").expect("not withdrawn");
-        assert!(kept.contains("Selected for the handoff"), "{kept}");
-        assert_eq!(draft_count(window), "Private draft, 2 private findings");
+        assert!(
+            row_with(window, "Temporary note, round 1.").is_none(),
+            "withdrawn although the reviewer had left it out of the handoff"
+        );
+        assert_eq!(draft_count(window), "Private draft, 1 private finding");
     })
     .unwrap();
 
@@ -2285,12 +2301,12 @@ fn a_finding_the_reviewer_edited_or_selected_is_not_overwritten_or_withdrawn_and
             said.contains("it says \u{201c}My own words about this.\u{201d}"),
             "{said}"
         );
-        let withdrawn = effect_with(window, "withdrew a finding you had touched");
         assert!(
-            withdrawn.contains("selected by you for a handoff"),
-            "{withdrawn}"
+            window
+                .find_all_by_label("withdrew a finding you had touched")
+                .is_empty(),
+            "the finding that was only left out was not touched"
         );
-        assert!(withdrawn.contains("nothing was removed"), "{withdrawn}");
     })
     .unwrap();
     // The reviewer removes it: it stays removed, and a withdrawal of it is
@@ -2321,8 +2337,9 @@ fn a_finding_that_was_sent_is_not_overwritten_and_inspect_says_where_and_when(
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added 2 findings");
     show_draft(cx, handle);
-    let note = id_of(cx, handle, "Round 1");
-    click(cx, handle, &format!("proofread-draft-select/{note}"));
+    let temp = id_of(cx, handle, "Temporary note");
+    // Only the first goes to GitHub; the run may still withdraw the other.
+    click(cx, handle, &format!("proofread-draft-select/{temp}"));
     press(cx, handle, "ctrl-alt-s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-submission").is_some()
@@ -2564,6 +2581,7 @@ fn inspect_says_where_each_effect_of_a_run_stands_now(cx: &mut TestAppContext) {
     let todo = id_of(cx, handle, "A TODO was added");
     let summary = id_of(cx, handle, "Read ");
     edit_finding(cx, handle, &fixme, "I will write this guide myself.");
+    // Leaving it out of the handoff is not touching it.
     click(cx, handle, &format!("proofread-draft-handoff/{todo}"));
     click(cx, handle, &format!("proofread-draft-remove/{summary}"));
     open_file(cx, handle, CLEAN);
@@ -2595,7 +2613,7 @@ fn inspect_says_where_each_effect_of_a_run_stands_now(cx: &mut TestAppContext) {
         assert!(facts.iter().any(|fact| fact.starts_with("Ran on revisions ")), "{facts:#?}");
         assert!(facts.iter().any(|fact| fact == "Outcome: applied"), "{facts:#?}");
         let todo = effect_with(window, "A TODO was added");
-        assert!(todo.contains("selected by you for a handoff"), "{todo}");
+        assert!(todo.contains("still as Example analyzer wrote it"), "{todo}");
         let fixme = effect_with(window, "still has a FIXME");
         assert!(fixme.contains("edited by you"), "{fixme}");
         assert!(fixme.contains("Example analyzer wrote \u{201c}docs/guide.md still has a FIXME.\u{201d}; now it says \u{201c}I will write this guide myself.\u{201d}"), "{fixme}");
@@ -2973,8 +2991,9 @@ fn a_sent_finding_is_kept_by_an_undo_which_changes_nothing_on_github(cx: &mut Te
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added 2 findings, marked 1 file reviewed");
     show_draft(cx, handle);
-    let todo = id_of(cx, handle, "A TODO was added");
-    click(cx, handle, &format!("proofread-draft-select/{todo}"));
+    // Only the TODO goes to GitHub; the other finding stays private.
+    let read = id_of(cx, handle, "Read ");
+    click(cx, handle, &format!("proofread-draft-select/{read}"));
     press(cx, handle, "ctrl-alt-s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-submission").is_some()

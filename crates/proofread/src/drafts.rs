@@ -123,9 +123,10 @@ impl DraftStore {
         for (id, placement) in carried {
             let _ = draft.restore_carried(&id, placement);
         }
-        // What was chosen for a destination, and the summary being written for
-        // it. A destination this build does not know is skipped; a finding
-        // that is gone or has no place is not chosen.
+        // What was left out of a destination, and the summary being written for
+        // it. A destination this build does not know is skipped; a finding that
+        // is gone is not left out. The `selections` of the earlier format are
+        // read and dropped: what was chosen then is not what is left out now.
         draft.restore_contributions(
             document
                 .contributed
@@ -143,7 +144,7 @@ impl DraftStore {
                 .collect(),
         );
         draft.restore_submission(
-            document.selections.into_iter().filter_map(|(token, ids)| {
+            document.left_out.into_iter().filter_map(|(token, ids)| {
                 Some((
                     Destination::from_token(&token)?,
                     ids.into_iter().map(FindingId::new).collect(),
@@ -327,11 +328,15 @@ struct Document {
     next: u64,
     /// Parsed one by one, so one bad finding is dropped alone.
     findings: Vec<serde_json::Value>,
-    /// The findings chosen for each destination, by destination token. Absent
-    /// in a draft written before findings could be chosen, which is how every
-    /// older draft reads.
+    /// The findings left out of each destination, by destination token. Absent
+    /// until the reviewer leaves one out.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    selections: BTreeMap<String, Vec<String>>,
+    left_out: BTreeMap<String, Vec<String>>,
+    /// What the reviewer chose, finding by finding, before selection became
+    /// everything not left out. It is still accepted so that such a file loads,
+    /// but nothing reads it and it is never written.
+    #[serde(default, rename = "selections", skip_serializing)]
+    _earlier_selections: Option<serde_json::Value>,
     /// The summary being written for each destination.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     summaries: BTreeMap<String, String>,
@@ -709,8 +714,9 @@ impl Document {
                 .iter()
                 .filter_map(|finding| serde_json::to_value(FindingField::of(finding)).ok())
                 .collect(),
-            selections: draft
-                .saved_selections()
+            _earlier_selections: None,
+            left_out: draft
+                .saved_left_out()
                 .map(|(destination, chosen)| {
                     (
                         destination.token().to_owned(),
@@ -1099,6 +1105,7 @@ impl FindingField {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proofread_review::Delivered;
 
     #[test]
     fn unsent_replies_are_kept_beside_the_draft_without_touching_its_findings() {
@@ -1535,14 +1542,23 @@ mod tests {
         assert_eq!(loaded.findings().len(), 4);
     }
 
+    fn only_file(dir: &TempDir) -> PathBuf {
+        std::fs::read_dir(dir.path().join("drafts"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+    }
+
     #[test]
-    fn what_is_chosen_for_the_forge_and_its_summary_survive_and_older_drafts_choose_nothing() {
+    fn what_is_left_out_per_destination_and_the_summary_survive() {
         let dir = TempDir::new().unwrap();
         let mut saved = draft("main..topic");
         let first = saved.findings()[0].id().clone();
         let line = saved.findings()[2].id().clone();
-        saved.select(Destination::Forge, &first, true).unwrap();
-        saved.select(Destination::Forge, &line, true).unwrap();
+        saved.leave_out(Destination::Forge, &first).unwrap();
+        saved.leave_out(Destination::Handoff, &line).unwrap();
         saved
             .set_summary(Destination::Forge, "Two things\nto fix.")
             .unwrap();
@@ -1550,12 +1566,15 @@ mod tests {
         store.save(&saved).unwrap();
         let loaded = store.load(&saved.key());
         assert_eq!(loaded, saved);
-        assert!(loaded.is_selected(Destination::Forge, &first));
-        assert!(!loaded.is_selected(Destination::Forge, saved.findings()[1].id()));
+        let none = Delivered::none();
+        assert!(!loaded.is_selected(Destination::Forge, &first, &none));
+        assert!(loaded.is_selected(Destination::Handoff, &first, &none));
+        assert!(loaded.is_selected(Destination::Forge, &line, &none));
+        assert!(!loaded.is_selected(Destination::Handoff, &line, &none));
         assert_eq!(loaded.summary(Destination::Forge), "Two things\nto fix.");
 
-        // A draft with neither key, as every older draft is, loads with
-        // nothing chosen and no summary.
+        // A draft with nothing left out writes no such key, and loads with
+        // everything selected.
         let plain = draft("other");
         store.save(&plain).unwrap();
         let text = std::fs::read_dir(dir.path().join("drafts"))
@@ -1564,31 +1583,85 @@ mod tests {
             .find(|text| text.contains("\"other\""))
             .unwrap();
         assert!(
-            !text.contains("selections") && !text.contains("summaries"),
+            !text.contains("left_out") && !text.contains("selections"),
             "{text}"
         );
         let reread = store.load(&plain.key());
-        assert!(reread.selected(Destination::Forge).is_empty());
+        assert_eq!(reread.selected(Destination::Forge, &none).len(), 3);
         assert_eq!(reread.summary(Destination::Forge), "");
 
-        // A choice naming a finding the file no longer holds is dropped.
-        let mut value: serde_json::Value = serde_json::from_str(
-            &std::fs::read_dir(dir.path().join("drafts"))
-                .unwrap()
-                .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
-                .find(|text| text.contains("main..topic"))
-                .unwrap(),
-        )
-        .unwrap();
-        value["selections"]["forge"]
+        // A left-out entry naming a finding the file no longer holds, or a
+        // destination this build does not know, is dropped.
+        let path = store.file(&saved.key());
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        value["left_out"]["forge"]
             .as_array_mut()
             .unwrap()
             .push("finding-99".into());
-        value["selections"]["somewhere-else"] = serde_json::json!(["finding-1"]);
-        let path = store.file(&saved.key());
-        std::fs::write(path, value.to_string()).unwrap();
+        value["left_out"]["somewhere-else"] = serde_json::json!(["finding-1"]);
+        std::fs::write(&path, value.to_string()).unwrap();
         let tolerant = store.load(&saved.key());
-        assert_eq!(tolerant.selected(Destination::Forge).len(), 2);
+        assert_eq!(tolerant.selected(Destination::Forge, &none).len(), 2);
+        assert_eq!(tolerant.selected(Destination::Handoff, &none).len(), 2);
+    }
+
+    #[test]
+    fn a_draft_saved_before_selection_was_everything_not_left_out_loads_with_nothing_left_out() {
+        let dir = TempDir::new().unwrap();
+        let saved = draft("main..topic");
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let path = only_file(&dir);
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        // As the earlier build wrote it: the findings chosen, by destination.
+        value["selections"] = serde_json::json!({
+            "forge": ["finding-1"],
+            "handoff": ["finding-2", "finding-99"],
+            "somewhere-else": ["finding-3"],
+        });
+        value["summaries"] = serde_json::json!({"forge": "Kept."});
+        std::fs::write(&path, value.to_string()).unwrap();
+
+        let loaded = store.load(&saved.key());
+        let none = Delivered::none();
+        assert_eq!(loaded.findings().len(), 3, "the file is not refused");
+        for destination in [Destination::Forge, Destination::Handoff] {
+            assert_eq!(
+                loaded.selected(destination, &none).len(),
+                3,
+                "what was chosen then is not carried over: nothing is left out"
+            );
+        }
+        assert_eq!(loaded.saved_left_out().count(), 0);
+        assert_eq!(
+            loaded.summary(Destination::Forge),
+            "Kept.",
+            "the file's other keys are still read"
+        );
+
+        // Saving it again writes the new format, without the earlier key.
+        store.save(&loaded).unwrap();
+        let again = std::fs::read_to_string(only_file(&dir)).unwrap();
+        assert!(!again.contains("selections"), "{again}");
+    }
+
+    #[test]
+    fn a_draft_in_the_new_format_keeps_the_version_and_the_keys_an_older_reader_needs() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = draft("main..topic");
+        let id = saved.findings()[0].id().clone();
+        saved.leave_out(Destination::Forge, &id).unwrap();
+        saved.set_summary(Destination::Handoff, "Outcome").unwrap();
+        store(&dir).save(&saved).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(only_file(&dir)).unwrap()).unwrap();
+        assert_eq!(value["version"], 1, "not a newer version to refuse");
+        assert_eq!(value["left_out"]["forge"], serde_json::json!([id.as_str()]));
+        assert_eq!(value["summaries"]["handoff"], "Outcome");
+        assert!(value.get("selections").is_none());
+        assert_eq!(value["findings"].as_array().unwrap().len(), 3);
     }
 
     #[test]

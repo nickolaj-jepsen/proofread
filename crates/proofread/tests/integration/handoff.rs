@@ -352,23 +352,22 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
         for words in [FIRST, SECOND] {
             let row = row_with(window, words);
             assert!(
-                row.contains("Not selected for GitHub")
-                    && row.contains("Not selected for the handoff"),
-                "nothing is selected by default, for either destination, in words: {row}"
+                row.contains("Selected for GitHub") && row.contains("Selected for the handoff"),
+                "a finding just written is in both selections, in words: {row}"
             );
         }
     })
     .unwrap();
 
     // The first goes to GitHub only; the second to the handoff only.
-    click(cx, handle, "proofread-draft-select/finding-1");
-    click(cx, handle, "proofread-draft-handoff/finding-2");
+    click(cx, handle, "proofread-draft-select/finding-2");
+    click(cx, handle, "proofread-draft-handoff/finding-1");
     cx.update_window(handle, |_, window, _| {
         let first = row_with(window, FIRST);
         let second = row_with(window, SECOND);
         assert!(first.contains("Selected for GitHub"), "{first}");
-        assert!(first.contains("Not selected for the handoff"), "{first}");
-        assert!(second.contains("Not selected for GitHub"), "{second}");
+        assert!(first.contains("Left out of the handoff"), "{first}");
+        assert!(second.contains("Left out of the GitHub review"), "{second}");
         assert!(second.contains("Selected for the handoff"), "{second}");
         let heading = label_of(window, "proofread-draft-heading").unwrap();
         assert!(heading.contains("1 selected for GitHub"), "{heading}");
@@ -479,7 +478,7 @@ fn second_in_the_dialog(cx: &mut TestAppContext, reviewer: &Reviewer) {
     press(cx, handle, "]");
     write_line(cx, handle, SECOND);
     show_draft(cx, handle);
-    click(cx, handle, "proofread-draft-handoff/finding-2");
+    click(cx, handle, "proofread-draft-handoff/finding-1");
     begin_handoff(cx, handle);
     preview_holds(cx, handle, SECOND);
 }
@@ -554,7 +553,7 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
         let second = row_with(window, SECOND);
         assert!(second.contains("Private: never sent"), "{second}");
         assert!(second.contains("Selected for the handoff"), "{second}");
-        assert!(second.contains("Not selected for GitHub"), "{second}");
+        assert!(second.contains("Selected for GitHub"), "{second}");
     })
     .unwrap();
     let records = reviewer
@@ -624,17 +623,20 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn nothing_selected_means_nothing_to_copy_or_save_and_the_dialog_says_why(cx: &mut TestAppContext) {
+fn nothing_in_the_selection_means_nothing_to_copy_or_save_and_the_dialog_says_why(
+    cx: &mut TestAppContext,
+) {
     let github = GitHub::serving([pull_request()]);
     let reviewer = reviewer(cx, github, None);
     let handle = reviewer.handle;
     write_line(cx, handle, FIRST);
     click_when_shown(cx, handle);
+    click(cx, handle, "proofread-draft-handoff/finding-1");
     begin_handoff(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let selected = label_of(window, "proofread-handoff-selected").unwrap();
         assert!(
-            selected.starts_with("No findings are selected"),
+            selected.starts_with("No findings are in the handoff"),
             "{selected}"
         );
         assert!(label_of(window, "proofread-handoff-blocked").is_some());
@@ -660,7 +662,7 @@ fn click_when_shown(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     show_draft(cx, handle);
 }
 
-/// A reviewer whose bundled plugins were changed, with SECOND chosen.
+/// A reviewer whose bundled plugins were changed, with FIRST in the handoff.
 fn with_changed_formatter(cx: &mut TestAppContext, change: impl FnOnce(&Path)) -> Reviewer {
     let github = GitHub::serving([pull_request()]);
     let environment = Environment::new(github.url()).with_plugins(change);
@@ -668,7 +670,6 @@ fn with_changed_formatter(cx: &mut TestAppContext, change: impl FnOnce(&Path)) -
     let handle = reviewer.handle;
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    click(cx, handle, "proofread-draft-handoff/finding-1");
     reviewer
 }
 
@@ -888,9 +889,6 @@ fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_int
     press(cx, handle, "]");
     write_with(cx, handle, "ctrl-alt-f", "About the rename.");
     show_draft(cx, handle);
-    for id in 1..=5 {
-        select_with_keyboard(cx, handle, &format!("finding-{id}"));
-    }
     begin_handoff(cx, handle);
     preview_holds(cx, handle, "About the rename.");
     let text = preview(cx, handle);
@@ -1123,11 +1121,12 @@ fn a_local_branch_handoff_names_the_repository_and_exact_revisions_and_leaves_it
     show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let row = row_with(window, "The local finding.");
-        assert!(row.contains("Not selected for the handoff"), "{row}");
+        assert!(row.contains("Selected for the handoff"), "{row}");
         assert!(!row.contains("GitHub"), "no forge is offered here: {row}");
         assert!(label_of(window, "proofread-draft-submit").is_none());
     })
     .unwrap();
+    click(cx, handle, "proofread-draft-handoff/finding-1");
     click(cx, handle, "proofread-draft-handoff-open");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-handoff").is_some()
@@ -1136,7 +1135,7 @@ fn a_local_branch_handoff_names_the_repository_and_exact_revisions_and_leaves_it
         assert!(
             label_of(window, "proofread-handoff-selected")
                 .unwrap()
-                .starts_with("No findings are selected")
+                .starts_with("No findings are in the handoff")
         );
     })
     .unwrap();
@@ -1195,7 +1194,7 @@ fn a_local_branch_handoff_names_the_repository_and_exact_revisions_and_leaves_it
 }
 
 #[gpui_kit::test]
-fn the_selection_and_the_outcome_survive_a_restart_and_the_other_selection_stays_apart(
+fn what_was_left_out_and_the_outcome_survive_a_restart_and_the_other_selection_stays_apart(
     cx: &mut TestAppContext,
 ) {
     let local = local_repository();
@@ -1206,7 +1205,7 @@ fn the_selection_and_the_outcome_survive_a_restart_and_the_other_selection_stays
     type_text(cx, handle, "Second note.");
     press(cx, handle, "ctrl-enter");
     show_draft(cx, handle);
-    click(cx, handle, "proofread-draft-handoff/finding-2");
+    click(cx, handle, "proofread-draft-handoff/finding-1");
     begin_handoff(cx, handle);
     type_text(cx, handle, "Keep this outcome\nacross a restart.");
     preview_holds(cx, handle, "across a restart.");
@@ -1219,7 +1218,7 @@ fn the_selection_and_the_outcome_survive_a_restart_and_the_other_selection_stays
         .update_window(handle, |_, window, _| {
             let first = row_with(window, "First note.");
             let second = row_with(window, "Second note.");
-            assert!(first.contains("Not selected for the handoff"), "{first}");
+            assert!(first.contains("Left out of the handoff"), "{first}");
             assert!(second.contains("Selected for the handoff"), "{second}");
             let heading = label_of(window, "proofread-draft-heading").unwrap();
             assert!(heading.contains("1 selected for the handoff"), "{heading}");
@@ -1271,8 +1270,6 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    click(cx, handle, "proofread-draft-select/finding-1");
-    click(cx, handle, "proofread-draft-handoff/finding-1");
 
     // Someone pushes: the review is behind, and the handoff says so without
     // changing what it describes.
@@ -1366,6 +1363,11 @@ fn the_whole_handoff_is_done_from_the_keyboard(cx: &mut TestAppContext) {
     show_draft(cx, handle);
     select_with_keyboard(cx, handle, "finding-1");
     cx.update_window(handle, |_, window, _| {
+        assert!(row_with(window, FIRST).contains("Left out of the handoff"));
+    })
+    .unwrap();
+    select_with_keyboard(cx, handle, "finding-1");
+    cx.update_window(handle, |_, window, _| {
         assert!(row_with(window, FIRST).contains("Selected for the handoff"));
         assert_eq!(
             window.find("proofread-draft-handoff/finding-1").focused(),
@@ -1410,7 +1412,6 @@ fn the_dialog_fits_the_default_and_the_minimum_window_and_its_preview_scrolls_in
     let handle = reviewer.handle;
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
-    click(cx, handle, "proofread-draft-handoff/finding-1");
     for (width, height) in [(1366., 768.), (640., 480.)] {
         cx.simulate_window_resize(
             handle,

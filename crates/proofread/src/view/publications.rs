@@ -72,7 +72,7 @@ impl Proofread {
                 if on_forge {
                     // It is there, so its findings are sent, and are no longer
                     // chosen for a second submission.
-                    self.review.findings.release(&ids);
+                    self.review.findings.settle_send_again(&ids);
                     self.review.findings.say(format!(
                         "Recorded as sent, by you: Proofread could not confirm it with \
                          {provider}. Its findings are no longer selected."

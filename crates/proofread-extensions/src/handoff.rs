@@ -746,10 +746,10 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        for index in selected {
-            draft
-                .select(Destination::Handoff, &ids[*index], true)
-                .unwrap();
+        for (index, id) in ids.iter().enumerate() {
+            if !selected.contains(&index) {
+                draft.leave_out(Destination::Handoff, id).unwrap();
+            }
         }
         draft
             .set_summary(Destination::Forge, "the github summary")

@@ -19,7 +19,8 @@
 //! to select a finding for a destination (GitHub or an agent handoff), to
 //! choose a verdict, to submit, reply or export, or to touch a finding or mark
 //! that is not its own. Its findings arrive private,
-//! attributed to it and selected for nothing; its marks go through the same rule
+//! attributed to it and in the selection like any other finding (the reviewer
+//! may leave one out of a destination); its marks go through the same rule
 //! as every other mark, so a mark by the reviewer or by Proofread's automatic
 //! rule is never replaced and coverage that is Off records nothing.
 //!
@@ -105,8 +106,9 @@
 //! * **Update.** Offer a key you contributed before with different words or a
 //!   different place and the host *replaces* that finding's words and place,
 //!   and attributes it to this run, **only if the reviewer has not touched it**.
-//!   Touched means the reviewer edited it, removed it, selected it for GitHub or
-//!   for a handoff, or it was sent (or an attempt to send it is not confirmed).
+//!   Touched means the reviewer edited it, removed it, or it was sent (or an
+//!   attempt to send it is not confirmed). Leaving it out of a destination's
+//!   selection, or putting it back, does not touch it.
 //!   A touched finding stays exactly as the reviewer has it, and the run's
 //!   record says that you now say something else, which the reviewer can read in
 //!   Inspect. Offering the same words and place again changes nothing and is

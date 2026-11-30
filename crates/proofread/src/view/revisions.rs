@@ -364,7 +364,9 @@ impl Proofread {
         };
         let covered_left = self.covered_files_leaving(&comparison, cx);
         let against = ComparisonContext::new(&comparison, request.base().id(), request.head().id());
-        self.review.findings.carry_forward(&comparison, &against);
+        self.review
+            .findings
+            .carry_forward(&comparison, &against, self.is_forge_review());
         let mut notes = plan.notes.clone();
         notes.extend(crate::findings::released_words(
             self.review.findings.released_by_update(),
@@ -880,7 +882,9 @@ impl Proofread {
         };
         let covered_left = self.covered_files_leaving(&comparison, cx);
         let against = ComparisonContext::new(&comparison, base.clone(), head.clone());
-        self.review.findings.carry_forward(&comparison, &against);
+        self.review
+            .findings
+            .carry_forward(&comparison, &against, self.is_forge_review());
         let mut notes = plan.notes.clone();
         notes.extend(crate::findings::released_words(
             self.review.findings.released_by_update(),

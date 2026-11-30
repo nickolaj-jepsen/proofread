@@ -35,7 +35,7 @@ use proofread_extensions::{
     ForgeFailureKind, ForgeSubmission, PreparedSubmission, SentReview, SubmitRefusal,
 };
 use proofread_review::{
-    Destination, FindingId, Side, Submission, SubmissionProblem, SubmittedPlace, Verdict,
+    Destination, FindingId, Inclusion, Side, Submission, SubmissionProblem, SubmittedPlace, Verdict,
 };
 
 use super::*;
@@ -103,42 +103,48 @@ impl Proofread {
         self.review.branch.is_none() && matches!(self.active, Some(ActiveSource::Forge { .. }))
     }
 
-    /// How many findings are selected for the forge.
+    /// How many findings are in the forge's selection.
     pub(super) fn selected_for_github(&self) -> usize {
-        self.review
-            .findings
-            .draft()
-            .map_or(0, |draft| draft.selected(Destination::Forge).len())
+        self.review.findings.selected(Destination::Forge).len()
     }
 
-    /// Choose or release a finding for the forge review.
+    /// Leave a finding out of the forge review, or put it back. A finding the
+    /// forge already has, or may, is put in only on purpose.
     pub(super) fn toggle_selection(&mut self, id: &FindingId, cx: &mut Context<Self>) {
-        let Some(draft) = self.review.findings.draft() else {
+        let provider = self.opened_provider_title(cx);
+        let Some(state) = self.review.findings.inclusion(Destination::Forge, id) else {
             return;
         };
-        let provider = self.opened_provider_title(cx);
-        let chosen = !draft.is_selected(Destination::Forge, id);
-        let warning = chosen
-            .then(|| self.review.findings.standing(id).resend_warning())
-            .flatten();
-        match self.review.findings.select(id, chosen) {
+        let result = match state {
+            Inclusion::In => self.review.findings.leave_out(Destination::Forge, id),
+            Inclusion::Unplaced => Err(proofread_review::DraftError::Unplaced),
+            Inclusion::LeftOut | Inclusion::Delivered(_) => {
+                self.review.findings.put_in(Destination::Forge, id)
+            }
+        };
+        match result {
             Ok(()) => {
                 if self.review.findings.notice().is_none() {
-                    self.review.findings.say(match (chosen, warning) {
-                        (true, Some(warning)) => format!(
+                    let warning = matches!(state, Inclusion::Delivered(_))
+                        .then(|| self.review.findings.standing(id).resend_warning())
+                        .flatten();
+                    self.review.findings.say(match (state, warning) {
+                        (Inclusion::In, _) => {
+                            format!("Left out of the {provider} review.")
+                        }
+                        (_, Some(warning)) => format!(
                             "Selected again, on purpose. {warning} Nothing is sent until you \
                              submit and confirm."
                         ),
-                        (true, None) => format!(
-                            "Selected for the {provider} review. Nothing is sent until you \
-                             submit and confirm."
+                        _ => format!(
+                            "Back in the {provider} review. Nothing is sent until you submit \
+                             and confirm."
                         ),
-                        (false, _) => format!("No longer selected for the {provider} review."),
                     });
                 }
             }
             Err(_) => self.review.findings.say(
-                "This finding cannot be selected: its line was not found in the updated \
+                "This finding cannot be sent to GitHub: its line was not found in the updated \
                  review. Place it on a line, keep it as it is, or remove it.",
             ),
         }
@@ -280,6 +286,7 @@ impl Proofread {
         Submission::of_draft(
             draft,
             Destination::Forge,
+            &self.review.findings.held(),
             verdict,
             &scope.base_revision,
             &scope.head_revision,
@@ -436,7 +443,7 @@ impl Proofread {
                     // The private originals stay as they are; only the choice of
                     // them for this review is released, so a second submission
                     // does not send them again by default.
-                    self.review.findings.release(&ids);
+                    self.review.findings.settle_send_again(&ids);
                     let _ = self.review.findings.set_summary("");
                     if let Some(dialog) = &self.review.submission.dialog {
                         dialog
@@ -870,7 +877,7 @@ impl Proofread {
             return content.into_any_element();
         };
         let scope = &open.scope;
-        let (draft, verdict) = (self.review.findings.draft(), self.review.submission.verdict);
+        let verdict = self.review.submission.verdict;
         let line = |id: &'static str, text: String| {
             div()
                 .id(id)
@@ -882,8 +889,7 @@ impl Proofread {
                 .text_sm()
                 .child(text)
         };
-        let selected: Vec<_> =
-            draft.map_or_else(Vec::new, |draft| draft.selected(Destination::Forge));
+        let selected: Vec<_> = self.review.findings.selected(Destination::Forge);
 
         content = content
             .child(line(

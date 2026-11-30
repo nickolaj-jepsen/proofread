@@ -18,8 +18,8 @@
 use std::collections::BTreeMap;
 
 use proofread_review::{
-    ChangeIdentity, CoverageSource, Destination, FileId, Finding, FindingId, ReviewCoverage,
-    ReviewDraft, RunEffect, RunOutcome, RunRecord,
+    ChangeIdentity, CoverageSource, FileId, Finding, FindingId, ReviewCoverage, ReviewDraft,
+    RunEffect, RunOutcome, RunRecord,
 };
 
 use crate::coverage::describe_time;
@@ -43,8 +43,6 @@ pub(crate) struct World<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Mine {
     pub(crate) edited: bool,
-    pub(crate) forge: bool,
-    pub(crate) handoff: bool,
     /// One sentence per confirmed publication, without the closing note.
     pub(crate) sent: Vec<String>,
     /// One sentence per attempt that is not confirmed.
@@ -55,11 +53,7 @@ pub(crate) struct Mine {
 
 impl Mine {
     pub(crate) fn any(&self) -> bool {
-        self.edited
-            || self.forge
-            || self.handoff
-            || !self.sent.is_empty()
-            || !self.unconfirmed.is_empty()
+        self.edited || !self.sent.is_empty() || !self.unconfirmed.is_empty()
     }
 
     /// The states as phrases, for Inspect.
@@ -67,12 +61,6 @@ impl Mine {
         let mut states = Vec::new();
         if self.edited {
             states.push("edited by you".to_owned());
-        }
-        if self.forge {
-            states.push(format!("selected by you for {}", self.provider));
-        }
-        if self.handoff {
-            states.push("selected by you for a handoff".to_owned());
         }
         for sent in &self.sent {
             states.push(sent.clone());
@@ -90,12 +78,6 @@ impl Mine {
         let mut reasons = Vec::new();
         if self.edited {
             reasons.push("you edited it".to_owned());
-        }
-        if self.forge {
-            reasons.push(format!("you selected it for {}", self.provider));
-        }
-        if self.handoff {
-            reasons.push("you selected it for a handoff".to_owned());
         }
         for sent in &self.sent {
             reasons.push(format!(
@@ -117,8 +99,6 @@ impl Mine {
 pub(crate) fn mine(finding: &Finding, world: &World) -> Mine {
     let mut mine = Mine {
         edited: finding.edited_by_reviewer(),
-        forge: world.draft.is_selected(Destination::Forge, finding.id()),
-        handoff: world.draft.is_selected(Destination::Handoff, finding.id()),
         provider: world.provider_title.to_owned(),
         ..Mine::default()
     };
@@ -901,8 +881,9 @@ pub(crate) fn plan_undo(run: &RunRecord, world: &World) -> Plan {
 mod tests {
     use super::*;
     use proofread_review::{
-        ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, CoverageMode, FileSide,
-        FindingOrigin, FindingTarget, ReviewId, ReviewSourceId, Snapshot, SnapshotId,
+        ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, CoverageMode,
+        Destination, FileSide, FindingOrigin, FindingTarget, ReviewId, ReviewSourceId, Snapshot,
+        SnapshotId,
     };
 
     const PLUGIN: &str = "dev.example.lint";
@@ -1001,15 +982,15 @@ mod tests {
     }
 
     #[test]
-    fn untouched_additions_are_undone_and_each_touch_keeps_a_finding_with_its_reason() {
+    fn untouched_additions_are_undone_and_an_edit_keeps_a_finding_with_its_reason() {
         let mut draft = draft();
         let plain = add(&mut draft, "plain", "k1", 1);
         let edited = add(&mut draft, "edited", "k2", 1);
         let chosen = add(&mut draft, "chosen", "k3", 1);
         let handed = add(&mut draft, "handed", "k4", 1);
         draft.edit(&edited, "my own words").unwrap();
-        draft.select(Destination::Forge, &chosen, true).unwrap();
-        draft.select(Destination::Handoff, &handed, true).unwrap();
+        draft.leave_out(Destination::Forge, &chosen).unwrap();
+        draft.leave_out(Destination::Handoff, &handed).unwrap();
         let run = record(
             1,
             Some(vec![
@@ -1026,12 +1007,15 @@ mod tests {
                 .iter()
                 .map(|(s, _)| s.clone())
                 .collect::<Vec<_>>(),
-            vec![Step::RemoveFinding(plain)]
+            vec![
+                Step::RemoveFinding(plain),
+                Step::RemoveFinding(chosen),
+                Step::RemoveFinding(handed)
+            ],
+            "including or leaving out a finding does not make it the reviewer's"
         );
-        assert_eq!(plan.kept.len(), 3);
+        assert_eq!(plan.kept.len(), 1);
         assert!(plan.kept[0].contains("you edited it"), "{:?}", plan.kept);
-        assert!(plan.kept[1].contains("you selected it for GitHub"));
-        assert!(plan.kept[2].contains("you selected it for a handoff"));
     }
 
     #[test]

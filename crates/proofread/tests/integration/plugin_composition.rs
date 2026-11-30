@@ -40,7 +40,6 @@ fn compose(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     });
     write_line(cx, handle, FINDING);
     show_draft(cx, handle);
-    click(cx, handle, "proofread-draft-handoff/finding-1");
 }
 
 /// The viewer's result for the first file is on screen.
@@ -125,10 +124,10 @@ fn three_distinct_packages_serve_one_review(cx: &mut TestAppContext) {
             label_of(window, "proofread-plugin-comparison-provider").as_deref(),
             Some("Provided by the plugin Example text viewer")
         );
-        // The private finding is in the draft, selected for the handoff only.
+        // The private finding is in the draft, in both selections.
         let row = row_with(window, FINDING);
         assert!(row.contains("Selected for the handoff"), "{row}");
-        assert!(row.contains("Not selected for GitHub"), "{row}");
+        assert!(row.contains("Selected for GitHub"), "{row}");
     })
     .unwrap();
 
@@ -351,7 +350,6 @@ fn a_viewer_that_throws_fails_alone(cx: &mut TestAppContext) {
     open_pull_request(cx, handle);
     write_line(cx, handle, FINDING);
     show_draft(cx, handle);
-    click(cx, handle, "proofread-draft-handoff/finding-1");
     let before = environment.review_files();
 
     click(
@@ -496,7 +494,6 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
         );
     })
     .unwrap();
-    click(cx, handle, "proofread-draft-handoff/finding-1");
     begin_handoff(cx, handle);
     settle_until(cx, handle, |window| {
         preview_of(window).contains(EXAMPLE_FINDING)
@@ -596,7 +593,6 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
 
     write_line(cx, handle, FINDING);
     show_draft(cx, handle);
-    click(cx, handle, "proofread-draft-handoff/finding-1");
     cx.update_window(handle, |_, window, _| {
         // Submit: where the reviewer looks for the command.
         let why = "GitHub does not take reviews from Proofread, so there is no way to submit \
@@ -959,7 +955,6 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     // The selection chip on a finding, and the draft's own heading.
     write_line(cx, handle, FINDING);
     show_draft(cx, handle);
-    click(cx, handle, "proofread-draft-select/finding-1");
     cx.update_window(handle, |_, window, _| {
         let row = row_with(window, FINDING);
         assert!(

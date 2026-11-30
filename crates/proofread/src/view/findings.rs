@@ -16,7 +16,9 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
-use proofread_review::{ComparisonContext, DraftError, FindingId, FindingTarget, ReviewKey};
+use proofread_review::{
+    ComparisonContext, Delivery, DraftError, FindingId, FindingTarget, Inclusion, ReviewKey,
+};
 
 use super::*;
 use crate::detail::{DetailEvent, LinePick, LineSpan};
@@ -919,21 +921,33 @@ impl Proofread {
             }
             // Whether it goes to the forge, in words: selection is never colour alone.
             let selected_words = format!("Selected for {provider}");
-            let selection = forge.then(|| {
-                if draft.is_selected(proofread_review::Destination::Forge, finding.id()) {
-                    selected_words.clone()
-                } else if finding.is_unmatched() {
+            let forge_state = forge
+                .then(|| {
+                    self.review
+                        .findings
+                        .inclusion(proofread_review::Destination::Forge, finding.id())
+                })
+                .flatten();
+            let selection = forge_state.map(|state| match state {
+                Inclusion::In => selected_words.clone(),
+                Inclusion::Unplaced => {
                     "Not selected: it cannot be sent, because its line was not found in the \
                      updated review. Place it on a line, keep it as it is, or remove it."
                         .to_owned()
-                } else {
-                    format!("Not selected for {provider}")
                 }
+                Inclusion::Delivered(Delivery::Sent) => {
+                    format!("Not selected: already sent to {provider}")
+                }
+                Inclusion::Delivered(Delivery::NotConfirmed) => format!(
+                    "Not selected: an earlier attempt may have reached {provider}, so check the \
+                     pull request first"
+                ),
+                Inclusion::LeftOut => format!("Left out of the {provider} review"),
             });
             // What became of it on GitHub, in words, ahead of the rest: where
             // it was sent, or that it never was.
             let standing = self.review.findings.standing(finding.id());
-            let chosen_now = selection.as_deref() == Some(selected_words.as_str());
+            let chosen_now = forge_state == Some(Inclusion::In);
             let mut became = standing.summary(finding.text());
             if forge
                 && chosen_now
@@ -944,12 +958,15 @@ impl Proofread {
             provenance = format!("{became} · {provenance}");
             // The handoff has its own selection, said beside the GitHub one and
             // never merged with it: neither changes the other.
-            let for_handoff =
-                draft.is_selected(proofread_review::Destination::Handoff, finding.id());
+            let handoff_state = self
+                .review
+                .findings
+                .inclusion(proofread_review::Destination::Handoff, finding.id());
+            let for_handoff = handoff_state == Some(Inclusion::In);
             let handoff_words = if for_handoff {
                 "Selected for the handoff"
             } else {
-                "Not selected for the handoff"
+                "Left out of the handoff"
             };
             let both_selections = match &selection {
                 Some(github) => format!("{github} · {handoff_words}"),
@@ -957,8 +974,9 @@ impl Proofread {
             };
             provenance = format!("{both_selections} · {provenance}");
             let described = format!("{label}. {provenance}");
-            let chosen = selection.as_deref() == Some(selected_words.as_str());
-            let selectable = !finding.is_unmatched();
+            let chosen = chosen_now;
+            let selectable = forge_state != Some(Inclusion::Unplaced);
+            let held_out = matches!(forge_state, Some(Inclusion::Delivered(_)));
             let toggle = {
                 let id = id.clone();
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_selection(&id, cx))
@@ -1027,17 +1045,30 @@ impl Proofread {
                             .ghost()
                             .selected(chosen)
                             .disabled(!selectable)
-                            .label(if chosen { "Selected" } else { "Select" })
+                            .label(if chosen {
+                                "Leave out"
+                            } else if held_out {
+                                "Send again…"
+                            } else if selectable {
+                                "Put back"
+                            } else {
+                                "Cannot be sent"
+                            })
                             .accessibility_label(if chosen {
                                 format!(
-                                    "This private finding is selected for the {provider} review. \
-                                     Remove it from the selection"
+                                    "This private finding is in the {provider} review. Leave it \
+                                     out"
+                                )
+                            } else if held_out {
+                                format!(
+                                    "This private finding is already on {provider}, or may be. \
+                                     Put it in the {provider} review again on purpose"
                                 )
                             } else if selectable {
-                                format!("Select this private finding for the {provider} review")
+                                format!("Put this private finding back in the {provider} review")
                             } else {
-                                "This private finding cannot be selected: its line was not \
-                                 found in the updated review"
+                                "This private finding cannot be sent to the forge: its line was \
+                                 not found in the updated review"
                                     .to_owned()
                             })
                             .on_click(toggle),
@@ -1051,15 +1082,14 @@ impl Proofread {
                         .ghost()
                         .selected(for_handoff)
                         .label(if for_handoff {
-                            "In handoff"
+                            "Leave out of handoff"
                         } else {
-                            "Add to handoff"
+                            "Put back in handoff"
                         })
                         .accessibility_label(if for_handoff {
-                            "This private finding is selected for the agent handoff. Remove it \
-                             from the handoff selection"
+                            "This private finding is in the agent handoff. Leave it out"
                         } else {
-                            "Select this private finding for the agent handoff"
+                            "Put this private finding back in the agent handoff"
                         })
                         .on_click(toggle_handoff),
                     )

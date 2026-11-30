@@ -13,7 +13,7 @@
 //! here reads or changes a coverage mark.
 
 use crate::carry::{Carried, CarriedPlace, Shown};
-use crate::draft::{Destination, Finding, ReviewDraft, Side};
+use crate::draft::{Delivered, Destination, Finding, ReviewDraft, Side};
 use crate::id::FindingId;
 
 /// The most findings one submission may carry.
@@ -173,6 +173,7 @@ impl Submission {
     pub fn of_draft(
         draft: &ReviewDraft,
         destination: Destination,
+        held: &Delivered,
         verdict: Verdict,
         base: &str,
         head: &str,
@@ -180,7 +181,7 @@ impl Submission {
         let summary = draft.summary(destination).trim().to_owned();
         let mut problems = Vec::new();
         let mut findings = Vec::new();
-        for finding in draft.selected(destination) {
+        for finding in draft.selected(destination, held) {
             match submitted(finding) {
                 Ok(found) => findings.push(found),
                 Err(words) => problems.push(SubmissionProblem::Unplaced {
@@ -269,7 +270,7 @@ fn submitted(finding: &Finding) -> Result<SubmittedFinding, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::draft::{ComparisonContext, FindingTarget};
+    use crate::draft::{ComparisonContext, Delivery, FindingTarget};
     use crate::id::{ComparisonId, ReviewId, ReviewSourceId, SnapshotId};
 
     const BASE: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";
@@ -291,19 +292,31 @@ mod tests {
     }
 
     fn submit(draft: &ReviewDraft, verdict: Verdict) -> Result<Submission, Vec<SubmissionProblem>> {
-        Submission::of_draft(draft, Destination::Forge, verdict, BASE, HEAD)
+        Submission::of_draft(
+            draft,
+            Destination::Forge,
+            &Delivered::none(),
+            verdict,
+            BASE,
+            HEAD,
+        )
     }
 
     #[test]
-    fn a_new_finding_is_in_no_submission_until_it_is_selected() {
+    fn a_new_finding_is_in_the_submission_until_it_is_left_out() {
         let mut draft = draft();
         let first = written(&mut draft, "first");
         let second = written(&mut draft, "second");
-        assert!(!draft.is_selected(Destination::Forge, &first));
-        let none = submit(&draft, Verdict::Approve).unwrap();
-        assert!(none.findings().is_empty());
-
-        draft.select(Destination::Forge, &first, true).unwrap();
+        assert!(draft.is_selected(Destination::Forge, &first, &Delivered::none()));
+        let both = submit(&draft, Verdict::Comment).unwrap();
+        assert_eq!(
+            both.findings()
+                .iter()
+                .map(|found| found.text())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        draft.leave_out(Destination::Forge, &second).unwrap();
         let one = submit(&draft, Verdict::Comment).unwrap();
         assert_eq!(
             one.findings()
@@ -311,10 +324,32 @@ mod tests {
                 .map(|found| found.text())
                 .collect::<Vec<_>>(),
             ["first"],
-            "only the selected finding, never the rest of the draft"
+            "only the selection, never the rest of the draft"
         );
         assert_eq!((one.base(), one.head()), (BASE, HEAD));
-        assert!(!draft.is_selected(Destination::Forge, &second));
+    }
+
+    #[test]
+    fn a_held_finding_is_not_submitted_unless_put_in() {
+        let mut draft = draft();
+        let sent = written(&mut draft, "sent");
+        let _fresh = written(&mut draft, "fresh");
+        let mut held = Delivered::none();
+        held.hold(sent.clone(), Delivery::Sent);
+        let submit = |draft: &ReviewDraft| {
+            Submission::of_draft(
+                draft,
+                Destination::Forge,
+                &held,
+                Verdict::Comment,
+                BASE,
+                HEAD,
+            )
+            .unwrap()
+        };
+        assert_eq!(submit(&draft).findings().len(), 1);
+        draft.put_in(Destination::Forge, &sent, &held).unwrap();
+        assert_eq!(submit(&draft).findings().len(), 2);
     }
 
     #[test]
@@ -347,26 +382,11 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_finding_releases_it_and_selection_is_per_destination_data() {
-        let mut draft = draft();
-        let id = written(&mut draft, "gone soon");
-        draft.select(Destination::Forge, &id, true).unwrap();
-        assert_eq!(draft.saved_selections().count(), 1);
-        draft.remove(&id).unwrap();
-        assert_eq!(draft.saved_selections().count(), 0);
-        assert_eq!(
-            draft.select(Destination::Forge, &id, true),
-            Err(crate::DraftError::Missing)
-        );
-    }
-
-    #[test]
     fn a_submission_is_bounded() {
         let mut draft = draft();
         let big = "x".repeat(crate::MAX_FINDING_CHARS);
         for _ in 0..40 {
-            let id = written(&mut draft, &big);
-            draft.select(Destination::Forge, &id, true).unwrap();
+            written(&mut draft, &big);
         }
         let problems = submit(&draft, Verdict::Comment).unwrap_err();
         assert!(
@@ -377,8 +397,7 @@ mod tests {
         );
         let mut many = self::draft();
         for _ in 0..MAX_SUBMISSION_FINDINGS + 1 {
-            let id = written(&mut many, "a");
-            many.select(Destination::Forge, &id, true).unwrap();
+            written(&mut many, "a");
         }
         assert!(
             submit(&many, Verdict::Comment)
