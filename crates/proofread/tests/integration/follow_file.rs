@@ -670,7 +670,7 @@ fn the_scope_is_only_offered_for_a_file_of_a_local_repository(cx: &mut TestAppCo
             window.try_find("proofread-follow-file").is_none(),
             "no command without a comparison"
         );
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-context").label(),

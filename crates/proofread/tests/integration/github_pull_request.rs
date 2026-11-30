@@ -539,8 +539,12 @@ fn an_unreachable_service_is_reported_and_trying_again_opens_it_once_it_is_back(
                 && window.try_find("proofread-forge-not-found").is_none(),
             "a connection failure is not mistaken for a missing pull request or an account problem"
         );
-        assert!(window.find("proofread-open-pull-request").visible());
-        assert!(window.find("proofread-source-sample").visible());
+        assert!(
+            window
+                .find("proofread-sidebar-review-pull-request")
+                .visible()
+        );
+        assert!(window.find("proofread-forge-recover").visible());
     })
     .unwrap();
 
@@ -564,7 +568,7 @@ fn an_address_that_cannot_be_opened_says_why_and_leaves_the_dialog_open(cx: &mut
     let (handle, _view) = open(cx, &environment);
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-open-pull-request", cx);
+        window.press("ctrl-shift-p", cx);
         window.render_frame(cx);
         window.input("not an address", cx);
         window.press("enter", cx);
@@ -627,7 +631,7 @@ fn an_address_that_cannot_be_opened_says_why_and_leaves_the_dialog_open(cx: &mut
 /// size the sheet's list scrolls: the reviewer turns the wheel until the
 /// control is on screen, and then presses it.
 fn approve(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
-    window.click("proofread-plugins", cx);
+    support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
     let button = format!("plugin-approve-{id}");
     for _ in 0..40 {
@@ -713,13 +717,11 @@ fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppConte
     cx.update_window(handle, |_, window, cx| {
         approve(window, cx, "dev.proofread.fixture.comparison");
         assert!(
-            window
-                .find("proofread-source-forge/fixture-forge")
-                .visible(),
+            support::command_label(window, cx, "Fixture forge", "source/fixture-forge").is_some(),
             "the other provider is a source the reviewer can browse"
         );
         assert!(
-            window.try_find("proofread-source-forge/github").is_none(),
+            support::command_label(window, cx, "Source: GitHub", "source/github").is_none(),
             "GitHub opens by address, so it is not offered as a browsable source"
         );
     })
@@ -748,7 +750,7 @@ fn the_github_provider_works_beside_another_forge_provider(cx: &mut TestAppConte
         );
         // Selecting the other provider's source shows its own reviews; the
         // GitHub review does not leak into it.
-        window.click("proofread-source-forge/fixture-forge", cx);
+        support::run_command(window, cx, "Source: Fixture forge");
         window.render_frame(cx);
         window.render_frame(cx);
     })

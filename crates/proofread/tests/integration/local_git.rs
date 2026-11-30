@@ -2037,7 +2037,7 @@ fn a_path_that_is_not_a_repository_is_reported_and_the_workspace_still_works(
 
         // The rest of the workspace is unaffected: the built-in review still
         // opens and shows sample data.
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-context").label(),
@@ -2307,7 +2307,7 @@ fn a_corrupt_head_is_reported_and_the_workspace_recovers(cx: &mut TestAppContext
             Some(Role::Alert)
         );
         // The rest of the workspace still works.
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-context").label(),
@@ -3793,13 +3793,13 @@ fn leaving_the_review_forgets_the_places_it_remembered(cx: &mut TestAppContext) 
     // it was read in — the same commit identity in another review (a second
     // clone of one repository, for instance) is not the same review.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         assert_eq!(
             window.find("proofread-context").label(),
             Some("Sample review")
         );
-        window.click("proofread-source-repository", cx);
+        support::run_command(window, cx, "Source:");
     })
     .expect("leave for the sample and return to the repository");
     settle_until(cx, handle, |window, _| {

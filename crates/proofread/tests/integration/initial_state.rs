@@ -1,6 +1,8 @@
 //! UI integration tests: the production Proofread window renders its initial
 //! workspace in a headless GPUI window.
 
+mod support;
+
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 
@@ -83,10 +85,12 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
-        // Every command in the empty workspace can do its work: opening a real
-        // local repository, opening a pull request by its address, opening the
-        // bundled sample review, and the plugin sheet. There is no placeholder
-        // command.
+        // Every control in the empty workspace can do its work: opening a real
+        // local repository, reviewing a pull request by its address, comparing
+        // two branches, the bundled sample review in the empty state, and the
+        // command palette, which holds everything else. There is no placeholder
+        // command, and no button for the sample review or the plugin sheet in
+        // the title bar.
         let buttons = window.find_all_by_role(Role::Button);
         let mut labels: Vec<String> = buttons
             .iter()
@@ -97,19 +101,18 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
         assert_eq!(
             labels,
             vec![
-                "Compare branches".to_owned(),
+                "Commands".to_owned(),
+                "Compare branches…".to_owned(),
                 // The sidebar's own control, at the head of the title bar.
                 "Hide the repository sidebar".to_owned(),
-                "Open pull request".to_owned(),
                 // The history pane's heading and the empty state both offer a
                 // repository and the sample; the repository is the first step.
                 "Open repository…".to_owned(),
                 "Open repository…".to_owned(),
                 "Open sample review".to_owned(),
-                "Open sample review".to_owned(),
-                "Plugins…".to_owned()
+                "Review pull request…".to_owned(),
             ],
-            "the empty workspace offers real repository, comparison and pull request commands, the sample review, and the plugin sheet"
+            "the empty workspace offers real repository, comparison and pull request commands, the sample review in its empty state, and the palette"
         );
 
         for role in [
@@ -125,16 +128,19 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
             );
         }
 
-        // Opening the sample fills the review and retires its own command; the
-        // plugin sheet stays available beside the review.
-        window.click("proofread-open-sample", cx);
+        // Opening the sample fills the review and retires its own command: the
+        // palette still lists it, as unavailable, and the plugin sheet stays
+        // reachable from it beside the review.
+        support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
-        assert!(window.try_find("proofread-open-sample").is_none());
-        // The review's own controls (Diff file navigation, line selection) are
-        // part of the opened comparison, so the chrome command is asserted by
-        // identity rather than by counting every button in the window.
-        assert!(window.find("proofread-plugins").visible());
-        assert_eq!(window.find("proofread-plugins").label(), Some("Plugins…"));
+        assert_eq!(
+            support::command_label(window, cx, "sample", "open-sample").as_deref(),
+            Some("Open sample review · Unavailable: The sample review is already open.")
+        );
+        assert_eq!(
+            support::command_label(window, cx, "plugins", "plugins").as_deref(),
+            Some("Plugins…")
+        );
         assert!(window.find("proofread-commit-subject").visible());
     })
     .expect("render the Proofread window");

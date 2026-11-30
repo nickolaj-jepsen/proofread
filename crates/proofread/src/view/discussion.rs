@@ -86,7 +86,7 @@ struct ReplyEditor {
 
 impl Proofread {
     /// The discussion as the host has it, when this review has one.
-    fn threads_state(&self, cx: &App) -> Option<ForgeThreads> {
+    pub(super) fn threads_state(&self, cx: &App) -> Option<ForgeThreads> {
         if !matches!(self.active, Some(ActiveSource::Forge { .. })) {
             return None;
         }

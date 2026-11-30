@@ -139,7 +139,7 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
 
 /// Open the sample review through its production command.
 fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-open-sample", cx);
+    support::run_command(window, cx, "Open sample review");
     window.render_frame(cx);
     window.render_frame(cx);
 }
@@ -165,7 +165,7 @@ fn open_commit(
 
 /// Approve the fixture through the production plugin sheet and dismiss it.
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-plugins", cx);
+    support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
     window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
     window.render_frame(cx);
@@ -879,7 +879,7 @@ fn a_malformed_contribution_fails_the_load_and_a_fixed_fixture_recovers(cx: &mut
         window.render_frame(cx);
         open_sample(window, cx);
         open_commit(window, cx, RECORD_COMMIT, false);
-        window.click("proofread-plugins", cx);
+        support::run_command(window, cx, "Plugins");
         window.render_frame(cx);
         window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
         window.render_frame(cx);
@@ -984,7 +984,7 @@ fn a_local_repository_reports_no_review_to_organize_instead_of_loading(cx: &mut 
         );
 
         // The sample source does supply a review, so its groups are computed.
-        window.click("proofread-source-sample", cx);
+        support::run_command(window, cx, "Open sample review");
     })
     .unwrap();
     settle_until(cx, handle, |window| {
@@ -1047,7 +1047,7 @@ fn an_undefined_or_null_source_media_argument_declares_no_additional_media(
         fs::write(&path, source.replace("[OPAQUE_MEDIA]", argument))
             .expect("rewrite the fixture entry");
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-plugins", cx);
+            support::run_command(window, cx, "Plugins");
             window.render_frame(cx);
             window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
             window.render_frame(cx);
@@ -1166,7 +1166,7 @@ fn a_refused_source_media_allowlist_leaves_no_tool_and_a_usable_host(cx: &mut Te
             .expect("rewrite the fixture entry");
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.click("proofread-plugins", cx);
+            support::run_command(window, cx, "Plugins");
             window.render_frame(cx);
             window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
             window.render_frame(cx);

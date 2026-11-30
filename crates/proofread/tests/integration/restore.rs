@@ -1060,7 +1060,7 @@ fn a_restart_never_approves_a_plugin_again(cx: &mut TestAppContext) {
     let handle = open_app(cx, &root);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("proofread-plugins", cx);
+        support::run_command(window, cx, "Plugins");
         window.render_frame(cx);
         window.click(format!("plugin-approve-{FIXTURE_PLUGIN}"), cx);
         window.render_frame(cx);
@@ -1094,7 +1094,7 @@ fn a_restart_never_approves_a_plugin_again(cx: &mut TestAppContext) {
     });
     restarted
         .update_window(handle, |_, window, cx| {
-            window.click("proofread-plugins", cx);
+            support::run_command(window, cx, "Plugins");
             window.render_frame(cx);
             assert!(
                 window
@@ -1804,7 +1804,7 @@ fn checkout_row(branch: &str) -> String {
 /// runs no background work.
 fn warm_checkout_picker(cx: &mut TestAppContext, handle: AnyWindowHandle, branch: &str) {
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-checkout-branch", cx);
+        support::run_command(window, cx, "Check out branch");
         window.render_frame(cx);
     })
     .expect("open the checkout picker");
@@ -1824,7 +1824,7 @@ fn warm_checkout_picker(cx: &mut TestAppContext, handle: AnyWindowHandle, branch
 /// picker opens. Every step draws frames only — no background queue runs — so a
 /// save queued just before still has not reached disk when the picker confirms.
 fn choose_prepared_checkout(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, branch: &str) {
-    window.click("proofread-checkout-branch", cx);
+    support::run_command(window, cx, "Check out branch");
     window.render_frame(cx);
     window.render_frame(cx);
     window.input(branch, cx);
@@ -2401,7 +2401,7 @@ fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("proofread-compare-branches", cx);
+        window.click("proofread-sidebar-compare-branches", cx);
         window.render_frame(cx);
     })
     .expect("open the target picker");
@@ -2442,7 +2442,9 @@ fn open_reading_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, pat
     })
     .expect("open the repository");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
 }
 

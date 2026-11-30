@@ -84,6 +84,8 @@ struct Row {
 }
 
 enum Entry {
+    /// The two buttons that start a review, above the repository.
+    Starters,
     Heading(&'static str),
     Row(Row),
     Note(&'static str, String),
@@ -170,6 +172,7 @@ impl Proofread {
                 _ => "Open a repository to see its history, branches and worktrees.".to_owned(),
             };
             return vec![
+                Entry::Starters,
                 Entry::Heading("Repository"),
                 Entry::Note("proofread-sidebar-note", note),
             ];
@@ -183,6 +186,7 @@ impl Proofread {
             _ => None,
         };
         let mut entries = vec![
+            Entry::Starters,
             Entry::Heading("Repository"),
             Entry::Row(Row {
                 id: "proofread-sidebar-all-commits".to_owned(),
@@ -347,6 +351,7 @@ impl Proofread {
             .py_1();
         for entry in entries {
             list = match entry {
+                Entry::Starters => list.child(self.render_sidebar_starters(cx)),
                 Entry::Heading(title) => {
                     let is_repository = title == "Repository";
                     list.child(
@@ -442,6 +447,54 @@ impl Proofread {
                 this.open_sidebar_remote(false, cx)
             }))
             .child(list)
+            .into_any_element()
+    }
+
+    /// "Review pull request…" and "Compare branches…": the two ways to start a
+    /// review, which open the same pickers as the palette's commands.
+    ///
+    /// The region is one tab stop with its own keyboard model, so the buttons
+    /// are not stops of their own; their keys are on their tooltips and in the
+    /// palette.
+    fn render_sidebar_starters(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("proofread-sidebar-starters")
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .px_3()
+            .pt_2()
+            .pb_1()
+            .child(
+                Button::new("proofread-sidebar-review-pull-request")
+                    .small()
+                    .outline()
+                    .tab_stop(false)
+                    .label("Review pull request…")
+                    .tooltip_with_action(
+                        "Review a pull request from its link, without a local clone",
+                        &crate::OpenPullRequest,
+                        Some(WORKSPACE_KEY_CONTEXT),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.run_command("review-pull-request", window, cx);
+                    })),
+            )
+            .child(
+                Button::new("proofread-sidebar-compare-branches")
+                    .small()
+                    .outline()
+                    .tab_stop(false)
+                    .label("Compare branches…")
+                    .tooltip_with_action(
+                        "Review the change between two branches",
+                        &crate::CompareBranches,
+                        Some(WORKSPACE_KEY_CONTEXT),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.run_command("compare-branches", window, cx);
+                    })),
+            )
             .into_any_element()
     }
 

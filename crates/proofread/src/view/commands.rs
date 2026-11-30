@@ -1,0 +1,538 @@
+//! The registry of commands: one table that the command palette, the keys and
+//! the visible controls all read.
+//!
+//! A command is a row of [`COMMANDS`]: its id, its task name, the action its key
+//! is bound to (when it has one), the reason it cannot run now (when it cannot)
+//! and what it does. The window's key handlers are generated from the same
+//! table, so a key and the palette entry that shows it cannot disagree about
+//! what the command does, and the key the palette shows is the one the keymap
+//! binds the action to, not a second copy of it.
+//!
+//! To add a command, add one row. To give it a key, bind its action in
+//! [`crate::init`] and name the action in the row. A control (a button in the
+//! window) calls [`Proofread::run_command`] with the row's id, and shows the key
+//! with `tooltip_with_action`, so the three never need to be kept in step by
+//! hand.
+//!
+//! A key runs its command whether or not the palette lists it as available:
+//! several commands explain themselves where they are pressed, and that stays.
+//! The palette is where an unavailable command is shown with its reason.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::{
+    Action, AnyElement, AnyWindowHandle, App, ClickEvent, Context, Global, InteractiveElement,
+    IntoElement, Keystroke, ParentElement as _, Styled as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _,
+};
+
+use super::{ActiveSource, PickerKind, Proofread, SourceKind};
+use crate::close_guard;
+use crate::{OpenCommandPalette, WORKSPACE_KEY_CONTEXT};
+
+/// What the registry knows about one command.
+pub(super) struct CommandDef {
+    /// A stable identity, used for the palette row's element id.
+    pub(super) id: &'static str,
+    /// The task, as the reviewer says it.
+    pub(super) name: &'static str,
+    /// The action the command's key is bound to, if it has a key.
+    action: Option<fn() -> Box<dyn Action>>,
+    /// Why the command cannot run now, or `None` when it can.
+    unavailable: fn(&Proofread, &App) -> Option<String>,
+    /// What the command does.
+    run: fn(&mut Proofread, &mut Window, &mut Context<Proofread>),
+}
+
+/// One entry the palette can offer: a registered command, or a choice that only
+/// exists while something is loaded (a source, a provider's account).
+#[derive(Clone)]
+pub(super) enum CommandTarget {
+    Registered(&'static str),
+    Source(SourceKind),
+    ConnectAccount(String),
+}
+
+/// A palette entry as the picker draws it.
+#[derive(Clone)]
+pub(super) struct CommandChoice {
+    pub(super) target: CommandTarget,
+    pub(super) key: Option<Keystroke>,
+    pub(super) unavailable: Option<String>,
+    /// Whether the command names what the window is showing now: the source on
+    /// screen. The palette marks it.
+    pub(super) current: bool,
+}
+
+impl CommandChoice {
+    /// The key as the reviewer reads it, for the row's accessible name.
+    pub(super) fn key_text(&self) -> Option<String> {
+        self.key.as_ref().map(Kbd::format)
+    }
+}
+
+macro_rules! action_of {
+    () => {
+        None
+    };
+    ($action:ident) => {
+        Some(|| Box::new(crate::$action) as Box<dyn Action>)
+    };
+    ($action:ident external) => {
+        Some(|| Box::new(crate::$action) as Box<dyn Action>)
+    };
+}
+
+/// Hand a key's action to the same code the palette runs, unless something
+/// else already handles it.
+macro_rules! bind_action {
+    ($element:ident, $cx:ident, $id:literal,) => {};
+    ($element:ident, $cx:ident, $id:literal, $action:ident external) => {};
+    ($element:ident, $cx:ident, $id:literal, $action:ident) => {
+        $element = $element.on_action($cx.listener(
+            |this: &mut Proofread, _: &crate::$action, window, cx| {
+                this.run_command($id, window, cx)
+            },
+        ));
+    };
+}
+
+/// Defines [`COMMANDS`] and [`bind_command_keys`] from one list.
+macro_rules! commands {
+    ($(
+        $id:literal, $name:literal, [$($spec:tt)*], $unavailable:expr, $run:expr;
+    )+) => {
+        /// Every command the application has, in the order the palette lists
+        /// them.
+        pub(super) const COMMANDS: &[CommandDef] = &[$(
+            CommandDef {
+                id: $id,
+                name: $name,
+                action: action_of!($($spec)*),
+                unavailable: $unavailable,
+                run: $run,
+            },
+        )+];
+
+        /// Route every command's key to [`Proofread::run_command`].
+        pub(super) fn bind_command_keys<E: InteractiveElement>(
+            mut element: E,
+            cx: &mut Context<Proofread>,
+        ) -> E {
+            $( bind_action!(element, cx, $id, $($spec)*); )+
+            element
+        }
+    };
+}
+
+fn ready(_: &Proofread, _: &App) -> Option<String> {
+    None
+}
+
+fn needs_repository(this: &Proofread, cx: &App) -> Option<String> {
+    this.local
+        .read(cx)
+        .summary()
+        .is_none()
+        .then(|| "Open a repository first.".to_owned())
+}
+
+fn needs_a_comparison(this: &Proofread, cx: &App) -> Option<String> {
+    this.detail
+        .read(cx)
+        .comparison()
+        .is_none()
+        .then(|| "Choose a commit or open a review first.".to_owned())
+}
+
+fn needs_files(this: &Proofread, cx: &App) -> Option<String> {
+    this.detail
+        .read(cx)
+        .file_entries()
+        .is_empty()
+        .then(|| "The comparison on screen has no changed files.".to_owned())
+}
+
+fn needs_a_draft(this: &Proofread, _: &App) -> Option<String> {
+    this.review
+        .findings
+        .scope()
+        .is_none()
+        .then(|| "Private findings belong to a branch review or a pull request.".to_owned())
+}
+
+fn needs_a_pull_request(this: &Proofread, cx: &App) -> Option<String> {
+    this.threads_state(cx)
+        .is_none()
+        .then(|| "Open a pull request first.".to_owned())
+}
+
+fn needs_a_branch_review(this: &Proofread, _: &App) -> Option<String> {
+    this.review
+        .branch
+        .is_none()
+        .then(|| "Compare two branches first.".to_owned())
+}
+
+fn check_out(this: &Proofread, cx: &App) -> Option<String> {
+    needs_repository(this, cx).or_else(|| {
+        this.local
+            .read(cx)
+            .checkout_in_flight()
+            .then(|| "A check out is already running.".to_owned())
+    })
+}
+
+fn sample_is_open(this: &Proofread, _: &App) -> Option<String> {
+    (this.active == Some(ActiveSource::Sample))
+        .then(|| "The sample review is already open.".to_owned())
+}
+
+fn follow_file(this: &Proofread, cx: &App) -> Option<String> {
+    if this.active != Some(ActiveSource::Local) {
+        return Some("Choose a commit of an open repository first.".to_owned());
+    }
+    if this.follow.is_some() {
+        return Some("A file's history is already open; return to the review first.".to_owned());
+    }
+    if this.review.branch.is_some() {
+        return Some("A branch review has no commit to follow a file through.".to_owned());
+    }
+    this.detail
+        .read(cx)
+        .selected_file_path()
+        .is_none()
+        .then(|| "Choose a file first.".to_owned())
+}
+
+fn history_to_leave(this: &Proofread, _: &App) -> Option<String> {
+    this.follow
+        .is_none()
+        .then(|| "No file's history is open.".to_owned())
+}
+
+fn more_history(this: &Proofread, _: &App) -> Option<String> {
+    (this.active != Some(ActiveSource::Local)).then(|| "Open a repository first.".to_owned())
+}
+
+fn submit(this: &Proofread, _: &App) -> Option<String> {
+    if this.review.branch.is_some() {
+        return Some("A local branch review has no pull request to submit to.".to_owned());
+    }
+    (!this.is_forge_review() || this.review.findings.draft().is_none())
+        .then(|| "Open a pull request first.".to_owned())
+}
+
+fn publications(this: &Proofread, _: &App) -> Option<String> {
+    (!this.is_forge_review() || this.review.findings.draft().is_none())
+        .then(|| "The publication history belongs to a pull request.".to_owned())
+}
+
+fn update_review(this: &Proofread, _: &App) -> Option<String> {
+    match this.review.revisions.behind() {
+        None => Some("This review is up to date.".to_owned()),
+        Some(behind) if !behind.is_updatable() => Some(
+            "A branch of this review was deleted, so there is nothing to update to.".to_owned(),
+        ),
+        Some(_) => None,
+    }
+}
+
+fn check_for_revisions(this: &Proofread, cx: &App) -> Option<String> {
+    (!this.reviewing_a_moving_source(cx))
+        .then(|| "Only a branch review or a pull request can have newer revisions.".to_owned())
+}
+
+fn finding_actions(this: &Proofread, cx: &App) -> Option<String> {
+    if this.finding_action_offers(cx).is_empty() {
+        return Some("No loaded plugin provides a finding action.".to_owned());
+    }
+    this.review
+        .findings
+        .draft()
+        .is_none_or(|draft| draft.findings().is_empty())
+        .then(|| "Write a private finding first.".to_owned())
+}
+
+fn file_filters(this: &Proofread, cx: &App) -> Option<String> {
+    (this.file_filters_offered(cx).is_empty() && this.review.file_filter.active.is_none())
+        .then(|| "No loaded plugin provides a file filter.".to_owned())
+}
+
+fn coverage_is_on(this: &Proofread, _: &App) -> Option<String> {
+    (!this.review.coverage.is_active()).then(|| "Coverage is off, or no review is open.".to_owned())
+}
+
+fn coverage_review(this: &Proofread, _: &App) -> Option<String> {
+    (!this.review.coverage.has_review())
+        .then(|| "Open a branch review or a pull request first.".to_owned())
+}
+
+commands! {
+    "open-repository", "Open repository…", [OpenRepository], ready,
+        |this, window, cx| this.open_repository_dialog(window, cx);
+    "review-pull-request", "Review pull request…", [OpenPullRequest], ready,
+        |this, window, cx| this.open_pull_request_picker(window, cx);
+    "compare-branches", "Compare branches…", [CompareBranches], ready,
+        |this, window, cx| this.begin_branch_choice(window, cx);
+    "check-out-branch", "Check out branch…", [CheckoutBranch], check_out,
+        |this, window, cx| {
+            if this.local.read(cx).summary().is_some() {
+                this.open_picker(PickerKind::Checkout, window, cx);
+            }
+        };
+    "go-to-file", "Go to file", [GoToFile], needs_files,
+        |this, window, cx| this.open_file_picker(window, cx);
+    "choose-worktree", "Choose worktree…", [ChooseWorktree], needs_repository,
+        |this, window, cx| this.open_picker(PickerKind::Worktree, window, cx);
+    "inspect-ref", "Inspect ref…", [InspectRef], needs_repository,
+        |this, window, cx| this.open_picker(PickerKind::Ref, window, cx);
+    "toggle-sidebar", "Show or hide the repository sidebar", [ToggleSidebar], ready,
+        |this, window, cx| this.toggle_sidebar(window, cx);
+    "open-sample", "Open sample review", [], sample_is_open,
+        |this, window, cx| this.open_sample(window, cx);
+    "plugins", "Plugins…", [], ready,
+        |this, window, cx| this.extensions.update(cx, |host, cx| host.open_catalog(window, cx));
+    "load-more-history", "Load more history", [LoadMoreHistory], more_history,
+        |this, _, cx| {
+            if this.active == Some(ActiveSource::Local) {
+                this.local.update(cx, |local, cx| local.load_more(cx));
+            }
+        };
+    "follow-file", "Follow the file through history", [FollowFile], follow_file,
+        |this, window, cx| this.follow_selected_file(window, cx);
+    "return-to-review", "Return to the review", [ReturnToReview], history_to_leave,
+        |this, _, cx| this.return_to_review(cx);
+    "previous-parent", "Compare with the previous parent", [SelectPreviousParent], needs_a_comparison,
+        |this, _, cx| this.step_parent(-1, cx);
+    "next-parent", "Compare with the next parent", [SelectNextParent], needs_a_comparison,
+        |this, _, cx| this.step_parent(1, cx);
+    "next-file", "Next file", [ShowNextFile], needs_a_comparison,
+        |this, _, cx| this.detail.update(cx, |detail, cx| detail.show_next_file(cx));
+    "previous-file", "Previous file", [ShowPreviousFile], needs_a_comparison,
+        |this, _, cx| this.detail.update(cx, |detail, cx| detail.show_previous_file(cx));
+    "next-change", "Next change", [ShowNextChange], needs_a_comparison,
+        |this, _, cx| this.detail.update(cx, |detail, cx| detail.show_next_change(cx));
+    "previous-change", "Previous change", [ShowPreviousChange], needs_a_comparison,
+        |this, _, cx| this.detail.update(cx, |detail, cx| detail.show_previous_change(cx));
+    "mark-reviewed", "Mark the file Reviewed and go to the next", [MarkReviewedAndNext], coverage_is_on,
+        |this, _, cx| this.mark_reviewed_and_next(cx);
+    "unreview", "Remove the Reviewed mark from the file", [UnmarkReviewed], coverage_is_on,
+        |this, _, cx| this.unmark_reviewed(cx);
+    "switch-coverage", "Switch coverage on or off", [ToggleCoverage], coverage_review,
+        |this, _, cx| this.toggle_coverage(cx);
+    "switch-branch-comparison", "Switch the branch comparison between merge base and tip to tip", [ToggleBranchMode], needs_a_branch_review,
+        |this, _, cx| this.toggle_branch_mode(cx);
+    "show-review-context", "Show or hide the review's commits and description", [ToggleReviewContext], needs_a_comparison,
+        |this, _, cx| this.toggle_review_context(cx);
+    "write-line-finding", "Write a finding on the selected line", [WriteLineFinding], needs_a_draft,
+        |this, window, cx| this.write_on_line(None, window, cx);
+    "write-file-finding", "Write a finding on the file", [WriteFileFinding], needs_a_draft,
+        |this, window, cx| this.write_on_file(window, cx);
+    "write-comparison-finding", "Write a finding on the whole change", [WriteComparisonFinding], needs_a_draft,
+        |this, window, cx| this.write_on_comparison(window, cx);
+    "show-draft", "Show or hide the draft", [ToggleDraft], needs_a_draft,
+        |this, window, cx| this.toggle_draft(window, cx);
+    "finding-action", "Run a plugin's action on a finding…", [OpenFindingActions], finding_actions,
+        |this, window, cx| this.open_finding_action_picker(window, cx);
+    "filter-files", "Filter the changed files…", [OpenFileFilter], file_filters,
+        |this, window, cx| this.open_file_filter_picker(window, cx);
+    "run-analyzer", "Run an analyzer…", [OpenAnalyzers], needs_a_draft,
+        |this, window, cx| this.open_analyzers(window, cx);
+    "plugin-runs", "Plugin runs…", [OpenRuns], needs_a_draft,
+        |this, window, cx| this.open_runs(window, cx);
+    "show-discussion", "Show or hide the discussion", [ToggleDiscussion], needs_a_pull_request,
+        |this, window, cx| this.toggle_discussion(window, cx);
+    "next-thread", "Next thread", [ShowNextThread], needs_a_pull_request,
+        |this, window, cx| this.step_thread(1, window, cx);
+    "previous-thread", "Previous thread", [ShowPreviousThread], needs_a_pull_request,
+        |this, window, cx| this.step_thread(-1, window, cx);
+    "reply-to-thread", "Reply to the thread…", [ReplyToThread], needs_a_pull_request,
+        |this, window, cx| this.reply_to_thread(None, window, cx);
+    "refresh-discussion", "Read the discussion again", [RefreshDiscussion], needs_a_pull_request,
+        |this, _, cx| this.refresh_discussion(cx);
+    "update-review", "Update review", [UpdateReview], update_review,
+        |this, _, cx| this.update_review(cx);
+    "check-for-revisions", "Check for a newer revision", [CheckForNewRevisions], check_for_revisions,
+        |this, _, cx| this.check_for_revisions(true, cx);
+    "submit-review", "Submit review…", [SubmitReview], submit,
+        |this, window, cx| this.open_submission(window, cx);
+    "publication-history", "Show what was sent to GitHub", [ShowPublications], publications,
+        |this, window, cx| this.open_publications(window, cx);
+    "handoff", "Hand findings to an agent…", [OpenHandoff], needs_a_draft,
+        |this, window, cx| this.open_handoff(window, cx);
+    "quit", "Quit Proofread", [QuitProofread external], ready,
+        |_, _, cx| close_guard::request_close_of_every_window(cx);
+}
+
+/// The windows whose palette Ctrl+K opens.
+#[derive(Default)]
+struct PaletteTargets(Vec<(AnyWindowHandle, WeakEntity<Proofread>)>);
+
+impl Global for PaletteTargets {}
+
+/// Let [`open_palette_in_active_window`] find this window's view.
+pub(super) fn register_palette_target(window: &Window, cx: &mut Context<Proofread>) {
+    let target = (window.window_handle(), cx.weak_entity());
+    let targets = cx.default_global::<PaletteTargets>();
+    targets.0.retain(|(_, view)| view.upgrade().is_some());
+    targets.0.push(target);
+}
+
+/// Open the palette of the window the keyboard is in, when the key was pressed
+/// outside the workspace's own key context.
+///
+/// Ctrl+K is an application-wide key: it must work from inside a dialog, and in
+/// the moment after a dialog closes when nothing holds the keyboard yet. Inside
+/// the workspace (a text field included) the workspace's own handler answers
+/// it first, in the keypress; this one runs for the rest, as soon as the key's
+/// own turn is over.
+pub(crate) fn open_palette_in_active_window(cx: &mut App) {
+    let Some(targets) = cx.try_global::<PaletteTargets>() else {
+        return;
+    };
+    let active = cx.active_window();
+    let target = targets
+        .0
+        .iter()
+        .find(|(handle, _)| Some(*handle) == active)
+        .or_else(|| (targets.0.len() == 1).then(|| &targets.0[0]))
+        .cloned();
+    let Some((handle, view)) = target else {
+        return;
+    };
+    cx.defer(move |cx| {
+        handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.open_command_palette(window, cx))
+                    .ok();
+            })
+            .ok();
+    });
+}
+
+/// The first keystroke the keymap binds `action` to, whichever context it is
+/// bound in.
+fn bound_key(action: &dyn Action, cx: &App) -> Option<Keystroke> {
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    let binding = keymap.bindings_for_action(action).next_back()?;
+    let stroke = binding.keystrokes().first()?;
+    Some(Keystroke {
+        modifiers: *stroke.modifiers(),
+        key: stroke.key().into(),
+        key_char: None,
+    })
+}
+
+impl Proofread {
+    /// Run the registered command `id`, as its key or the palette does.
+    pub(super) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(command) = COMMANDS.iter().find(|command| command.id == id) {
+            (command.run)(self, window, cx);
+        }
+    }
+
+    /// The title bar's one command control: it names the palette, shows the
+    /// key the keymap binds to it, and opens it.
+    pub(super) fn render_commands_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        let key = bound_key(&OpenCommandPalette, cx);
+        Button::new("proofread-commands")
+            .small()
+            .ghost()
+            .flex_shrink_0()
+            .icon(Icon::new(IconName::Search))
+            .label("Commands")
+            .when_some(key, |button, key| {
+                button.child(div().ml_1().child(Kbd::new(key)))
+            })
+            .tooltip_with_action(
+                "Every command, by name",
+                &OpenCommandPalette,
+                Some(WORKSPACE_KEY_CONTEXT),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_command_palette(window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// Open the command palette, unless it is open already.
+    pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.kind == PickerKind::Commands)
+        {
+            return;
+        }
+        self.open_picker(PickerKind::Commands, window, cx);
+    }
+
+    /// Every command, as the palette lists it: the registry in order, then the
+    /// sources and accounts that exist only while something is loaded.
+    pub(super) fn command_choices(&self, cx: &App) -> Vec<(String, CommandChoice)> {
+        let mut choices: Vec<(String, CommandChoice)> = COMMANDS
+            .iter()
+            .map(|command| {
+                (
+                    command.name.to_owned(),
+                    CommandChoice {
+                        target: CommandTarget::Registered(command.id),
+                        key: command
+                            .action
+                            .and_then(|action| bound_key(action().as_ref(), cx)),
+                        unavailable: (command.unavailable)(self, cx),
+                        current: false,
+                    },
+                )
+            })
+            .collect();
+        let providers = self.extensions.read(cx).forge_providers();
+        for provider in &providers {
+            choices.push((
+                format!("Connect {} account…", provider.title()),
+                CommandChoice {
+                    target: CommandTarget::ConnectAccount(provider.id().to_owned()),
+                    key: None,
+                    unavailable: None,
+                    current: false,
+                },
+            ));
+        }
+        for option in self.source_options(cx).unwrap_or_default() {
+            if option.kind == SourceKind::Sample {
+                continue;
+            }
+            choices.push((
+                format!("Source: {}", option.label),
+                CommandChoice {
+                    target: CommandTarget::Source(option.kind),
+                    key: None,
+                    // Choosing the source on screen asks it again, which is a use.
+                    unavailable: None,
+                    current: option.selected,
+                },
+            ));
+        }
+        choices
+    }
+
+    /// Run the command a palette entry names.
+    pub(super) fn run_command_choice(
+        &mut self,
+        target: CommandTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            CommandTarget::Registered(id) => self.run_command(id, window, cx),
+            CommandTarget::Source(kind) => self.choose_source(kind, window, cx),
+            CommandTarget::ConnectAccount(provider) => {
+                self.open_account_dialog(provider, window, cx)
+            }
+        }
+    }
+}

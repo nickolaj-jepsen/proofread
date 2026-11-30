@@ -1089,9 +1089,11 @@ fn open_local_review(cx: &mut TestAppContext, state: &Path, local: &Local) -> An
     })
     .unwrap();
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
-    click(cx, handle, "proofread-compare-branches");
+    click(cx, handle, "proofread-sidebar-compare-branches");
     for row in [
         "proofread-branch-target/refs/heads/main",
         "proofread-branch-feature/refs/heads/topic",

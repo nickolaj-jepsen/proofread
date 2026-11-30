@@ -4,6 +4,8 @@
 //! pointer and keyboard input, and asserts the visible result plus the normal
 //! owner state. No test sets an entity directly.
 
+mod support;
+
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 use proofread_review::ComparisonId;
@@ -43,7 +45,7 @@ fn commit_id(ix: usize) -> ComparisonId {
 /// Open the sample review through its production action.
 fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     window.render_frame(cx);
-    window.click("proofread-open-sample", cx);
+    support::run_command(window, cx, "Open sample review");
     window.render_frame(cx);
     // The Diff component records its viewport on the first paint and lays the
     // rows out again; two frames make the rendered rows observable.
@@ -62,7 +64,7 @@ fn the_sample_action_opens_a_review_that_says_it_is_sample_data(cx: &mut TestApp
             "an empty workspace does not claim a repository is open"
         );
 
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
 
         // The chrome names the sample source and discloses that it is sample
@@ -88,6 +90,83 @@ fn the_sample_action_opens_a_review_that_says_it_is_sample_data(cx: &mut TestApp
         }
     })
     .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn the_sample_review_opens_from_the_palette_and_has_no_control_in_the_title_bar(
+    cx: &mut TestAppContext,
+) {
+    let handle = open_proofread(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-open-sample").is_none(),
+            "the title bar holds no button for the sample review"
+        );
+
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        window.input("sample", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+
+        assert_eq!(
+            window.find("proofread-context").label(),
+            Some("Sample review")
+        );
+        assert!(window.try_find("proofread-picker").is_none());
+    })
+    .expect("open the sample from the palette");
+}
+
+#[gpui_kit::test]
+fn a_command_that_cannot_run_now_is_listed_with_the_reason_and_does_not_run(
+    cx: &mut TestAppContext,
+) {
+    let handle = open_proofread(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+
+        // No repository is open, so a check out has nothing to act on.
+        let row = window.find("proofread-command/check-out-branch");
+        assert_eq!(
+            row.label(),
+            Some("Check out branch… · Unavailable: Open a repository first.")
+        );
+        assert!(
+            row.visible(),
+            "an unavailable command is listed, not hidden"
+        );
+
+        // Choosing it does nothing: the palette stays open.
+        window.input("check out", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-picker").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // The sample review, once open, is the one thing that cannot be opened
+        // again, and the palette says so.
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        window.input("sample", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-command/open-sample").label(),
+            Some("Open sample review · Unavailable: The sample review is already open.")
+        );
+    })
+    .expect("list an unavailable command");
 }
 
 /// A source line added by the sample's second commit, unique in the review.
@@ -257,7 +336,7 @@ fn keyboard_navigation_moves_the_persistent_commit_selection(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn the_sample_action_is_reachable_from_the_keyboard_and_moves_focus_into_the_review(
+fn the_sample_command_is_reachable_from_the_keyboard_and_moves_focus_into_the_review(
     cx: &mut TestAppContext,
 ) {
     let handle = open_proofread(cx);
@@ -265,26 +344,14 @@ fn the_sample_action_is_reachable_from_the_keyboard_and_moves_focus_into_the_rev
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let button = window.find("proofread-open-sample");
-        assert_eq!(button.label(), Some("Open sample review"));
-
-        // The sidebar sits before the list column; behind it the chrome offers
-        // two commands, so Shift-Tab reaches the sidebar, then the trailing
-        // command (the plugin sheet), then the sample action.
-        window.press("shift-tab", cx);
-        assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
-        window.press("shift-tab", cx);
-        assert_eq!(
-            window.find("proofread-plugins").focused(),
-            Some(true),
-            "Shift-Tab reaches the trailing chrome command"
-        );
-        window.press("shift-tab", cx);
-        assert_eq!(
-            window.find("proofread-open-sample").focused(),
-            Some(true),
-            "Shift-Tab reaches the sample action"
-        );
+        // The palette is one key away from wherever the keyboard is, and the
+        // sample review is a command in it.
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        window.input("sample", cx);
+        window.render_frame(cx);
+        let row = window.find("proofread-command/open-sample");
+        assert_eq!(row.label(), Some("Open sample review"));
         window.press("enter", cx);
         window.render_frame(cx);
 

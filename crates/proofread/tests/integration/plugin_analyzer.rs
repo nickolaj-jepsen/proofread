@@ -481,13 +481,15 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, repository:
     })
     .expect("open the repository");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
 }
 
 /// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
-    click(cx, handle, "proofread-compare-branches");
+    click(cx, handle, "proofread-sidebar-compare-branches");
     for row in [
         format!("proofread-branch-target/refs/heads/{target}"),
         format!("proofread-branch-feature/refs/heads/{feature}"),
@@ -1410,7 +1412,7 @@ fn two_analyzers_each_name_their_own_findings_and_marks(cx: &mut TestAppContext)
 
 /// Approve the plugin `id` through the production plugin sheet.
 fn approve(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    click(cx, handle, "proofread-plugins");
+    support::run_command_via(cx, handle, "Plugins");
     // The sheet's list scrolls: turn the wheel until the control is on screen.
     let button = format!("plugin-approve-{id}");
     cx.update_window(handle, |_, window, cx| {
@@ -1673,7 +1675,9 @@ fn findings_attribution_marks_and_the_run_record_survive_a_restart(cx: &mut Test
     let mut restarted = cx.new_app();
     let reopened = world.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut restarted, reopened, "main", "topic");
     show_draft(&mut restarted, reopened);
@@ -1816,7 +1820,7 @@ fn plugin_sheet_is_reachable_at(
     let size = size(cx);
     cx.simulate_window_resize(handle, size);
     settle_frames(cx, handle);
-    click(cx, handle, "proofread-plugins");
+    support::run_command_via(cx, handle, "Plugins");
 
     let manual = [
         "dev.proofread.fixture.second-analyzer",
@@ -2473,7 +2477,9 @@ fn a_file_the_reviewer_unreviewed_stays_unreviewed_until_allowed_and_the_hold_su
     let mut restarted = cx.new_app();
     let reopened = world.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut restarted, reopened, "main", "topic");
     run(&mut restarted, reopened, ANALYZER);
@@ -2650,7 +2656,9 @@ fn a_run_recorded_without_details_loads_and_says_so_and_is_still_undone_by_attri
     let mut restarted = cx.new_app();
     let reopened = world.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut restarted, reopened, "main", "topic");
     show_draft(&mut restarted, reopened);
@@ -2907,7 +2915,9 @@ fn undo_works_after_an_update_a_restart_and_with_the_plugin_disabled(cx: &mut Te
     let mut restarted = cx.new_app();
     let reopened = world.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut restarted, reopened, "main", "topic");
     show_draft(&mut restarted, reopened);

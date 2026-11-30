@@ -59,7 +59,7 @@ impl Proofread {
     }
 
     /// Whether a review is on screen that can be behind its source.
-    fn reviewing_a_moving_source(&self, cx: &App) -> bool {
+    pub(super) fn reviewing_a_moving_source(&self, cx: &App) -> bool {
         if self.review.resume.is_some() {
             return false;
         }

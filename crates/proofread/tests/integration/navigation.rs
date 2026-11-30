@@ -557,6 +557,157 @@ fn the_keyboard_reaches_the_sidebar_and_chooses_a_history(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn ctrl_k_opens_the_command_palette_and_escape_gives_the_keyboard_back(cx: &mut TestAppContext) {
+    let (fixture, _keep, _linked) = sidebar_fixture();
+    let handle = open_sidebar_fixture(cx, &fixture);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
+        assert!(window.try_find("proofread-picker").is_none());
+
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert!(
+            window.find("proofread-picker").visible(),
+            "Ctrl+K opens the palette from the sidebar"
+        );
+        assert!(
+            support::picker_input(window).is_some_and(|input| input.focused() == Some(true)),
+            "the palette's query field has the keyboard"
+        );
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-picker").is_none());
+        assert_eq!(
+            window.find("proofread-sidebar").focused(),
+            Some(true),
+            "Esc returns the keyboard to where it was"
+        );
+    })
+    .expect("open and close the palette by keyboard");
+}
+
+#[gpui_kit::test]
+fn the_palette_lists_commands_by_task_with_their_keys_and_typing_filters_them(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, _keep, _linked) = sidebar_fixture();
+    let handle = open_sidebar_fixture(cx, &fixture);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+
+        // The commands that were buttons in the title bar, and the two that were
+        // reachable by chord only, are listed with the keys they already have.
+        for (id, name) in [
+            ("review-pull-request", "Review pull request… · Ctrl+Shift+P"),
+            ("compare-branches", "Compare branches… · Ctrl+Shift+D"),
+            ("check-out-branch", "Check out branch… · Ctrl+Shift+C"),
+            ("inspect-ref", "Inspect ref… · Ctrl+Shift+B"),
+            ("choose-worktree", "Choose worktree… · Ctrl+Shift+W"),
+            ("open-repository", "Open repository… · Ctrl+O"),
+            (
+                "toggle-sidebar",
+                "Show or hide the repository sidebar · Ctrl+B",
+            ),
+            // A command without a key is listed by name alone.
+            ("open-sample", "Open sample review"),
+            ("plugins", "Plugins…"),
+        ] {
+            let row = window.find(format!("proofread-command/{id}"));
+            assert_eq!(row.label(), Some(name), "{id}");
+        }
+
+        // Typing filters the list; the other commands leave it.
+        window.input("worktree", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-command/choose-worktree")
+                .is_some()
+        );
+        assert!(
+            window.try_find("proofread-command/open-sample").is_none(),
+            "a command that does not match is not listed"
+        );
+
+        // Enter runs the highlighted command: the worktree chooser opens in the
+        // place of the palette.
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("filter the palette and run a command");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-worktree/side").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn the_sidebar_starts_a_review_through_the_pickers_the_palette_uses(cx: &mut TestAppContext) {
+    let (fixture, _keep, _linked) = sidebar_fixture();
+    let handle = open_sidebar_fixture(cx, &fixture);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Both starting actions are in the sidebar, above the repository's own
+        // rows, and none is in the title bar.
+        let review = window.find("proofread-sidebar-review-pull-request");
+        let compare = window.find("proofread-sidebar-compare-branches");
+        let all_commits = window.find("proofread-sidebar-all-commits");
+        assert_eq!(review.label(), Some("Review pull request…"));
+        assert_eq!(compare.label(), Some("Compare branches…"));
+        assert!(review.bounds().bottom() <= all_commits.bounds().top());
+        assert!(compare.bounds().bottom() <= all_commits.bounds().top());
+
+        // "Review pull request…" asks for a link in the picker, and says in
+        // words what it takes while the field is empty and once it holds text.
+        window.click("proofread-sidebar-review-pull-request", cx);
+        window.render_frame(cx);
+        assert!(
+            support::picker_input(window).is_some_and(|input| input.focused() == Some(true)),
+            "the picker's query field has the keyboard"
+        );
+        assert_eq!(
+            window.find("proofread-picker-empty").label(),
+            Some("Paste the link to a pull request. No local clone is needed.")
+        );
+        window.input("https://example.test/pull/1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-picker-empty").label(),
+            Some("Press Enter to review this pull request.")
+        );
+        // Esc clears the field, then closes the picker.
+        window.press("escape", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-picker").is_none());
+
+        // "Compare branches…" opens the target picker.
+        window.click("proofread-sidebar-compare-branches", cx);
+        window.render_frame(cx);
+        assert!(support::picker_input(window).is_some());
+    })
+    .expect("start reviews from the sidebar");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-branch-target/refs/heads/main")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-picker").is_none());
+    })
+    .expect("close the picker");
+}
+
+#[gpui_kit::test]
 fn the_title_bar_names_the_repository_and_the_sidebar_the_worktree_and_checked_out_branch(
     cx: &mut TestAppContext,
 ) {
@@ -1783,12 +1934,10 @@ fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
 /// The local chrome keeps its controls inside the band at the sizes it targets.
 fn assert_chrome_fits(window: &gpui_kit::Window, context: &str) {
     let band = window.find("proofread-titlebar").bounds();
-    // At this width the commands that open or choose something share one button.
     let ids = [
         "proofread-sidebar-toggle",
         "proofread-repository-chooser",
-        "proofread-more-commands",
-        "proofread-plugins",
+        "proofread-commands",
     ];
     for id in ids {
         let target = window.find(id);

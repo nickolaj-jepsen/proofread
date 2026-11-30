@@ -1,7 +1,8 @@
 //! Opening a pull request from its address, and connecting the account a
 //! private one needs.
 //!
-//! Both are workspace commands with their own small dialogs. They never talk to
+//! The address is asked for in the workspace's picker; the account has its own
+//! small dialog. They never talk to
 //! a forge: the address goes to the extension host, which hands it to the
 //! provider that opens links from that host, and the access token goes to the
 //! host, which keeps it. The provider's answer comes back as the same review
@@ -13,13 +14,6 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use proofread_extensions::{ForgeFailure, ForgeFailureKind};
 
 use super::*;
-
-/// The address dialog: the field and what the last attempt said.
-pub(super) struct PullRequestDialog {
-    input: Entity<InputState>,
-    problem: Option<String>,
-    _subscription: Subscription,
-}
 
 /// The account dialog: the provider being connected and the token field.
 pub(super) struct AccountDialog {
@@ -38,138 +32,22 @@ pub(super) enum ForgeAction {
 }
 
 impl Proofread {
-    /// Ask for a pull request address and open it.
+    /// Ask for a pull request address and open it, in the same picker as every
+    /// other choice of what to review.
     ///
-    /// Enter and the Open button reach the same command, and the dialog stays
+    /// Enter and the Review button reach the same command, and the picker stays
     /// open with its reason when the address cannot be opened.
-    pub(super) fn open_pull_request_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://github.com/owner/repo/pull/123")
-        });
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::Change)
-                && let Some(state) = &mut this.pull_request
-                && state.problem.take().is_some()
-            {
-                window.refresh();
-                cx.notify();
-            }
-        });
-        self.pull_request = Some(PullRequestDialog {
-            input: input.clone(),
-            problem: None,
-            _subscription: subscription,
-        });
-        let this = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let view = this.clone();
-            this.update(cx, |this, cx| {
-                this.render_pull_request_dialog(view, dialog, cx)
-            })
-        });
-        input.read(cx).focus_handle(cx).focus(window, cx);
-    }
-
-    fn render_pull_request_dialog(
-        &self,
-        this: Entity<Proofread>,
-        dialog: Dialog,
-        cx: &mut App,
-    ) -> Dialog {
-        let Some(state) = &self.pull_request else {
-            return dialog;
-        };
-        let owner = state.input.entity_id();
-        let mut content = div()
-            .id("proofread-pull-request")
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .min_w_0()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Paste the link to a pull request. No local clone is needed."),
-            )
-            .child(
-                Input::new(&state.input)
-                    .id("proofread-pull-request-url")
-                    .aria_label("Pull request address"),
-            );
-        if let Some(problem) = &state.problem {
-            content = content.child(
-                div()
-                    .id("proofread-pull-request-problem")
-                    .role(Role::Alert)
-                    .test_support()
-                    .aria_label(problem.clone())
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(problem.clone()),
-            );
-        }
-        let cancel = {
-            let this = this.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                window.close_dialog(cx);
-                this.update(cx, |view, _| view.pull_request = None);
-            }
-        };
-        let confirm = {
-            let this = this.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                this.update(cx, |view, cx| view.submit_pull_request(window, cx));
-            }
-        };
-        let footer = gpui_kit::base::h_flex()
-            .justify_end()
-            .gap_2()
-            .child(
-                Button::new("proofread-pull-request-cancel")
-                    .small()
-                    .ghost()
-                    .label("Cancel")
-                    .on_click(cancel),
-            )
-            .child(
-                Button::new("proofread-pull-request-open")
-                    .small()
-                    .outline()
-                    .label("Open")
-                    .on_click(confirm),
-            );
-        let submit = this.clone();
-        dialog
-            .title("Open pull request")
-            .child(content)
-            .footer(footer)
-            // Enter is the dialog's own confirm; it submits the address and
-            // closes the dialog itself only once the address can be opened.
-            .on_ok(move |_, window, cx| {
-                submit.update(cx, |view, cx| view.submit_pull_request(window, cx));
-                false
-            })
-            .on_close(move |_, _, cx| {
-                this.update(cx, |view, _| {
-                    if view
-                        .pull_request
-                        .as_ref()
-                        .is_some_and(|state| state.input.entity_id() == owner)
-                    {
-                        view.pull_request = None;
-                    }
-                });
-            })
+    pub(super) fn open_pull_request_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker(PickerKind::PullRequest, window, cx);
     }
 
     /// Hand the typed address to the extension host.
-    fn submit_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = &self.pull_request else {
-            return;
-        };
-        let address = state.input.read(cx).value().to_string();
+    pub(super) fn submit_pull_request(
+        &mut self,
+        address: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if address.trim().is_empty() {
             return;
         }
@@ -179,7 +57,7 @@ impl Proofread {
         match opened {
             Ok(provider) => {
                 self.leave_resume(cx);
-                self.pull_request = None;
+                self.picker = None;
                 window.close_dialog(cx);
                 // The request is already under way; entering the source clears
                 // what the previous source showed and puts the keyboard in the
@@ -188,8 +66,8 @@ impl Proofread {
                 cx.notify();
             }
             Err(problem) => {
-                if let Some(state) = &mut self.pull_request {
-                    state.problem = Some(problem);
+                if let Some(picker) = &mut self.picker {
+                    picker.problem = Some(problem);
                 }
                 window.refresh();
                 cx.notify();
@@ -474,7 +352,7 @@ impl Proofread {
                     .small()
                     .label("Open another pull request…")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_pull_request_dialog(window, cx);
+                        this.open_pull_request_picker(window, cx);
                     })),
             };
             buttons = buttons.child(button);

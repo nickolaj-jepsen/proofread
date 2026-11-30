@@ -505,13 +505,15 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, repository:
     })
     .expect("open the repository");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
 }
 
 /// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
-    click(cx, handle, "proofread-compare-branches");
+    click(cx, handle, "proofread-sidebar-compare-branches");
     for row in [
         format!("proofread-branch-target/refs/heads/{target}"),
         format!("proofread-branch-feature/refs/heads/{feature}"),
@@ -652,7 +654,7 @@ fn reachable(window: &Window, id: &str) -> bool {
 
 /// Press `button` in the production plugin sheet, then close the sheet.
 fn sheet_click(cx: &mut TestAppContext, handle: AnyWindowHandle, button: &str) {
-    click(cx, handle, "proofread-plugins");
+    support::run_command_via(cx, handle, "Plugins");
     // The sheet's list scrolls: turn the wheel until the control is on screen.
     cx.update_window(handle, |_, window, cx| {
         for _ in 0..60 {
@@ -1440,7 +1442,7 @@ fn assert_titlebar_clean(window: &mut Window, state: &str) {
 
 fn open_commands_by_keyboard(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
-        tab_to(window, cx, "proofread-more-commands");
+        tab_to(window, cx, "proofread-commands");
         window.press("enter", cx);
         window.render_frame(cx);
     })
@@ -1467,47 +1469,48 @@ fn the_title_bar_holds_at_the_minimum_width_with_no_review_open(cx: &mut TestApp
         at_minimum(cx, handle, base_font);
         cx.update_window(handle, |_, window, _| {
             assert_titlebar_clean(window, "empty workspace");
-            for id in ["proofread-more-commands", "proofread-plugins"] {
-                assert!(window.try_find(id).is_some(), "{id} is on the bar");
-            }
-        })
-        .unwrap();
-
-        // By keyboard: the collapsed commands list each task by name and key.
-        open_commands_by_keyboard(cx, handle);
-        cx.update_window(handle, |_, window, _| {
-            let rows = picker_labels(window);
-            assert_eq!(
-                rows,
-                [
-                    "Open pull request · Ctrl+Shift+P",
-                    "Open sample review",
-                    "Compare branches · Ctrl+Shift+D"
-                ],
-                "{base_font}"
+            assert!(
+                window.try_find("proofread-commands").is_some(),
+                "the palette control is on the bar"
+            );
+            assert!(
+                window.try_find("proofread-plugins").is_none(),
+                "the plugin sheet is a command, not a button"
             );
         })
         .unwrap();
-        press(cx, handle, "enter");
+
+        // By keyboard: the palette lists each task by name and key.
+        open_commands_by_keyboard(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.input("pull request", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                picker_labels(window),
+                ["Review pull request… · Ctrl+Shift+P"],
+                "{base_font}"
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
         settle_until(cx, handle, |window| {
-            window.try_find("proofread-pull-request-address").is_some()
-                || window
-                    .try_find("proofread-open-pull-request-dialog")
-                    .is_some()
-                || window
-                    .find_all_by_role(Role::TextInput)
-                    .iter()
-                    .any(|_| true)
+            window.try_find("proofread-pull-request-open").is_some()
         });
         press(cx, handle, "escape");
 
-        // By pointer: the chooser's own rows, and Plugins…, answer a click.
-        click(cx, handle, "proofread-more-commands");
+        // By pointer: the palette's own rows answer a click.
+        click(cx, handle, "proofread-commands");
+        cx.update_window(handle, |_, window, cx| {
+            window.input("sample", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
         click(cx, handle, "proofread-command/open-sample");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-sample-notice").is_some()
         });
-        click(cx, handle, "proofread-plugins");
+        support::run_command_via(cx, handle, "Plugins");
         cx.update_window(handle, |_, window, _| {
             assert!(
                 window.try_find("plugins-list").is_some(),
@@ -1539,7 +1542,7 @@ fn title_bar_in_a_local_review(cx: &mut TestAppContext, base_font: f32) {
         assert_titlebar_clean(window, "open repository");
     })
     .unwrap();
-    click(cx, handle, "proofread-more-commands");
+    click(cx, handle, "proofread-commands");
     click(cx, handle, "proofread-command/compare-branches");
     for row in [
         "proofread-branch-target/refs/heads/main",
@@ -1555,24 +1558,21 @@ fn title_bar_in_a_local_review(cx: &mut TestAppContext, base_font: f32) {
         assert_titlebar_clean(window, "local review");
     })
     .unwrap();
-    open_commands_by_keyboard(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        let rows = picker_labels(window);
-        assert!(
-            rows.contains(&"Compare branches · Ctrl+Shift+D".to_owned()),
-            "{rows:#?}"
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            support::command_label(window, cx, "compare", "compare-branches").as_deref(),
+            Some("Compare branches… · Ctrl+Shift+D")
         );
         assert!(
             window.try_find("proofread-inspect-ref").is_none(),
             "the sidebar chooses what history shows, so Inspect ref… is not on the bar"
         );
-        assert!(
-            rows.contains(&"Check out branch… · Ctrl+Shift+C".to_owned()),
-            "{rows:#?}"
+        assert_eq!(
+            support::command_label(window, cx, "check out", "check-out-branch").as_deref(),
+            Some("Check out branch… · Ctrl+Shift+C")
         );
     })
     .unwrap();
-    press(cx, handle, "escape");
 }
 
 #[gpui_kit::test]
@@ -1611,7 +1611,7 @@ fn title_bar_in_a_pull_request(cx: &mut TestAppContext, base_font: f32) {
 }
 
 #[gpui_kit::test]
-fn the_title_bar_keeps_a_button_for_each_command_in_a_wide_window(cx: &mut TestAppContext) {
+fn the_title_bar_has_no_command_buttons_in_a_wide_window(cx: &mut TestAppContext) {
     let repository = Repository::new();
     let world = World::bundled();
     let handle = world.open(cx);
@@ -1621,16 +1621,26 @@ fn the_title_bar_keeps_a_button_for_each_command_in_a_wide_window(cx: &mut TestA
     review_topic(cx, handle, &repository);
     cx.update_window(handle, |_, window, _| {
         assert_titlebar_clean(window, "1366 local review");
+        // Wide or narrow, the bar holds the palette control and nothing that
+        // starts a command by itself.
+        assert!(window.find("proofread-commands").visible());
         for id in [
             "proofread-open-pull-request",
             "proofread-open-sample",
             "proofread-plugins",
             "proofread-compare-branches",
             "proofread-checkout-branch",
+            "proofread-more-commands",
         ] {
-            assert!(window.try_find(id).is_some(), "{id}");
+            assert!(window.try_find(id).is_none(), "{id}");
         }
-        assert!(window.try_find("proofread-more-commands").is_none());
+        // The two starting actions are the sidebar's.
+        assert!(
+            window
+                .find("proofread-sidebar-review-pull-request")
+                .visible()
+        );
+        assert!(window.find("proofread-sidebar-compare-branches").visible());
     })
     .unwrap();
 }

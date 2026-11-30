@@ -115,10 +115,7 @@ fn three_distinct_packages_serve_one_review(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, _| {
         let title = label_of(window, "proofread-review-title").unwrap_or_default();
         assert!(title.contains("Add the pull request reader"), "{title}");
-        assert_eq!(
-            window.find("proofread-source-forge/github").label(),
-            Some("GitHub")
-        );
+        assert_eq!(window.find("proofread-context").label(), Some("GitHub"));
         // The viewer package computed its result, and names itself.
         assert_eq!(
             label_of(window, "proofread-plugin-comparison-provider").as_deref(),
@@ -454,7 +451,7 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
             Some("Fix the widget label")
         );
         assert_eq!(
-            window.find("proofread-source-forge/example-forge").label(),
+            window.find("proofread-context").label(),
             Some("Example forge")
         );
         // Nothing failed: the provider was never asked for what it did not

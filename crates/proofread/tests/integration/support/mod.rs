@@ -3,7 +3,53 @@ pub mod github;
 pub mod plugins;
 
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestWindowExt as _};
-use gpui_kit::{App, MouseButton, Role, Window};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, MouseButton, Role, TestAppContext, Window};
+
+/// Run a command from the palette as a reviewer does: open the palette with the
+/// Commands control, type a few words of the command's name, press Enter. The
+/// command runs in the keypress.
+///
+/// The control, not Ctrl+K: a test that has just closed a dialog or removed the
+/// control that held the keyboard has nothing focused yet, where a reviewer's
+/// keypress comes a moment later. Ctrl+K has tests of its own.
+#[allow(dead_code)]
+pub fn run_command(window: &mut Window, cx: &mut App, name: &str) {
+    window.click("proofread-commands", cx);
+    window.render_frame(cx);
+    window.input(name, cx);
+    window.render_frame(cx);
+    window.press("enter", cx);
+}
+
+/// The accessible name of the palette's row `id` once `query` is typed, or
+/// `None` when the palette does not list it. The palette is opened and closed
+/// again, so what was focused is focused after.
+#[allow(dead_code)]
+pub fn command_label(window: &mut Window, cx: &mut App, query: &str, id: &str) -> Option<String> {
+    window.click("proofread-commands", cx);
+    window.render_frame(cx);
+    window.input(query, cx);
+    window.render_frame(cx);
+    let label = window
+        .try_find(format!("proofread-command/{id}"))
+        .and_then(|row| row.label().map(str::to_owned));
+    // Esc clears a typed query before it closes the palette.
+    for _ in 0..2 {
+        if window.try_find("proofread-picker").is_some() {
+            window.press("escape", cx);
+            window.render_frame(cx);
+        }
+    }
+    label
+}
+
+/// [`run_command`] in a window update of its own, for a test that holds the
+/// handle and not the window.
+#[allow(dead_code)]
+pub fn run_command_via(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
+    cx.update_window(handle, |_, window, cx| run_command(window, cx, name))
+        .expect("run a command from the palette");
+}
 
 pub fn assert_highlighted(window: &Window, destination: &str) {
     let item = window.find(destination.to_owned());

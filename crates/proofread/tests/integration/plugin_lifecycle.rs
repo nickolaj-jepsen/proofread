@@ -8,6 +8,8 @@
 //! review navigation, the unload command — against a plugin separately
 //! supplied from the repository's fixture directory.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -124,7 +126,7 @@ fn settle(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
 }
 
 fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-open-sample", cx);
+    support::run_command(window, cx, "Open sample review");
     render(window, cx);
 }
 
@@ -221,7 +223,7 @@ fn open_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index: usi
 
 /// Approve the fixture once through the production plugin sheet.
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-plugins", cx);
+    support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
     window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
     window.render_frame(cx);
@@ -352,7 +354,7 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
 
         // The grant the user approved is the one still in force: the sheet
         // lists the plugin's own storage and nothing more, after the denials.
-        window.click("proofread-plugins", cx);
+        support::run_command(window, cx, "Plugins");
         window.render_frame(cx);
         let requests = window
             .find(format!("plugin-requests-{FIXTURE_ID}"))
@@ -420,7 +422,7 @@ fn review_content_of_several_kilobytes_crosses_the_boundary_byte_for_byte(cx: &m
         render(window, cx);
         open_sample(window, cx);
         approve_fixture(window, cx);
-        window.click("proofread-source-forge/fixture-forge", cx);
+        support::run_command(window, cx, "Source: Fixture forge");
         settle(window, cx);
 
         if let Some(error) = window.try_find("proofread-forge-error") {
@@ -501,7 +503,7 @@ fn a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool(
         render(window, cx);
         open_sample(window, cx);
         approve_fixture(window, cx);
-        window.click("proofread-source-forge/fixture-forge", cx);
+        support::run_command(window, cx, "Source: Fixture forge");
         settle(window, cx);
         assert!(window.try_find("proofread-forge-error").is_none());
 
@@ -610,7 +612,7 @@ fn an_artifact_over_the_side_bound_is_refused_without_truncation(cx: &mut TestAp
         render(window, cx);
         open_sample(window, cx);
         approve_fixture(window, cx);
-        window.click("proofread-source-forge/fixture-forge", cx);
+        support::run_command(window, cx, "Source: Fixture forge");
         settle(window, cx);
 
         let message = alert_label(window, "proofread-forge-error");
@@ -620,7 +622,7 @@ fn an_artifact_over_the_side_bound_is_refused_without_truncation(cx: &mut TestAp
         );
 
         // The failure belongs to the source: the built-in review still works.
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         render(window, cx);
         assert_eq!(
             window.find("proofread-context").label(),
@@ -658,7 +660,7 @@ fn a_side_that_is_not_canonical_base64_is_refused_with_the_encoding_named(cx: &m
         render(window, cx);
         open_sample(window, cx);
         approve_fixture(window, cx);
-        window.click("proofread-source-forge/fixture-forge", cx);
+        support::run_command(window, cx, "Source: Fixture forge");
         settle(window, cx);
 
         let message = alert_label(window, "proofread-forge-error");
@@ -686,7 +688,7 @@ fn a_comparison_with_no_artifact_is_not_presented_as_pending_work(cx: &mut TestA
         render(window, cx);
         open_sample(window, cx);
         approve_fixture(window, cx);
-        window.click("proofread-source-forge/fixture-forge", cx);
+        support::run_command(window, cx, "Source: Fixture forge");
         settle(window, cx);
 
         // A real plugin result on a real artifact first, so the empty

@@ -411,7 +411,7 @@ pub fn begin_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 
 /// Open the plugin sheet.
 pub fn open_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    click(cx, handle, "proofread-plugins");
+    super::run_command_via(cx, handle, "Plugins");
 }
 
 /// Close the plugin sheet.

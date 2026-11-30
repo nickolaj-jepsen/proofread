@@ -52,6 +52,8 @@ gpui_kit::actions!(
         QuitProofread,
         /// Show or hide the repository sidebar.
         ToggleSidebar,
+        /// Open the command palette: every command by its task name and its key.
+        OpenCommandPalette,
         /// Move the sidebar's cursor to the previous choice.
         SidebarPrevious,
         /// Move the sidebar's cursor to the next choice.
@@ -281,11 +283,6 @@ const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
 /// diff keeps the whole window, and the same files stay one command away.
 pub const FILES_PANE_MIN_VIEWPORT: Rems = rems(54.);
 
-/// The window width below which the title bar collapses its commands into one
-/// "Commands…" button, so that every command stays reachable and none is
-/// clipped or drawn over another at the minimum window.
-pub const TITLEBAR_COMPACT_BELOW: Rems = rems(60.);
-
 /// The key context in which review-outline navigation is bound.
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";
 
@@ -332,6 +329,7 @@ pub fn init(cx: &mut App) {
     // rule that holds a close back for a finding still being typed holds here
     // too. It is an application command, so it is bound everywhere.
     cx.on_action(|_: &QuitProofread, cx| close_guard::request_close_of_every_window(cx));
+    cx.on_action(|_: &OpenCommandPalette, cx| view::open_palette_in_active_window(cx));
     cx.bind_keys([
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -343,6 +341,9 @@ pub fn init(cx: &mut App) {
             None,
         ),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE_KEY_CONTEXT)),
+        // The palette is application-wide, not a workspace command: it opens from
+        // inside a text field or a dialog too.
+        KeyBinding::new("ctrl-k", OpenCommandPalette, None),
         KeyBinding::new("up", SidebarPrevious, Some(SIDEBAR_KEY_CONTEXT)),
         KeyBinding::new("down", SidebarNext, Some(SIDEBAR_KEY_CONTEXT)),
         KeyBinding::new("home", SidebarFirst, Some(SIDEBAR_KEY_CONTEXT)),

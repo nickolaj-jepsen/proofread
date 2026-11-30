@@ -8,6 +8,8 @@
 //! packages compose and unload independently. They are not adversarial
 //! isolation tests.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
@@ -118,14 +120,14 @@ fn record_comparison_id() -> String {
 fn open_record_with(cx: &mut TestAppContext, handle: AnyWindowHandle, approve: &[&str]) {
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         render(window, cx);
         window.click(
             format!("proofread-commit-row/{}", record_comparison_id()),
             cx,
         );
         render(window, cx);
-        window.click("proofread-plugins", cx);
+        support::run_command(window, cx, "Plugins");
         window.render_frame(cx);
         for id in approve {
             approve_in_sheet(window, id, cx);
@@ -315,7 +317,7 @@ Proofread does not sandbox plugins.";
 fn open_sheet(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
-        window.click("proofread-plugins", cx);
+        support::run_command(window, cx, "Plugins");
         render(window, cx);
     })
     .unwrap();
@@ -380,7 +382,7 @@ fn a_bundled_plugin_runs_without_a_prompt_beside_a_manually_installed_one(cx: &m
     // the review the reviewer opens.
     cx.update_window(handle, |_, window, cx| {
         render(window, cx);
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         render(window, cx);
         assert!(
             window.find("proofread-group-row/record").visible(),

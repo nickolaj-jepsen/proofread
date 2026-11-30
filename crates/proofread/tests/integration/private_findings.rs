@@ -291,14 +291,16 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &F
     })
     .expect("open the repository");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
 }
 
 /// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-compare-branches", cx);
+        window.click("proofread-sidebar-compare-branches", cx);
         window.render_frame(cx);
     })
     .expect("open the target picker");
@@ -388,6 +390,65 @@ fn a_finding_on_a_line_is_written_from_the_keyboard_and_shown_at_that_line(
     });
 }
 
+#[gpui_kit::test]
+fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to_the_words(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, "Modified: src/lib.rs");
+
+    press(cx, handle, "enter");
+    // The first press selects the first changed line; the second writes on it.
+    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "ctrl-alt-l");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(finding_input(window).is_some(), "the finding editor opens");
+        window.input("Half a thought", cx);
+    })
+    .expect("type in the editor");
+
+    // From inside the text field (the editor is a dialog, which the workspace's
+    // own keys do not reach).
+    press(cx, handle, "ctrl-k");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            window.find("proofread-picker").visible(),
+            "Ctrl+K opens the palette from inside a text field"
+        );
+        assert!(
+            support::picker_input(window).is_some_and(|input| input.focused() == Some(true)),
+            "the palette's query field has the keyboard"
+        );
+        window.input("sample", cx);
+        window.press("escape", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .expect("open and close the palette from the editor");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-picker").is_none());
+        assert!(
+            finding_input(window).is_some_and(|input| input.focused() == Some(true)),
+            "Esc returns the keyboard to the editor"
+        );
+        // What was typed is still there: the next characters continue it.
+        window.input(" and more", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .expect("keep writing");
+    settle_until(cx, handle, |window, _| {
+        sees(
+            window,
+            "Private finding on line 3 of src/lib.rs (modified side): Half a thought and more",
+        )
+    });
+}
+
 /// Write a finding from the keyboard: the command's key, the words, then
 /// Ctrl+Enter. Each step is its own turn of the application, as a reviewer's
 /// keystrokes are: a key's effects land once its handler has returned.
@@ -459,7 +520,9 @@ fn a_saved_finding_is_there_when_a_fresh_workspace_opens_the_same_review(cx: &mu
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut restarted, reopened, "main", "topic");
     open_file(
@@ -971,7 +1034,9 @@ fn drafts_of_two_reviews_stay_apart_and_a_corrupt_draft_loses_nothing_else(
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut restarted, reopened, "main", "topic");
     restarted

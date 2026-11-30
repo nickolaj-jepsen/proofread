@@ -308,7 +308,7 @@ fn open_and_settle(cx: &mut TestAppContext, fixture: &Diverged) -> AnyWindowHand
 /// Choose the target, then the feature, through the two pickers by pointer.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-compare-branches", cx);
+        window.click("proofread-sidebar-compare-branches", cx);
         window.render_frame(cx);
     })
     .expect("open the target picker");
@@ -756,7 +756,7 @@ fn a_branch_made_after_the_repository_was_opened_is_offered_by_the_chooser(
         .expect("a branch made while Proofread is open");
     let before = fixture.durable_state();
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-compare-branches", cx);
+        window.click("proofread-sidebar-compare-branches", cx);
         window.render_frame(cx);
     })
     .expect("open the target picker");

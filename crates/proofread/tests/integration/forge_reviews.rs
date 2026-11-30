@@ -9,6 +9,8 @@
 //! ones the application ships. Changing the plugin's own data changes the
 //! visible review without rebuilding the host.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
@@ -23,7 +25,9 @@ const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
 const PROVIDER: &str = "fixture-forge";
 const CONTRIBUTION: &str = "artifact-diff";
 
-const PROVIDER_SOURCE: &str = "proofread-source-forge/fixture-forge";
+/// The palette command that shows the fixture forge's reviews, and its row.
+const PROVIDER_COMMAND: &str = "Source: Fixture forge";
+const PROVIDER_ROW: &str = "source/fixture-forge";
 
 /// The translated identities of the fixture's supplied comparisons.
 const REVIEW_12: &str = "forge/fixture-forge/review/octo/proofread#12";
@@ -133,14 +137,14 @@ fn row(id: &str) -> gpui_kit::ElementId {
 }
 
 fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-open-sample", cx);
+    support::run_command(window, cx, "Open sample review");
     window.render_frame(cx);
     window.render_frame(cx);
 }
 
 /// Approve the fixture through the production plugin sheet and dismiss it.
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-plugins", cx);
+    support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
     window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
     window.render_frame(cx);
@@ -154,7 +158,7 @@ fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
 /// plugin answers later in that same frame, and the host asks for the frame
 /// that displays the reviews.
 fn select_provider(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click(PROVIDER_SOURCE, cx);
+    support::run_command(window, cx, PROVIDER_COMMAND);
     window.render_frame(cx);
     window.render_frame(cx);
 }
@@ -165,8 +169,14 @@ fn forge_source_on(cx: &mut TestAppContext, handle: AnyWindowHandle) {
         window.render_frame(cx);
         open_sample(window, cx);
         approve_fixture(window, cx);
+    })
+    .unwrap();
+    // The sheet is closed once its closing has been processed, so the palette
+    // is opened in a window update of its own.
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         assert!(
-            window.find(PROVIDER_SOURCE).visible(),
+            support::command_label(window, cx, "Fixture forge", PROVIDER_ROW).is_some(),
             "the declared forge provider is offered as a source"
         );
         select_provider(window, cx);
@@ -223,42 +233,18 @@ fn selecting_the_fixture_forge_source_lists_the_reviews_and_comparisons_it_suppl
         window.render_frame(cx);
         open_sample(window, cx);
         approve_fixture(window, cx);
-        assert!(window.find(PROVIDER_SOURCE).visible());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(support::command_label(window, cx, "Fixture forge", PROVIDER_ROW).is_some());
 
-        window.click(PROVIDER_SOURCE, cx);
-        // The selection's own frame is the request frame: before the plugin's
-        // answer is displayed, the source region says it is waiting.
-        let loading = window.find("proofread-forge-loading");
-        assert_eq!(loading.role(), Some(Role::Status));
-        assert!(loading.visible());
-        assert!(
-            loading
-                .label()
-                .unwrap_or_default()
-                .contains("Fixture forge"),
-            "the loading state names the source: {:?}",
-            loading.label()
-        );
-        // Only the forge request is pending here: no review has been described
-        // to the grouping provider, so grouping is suspended rather than
-        // running. The history region is the source's loading message, so no
-        // outline is drawn and nothing claims group work.
-        assert!(
-            matches!(
-                view.read(cx).extensions().read(cx).grouping_state(),
-                proofread_extensions::GroupingState::Suspended { .. }
-            ),
-            "grouping has no review to organize while the forge answer is pending"
-        );
-        assert!(
-            window.try_find("proofread-groups").is_none(),
-            "no outline is drawn over the source's loading message"
-        );
-        assert!(
-            window.try_find("proofread-groups-loading").is_none(),
-            "the workspace never claims a group computation that is not running"
-        );
-
+        // The fixture plugin answers within the frame of the selection, so the
+        // source's waiting message cannot be seen after a key press (which
+        // draws frames of its own); a pull request opened from an address,
+        // which the endpoint answers later, shows its message in
+        // `github_pull_request`.
+        support::run_command(window, cx, PROVIDER_COMMAND);
         // The plugin answers during that frame; the next frame displays it.
         window.render_frame(cx);
         window.render_frame(cx);
@@ -326,10 +312,10 @@ fn selecting_the_fixture_forge_source_lists_the_reviews_and_comparisons_it_suppl
         );
 
         // The built-in sample remains one selection away.
-        assert!(window.find("proofread-source-sample").visible());
         assert_eq!(
-            window.find("proofread-source-sample").checked(),
-            Some(false)
+            support::command_label(window, cx, "sample", "open-sample").as_deref(),
+            Some("Open sample review"),
+            "the built-in sample is one command away"
         );
     })
     .unwrap();
@@ -367,7 +353,7 @@ fn a_listed_forge_review_has_no_github_discussion_to_claim_or_deny(cx: &mut Test
         window.render_frame(cx);
         open_sample(window, cx);
         approve_fixture(window, cx);
-        window.click(PROVIDER_SOURCE, cx);
+        support::run_command(window, cx, PROVIDER_COMMAND);
         window.render_frame(cx);
     })
     .expect("select the fixture source");
@@ -515,26 +501,22 @@ fn the_forge_source_and_its_comparisons_are_reachable_from_the_keyboard(cx: &mut
         open_sample(window, cx);
         approve_fixture(window, cx);
 
-        // The sidebar sits before the list column; the source selector is in the
-        // chrome before the commands and the plugin sheet, so Shift-Tab from the
-        // review reaches the sidebar, then the plugin sheet.
+        // The sidebar sits before the list column, and the title bar's Commands
+        // control before the sidebar, so Shift-Tab from the review reaches the
+        // sidebar, then the control that opens the palette, where the forge
+        // source is a command.
         window.press("shift-tab", cx);
         assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
         window.press("shift-tab", cx);
-        assert_eq!(window.find("proofread-plugins").focused(), Some(true));
-        // The "Open pull request" command sits between the source selector and
-        // the plugin sheet.
-        window.press("shift-tab", cx);
         assert_eq!(
-            window.find("proofread-open-pull-request").focused(),
-            Some(true)
-        );
-        window.press("shift-tab", cx);
-        assert_eq!(
-            window.find(PROVIDER_SOURCE).focused(),
+            window.find("proofread-commands").focused(),
             Some(true),
-            "the forge source is reachable by keyboard"
+            "the palette is reachable by keyboard from the title bar"
         );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        window.input("Source: Fixture forge", cx);
+        window.render_frame(cx);
         window.press("enter", cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -609,8 +591,17 @@ fn changing_the_plugin_fixture_data_changes_the_visible_review_on_the_same_host(
                 )
         });
         approve_fixture(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         select_provider(window, cx);
-
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
         assert_eq!(
             window.find("proofread-context").label(),
             Some("Fixture forge")
@@ -682,8 +673,17 @@ fn an_empty_answer_and_a_malformed_answer_are_shown_and_the_built_in_source_reco
         window.render_frame(cx);
         fixtures.rewrite(|source| source.replace("reviews: forgeReviews(),", "reviews: [],"));
         approve_fixture(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         select_provider(window, cx);
-
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
         let empty = window.find("proofread-forge-empty");
         assert_eq!(empty.role(), Some(Role::Status));
         assert!(empty.visible());
@@ -705,8 +705,17 @@ fn an_empty_answer_and_a_malformed_answer_are_shown_and_the_built_in_source_reco
             )
         });
         approve_fixture(window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         select_provider(window, cx);
-
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
         let error = window.find("proofread-forge-error");
         assert_eq!(error.role(), Some(Role::Alert));
         assert!(error.visible());
@@ -718,7 +727,7 @@ fn an_empty_answer_and_a_malformed_answer_are_shown_and_the_built_in_source_reco
         assert!(window.try_find("proofread-forge-empty").is_none());
 
         // The built-in sample is still the workspace's fallback.
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         window.render_frame(cx);
         assert_eq!(
@@ -761,9 +770,10 @@ fn unloading_the_forge_plugin_leaves_a_clear_built_in_recovery(cx: &mut TestAppC
             "the history offers the built-in source beside the message"
         );
         assert!(window.try_find(row(COMPARISON_V1)).is_none());
-        assert!(
-            window.find("proofread-open-sample").visible(),
-            "the chrome offers the built-in source again"
+        assert_eq!(
+            support::command_label(window, cx, "sample", "open-sample").as_deref(),
+            Some("Open sample review"),
+            "the palette offers the built-in source again"
         );
 
         // The recovery control opens the built-in sample through the same
@@ -891,14 +901,16 @@ fn assert_minimum_forge_surfaces(cx: &mut TestAppContext, handle: AnyWindowHandl
         window.render_frame(cx);
 
         let chrome = window.find("proofread-titlebar");
-        let selector = window.find("proofread-source-selector");
-        assert!(selector.visible(), "the source choice stays visible");
-        assert!(window.find("proofread-source-sample").visible());
-        assert!(window.find(PROVIDER_SOURCE).visible());
+        let commands = window.find("proofread-commands");
+        assert!(commands.visible(), "the palette control stays visible");
         assert!(
-            selector.bounds().left() >= chrome.bounds().left()
-                && selector.bounds().right() <= chrome.bounds().right() + gpui_kit::px(1.),
-            "the source choice stays inside the chrome band"
+            commands.bounds().left() >= chrome.bounds().left()
+                && commands.bounds().right() <= chrome.bounds().right() + gpui_kit::px(1.),
+            "the palette control stays inside the chrome band"
+        );
+        assert!(
+            support::command_label(window, cx, "Fixture forge", PROVIDER_ROW).is_some(),
+            "the forge source stays one command away"
         );
         assert!(window.find(row(COMPARISON_V1)).visible());
         assert!(

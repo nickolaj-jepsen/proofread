@@ -8,6 +8,8 @@
 //! sample review, independently of the bridge, and compared with what the
 //! production outline shows.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
@@ -182,13 +184,13 @@ fn render(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
 
 /// Open the sample review through its production command.
 fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-open-sample", cx);
+    support::run_command(window, cx, "Open sample review");
     render(window, cx);
 }
 
 /// Approve the fixture through the production plugin sheet and dismiss it.
 fn approve_fixture(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-plugins", cx);
+    support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
     window.click(format!("plugin-approve-{FIXTURE_ID}"), cx);
     window.render_frame(cx);

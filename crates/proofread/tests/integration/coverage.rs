@@ -292,14 +292,16 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &F
     })
     .expect("open the repository");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
 }
 
 /// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-compare-branches", cx);
+        window.click("proofread-sidebar-compare-branches", cx);
         window.render_frame(cx);
     })
     .expect("open the target picker");
@@ -730,7 +732,9 @@ fn marks_and_the_mode_are_there_after_a_restart_and_the_mode_follows_the_reviewe
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut restarted, reopened, "main", "topic");
     restarted
@@ -749,7 +753,9 @@ fn marks_and_the_mode_are_there_after_a_restart_and_the_mode_follows_the_reviewe
     let mut third = restarted.new_app();
     let again = data.open(&mut third);
     settle_until(&mut third, again, |window, _| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut third, again, "main", "extra");
     third
@@ -829,7 +835,9 @@ fn reopen_topic(cx: &mut TestAppContext, data: &Data) -> (TestAppContext, AnyWin
     let mut restarted = cx.new_app();
     let handle = data.open(&mut restarted);
     settle_until(&mut restarted, handle, |window, _| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut restarted, handle, "main", "topic");
     (restarted, handle)
@@ -1531,7 +1539,7 @@ fn ways_off_a_file() -> Vec<Way> {
             leaves_the_review: true,
             name: "opening something else, which closes the review",
             go: |cx, handle| {
-                click_id(cx, handle, "proofread-open-sample");
+                support::run_command_via(cx, handle, "Open sample review");
                 settle_frames(cx, handle);
             },
         },
@@ -1617,7 +1625,9 @@ fn quitting_with_a_file_on_screen_marks_nothing_and_the_file_can_still_be_left_l
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut restarted, reopened, "main", "topic");
     settle_frames(&mut restarted, reopened);
@@ -1897,7 +1907,9 @@ fn automatic_marks_and_both_sources_are_there_after_a_restart(cx: &mut TestAppCo
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
-        window.try_find("proofread-compare-branches").is_some()
+        window
+            .try_find("proofread-sidebar-compare-branches")
+            .is_some()
     });
     compare(&mut restarted, reopened, "main", "topic");
     settle_frames(&mut restarted, reopened);

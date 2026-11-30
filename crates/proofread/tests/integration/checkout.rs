@@ -384,7 +384,7 @@ fn row_count(window: &gpui_kit::Window) -> usize {
 
 /// Open the checkout picker through the production command button.
 fn open_checkout_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-checkout-branch", cx);
+    support::run_command(window, cx, "Check out branch");
     window.render_frame(cx);
 }
 
@@ -1267,21 +1267,20 @@ fn the_checkout_command_keeps_the_band_legible_at_the_minimum_window(cx: &mut Te
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // The title bar's commands collapse into one button at this width, so
-        // none is clipped or drawn over the branch; the checkout command stays
-        // one press away, in that button's chooser.
-        let commands = window.find("proofread-more-commands");
+        // The title bar's one commands control is not clipped or drawn over the
+        // branch; the checkout command stays one press away, in its palette.
+        let commands = window.find("proofread-commands");
         assert!(commands.visible(), "the commands button stays visible");
         assert!(
             commands.bounds().right() <= window.viewport_size().width,
             "the button stays inside the window: {:?}",
             commands.bounds()
         );
-        window.click("proofread-more-commands", cx);
+        window.click("proofread-commands", cx);
         window.render_frame(cx);
         assert!(
             window
-                .try_find("proofread-command/checkout-branch")
+                .try_find("proofread-command/check-out-branch")
                 .is_some_and(|row| row.label() == Some("Check out branch… · Ctrl+Shift+C")),
             "the checkout command is offered by name and key"
         );
@@ -2277,7 +2276,7 @@ fn a_finished_checkout_does_not_take_over_the_sample_source(cx: &mut TestAppCont
     // checkout is still running.
     choose_checkout(cx, handle, "review");
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
     })
     .expect("open the sample review");
@@ -2290,14 +2289,10 @@ fn a_finished_checkout_does_not_take_over_the_sample_source(cx: &mut TestAppCont
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            window.find("proofread-source-sample").checked(),
-            Some(true),
-            "the built-in sample is still the source on screen"
-        );
-        assert_eq!(
-            window.find("proofread-source-repository").checked(),
-            Some(false),
-            "the finished checkout did not switch the source back"
+            window.find("proofread-context").label(),
+            Some("Sample review"),
+            "the built-in sample is still the source on screen: the finished checkout did not \
+             switch the source back"
         );
     })
     .expect("the sample source after the write");

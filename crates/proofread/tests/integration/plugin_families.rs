@@ -8,6 +8,8 @@
 //! the host. Expected review, comparison, record, and group data is derived
 //! here from the fixture's documented data, independently of the bridge.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
@@ -18,7 +20,9 @@ use proofread_extensions::ExtensionSources;
 use proofread_review::GroupId;
 
 const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
-const FORGE_SOURCE: &str = "proofread-source-forge/fixture-forge";
+/// The palette command that shows the fixture forge's reviews, and its row.
+const FORGE_COMMAND: &str = "Source: Fixture forge";
+const FORGE_ROW: &str = "source/fixture-forge";
 const CONTRIBUTION: &str = "artifact-diff";
 
 const COMPARISON_12_V1: &str = "forge/fixture-forge/comparison/review-12/v1";
@@ -140,7 +144,7 @@ fn observe<R>(
 /// Open the built-in sample through the production command.
 fn open_sample(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     act(cx, handle, |window, cx| {
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
     });
     frames(cx, handle, 2);
 }
@@ -148,7 +152,7 @@ fn open_sample(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 /// Approve the fixture once through the production plugin sheet.
 fn approve_fixture(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     act(cx, handle, |window, cx| {
-        window.click("proofread-plugins", cx);
+        support::run_command(window, cx, "Plugins");
     });
     frame(cx, handle);
     act(cx, handle, |window, cx| {
@@ -166,7 +170,7 @@ fn approve_fixture(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 
 fn select_provider(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     act(cx, handle, |window, cx| {
-        window.click(FORGE_SOURCE, cx);
+        support::run_command(window, cx, FORGE_COMMAND);
     });
     frames(cx, handle, 4);
 }
@@ -253,9 +257,9 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
 
     // ONE approval: the source selector, the comparison tool, and the review
     // outline are all offered, and the sample is organized too.
-    observe(cx, handle, |window| {
+    act(cx, handle, |window, cx| {
         assert!(
-            window.find(FORGE_SOURCE).visible(),
+            support::command_label(window, cx, "Fixture forge", FORGE_ROW).is_some(),
             "the forge provider is offered as a source"
         );
         assert!(
@@ -452,7 +456,7 @@ fn one_approval_supplies_forge_reviews_artifact_computation_and_ordered_groups(
     // Returning to the sample re-offers groups over the sample, and the
     // reused group identity now resolves only against sample content.
     act(cx, handle, |window, cx| {
-        window.click("proofread-source-sample", cx);
+        support::run_command(window, cx, "Open sample review");
     });
     frames(cx, handle, 2);
     observe(cx, handle, |window| {
@@ -526,9 +530,9 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
 
     // Every family the plugin contributed is gone: its source, its tool,
     // and its outline. The built-in text comparison remains selected.
-    observe(cx, handle, |window| {
+    act(cx, handle, |window, cx| {
         assert!(
-            window.try_find("proofread-source-selector").is_none(),
+            support::command_label(window, cx, "Fixture forge", FORGE_ROW).is_none(),
             "the forge source is no longer offered"
         );
         assert!(
@@ -550,7 +554,7 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
     // Opening the sample through its production command recovers a usable
     // workspace.
     act(cx, handle, |window, cx| {
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
     });
     frames(cx, handle, 2);
     observe(cx, handle, |window| {

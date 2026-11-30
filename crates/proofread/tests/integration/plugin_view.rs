@@ -6,6 +6,8 @@
 //! own pixels are proved separately by the packaged real-window smoke; the
 //! script surface does not opt into headless observation.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
@@ -125,7 +127,7 @@ fn click_in_sheet(
 
 /// Open the plugin sheet through its production chrome command.
 fn open_plugins(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-plugins", cx);
+    support::run_command(window, cx, "Plugins");
     window.render_frame(cx);
 }
 
@@ -360,7 +362,11 @@ fn unloading_restores_the_built_in_workspace_and_a_changed_plugin_loads_again(
         let source = fs::read_to_string(&entry).expect("read the fixture entry");
         fs::write(&entry, source.replace("revision 1", "revision 2"))
             .expect("rewrite the fixture entry");
-
+        window.click("plugins-close", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         open_plugins(window, cx);
         assert_eq!(
             label_of(window, "plugin-status", FIXTURE_ID),
@@ -463,7 +469,7 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
 
         // Open the sample through its production command and select its second
         // commit, so the detail is a real metadata + split-source comparison.
-        window.click("proofread-open-sample", cx);
+        support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         window.render_frame(cx);
         let rows: Vec<ElementSnapshot> = window
@@ -549,10 +555,16 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
         );
 
         // The sheet is dismissed and the sample is still open: its own command
-        // stays retired while the plugin command remains.
+        // stays retired in the palette while the plugin command remains.
         assert!(window.try_find("dialog").is_none());
-        assert!(window.try_find("proofread-open-sample").is_none());
-        assert!(window.find("proofread-plugins").visible());
+        assert_eq!(
+            support::command_label(window, cx, "sample", "open-sample").as_deref(),
+            Some("Open sample review · Unavailable: The sample review is already open.")
+        );
+        assert_eq!(
+            support::command_label(window, cx, "plugins", "plugins").as_deref(),
+            Some("Plugins…")
+        );
 
         // Unloading the plugin restores the full sample detail; the comparison,
         // its selection and its navigation still work.
@@ -641,7 +653,7 @@ fn a_plugin_stays_subordinate_at_the_minimum_window_with_a_sample_comparison(
 /// Open the sample and select its second commit, whose first file has changed
 /// source lines to keep on screen.
 fn open_sample_and_second_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-open-sample", cx);
+    support::run_command(window, cx, "Open sample review");
     window.render_frame(cx);
     window.render_frame(cx);
     let rows: Vec<ElementSnapshot> = window
