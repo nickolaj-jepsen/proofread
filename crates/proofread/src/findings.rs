@@ -1225,6 +1225,19 @@ pub(crate) fn count_in_file(findings: &[Finding], file: &FileId) -> usize {
         .count()
 }
 
+/// The identities of the findings that are about `file`.
+pub(crate) fn ids_in_file(findings: &[Finding], file: &FileId) -> Vec<proofread_review::FindingId> {
+    findings
+        .iter()
+        .filter(|finding| {
+            finding
+                .shown_file()
+                .is_some_and(|context| context.file() == file)
+        })
+        .map(|finding| finding.id().clone())
+        .collect()
+}
+
 /// What an update did to the forge selection, said where the reviewer decides:
 /// which selected findings are no longer placed, and so were not carried.
 pub(crate) fn released_words(released: &[String]) -> Option<String> {

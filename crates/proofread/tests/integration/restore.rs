@@ -4096,3 +4096,86 @@ fn a_pull_request_is_left_for_the_repository_and_returned_to_from_the_title_bar(
     })
     .expect("back in the pull request");
 }
+
+/// Whether the list column's tab with this name is the open one.
+fn open_tab(window: &gpui_kit::Window, name: &str) -> bool {
+    window.find_all_by_role(Role::Tab).iter().any(|tab| {
+        tab.label().is_some_and(|label| label.starts_with(name)) && tab.selected() == Some(true)
+    })
+}
+
+/// Open the tab at this position of the strip, as a click does.
+fn open_tab_at(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
+    cx.update_window(handle, |_, window, cx| {
+        window.within("proofread-list-tabs").click(index, cx);
+        window.render_frame(cx);
+    })
+    .expect("open a tab");
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_open_tab_of_the_list_column_is_restored_after_a_restart(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW);
+    cx.update_window(handle, |_, window, _| {
+        assert!(open_tab(window, "Files"), "a review opens on its files");
+    })
+    .expect("the first tab");
+    open_tab_at(cx, handle, 1);
+    cx.update_window(handle, |_, window, _| {
+        assert!(open_tab(window, "Findings"));
+    })
+    .expect("the Findings tab");
+
+    // No close path: the next run starts from what reached the disk.
+    let (mut restarted, handle) = restart(cx, &root);
+    set_clock(&mut restarted, NOW);
+    settle_until(&mut restarted, handle, |window| {
+        label_of(window, "proofread-branch-feature")
+            .is_some_and(|label| label.starts_with("Feature topic"))
+            && open_tab(window, "Findings")
+    });
+}
+
+#[gpui_kit::test]
+fn each_review_keeps_its_own_open_tab_across_a_switch(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    open_tab_at(cx, handle, 1);
+    review_and_mark(cx, handle, "extra", NOW - 600);
+    open_tab_at(cx, handle, 2);
+    set_clock(cx, NOW);
+    cx.update_window(handle, |_, window, _| {
+        assert!(open_tab(window, "Threads"));
+    })
+    .expect("the second review's tab");
+
+    // Back to the first: its own tab, not the one that was just open.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-switch", cx);
+        window.render_frame(cx);
+        window.click("proofread-review-choice/git/branch/main..topic", cx);
+    })
+    .expect("choose the first review");
+    settle_until(cx, handle, |window| {
+        label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review topic into main · 1 of 2")
+            && open_tab(window, "Findings")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-switch", cx);
+        window.render_frame(cx);
+        window.click("proofread-review-choice/git/branch/main..extra", cx);
+    })
+    .expect("choose the second review");
+    settle_until(cx, handle, |window| {
+        label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review extra into main · 1 of 1")
+            && open_tab(window, "Threads")
+    });
+}

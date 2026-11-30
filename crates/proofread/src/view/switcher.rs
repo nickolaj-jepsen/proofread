@@ -241,6 +241,9 @@ impl Proofread {
         let key = known.key();
         self.end_review_surfaces(window, cx);
         self.review.replace(cx);
+        self.name_filter
+            .input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.reviews.reopened(&key);
         self.reviews.current = Some(key);
         // The review is the most recently touched from now on.

@@ -736,8 +736,8 @@ fn a_plugin_filter_is_chosen_by_keyboard_and_the_list_says_what_it_hides(cx: &mu
         assert_eq!(listed_paths(window), [DOCS, LIB, UTIL, API, EXTRA]);
         assert!(
             label_of(window, "proofread-file-filter-open")
-                .is_some_and(|name| name.contains("Now: All files")),
-            "the list's header offers the filter control, named with what it shows now"
+                .is_some_and(|name| name.starts_with("Show: all.") && name.contains("Now: All files")),
+            "the list's header offers the filter control, reading `Show: all` and named with what it shows now"
         );
         assert_eq!(total(window).as_deref(), Some("0 of 5 files reviewed"));
     })
@@ -868,7 +868,8 @@ fn on_a_pull_request_the_filter_is_chosen_with_the_pointer_and_its_provider_is_n
         );
         assert!(
             label_of(window, "proofread-file-filter-open")
-                .is_some_and(|name| name.contains("Docs only · from Example review tools (plugin)")),
+                .is_some_and(|name| name.starts_with("Show: Docs only")
+                    && name.contains("Docs only · from Example review tools (plugin)")),
             "the control names the filter and its provider"
         );
     })

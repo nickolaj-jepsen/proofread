@@ -258,7 +258,13 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
             window.try_find("proofread-review-description").is_none(),
             "the description is within reach, not in the default view"
         );
-        window.click("proofread-review-description-toggle", cx);
+        // The description and the commits are Commits under the column's more
+        // menu.
+        window.click("proofread-list-more", cx);
+        window.render_frame(cx);
+        window.within("popup-menu").click(0usize, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         assert_eq!(
             window.find("proofread-review-description").label(),
             Some("Opens a pull request without a clone.\n\nIt reads the files over the API.")
@@ -940,6 +946,58 @@ fn labels_of(window: &gpui_kit::Window, role: Role) -> Vec<String> {
 }
 
 #[gpui_kit::test]
+fn the_threads_and_findings_tabs_carry_their_counts_and_open_in_the_column(
+    cx: &mut TestAppContext,
+) {
+    let (_github, _environment, handle, _view) = open_with_discussion(cx);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-thread/github/1001").is_some()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        let tabs: Vec<String> = window
+            .find_all_by_role(Role::Tab)
+            .iter()
+            .filter_map(|tab| tab.label().map(str::to_owned))
+            .collect();
+        assert!(
+            tabs.iter()
+                .any(|tab| tab.starts_with("Threads · ") && tab != "Threads · 0"),
+            "the Threads tab says how many threads the review has: {tabs:?}"
+        );
+        assert!(
+            !window.find_all_by_label("Findings · 0").is_empty(),
+            "the Findings tab says how many findings the draft has"
+        );
+        // Findings: the draft's list, with its empty state in words.
+        window.within("proofread-list-tabs").click(1usize, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-draft-empty").is_some());
+        // Threads: the discussion's list, every thread with a way to it.
+        window.within("proofread-list-tabs").click(2usize, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-threads-tab").is_some(),
+            "none {:?} tabs {:?}",
+            window.try_find("proofread-threads-none").is_some(),
+            window
+                .find_all_by_role(Role::Tab)
+                .iter()
+                .map(|t| (t.label().map(str::to_owned), t.selected()))
+                .collect::<Vec<_>>()
+        );
+        assert!(window.try_find("proofread-thread-list-heading").is_some());
+        window.within("proofread-list-tabs").click(0usize, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-threads-tab").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belong(
     cx: &mut TestAppContext,
 ) {
@@ -961,6 +1019,16 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
             rows.iter()
                 .any(|row| row.contains("docs/notes.md") && row.ends_with("1 GitHub thread")),
             "{rows:?}"
+        );
+        // And as a labelled count on the file's own row, never a bare number.
+        assert!(
+            window
+                .find_all_by_label("1 thread")
+                .iter()
+                .filter(|note| note.visible())
+                .count()
+                >= 2,
+            "both files say `1 thread` on their rows"
         );
         // A thread is not a private finding: the private draft is unchanged.
         assert_eq!(

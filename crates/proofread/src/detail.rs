@@ -739,6 +739,19 @@ impl ReviewDetail {
         self.coverage.as_ref()?.marks.get(file)
     }
 
+    /// The total over the files, while coverage is shown.
+    pub(crate) fn coverage_progress(&self) -> Option<&crate::coverage::Progress> {
+        let view = self.coverage.as_ref().filter(|view| view.mode.is_shown())?;
+        view.progress.as_ref()
+    }
+
+    /// The sent and not-yet-sent findings of one file, for its row.
+    pub(crate) fn finding_ids_in_file(&self, file: &FileId) -> Vec<proofread_review::FindingId> {
+        self.findings
+            .as_deref()
+            .map_or_else(Vec::new, |findings| findings::ids_in_file(findings, file))
+    }
+
     /// Whether the commands that mark and unmark are on offer.
     pub(crate) fn offers_coverage(&self) -> bool {
         self.coverage
@@ -1287,11 +1300,6 @@ impl ReviewDetail {
         self.listed
             .as_ref()
             .is_none_or(|(_, keep)| keep.contains(file))
-    }
-
-    /// Whether a file filter is narrowing the list.
-    pub(crate) fn is_filtered(&self) -> bool {
-        self.listed.is_some()
     }
 
     /// The position of the selected file among [`Self::file_entries`].

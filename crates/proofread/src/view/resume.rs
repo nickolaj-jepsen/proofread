@@ -75,6 +75,9 @@ impl Proofread {
         self.keep_forge_through_restore =
             matches!(review.subject(), SavedSubject::PullRequest(_)) && worktree.is_some();
         self.review.committed_review = Some(review.clone());
+        // The tab that was open comes back with the review, whether a restart
+        // or a switch reopens it.
+        self.review.column.tab = ColumnTab::from_token(review.tab());
         self.review.resume = Some(Resume {
             review,
             worktree,
@@ -139,7 +142,11 @@ impl Proofread {
                 }),
                 place,
             )
-            .map(|review| review.with_update(self.saved_update()));
+            .map(|review| {
+                review
+                    .with_update(self.saved_update())
+                    .with_tab(Some(self.review.column.tab.token()))
+            });
         }
         if matches!(self.active, Some(ActiveSource::Forge { .. })) {
             let host = self.extensions.read(cx);
@@ -171,7 +178,11 @@ impl Proofread {
                 }),
                 place,
             )
-            .map(|review| review.with_update(self.saved_update()));
+            .map(|review| {
+                review
+                    .with_update(self.saved_update())
+                    .with_tab(Some(self.review.column.tab.token()))
+            });
         }
         None
     }

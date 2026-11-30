@@ -1392,6 +1392,13 @@ impl Proofread {
         if !self.review.discussion.panel_open {
             return None;
         }
+        self.discussion_panel_content(cx)
+    }
+
+    /// The discussion's conversation, outdated threads and every thread. The
+    /// discussion dialog and the Threads tab of the list column show this same
+    /// list.
+    pub(super) fn discussion_panel_content(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.threads_state(cx)?;
         let provider = self.opened_provider_title(cx);
         let theme = cx.theme();

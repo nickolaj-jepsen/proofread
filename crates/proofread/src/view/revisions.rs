@@ -366,9 +366,6 @@ impl Proofread {
         ));
 
         let mut next = BranchReview::preparing(request.clone());
-        if let Some(earlier) = self.review.branch.as_ref() {
-            next.keep_disclosure_of(earlier);
-        }
         next.ready(review);
         self.review.branch = Some(next);
         self.selected = Some(request.comparison_id());

@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 
 use gpui_kit::base::h_flex;
+use gpui_kit::component::input::Input;
 use proofread_extensions::{FileFilter, FilterState, FilterSubject};
 
 use super::*;
@@ -313,15 +314,13 @@ impl Proofread {
         ))
     }
 
-    /// The control and the words at the head of the changed-file list, or
-    /// nothing while no filter is offered, applied or worth a note.
-    pub(super) fn render_file_filter_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The head of the Files view: the name filter and, while a plugin offers
+    /// file filters or one is on, its control, then the words that say what a
+    /// filter hides.
+    pub(super) fn render_file_filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let offered = self.file_filters_offered(cx);
         let active = self.review.file_filter.active.as_ref();
         let note = self.review.file_filter.note.clone();
-        if offered.is_empty() && active.is_none() && note.is_none() {
-            return None;
-        }
         let theme = cx.theme();
         let current = match active {
             Some(active) => format!("{} · from {} (plugin)", active.title, active.provider),
@@ -337,23 +336,33 @@ impl Proofread {
             .flex()
             .flex_col()
             .gap_1()
-            .px_3()
-            .py_1()
+            .px_2()
+            .py_2()
             .border_b_1()
             .border_color(theme.border);
+        let mut controls = h_flex().gap_2().items_center().flex_wrap().min_w_0().child(
+            div().flex_1().min_w(rems(6.)).child(
+                Input::new(&self.name_filter.input)
+                    .id("proofread-file-name-filter")
+                    .aria_label("Filter files")
+                    .small(),
+            ),
+        );
         if !offered.is_empty() || active.is_some() {
+            // The label says what the list shows now. "Show:" is not the diff's
+            // Continuous switch, which is about how files are laid out.
             let label = format!(
-                "Filter: {}",
-                active.map_or_else(|| "All files".to_owned(), |a| filters::short(&a.title, 24))
+                "Show: {}",
+                active.map_or_else(|| "all".to_owned(), |a| filters::short(&a.title, 24))
             );
-            let mut controls = h_flex().gap_2().items_center().min_w_0().child(
+            controls = controls.child(
                 Button::new("proofread-file-filter-open")
                     .xsmall()
                     .outline()
-                    .label(label)
+                    .label(label.clone())
                     .accessibility_label(format!(
-                        "Choose a file filter. Now: {current}. Press Ctrl+Alt+J to choose from the \
-                         keyboard"
+                        "{label}. Choose a file filter. Now: {current}. Press Ctrl+Alt+J to choose \
+                         from the keyboard"
                     ))
                     .tooltip(format!(
                         "Choose which changed files are listed · now: {current} · Ctrl+Alt+J"
@@ -374,8 +383,8 @@ impl Proofread {
                         })),
                 );
             }
-            bar = bar.child(controls);
         }
+        bar = bar.child(controls);
         if let Some(active) = active {
             let total = self.detail.read(cx).file_entries().len();
             let (text, detail_line) = match &active.keeps {
@@ -432,6 +441,6 @@ impl Proofread {
                     .child(div().whitespace_normal().child(note)),
             );
         }
-        Some(bar.into_any_element())
+        bar.into_any_element()
     }
 }

@@ -247,6 +247,15 @@ fn label_of(window: &Window, id: &'static str) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
+/// A window tall enough to show every row of the fixture's file list at once:
+/// the column carries its tabs, the name filter, the directory headings and the
+/// footer besides the files.
+fn tall(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.simulate_window_resize(handle, size(px(1366.), px(1400.)));
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render the tall window");
+}
+
 /// Every visible file row's accessible label, top to bottom.
 fn file_rows(window: &Window) -> Vec<String> {
     window
@@ -343,6 +352,7 @@ fn click_element(window: &mut Window, element: &ElementSnapshot, cx: &mut gpui_k
 fn every_changed_file_is_listed_with_the_kind_of_change_it_is(cx: &mut TestAppContext) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
+    tall(cx, handle);
 
     cx.update_window(handle, |_, window, _| {
         let rows = file_rows(window);
@@ -371,8 +381,23 @@ fn every_changed_file_is_listed_with_the_kind_of_change_it_is(cx: &mut TestAppCo
     .expect("the file list");
 }
 
+/// Open the column's "more" menu and choose its first entry, Commits.
+fn choose_commits_under_more(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-list-more", cx);
+        window.render_frame(cx);
+        window.within("popup-menu").click(0usize, cx);
+        window.render_frame(cx);
+    })
+    .expect("choose Commits under more");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("popup-menu").is_none()
+    });
+}
+
 #[gpui_kit::test]
-fn the_features_commits_are_one_disclosure_away_and_open_on_their_own(cx: &mut TestAppContext) {
+fn the_features_commits_are_under_more_and_open_on_their_own(cx: &mut TestAppContext) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     let commit_row = format!(
@@ -380,40 +405,45 @@ fn the_features_commits_are_one_disclosure_away_and_open_on_their_own(cx: &mut T
         &fixture.topic_tip.to_string()[..7]
     );
 
-    cx.update_window(handle, |_, window, cx| {
+    cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-branch-commits-toggle").as_deref(),
-            Some("Commits of the feature"),
-            "the commits are offered by name"
+            label_of(window, "proofread-list-more").as_deref(),
+            Some("More: commits"),
+            "the commits are offered by name under more"
+        );
+        assert!(
+            window.try_find("proofread-branch-commits-toggle").is_none(),
+            "the band no longer carries a disclosure of its own"
         );
         assert!(
             window.try_find("proofread-branch-commits").is_none(),
             "the default view is the files and the diff, not the commits"
         );
-        assert_eq!(
-            window.find("proofread-branch-commits-toggle").expanded(),
-            Some(false)
-        );
+    })
+    .expect("the column offers Commits");
 
-        window.click("proofread-branch-commits-toggle", cx);
-        assert_eq!(
-            window.find("proofread-branch-commits-toggle").expanded(),
-            Some(true),
-            "the open disclosure is marked"
-        );
+    choose_commits_under_more(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
         assert!(
             window
                 .find_all_by_label(&commit_row)
                 .iter()
                 .any(|row| row.visible()),
-            "the feature's own commit is listed"
+            "the feature's own commit is listed in the column"
+        );
+        assert!(
+            window
+                .find_all_by_label("Files · 9")
+                .iter()
+                .all(|tab| tab.selected() != Some(true)),
+            "no tab of the strip is selected while Commits is open"
         );
 
         window.press("ctrl-shift-h", cx);
         window.render_frame(cx);
         assert!(
             window.try_find("proofread-branch-commits").is_none(),
-            "the same command from the keyboard hides them"
+            "the same command from the keyboard shows the files again"
         );
         window.press("ctrl-shift-h", cx);
         window.render_frame(cx);
@@ -427,7 +457,7 @@ fn the_features_commits_are_one_disclosure_away_and_open_on_their_own(cx: &mut T
             .expect("the commit row");
         click_element(window, &row, cx);
     })
-    .expect("disclose the commits");
+    .expect("open the commits");
 
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-branch-review").is_none()
@@ -439,6 +469,19 @@ fn the_features_commits_are_one_disclosure_away_and_open_on_their_own(cx: &mut T
 /// The file indicator's text, such as `File 2 of 9`.
 fn file_position(window: &Window) -> String {
     label_of(window, "proofread-file-indicator").unwrap_or_default()
+}
+
+/// Put the keyboard in the file list the way a reviewer does: click the file
+/// that is already selected.
+fn click_selected_row(window: &mut Window, cx: &mut gpui_kit::App) {
+    window.render_frame(cx);
+    let row = window
+        .find_all_by_role(Role::ListItem)
+        .into_iter()
+        .find(|row| row.selected() == Some(true) && row.visible())
+        .expect("a selected row");
+    click_element(window, &row, cx);
+    window.render_frame(cx);
 }
 
 /// The accessible label of the selected file row.
@@ -455,6 +498,7 @@ fn selected_row(window: &Window) -> Option<String> {
 fn a_branch_is_read_file_by_file_and_back_without_a_pointer(cx: &mut TestAppContext) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
+    tall(cx, handle);
 
     cx.update_window(handle, |_, window, cx| {
         // The rows as the reviewer sees them, top to bottom.
@@ -464,11 +508,10 @@ fn a_branch_is_read_file_by_file_and_back_without_a_pointer(cx: &mut TestAppCont
             .collect();
         assert_eq!(order.len(), 9);
 
-        window.click("proofread-list-column-header", cx);
-        assert_eq!(
-            window.find("proofread-list-column-header").label(),
-            Some("Changed files · 9"),
-            "the navigator says what it lists and how many"
+        click_selected_row(window, cx);
+        assert!(
+            !window.find_all_by_label("Files · 9").is_empty(),
+            "the Files tab says what it lists and how many"
         );
         assert_eq!(file_position(window), "File 1 of 9");
         assert_eq!(selected_row(window).as_deref(), Some(order[0].as_str()));
@@ -718,6 +761,7 @@ fn select_row(window: &mut Window, label: &str, cx: &mut gpui_kit::App) {
 fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppContext) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
+    tall(cx, handle);
 
     cx.update_window(handle, |_, window, cx| {
         select_row(
@@ -1063,9 +1107,8 @@ fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("proofread-list-column-header").label(),
-            Some("Changed files · 4"),
+        assert!(
+            !window.find_all_by_label("Files · 4").is_empty(),
             "the same navigator serves a pull request"
         );
         let rows = file_rows(window);
@@ -2279,8 +2322,7 @@ fn the_selected_file_looks_different_when_the_list_has_the_keyboard_than_when_it
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-list-column-header", cx);
-        window.render_frame(cx);
+        click_selected_row(window, cx);
         assert!(
             selected_row_has_focus_bar(window),
             "with the keyboard in the list the selected row carries a bar"
@@ -2556,57 +2598,174 @@ fn twin_repo() -> Kinds {
 }
 
 #[gpui_kit::test]
-fn two_files_with_the_same_name_are_told_apart_by_their_folders_on_the_row_itself(
+fn two_files_with_the_same_name_are_told_apart_by_the_directory_they_are_listed_under(
     cx: &mut TestAppContext,
 ) {
     let fixture = twin_repo();
     let handle = review_branches(cx, &fixture, "main", "feature");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let names = window.find_all_by_role(Role::ListItem);
-        let rows: Vec<_> = names
-            .iter()
+        let rows: Vec<_> = window
+            .find_all_by_role(Role::ListItem)
+            .into_iter()
             .filter(|row| {
                 row.visible() && row.label().is_some_and(|label| label.contains("config.rs"))
             })
             .collect();
         assert_eq!(rows.len(), 2, "both twins are listed");
-        let mut folders = Vec::new();
-        for row in rows {
-            let inside: Vec<_> = window
-                .elements()
-                .into_iter()
-                .filter(|element| {
-                    element.visible()
-                        && element.path().starts_with(row.path())
-                        && element.path().len() > row.path().len()
-                        && element
-                            .label()
-                            .is_some_and(|label| label.contains('/') || label == "config.rs")
-                })
-                .collect();
-            let folder = inside
-                .iter()
-                .find(|element| element.label().is_some_and(|label| label.contains('/')))
-                .unwrap_or_else(|| panic!("the row names its folder as visible text: {inside:?}"));
-            let name = inside
-                .iter()
-                .find(|element| element.label() == Some("config.rs"))
-                .expect("the row names the file");
+        let headings: Vec<_> = window
+            .find_all_by_role(Role::Heading)
+            .into_iter()
+            .filter(|heading| heading.visible())
+            .filter(|heading| {
+                heading
+                    .label()
+                    .is_some_and(|label| label == "billing/retry" || label == "shipping/queue")
+            })
+            .collect();
+        assert_eq!(headings.len(), 2, "each directory heads its files");
+        for (heading, row) in headings.iter().zip(&rows) {
             assert!(
-                (folder.bounds().top() - name.bounds().top()).abs() < px(3.),
-                "the folder is on the same line as the name, so it is read with it: \
-                 {:?} vs {:?}",
-                folder.bounds(),
-                name.bounds()
+                heading.bounds().bottom() <= row.bounds().top() + px(1.),
+                "a heading stands above the file it names"
             );
-            assert!(folder.bounds().size.width > px(20.));
-            folders.push(folder.label().unwrap_or_default().to_owned());
         }
-        folders.sort();
-        assert_eq!(folders, ["billing/retry", "shipping/queue"]);
+        let labels: Vec<_> = rows.iter().filter_map(|row| row.label()).collect();
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.ends_with("billing/retry/config.rs"))
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.ends_with("shipping/queue/config.rs"))
+        );
     })
     .expect("list the twins");
+}
+
+#[gpui_kit::test]
+fn the_column_has_tabs_with_counts_and_the_files_are_grouped_by_directory(cx: &mut TestAppContext) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    tall(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        for tab in ["Files · 9", "Findings · 0", "Threads · 0"] {
+            assert!(
+                !window.find_all_by_label(tab).is_empty(),
+                "the strip names {tab}"
+            );
+        }
+        assert_eq!(
+            window.find_all_by_label("Files · 9")[0].selected(),
+            Some(true),
+            "the Files tab is the one that is open"
+        );
+        let headings: Vec<String> = window
+            .find_all_by_role(Role::Heading)
+            .into_iter()
+            .filter(|heading| heading.visible())
+            .filter_map(|heading| heading.label().map(str::to_owned))
+            .collect();
+        for directory in ["assets", "docs", "src", "Repository root"] {
+            assert!(
+                headings.iter().any(|heading| heading == directory),
+                "the files are grouped under `{directory}`: {headings:#?}"
+            );
+        }
+        // A file's name is on its row; its directory is the heading above it.
+        assert!(!window.find_all_by_label("lib.rs").is_empty());
+    })
+    .expect("the tab strip and the groups");
+}
+
+#[gpui_kit::test]
+fn the_name_filter_narrows_the_list_as_the_reviewer_types_and_says_what_it_hides(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    tall(cx, handle);
+
+    cx.update_window(handle, |_, window, cx| {
+        let field = window.find("proofread-file-name-filter").bounds().center();
+        window.pointer_down(field, MouseButton::Left, cx);
+        window.pointer_up(field, MouseButton::Left, cx);
+        window.input("docs", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let rows: Vec<String> = file_rows(window)
+            .into_iter()
+            .filter(|label| label.contains(": "))
+            .collect();
+        assert_eq!(rows.len(), 2, "only the files named docs remain: {rows:#?}");
+        assert_eq!(
+            label_of(window, "proofread-file-name-filter-summary").as_deref(),
+            Some("2 of 9 files match “docs” · 7 hidden by the name")
+        );
+
+        // Single keys are letters while the field has the keyboard: `[` and `]`
+        // are typed, and no file moves.
+        let before = file_position(window);
+        window.press("[", cx);
+        window.press("]", cx);
+        window.press("n", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(file_position(window), before, "typing moved no file");
+        assert_eq!(
+            label_of(window, "proofread-file-name-filter-summary").as_deref(),
+            Some("0 of 9 files match “docs[]n” · 9 hidden by the name"),
+            "the characters went into the field"
+        );
+        assert!(window.try_find("proofread-files-name-empty").is_some());
+        for _ in 0..8 {
+            window.press("backspace", cx);
+        }
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-file-name-filter-summary")
+                .is_none(),
+            "an empty filter hides nothing and says nothing"
+        );
+        assert_eq!(
+            file_rows(window)
+                .into_iter()
+                .filter(|label| label.contains(": "))
+                .count(),
+            9
+        );
+    })
+    .expect("filter by name");
+}
+
+#[gpui_kit::test]
+fn brackets_move_to_the_previous_and_next_file_from_the_list_and_from_the_diff(
+    cx: &mut TestAppContext,
+) {
+    let fixture = kinds();
+    let handle = review_topic(cx, &fixture);
+    tall(cx, handle);
+
+    cx.update_window(handle, |_, window, cx| {
+        click_selected_row(window, cx);
+        window.press("]", cx);
+        window.press("]", cx);
+        assert_eq!(file_position(window), "File 3 of 9");
+        window.press("[", cx);
+        assert_eq!(file_position(window), "File 2 of 9", "from the list");
+        window.press("enter", cx);
+        window.press("]", cx);
+        assert_eq!(file_position(window), "File 3 of 9");
+        window.press("[", cx);
+        window.press("[", cx);
+        assert_eq!(file_position(window), "File 1 of 9", "from the diff");
+    })
+    .expect("step with brackets");
 }
 
 #[gpui_kit::test]

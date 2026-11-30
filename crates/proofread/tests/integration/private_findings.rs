@@ -584,6 +584,34 @@ fn a_finding_can_be_written_on_a_file_with_no_text_diff(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn single_keys_are_letters_in_the_finding_editor(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    let words = "see [1] and n p r u ] [";
+    let before = cx
+        .update_window(handle, |_, window, _| {
+            label_of(window, "proofread-file-indicator")
+        })
+        .expect("the file on show");
+    write_with_keys(cx, handle, "ctrl-alt-c", words);
+    press(cx, handle, "ctrl-alt-d");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-file-indicator"),
+            before,
+            "typing `[` and `]` moved no file"
+        );
+        assert!(
+            sees_part(window, words),
+            "every character, the brackets too, is in the finding"
+        );
+    })
+    .expect("the finding holds what was typed");
+}
+
+#[gpui_kit::test]
 fn a_finding_on_the_whole_comparison_lives_in_the_draft_panel(cx: &mut TestAppContext) {
     let fixture = fixture();
     let data = Data::new();
@@ -966,6 +994,10 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
         );
         // Writing it marked nothing: the file's row only says it has a finding.
         assert!(sees(window, "Modified: src/lib.rs, 1 private finding"));
+        assert!(
+            sees(window, "1 finding"),
+            "the row says `1 finding` as a labelled count"
+        );
         assert!(
             !labels.iter().any(|label| label.ends_with(", reviewed")),
             "writing a finding does not mark anything reviewed"

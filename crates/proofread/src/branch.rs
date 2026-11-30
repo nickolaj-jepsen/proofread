@@ -12,9 +12,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
 };
-use gpui_kit::{
-    AnyElement, base::Selectable as _, component::scroll::ScrollableElement as _, rems,
-};
+use gpui_kit::{AnyElement, base::Selectable as _};
 use gpui_kit::{
     ClickEvent, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
@@ -24,7 +22,6 @@ use proofread_git::BranchRequest;
 use proofread_review::{BranchComparison, BranchComparisonMode};
 
 use crate::view::Proofread;
-use crate::{ToggleReviewContext, WORKSPACE_KEY_CONTEXT};
 
 /// What the workspace knows about the branch comparison it was asked for.
 pub(crate) enum BranchState {
@@ -41,9 +38,6 @@ pub(crate) enum BranchState {
 pub(crate) struct BranchReview {
     request: BranchRequest,
     state: BranchState,
-    /// Whether the feature's own commits are shown under the band. They are
-    /// within reach, not part of the default view.
-    commits_open: bool,
 }
 
 impl BranchReview {
@@ -52,18 +46,7 @@ impl BranchReview {
         Self {
             request,
             state: BranchState::Preparing,
-            commits_open: false,
         }
-    }
-
-    /// Show or hide the feature's own commits.
-    pub(crate) fn toggle_commits(&mut self) {
-        self.commits_open = !self.commits_open;
-    }
-
-    /// Carry the disclosure over to a read of the same review.
-    pub(crate) fn keep_disclosure_of(&mut self, earlier: &Self) {
-        self.commits_open = earlier.commits_open;
     }
 
     /// The pinned request: both revisions and the mode.
@@ -151,13 +134,9 @@ fn fact(
 ///
 /// Each row is a commit a reviewer can open on its own: that leaves the
 /// aggregate review, which is the honest meaning of reading one commit.
-fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>) -> AnyElement {
+pub(crate) fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>) -> AnyElement {
     let theme = cx.theme();
-    let mut rows = div()
-        .flex()
-        .flex_col()
-        .max_h(rems(9.))
-        .overflow_y_scrollbar();
+    let mut rows = div().flex().flex_col();
     if ready.commits().is_empty() {
         rows = rows.child(
             div()
@@ -272,7 +251,7 @@ pub(crate) fn header_identity(
 ///
 /// It names what is being read — both resolved revisions, the merge base and
 /// the mode — in as few lines as the facts allow, because the diff below it is
-/// the work. The feature's commits are one disclosure away.
+/// the work. The feature's commits are in the list column, under "more".
 pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofread>) -> AnyElement {
     let request = review.request();
     let check = crate::view::check_button(None, cx);
@@ -301,11 +280,6 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
         }),
         _ => None,
     };
-    let commit_count = match &review.state {
-        BranchState::Ready(ready) => Some(ready.commits().len()),
-        _ => None,
-    };
-    let commits_open = review.commits_open;
     // The full ids behind the short ones the band shows, whole and in one piece
     // to copy.
     let full_merge_base = match &review.state {
@@ -355,30 +329,6 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                 .min_w_0()
                 .child(div().flex_1().min_w_0())
                 .child(check)
-                .when_some(commit_count, |this, count| {
-                    this.child(
-                        Button::new("proofread-branch-commits-toggle")
-                            .xsmall()
-                            .ghost()
-                            .flex_shrink_0()
-                            .label(format!("Commits · {count}"))
-                            .selected(commits_open)
-                            .aria_expanded(commits_open)
-                            .accessibility_label("Commits of the feature")
-                            .tooltip_with_action(
-                                if commits_open {
-                                    "Hide the feature's commits"
-                                } else {
-                                    "Show the feature's commits"
-                                },
-                                &ToggleReviewContext,
-                                Some(WORKSPACE_KEY_CONTEXT),
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.toggle_review_context(cx)
-                            })),
-                    )
-                })
                 .child(
                     Button::new("proofread-branch-exit")
                         .xsmall()
@@ -471,9 +421,5 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                         ),
                 ),
         )
-        .when(commits_open, |this| match &review.state {
-            BranchState::Ready(ready) => this.child(commit_list(ready, cx)),
-            _ => this,
-        })
         .into_any_element()
 }

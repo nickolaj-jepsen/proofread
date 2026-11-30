@@ -391,6 +391,22 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
+    /// The total as the list column's footer says it: `5 of 9 reviewed · 4 by
+    /// you · 1 by Test gaps`, then how many need another look.
+    pub(crate) fn footer(&self) -> String {
+        let mut text = format!("{} of {} reviewed", self.reviewed, self.files);
+        for count in &self.by {
+            text.push_str(" · ");
+            text.push_str(&count.brief);
+        }
+        match self.needs_look {
+            0 => {}
+            1 => text.push_str(" · 1 needs another look"),
+            count => text.push_str(&format!(" · {count} need another look")),
+        }
+        text
+    }
+
     /// The total, said with who made the marks.
     pub(crate) fn phrase(&self) -> String {
         let noun = if self.files == 1 { "file" } else { "files" };
@@ -1098,6 +1114,30 @@ mod tests {
         assert_eq!(
             progress(2).phrase(),
             "1 of 3 files reviewed · 2 need another look"
+        );
+    }
+
+    #[test]
+    fn the_footer_names_who_marked_the_files_and_how_many_need_another_look() {
+        let by = |who: &str, files: usize| proofread_review::SourceCount {
+            who: who.to_owned(),
+            files,
+            tally: String::new(),
+            brief: if who == "you" {
+                format!("{files} by you")
+            } else {
+                format!("{files} by {who}")
+            },
+        };
+        let progress = Progress {
+            reviewed: 5,
+            files: 9,
+            by: vec![by("you", 4), by("Test gaps", 1)],
+            needs_look: 2,
+        };
+        assert_eq!(
+            progress.footer(),
+            "5 of 9 reviewed · 4 by you · 1 by Test gaps · 2 need another look"
         );
     }
 

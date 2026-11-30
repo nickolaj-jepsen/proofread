@@ -842,15 +842,10 @@ impl Proofread {
         )
     }
 
-    /// The private draft: every finding of this review, with a way to each.
-    pub(super) fn render_draft_panel(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.review.findings.panel_open() {
-            return None;
-        }
+    /// The private draft's findings, one row each, with the way to each. The
+    /// draft panel above the diff and the Findings tab of the list column show
+    /// this same list.
+    pub(super) fn draft_rows(&self, bounded: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let draft = self.review.findings.draft()?;
         let offers = self.finding_action_offers(cx);
         let mut action_rows: Vec<Option<AnyElement>> = draft
@@ -872,7 +867,7 @@ impl Proofread {
         let mut rows = div()
             .flex()
             .flex_col()
-            .max_h(rems(14.))
+            .when(bounded, |this| this.max_h(rems(14.)))
             .overflow_y_scrollbar();
         if count == 0 {
             rows = rows.child(
@@ -1156,6 +1151,24 @@ impl Proofread {
                     ),
             );
         }
+        Some(rows.into_any_element())
+    }
+
+    /// The private draft: every finding of this review, with a way to each.
+    pub(super) fn render_draft_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.review.findings.panel_open() {
+            return None;
+        }
+        let draft = self.review.findings.draft()?;
+        let rows = self.draft_rows(true, cx);
+        let provider = self.opened_provider_title(cx);
+        let theme = cx.theme();
+        let count = draft.findings().len();
+        let forge = self.is_forge_review();
         let chosen_count = self.selected_for_github();
         let sent_count = draft
             .findings()
@@ -1309,7 +1322,7 @@ impl Proofread {
                         .text_color(muted)
                         .child(why)
                 }))
-                .child(rows)
+                .children(rows)
                 .on_action(cx.listener(|this, _: &crate::CloseDraft, window, cx| {
                     this.close_draft(window, cx);
                 }))

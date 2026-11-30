@@ -858,6 +858,12 @@ fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
             total(window).as_deref(),
             Some("3 of 5 files reviewed (1 by you, manually · 2 by Example analyzer)")
         );
+        // The Files tab's footer says the same, in the column's words, with
+        // whose marks they are.
+        assert_eq!(
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("3 of 5 reviewed · 1 by you · 2 by Example analyzer")
+        );
     })
     .unwrap();
 }
@@ -876,6 +882,18 @@ fn automatic_coverage_leaves_the_plugin_marks_in_the_same_total(cx: &mut TestApp
             total(window).as_deref(),
             Some("2 of 5 files reviewed (2 by Example analyzer)")
         );
+        assert_eq!(
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("2 of 5 reviewed · 2 by Example analyzer")
+        );
+        // A plugin's mark says whose it is in words on the file's own row.
+        let marked_by_plugin = window
+            .find_all_by_role(Role::Label)
+            .into_iter()
+            .filter(|label| label.visible())
+            .filter(|label| label.label() == Some("by Example analyzer"))
+            .count();
+        assert_eq!(marked_by_plugin, 2, "each marked file says by whom");
     })
     .unwrap();
 }

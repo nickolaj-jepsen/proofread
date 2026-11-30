@@ -657,11 +657,15 @@ fn choosing_a_commit_leaves_the_branch_review(cx: &mut TestAppContext) {
         label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
     });
 
-    // The commits are behind a disclosure of the review itself: the history
-    // pane has given its place to the changed files.
+    // The commits are under the list column's more menu: the history pane has
+    // given its place to the changed files.
     let commit = format!("proofread-branch-commit/{}", fixture.topic_tip);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-branch-commits-toggle", cx);
+        window.click("proofread-list-more", cx);
+        window.render_frame(cx);
+        window.within("popup-menu").click(0usize, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         window.click(commit.clone(), cx);
     })
     .expect("open the feature's commit");

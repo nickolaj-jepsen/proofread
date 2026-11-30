@@ -137,11 +137,7 @@ fn list_of(list: &CommitList, view: &CommitsView, cx: &mut Context<Proofread>) -
         .map(|commit| commit_row(commit, view.expanded.contains(commit.id()), cx))
         .collect();
     let theme = cx.theme();
-    let mut rows = div()
-        .flex()
-        .flex_col()
-        .max_h(rems(9.))
-        .overflow_y_scrollbar();
+    let mut rows = div().flex().flex_col();
     if list.commits().is_empty() {
         rows = rows.child(
             div()

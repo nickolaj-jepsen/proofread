@@ -1874,6 +1874,13 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
                 .unwrap()
                 .contains("1 sent to GitHub")
         );
+        assert!(
+            window
+                .find_all_by_label("1 sent")
+                .iter()
+                .any(|note| note.visible()),
+            "the file's row says `1 sent` in words"
+        );
     })
     .unwrap();
     // The record is on disk before anyone is told it was sent.

@@ -63,6 +63,7 @@ use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
 
 mod analyzers;
+mod column;
 mod commands;
 mod commits;
 mod coverage;
@@ -92,6 +93,7 @@ use crate::{
     ShowNextGroupMember, ShowPreviousGroupMember, ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
 };
 use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile, ToggleKeys};
+use column::{ColumnTab, NameFilter};
 pub(crate) use commands::open_palette_in_active_window;
 use discussion::DiscussionState;
 use open_review::OpenReview;
@@ -398,6 +400,8 @@ pub struct Proofread {
     /// The changed-file list's retained scroll position: the same need as the
     /// history list's, for the list that is the navigator of a branch review.
     files_scroll: VirtualListScrollHandle,
+    /// The text field that narrows the Files view by name.
+    name_filter: NameFilter,
     /// The file row the list was last scrolled to. The selection can move from
     /// the list, the diff's own commands or the picker, so the list reveals the
     /// selected row whenever it differs from this, and leaves the reviewer's own
@@ -715,6 +719,7 @@ impl Proofread {
             waiting: waiting::WaitingState::default(),
             history_scroll: VirtualListScrollHandle::new(),
             files_scroll: VirtualListScrollHandle::new(),
+            name_filter: NameFilter::new(window, cx),
             files_revealed: std::cell::Cell::new(None),
             inspected_ref: None,
             pending_ref_tip: None,
@@ -1797,12 +1802,7 @@ impl Proofread {
         let id = request.comparison_id();
         self.selected = Some(id.clone());
         self.review.leave_group();
-        let mut review = BranchReview::preparing(request.clone());
-        if let Some(earlier) = self.review.branch.as_ref() {
-            // The same review read again — in the other mode, or after a
-            // checkout — keeps what the reviewer chose to have open.
-            review.keep_disclosure_of(earlier);
-        }
+        let review = BranchReview::preparing(request.clone());
         self.review.branch = Some(review);
         self.detail
             .update(cx, |detail, cx| detail.begin_comparison(&id, cx));
@@ -1843,21 +1843,25 @@ impl Proofread {
         self.set_branch_mode(mode, cx);
     }
 
-    /// Show or hide what stands behind the review on screen: a branch's own
-    /// commits, or a pull request's description and then its commits.
+    /// Show or hide what stands behind the review on screen: its description
+    /// and commits, in the list column, or, where the column has no tabs, in the
+    /// band of a pull request.
     pub(crate) fn toggle_review_context(&mut self, cx: &mut Context<Self>) {
-        if let Some(branch) = self.review.branch.as_mut() {
-            branch.toggle_commits();
-        } else {
-            self.review.description_open = !self.review.description_open;
-            if self.review.description_open
-                && matches!(self.active, Some(ActiveSource::Forge { .. }))
-            {
-                // The commits are read the first time they are wanted, and a
-                // provider that does not list them is never asked.
-                self.extensions
-                    .update(cx, |host, cx| host.show_forge_commits(cx));
-            }
+        if self.files_navigator(cx) {
+            let next = if self.review.column.tab == ColumnTab::Commits {
+                ColumnTab::Files
+            } else {
+                ColumnTab::Commits
+            };
+            self.set_column_tab(next, cx);
+            return;
+        }
+        self.review.description_open = !self.review.description_open;
+        if self.review.description_open && matches!(self.active, Some(ActiveSource::Forge { .. })) {
+            // The commits are read the first time they are wanted, and a
+            // provider that does not list them is never asked.
+            self.extensions
+                .update(cx, |host, cx| host.show_forge_commits(cx));
         }
         cx.notify();
     }
@@ -3900,7 +3904,7 @@ impl Proofread {
         // A branch review is read through its changed files: they take the
         // place of the history, which stays one disclosure away.
         if self.files_navigator(cx) {
-            return self.files_body(window, cx);
+            return self.column_body(window, cx);
         }
         match &self.active {
             None => render_empty_body_with(
@@ -4374,7 +4378,7 @@ impl Proofread {
         // scope it is choosing from, so a narrowed list is never mistaken for the
         // whole repository.
         let title = if files {
-            self.files_pane_title(cx)
+            "Review".to_owned()
         } else if self.follow.is_some() {
             follow::PANE_TITLE.to_owned()
         } else {
@@ -4392,6 +4396,7 @@ impl Proofread {
                 } else {
                     HISTORY_KEY_CONTEXT
                 },
+                heading: files.then(|| self.render_column_heading(cx)),
                 trailing: (!files).then(|| {
                     // The command belongs to the region it changes, so it sits
                     // in this pane's heading. It is deliberately not another
@@ -4530,6 +4535,7 @@ impl Proofread {
                 focus: &self.detail_focus,
                 inner: &self.review.draft_focus,
                 key_context: DETAIL_KEY_CONTEXT,
+                heading: None,
                 trailing: (self.follow.is_some() || self.detail.read(cx).has_comparison())
                     .then(|| self.render_detail_commands(cx)),
             },
@@ -5223,7 +5229,9 @@ fn forge_header_identity(
 /// What the bar of a pull request says beyond the review and its comparison.
 struct ForgeBandState<'a> {
     /// The review's identity, when the band carries it: a source that lists
-    /// several reviews has no header row above the regions.
+    /// several reviews has no header row above the regions. Such a band also
+    /// carries the disclosure of the description and commits, which a review
+    /// with the list column has under its "more" menu.
     identity: Option<(String, Vec<AnyElement>)>,
     description_open: bool,
     commits: Option<commits::CommitsView>,
@@ -5252,6 +5260,7 @@ fn render_forge_metadata(
         comparison.modified().label()
     );
     let has_description = !review.description().is_empty();
+    let discloses = identity.is_some();
     // The revisions the review compares are its identity, so they are always
     // shown; the author's long description is one disclosure away.
     div()
@@ -5315,28 +5324,30 @@ fn render_forge_metadata(
                         .child(target),
                 )
                 .child(check)
-                .child(
-                    Button::new("proofread-review-description-toggle")
-                        .xsmall()
-                        .ghost()
-                        .flex_shrink_0()
-                        .label("Context")
-                        .selected(description_open)
-                        .aria_expanded(description_open)
-                        .accessibility_label("Description and commits of the pull request")
-                        .tooltip_with_action(
-                            if description_open {
-                                "Hide the description and commits"
-                            } else {
-                                "Show the description and commits"
-                            },
-                            &ToggleReviewContext,
-                            Some(WORKSPACE_KEY_CONTEXT),
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.toggle_review_context(cx)
-                        })),
-                ),
+                .when(discloses, |this| {
+                    this.child(
+                        Button::new("proofread-review-description-toggle")
+                            .xsmall()
+                            .ghost()
+                            .flex_shrink_0()
+                            .label("Context")
+                            .selected(description_open)
+                            .aria_expanded(description_open)
+                            .accessibility_label("Description and commits of the pull request")
+                            .tooltip_with_action(
+                                if description_open {
+                                    "Hide the description and commits"
+                                } else {
+                                    "Show the description and commits"
+                                },
+                                &ToggleReviewContext,
+                                Some(WORKSPACE_KEY_CONTEXT),
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_review_context(cx)
+                            })),
+                    )
+                }),
         )
         .when_some(file_problem, |this, problem| {
             this.child(
@@ -5496,6 +5507,9 @@ struct PaneSpec<'a> {
     inner: &'a FocusHandle,
     /// The key context the pane's commands dispatch in.
     key_context: &'static str,
+    /// What stands in the heading band in place of the title: a review's tab
+    /// strip.
+    heading: Option<gpui_kit::AnyElement>,
     /// A region-owned control bank at the trailing edge of the heading band.
     trailing: Option<gpui_kit::AnyElement>,
 }
@@ -5553,8 +5567,12 @@ fn render_pane(
                 .text_sm()
                 .font_medium()
                 .text_color(theme.muted_foreground)
-                .child(div().min_w_0().truncate().child(spec.title))
-                .child(div().flex_1())
+                .map(|this| match spec.heading {
+                    Some(heading) => this.child(heading),
+                    None => this
+                        .child(div().min_w_0().truncate().child(spec.title))
+                        .child(div().flex_1()),
+                })
                 .when_some(spec.trailing, |this, trailing| this.child(trailing)),
         )
         .child(body)

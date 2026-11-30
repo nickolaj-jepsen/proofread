@@ -603,6 +603,47 @@ fn write_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) 
 }
 
 #[gpui_kit::test]
+fn the_files_footer_totals_the_reviewed_files_with_who_marked_them_and_is_gone_when_off(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("0 of 3 reviewed")
+        );
+    })
+    .expect("nothing reviewed yet");
+    mark_row(cx, handle, BINARY);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 3 reviewed · 1 by you")
+        );
+        assert!(
+            sees_part(window, "Reviewed by you, manually"),
+            "the marked file's row carries its mark, with its source"
+        );
+    })
+    .expect("the footer after a mark");
+    click_id(cx, handle, "proofread-coverage-off");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-files-coverage").is_none(),
+            "with coverage Off there is no footer"
+        );
+        assert!(
+            !sees_part(window, "Reviewed by you, manually") && !sees_part(window, "Not reviewed"),
+            "and no marks"
+        );
+    })
+    .expect("the footer with coverage off");
+}
+
+#[gpui_kit::test]
 fn reading_stepping_and_writing_findings_never_mark_a_file(cx: &mut TestAppContext) {
     let fixture = fixture();
     let data = Data::new();

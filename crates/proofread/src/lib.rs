@@ -273,8 +273,19 @@ const HANDOFF_KEY_CONTEXT: &str = "ProofreadHandoff";
 /// The key context of the file filter's controls at the head of the file list.
 const FILE_FILTER_KEY_CONTEXT: &str = "ProofreadFileFilter";
 
+/// The key context of the list column's own controls (its tabs, its menu and
+/// the buttons of the Findings, Threads and Commits views), where Enter presses
+/// the focused button instead of moving into the diff.
+const COLUMN_CONTROLS_KEY_CONTEXT: &str = "ProofreadColumnControls";
+
 /// The key context in which the changed-file list's navigation is bound.
 const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
+
+/// Where the changed-file list's single keys stand: in the list's pane, but not
+/// while a text field inside it (the name filter) has the keyboard, so `[`, `n`
+/// or `r` typed there are letters and nothing else. `Input` is the text field
+/// component's own key context.
+const FILES_SINGLE_KEYS: &str = "ProofreadFiles && !Input";
 
 /// The narrowest window, after the sidebar's width, that keeps the changed-file
 /// list beside the diff.
@@ -368,17 +379,25 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", ShowNextFile, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("home", ShowFirstFile, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("end", ShowLastFile, Some(FILES_KEY_CONTEXT)),
-        KeyBinding::new("[", ShowPreviousFile, Some(FILES_KEY_CONTEXT)),
-        KeyBinding::new("]", ShowNextFile, Some(FILES_KEY_CONTEXT)),
-        KeyBinding::new("p", ShowPreviousChange, Some(FILES_KEY_CONTEXT)),
-        KeyBinding::new("n", ShowNextChange, Some(FILES_KEY_CONTEXT)),
+        // The list column holds a text field (the name filter), and a single
+        // key must type in it: these bindings stand only where no text field
+        // has the keyboard.
+        KeyBinding::new("[", ShowPreviousFile, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("]", ShowNextFile, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("p", ShowPreviousChange, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("n", ShowNextChange, Some(FILES_SINGLE_KEYS)),
         // The file filter's own buttons sit in the file list's pane, where Enter
         // moves into the diff; inside them Enter presses the focused button.
         KeyBinding::new("enter", gpui_kit::NoAction, Some(FILE_FILTER_KEY_CONTEXT)),
+        KeyBinding::new(
+            "enter",
+            gpui_kit::NoAction,
+            Some(COLUMN_CONTROLS_KEY_CONTEXT),
+        ),
         KeyBinding::new("r", MarkReviewedAndNext, Some(DETAIL_KEY_CONTEXT)),
         KeyBinding::new("u", UnmarkReviewed, Some(DETAIL_KEY_CONTEXT)),
-        KeyBinding::new("r", MarkReviewedAndNext, Some(FILES_KEY_CONTEXT)),
-        KeyBinding::new("u", UnmarkReviewed, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("r", MarkReviewedAndNext, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("u", UnmarkReviewed, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("ctrl-alt-m", ToggleCoverage, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("enter", FocusDiff, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusFileList, Some(DETAIL_KEY_CONTEXT)),
@@ -386,8 +405,8 @@ pub fn init(cx: &mut App) {
         // platforms report it either way, so both spellings are bound.
         KeyBinding::new("?", ToggleKeys, Some(DETAIL_KEY_CONTEXT)),
         KeyBinding::new("shift-/", ToggleKeys, Some(DETAIL_KEY_CONTEXT)),
-        KeyBinding::new("?", ToggleKeys, Some(FILES_KEY_CONTEXT)),
-        KeyBinding::new("shift-/", ToggleKeys, Some(FILES_KEY_CONTEXT)),
+        KeyBinding::new("?", ToggleKeys, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("shift-/", ToggleKeys, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("ctrl-g", GoToFile, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("up", SelectPreviousGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextGroup, Some(GROUPS_KEY_CONTEXT)),

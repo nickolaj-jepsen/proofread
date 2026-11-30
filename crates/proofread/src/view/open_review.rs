@@ -14,6 +14,7 @@ use proofread_review::{ComparisonId, GroupId};
 
 use super::Proofread;
 use super::analyzers::AnalyzerUi;
+use super::column::ColumnState;
 use super::discussion::DiscussionState;
 use super::findings::FindingEditor;
 use super::handoff::HandoffUi;
@@ -49,6 +50,8 @@ pub(super) struct OpenReview {
     pub(super) submit_focus: FocusHandle,
     /// The agent handoff: its dialog and what the last copy or save said.
     pub(super) handoff: HandoffUi,
+    /// The list column: its open tab and what was typed in the name filter.
+    pub(super) column: ColumnState,
     /// The plugin file filter on the changed-file list, and what was said of it.
     pub(super) file_filter: FilterUi,
     /// The plugin finding action being asked about, if one is.
@@ -61,8 +64,8 @@ pub(super) struct OpenReview {
     /// change of the selection can restate exactly those words and no other
     /// notice.
     pub(super) selection_hint: Option<String>,
-    /// Whether the pull request's description is shown under its band. It is
-    /// within reach, not part of the default view.
+    /// Whether the description is shown under the band of a pull request in a
+    /// source that lists several reviews, which has no list column to hold it.
     pub(super) description_open: bool,
     /// The commits of the pull request whose details are open.
     pub(super) commits_expanded: std::collections::BTreeSet<String>,
@@ -112,6 +115,7 @@ impl OpenReview {
             submission: SubmissionState::default(),
             submit_focus: cx.focus_handle().tab_stop(true),
             handoff: HandoffUi::default(),
+            column: ColumnState::default(),
             file_filter: FilterUi::default(),
             action: ActionUi::default(),
             analyzers: AnalyzerUi::new(),

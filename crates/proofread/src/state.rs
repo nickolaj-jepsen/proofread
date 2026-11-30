@@ -483,6 +483,8 @@ pub(crate) struct SavedReview {
     subject: SavedSubject,
     place: SavedPlace,
     update: Option<SavedUpdate>,
+    /// The token of the list column's open tab.
+    tab: Option<String>,
 }
 
 impl SavedReview {
@@ -522,7 +524,19 @@ impl SavedReview {
             subject,
             place,
             update: None,
+            tab: None,
         })
+    }
+
+    /// The same review with the tab of the list column that is open.
+    pub(crate) fn with_tab(mut self, tab: Option<&str>) -> Self {
+        self.tab = tab.filter(|tab| bounded(tab)).map(str::to_owned);
+        self
+    }
+
+    /// The token of the tab that was open, when one was kept.
+    pub(crate) fn tab(&self) -> Option<&str> {
+        self.tab.as_deref()
     }
 
     /// The same review with what its last update did.
@@ -573,6 +587,10 @@ pub(crate) struct ReviewField {
     /// What the last update did. Absent in a state no update has touched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update: Option<UpdateField>,
+    /// The tab of the list column that was open. A name this build does not
+    /// know opens the first tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tab: Option<String>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -774,6 +792,7 @@ impl ReviewField {
                 covered_left: update.covered_left,
                 notes: update.notes.clone(),
             }),
+            tab: review.tab.clone(),
         }
     }
 
@@ -821,7 +840,11 @@ impl ReviewField {
             covered_left: update.covered_left,
             notes: update.notes,
         });
-        Some(SavedReview::new(subject, place)?.with_update(update))
+        Some(
+            SavedReview::new(subject, place)?
+                .with_update(update)
+                .with_tab(self.tab.as_deref()),
+        )
     }
 }
 

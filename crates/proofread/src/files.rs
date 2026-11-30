@@ -14,8 +14,9 @@
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
@@ -32,6 +33,12 @@ use crate::identity;
 /// given the same definite height, so measured and declared geometry cannot
 /// drift apart at any zoom.
 pub(crate) const ROW_HEIGHT_REMS: f32 = 2.5;
+
+/// The height of a row with nothing to say beyond its name, in rems.
+pub(crate) const ROW_PLAIN_HEIGHT_REMS: f32 = 1.75;
+
+/// The height of a directory's heading, in rems.
+pub(crate) const GROUP_HEIGHT_REMS: f32 = 1.75;
 
 /// The media type a repository source declares for a submodule pointer.
 const SUBMODULE_MEDIA: &str = "application/vnd.git.submodule";
@@ -338,6 +345,18 @@ impl FileEntry {
         format!("{}: {}", self.change.kind, self.path)
     }
 
+    /// Whether the file's name matches what the reviewer typed in the name
+    /// filter: the path it has, or the path a rename came from. `query` is
+    /// lower case; nothing typed matches every file.
+    pub(crate) fn matches_name(&self, query: &str) -> bool {
+        query.is_empty()
+            || self.path.to_lowercase().contains(query)
+            || self
+                .old_path
+                .as_deref()
+                .is_some_and(|old| old.to_lowercase().contains(query))
+    }
+
     /// What a search over files matches: the path, the path a rename came from,
     /// and the words of the kind of change.
     pub(crate) fn search_text(&self) -> String {
@@ -350,7 +369,7 @@ impl FileEntry {
     }
 
     /// Where the file is: its directory, empty for a file at the root.
-    fn directory(&self) -> &str {
+    pub(crate) fn directory(&self) -> &str {
         self.path
             .rsplit_once('/')
             .map_or("", |(directory, _)| directory)
@@ -366,8 +385,10 @@ impl FileEntry {
 
 /// What a row says besides its file's change.
 pub(crate) struct RowState<'a> {
-    /// How many private findings are about the file.
+    /// How many private findings are about the file, sent or not.
     pub(crate) findings: usize,
+    /// How many of those the forge already has.
+    pub(crate) sent: usize,
     /// How many forge threads are shown on the file.
     pub(crate) threads: usize,
     /// The title of the provider those threads come from.
@@ -385,14 +406,65 @@ pub(crate) struct RowState<'a> {
 /// A request from a row to select one file.
 pub(crate) type SelectHandler = Rc<dyn Fn(&FileId, &mut Window, &mut App)>;
 
+/// The count of private findings, in words: `1 finding`.
+fn findings_words(count: usize) -> String {
+    match count {
+        1 => "1 finding".to_owned(),
+        count => format!("{count} findings"),
+    }
+}
+
+/// The count of forge threads, in words: `2 threads`.
+fn threads_words(count: usize) -> String {
+    match count {
+        1 => "1 thread".to_owned(),
+        count => format!("{count} threads"),
+    }
+}
+
+impl RowState<'_> {
+    /// What the row's second line says: the kind of change when the glyph does
+    /// not say it all, the findings and threads of the file as labelled counts,
+    /// and whose mark covers it when a plugin or the automatic rule made it.
+    /// Nothing at all when there is nothing to say, so the row stays one line.
+    pub(crate) fn note(&self, entry: &FileEntry) -> Option<String> {
+        let mut parts = Vec::new();
+        if !entry.change.is_plain() {
+            parts.push(entry.change.brief().to_owned());
+        }
+        let unsent = self.findings.saturating_sub(self.sent);
+        if unsent > 0 {
+            parts.push(findings_words(unsent));
+        }
+        if self.sent > 0 {
+            parts.push(format!("{} sent", self.sent));
+        }
+        if self.threads > 0 {
+            parts.push(threads_words(self.threads));
+        }
+        match self.mark {
+            Some(FileMark::Reviewed {
+                plugin: Some(title),
+                ..
+            }) => parts.push(format!("by {title}")),
+            Some(FileMark::Reviewed {
+                automatic: true, ..
+            }) => parts.push("automatically".to_owned()),
+            _ => {}
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
 /// One file row.
 ///
-/// The first line is the file's own name — the part that identifies it — and
-/// the second says what kind of change it is, then where it lives. A long
-/// directory is shortened in the middle, never the name. The full path, and
-/// the path a rename came from, stay reachable in the tooltip and the
-/// accessible name. The trailing lane is reserved: a coverage mark belongs
-/// there, so it can appear without moving the name.
+/// The first line is the file's own name, and the second, when there is
+/// anything to say, says in words what kind of change it is when the letter
+/// does not, how many findings and threads the file has, and whose mark covers
+/// it. The directory is the heading above the row. The full path, and the path a
+/// rename came from, stay reachable in the tooltip and the accessible name. The
+/// trailing lane is reserved: a coverage mark belongs there, so it can appear
+/// without moving the name.
 pub(crate) fn file_row(
     entry: &FileEntry,
     state: RowState<'_>,
@@ -400,6 +472,7 @@ pub(crate) fn file_row(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
+    let note = state.note(entry);
     let RowState {
         findings,
         threads,
@@ -408,9 +481,10 @@ pub(crate) fn file_row(
         updated,
         selected,
         keyboard,
+        ..
     } = state;
     let theme = cx.theme();
-    let row_height = window.rem_size() * ROW_HEIGHT_REMS;
+    let row_height = row_height(window, note.is_some());
     let id = entry.id.clone();
     let mut tooltip = entry.tooltip();
     let coverage = mark.map(coverage_lane);
@@ -418,7 +492,6 @@ pub(crate) fn file_row(
         tooltip.push('\n');
         tooltip.push_str(&lane.name);
     }
-    let directory = entry.directory().to_owned();
     div()
         .id(identity::file_row(&entry.id))
         .role(Role::ListItem)
@@ -464,8 +537,6 @@ pub(crate) fn file_row(
         .items_center()
         .gap_2()
         .px_3()
-        .border_b_1()
-        .border_color(theme.border)
         .when(selected, |this| {
             this.bg(theme.list_active).text_color(theme.foreground)
         })
@@ -507,86 +578,56 @@ pub(crate) fn file_row(
                 .flex()
                 .flex_col()
                 .child(
-                    // The name and the folder it lives in share the first line:
-                    // two files called `config.rs` are told apart by reading it,
-                    // never by hovering.
                     div()
+                        .id(SharedString::from(format!(
+                            "proofread-file-name/{}",
+                            entry.id.as_str()
+                        )))
+                        .test_support()
+                        .aria_label(entry.name().to_owned())
                         .min_w_0()
-                        .flex()
-                        .items_baseline()
-                        .gap_1()
-                        .overflow_hidden()
-                        .text_xs()
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "proofread-file-name/{}",
-                                    entry.id.as_str()
-                                )))
-                                .test_support()
-                                .aria_label(entry.name().to_owned())
-                                .min_w_0()
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis_middle()
-                                .child(entry.name().to_owned()),
-                        )
-                        .when(!directory.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "proofread-file-folder/{}",
-                                        entry.id.as_str()
-                                    )))
-                                    .test_support()
-                                    .aria_label(directory.clone())
-                                    .min_w_0()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis_middle()
-                                    .text_color(theme.muted_foreground)
-                                    .child(directory.clone()),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
                         .whitespace_nowrap()
+                        .overflow_hidden()
                         .text_ellipsis_middle()
                         .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(entry.change.brief().to_owned()),
-                ),
+                        .child(entry.name().to_owned()),
+                )
+                .when_some(note, |this, note| {
+                    this.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "proofread-file-note/{}",
+                                entry.id.as_str()
+                            )))
+                            .role(Role::Label)
+                            .test_support()
+                            .aria_label(note.clone())
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_middle()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(note),
+                    )
+                }),
         )
-        // A file with private findings says so in text, beside the lane a
-        // coverage mark will use. It says nothing about whether the file has
-        // been read.
-        .when(findings > 0, |this| {
-            this.child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("✎ {findings}")),
-            )
-        })
-        // A file with GitHub threads says so in text too. Those are other
-        // people's words, so the mark differs from the private pencil.
         .when(updated, |this| {
             // A file the reviewer had covered says so in the same chip, so one
             // row reads as one statement rather than two.
             let (text, name) = match mark {
                 Some(FileMark::Earlier { why, .. }) => (
-                    "Δ look again",
+                    "Needs another look",
                     format!(
                         "Changed since your last read; you had reviewed it and it needs another \
                          look: {}",
                         why.phrase()
                     ),
                 ),
-                _ => ("Δ updated", "Changed since your last read".to_owned()),
+                _ => (
+                    "Changed in the last update",
+                    "Changed since your last read".to_owned(),
+                ),
             };
             this.child(
                 div()
@@ -624,19 +665,10 @@ pub(crate) fn file_row(
                         .flex_shrink_0()
                         .text_xs()
                         .text_color(theme.primary)
-                        .child("Look again"),
+                        .child("Needs another look"),
                 )
             },
         )
-        .when(threads > 0, |this| {
-            this.child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("◆ {threads}")),
-            )
-        })
         .child(coverage_cell(&entry.id, coverage, theme))
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             on_select(&id, window, cx);
@@ -644,18 +676,58 @@ pub(crate) fn file_row(
         .into_any_element()
 }
 
+/// The heading above the files of one directory.
+pub(crate) fn group_heading(first: &FileId, directory: &str, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let name = if directory.is_empty() {
+        "Repository root".to_owned()
+    } else {
+        directory.to_owned()
+    };
+    div()
+        .id(SharedString::from(format!(
+            "proofread-file-group/{}",
+            first.as_str()
+        )))
+        .role(Role::Heading)
+        .test_support()
+        .aria_label(name.clone())
+        .flex_shrink_0()
+        .w_full()
+        .h(rems(GROUP_HEIGHT_REMS))
+        .flex()
+        .items_end()
+        .px_3()
+        .pb_0p5()
+        .min_w_0()
+        .text_xs()
+        .font_medium()
+        .text_color(theme.muted_foreground)
+        .child(
+            div()
+                .min_w_0()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis_middle()
+                .child(name),
+        )
+        .into_any_element()
+}
+
 /// What a row's coverage lane shows: a symbol, so the state is never colour
 /// alone, and its name in words.
 struct Lane {
-    symbol: &'static str,
+    icon: Option<IconName>,
     name: String,
     reviewed: bool,
 }
 
 fn coverage_lane(mark: &FileMark) -> Lane {
     match mark {
+        // Nothing to draw for a file no mark covers: the lane stays empty so
+        // names line up, and its name says "Not reviewed".
         FileMark::Unreviewed => Lane {
-            symbol: "○",
+            icon: None,
             name: mark.describe(),
             reviewed: false,
         },
@@ -665,7 +737,7 @@ fn coverage_lane(mark: &FileMark) -> Lane {
             // A named plugin's mark: neither the reviewer's tick nor the
             // automatic rule's, so it has a symbol of its own, and its name in
             // words.
-            symbol: "◆",
+            icon: Some(IconName::Diamond),
             name: mark.describe(),
             reviewed: true,
         },
@@ -674,17 +746,17 @@ fn coverage_lane(mark: &FileMark) -> Lane {
         } => Lane {
             // Not the reviewer's tick: an automatic mark is never read as a
             // personal inspection.
-            symbol: "◉",
+            icon: Some(IconName::CircleDot),
             name: mark.describe(),
             reviewed: true,
         },
         FileMark::Reviewed { .. } => Lane {
-            symbol: "✓",
+            icon: Some(IconName::CircleCheck),
             name: mark.describe(),
             reviewed: true,
         },
         FileMark::Earlier { .. } => Lane {
-            symbol: "△",
+            icon: Some(IconName::CircleAlert),
             name: mark.describe(),
             reviewed: false,
         },
@@ -697,7 +769,12 @@ fn coverage_cell(
     lane: Option<Lane>,
     theme: &gpui_kit::component::Theme,
 ) -> AnyElement {
-    let cell = div().flex_shrink_0().w(rems(1.)).text_center().text_xs();
+    let cell = div()
+        .flex_shrink_0()
+        .w(rems(1.))
+        .h(rems(1.))
+        .text_center()
+        .text_xs();
     match lane {
         None => cell.into_any_element(),
         Some(lane) => cell
@@ -708,20 +785,32 @@ fn coverage_cell(
             .role(Role::Label)
             .test_support()
             .aria_label(lane.name)
-            .font_semibold()
             .text_color(if lane.reviewed {
                 theme.success
             } else {
                 theme.muted_foreground
             })
-            .child(lane.symbol)
+            .when_some(lane.icon, |this, icon| {
+                this.child(Icon::new(icon).size_3p5())
+            })
             .into_any_element(),
     }
 }
 
-/// The pixel height a row of the list occupies at the window's current zoom.
-pub(crate) fn row_height(window: &Window) -> Pixels {
-    window.rem_size() * ROW_HEIGHT_REMS
+/// The pixel height a file row occupies at the window's current zoom: one line
+/// for a row with nothing more to say, two for one with a second line.
+pub(crate) fn row_height(window: &Window, with_note: bool) -> Pixels {
+    window.rem_size()
+        * if with_note {
+            ROW_HEIGHT_REMS
+        } else {
+            ROW_PLAIN_HEIGHT_REMS
+        }
+}
+
+/// The pixel height of a directory heading.
+pub(crate) fn group_height(window: &Window) -> Pixels {
+    window.rem_size() * GROUP_HEIGHT_REMS
 }
 
 #[cfg(test)]
