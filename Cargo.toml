@@ -18,7 +18,8 @@ publish = false
 license = "Apache-2.0"
 
 [workspace.dependencies]
-gpui-kit = "=0.11.0"
+# `syntect` makes the diff component colour syntax (pure Rust, no system library).
+gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 # The script runtime for independently loaded extensions. The component catalog
 # and WebView features are off: Proofread renders a plugin's own script-authored
 # view in a native slot and does not ship a component marketplace or a browser.
