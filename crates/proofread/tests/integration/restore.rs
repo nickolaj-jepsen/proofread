@@ -4290,3 +4290,55 @@ fn the_plugin_runs_view_is_restored_as_the_open_tab_after_a_restart(cx: &mut Tes
             && window.try_find("proofread-plugin-runs-tab").is_some()
     });
 }
+
+#[gpui_kit::test]
+fn with_coverage_off_the_title_bar_and_the_reviews_in_progress_show_no_reviewed_count(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    review_and_mark(cx, handle, "extra", NOW - 600);
+
+    // The reviewer turns coverage Off in the preferences and starts again.
+    std::fs::write(
+        root.dir.path().join("state/preferences.json"),
+        "{\"version\": 1, \"coverage\": \"off\"}",
+    )
+    .expect("write the preferences document");
+    let (mut restarted, handle) = restart(cx, &root);
+    set_clock(&mut restarted, NOW);
+    settle_until(&mut restarted, handle, |window| {
+        label_of(window, "proofread-branch-feature")
+            .is_some_and(|label| label.starts_with("Feature "))
+            && label_of(window, TITLE_BAR_REVIEW).is_some()
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            let title = label_of(window, TITLE_BAR_REVIEW).unwrap();
+            assert_eq!(
+                title, "Review extra into main",
+                "the open review is named with no count"
+            );
+        })
+        .expect("the title bar");
+
+    // The reviews in progress, in the sidebar, say no count either.
+    press(&mut restarted, handle, "ctrl-b");
+    restarted
+        .update_window(handle, |_, window, _| {
+            for feature in ["topic", "extra"] {
+                let row = window
+                    .try_find(in_progress_row(feature))
+                    .unwrap_or_else(|| panic!("{feature} is listed"));
+                let label = row.label().unwrap_or_default();
+                assert!(
+                    label.starts_with(&format!("{feature} into main")) && !label.contains(" of "),
+                    "no reviewed-of-total count with coverage Off: {label}"
+                );
+            }
+        })
+        .expect("the sidebar");
+}

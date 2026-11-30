@@ -125,6 +125,9 @@ impl Proofread {
     /// not be reopened.
     pub(super) fn review_entries(&self, cx: &App) -> Vec<ReviewEntry> {
         let open = self.open_review_key(cx);
+        // With coverage Off there are no counters anywhere, including what an
+        // earlier run wrote down for a review that is not on screen.
+        let counted = self.review.coverage.mode().is_shown();
         self.reviews
             .items
             .iter()
@@ -134,7 +137,10 @@ impl Proofread {
                 let failure = self.reviews.failures.get(&key).cloned();
                 (known.work || on_screen || failure.is_some()).then(|| ReviewEntry {
                     id: key.review().as_str().to_owned(),
-                    known: known.clone(),
+                    known: KnownReview {
+                        covered: known.covered.clone().filter(|_| counted),
+                        ..known.clone()
+                    },
                     on_screen,
                     failure,
                 })
@@ -410,6 +416,7 @@ impl Proofread {
             let progress = known
                 .covered
                 .as_ref()
+                .filter(|_| self.review.coverage.mode().is_shown())
                 .map(|covered| format!(" · {} of {}", covered.reviewed, covered.files))
                 .unwrap_or_default();
             format!("Review {}{progress}", known.short_name())
