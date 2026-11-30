@@ -474,11 +474,7 @@ pub(crate) fn card(
         .py_2()
         .rounded(theme.radius)
         .border_2()
-        .border_color(if selected {
-            theme.primary
-        } else {
-            theme.border
-        })
+        .border_color(if selected { theme.ring } else { theme.border })
         .bg(theme.background)
         .text_color(theme.foreground)
         .text_sm()

@@ -28,6 +28,7 @@ mod review_source;
 mod revisions;
 mod runs;
 pub mod state;
+mod theme;
 mod tools;
 mod view;
 
@@ -287,10 +288,9 @@ pub fn min_window_size(cx: &App) -> Size<Pixels> {
 /// Call this once, before opening a window.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
-    // The Kit's default focus ring is a pale grey at half strength, which a
-    // reviewer cannot find on a white window. Every control's ring takes the
-    // text colour instead, so it contrasts with the surface in either theme.
-    gpui_kit::component::Theme::update(cx, |theme| theme.ring = theme.foreground);
+    // Proofread's own light and dark themes, compact and neutral. The focus
+    // ring is the text colour in both, so it contrasts with every surface.
+    theme::install(cx);
     // The script runtime needs its base layer and style surface before a
     // plugin view can be instantiated.
     proofread_extensions::init(cx);
@@ -517,6 +517,7 @@ pub fn open_with_state(
 ) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
     let options = window_options(cx);
     gpui_kit::open_window(options, cx, |window, cx| {
+        theme::follow_system(window, cx);
         cx.new(|cx| Proofread::with_sources_and_state(sources, state, window, cx))
     })
 }

@@ -5724,14 +5724,14 @@ fn render_pane(
         .track_focus(spec.focus)
         .tab_stop(true)
         // The pane that has the keyboard wears an inset outline in the
-        // foreground-strength `primary`. The border is always reserved (clear
+        // focus-ring colour. The border is always reserved (clear
         // at rest), so focusing never shifts content, and being inside the
         // pane's own box no clipping ancestor can cut it off. Anything inside
         // the pane holding the keyboard (the diff's body, a button) means the
         // pane has it.
         .border_2()
         .border_color(if has_keyboard {
-            theme.primary
+            theme.ring
         } else {
             gpui_kit::transparent_black()
         })

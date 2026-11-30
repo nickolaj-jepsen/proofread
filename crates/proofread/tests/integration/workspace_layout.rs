@@ -144,7 +144,7 @@ fn minimum_window_size_keeps_both_panes_usable_when_zoomed(cx: &mut TestAppConte
     let minimum = cx.update(|cx| proofread::min_window_size(cx));
     assert_eq!(
         minimum,
-        size(px(640.), px(480.)),
+        size(px(600.), px(450.)),
         "the default minimum window is comfortable at the default base font"
     );
     cx.simulate_window_resize(handle, minimum);
@@ -174,6 +174,44 @@ fn minimum_window_size_keeps_both_panes_usable_when_zoomed(cx: &mut TestAppConte
         assert_workspace_usable(window);
     })
     .expect("render the zoomed Proofread window");
+}
+
+#[gpui_kit::test]
+fn the_window_follows_light_and_dark_and_keeps_its_zoom_across_a_change(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    assert!(
+        cx.update(|cx| !Theme::global(cx).is_dark()),
+        "the headless system shows the light appearance, and the window follows it"
+    );
+
+    // The window follows the system through the Kit's theme mode, so a change
+    // while running is a mode change. Zoom the interface first: the change must
+    // neither reset the zoom nor leave the workspace unusable.
+    cx.update(|cx| Theme::update(cx, |theme| theme.font_size = px(20.)));
+    for dark in [true, false, true] {
+        cx.update(|cx| {
+            let appearance = if dark {
+                gpui_kit::WindowAppearance::Dark
+            } else {
+                gpui_kit::WindowAppearance::Light
+            };
+            Theme::change(appearance, None, cx);
+        });
+        assert_eq!(cx.update(|cx| Theme::global(cx).is_dark()), dark);
+        let zoomed_minimum = cx.update(|cx| proofread::min_window_size(cx));
+        assert!(
+            zoomed_minimum.width > minimum.width,
+            "the zoom survives the change: {zoomed_minimum:?} vs {minimum:?}"
+        );
+        cx.simulate_window_resize(handle, zoomed_minimum);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.rem_size(), px(20.));
+            assert_workspace_usable(window);
+        })
+        .expect("render the window after the change");
+    }
 }
 
 #[gpui_kit::test]

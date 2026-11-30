@@ -1167,7 +1167,7 @@ impl Proofread {
                 // not move when it takes or loses the keyboard.
                 .border_2()
                 .border_color(if self.review.draft_focus.contains_focused(window, cx) {
-                    theme.primary
+                    theme.ring
                 } else {
                     gpui_kit::transparent_black()
                 })

@@ -95,7 +95,7 @@ pub fn review_groups(
         // in the text colour while the outline holds the keyboard.
         .border_2()
         .border_color(if spec.keyboard {
-            theme.primary
+            theme.ring
         } else {
             gpui_kit::transparent_black()
         });
