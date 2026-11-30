@@ -36,8 +36,6 @@ pub(super) struct OpenReview {
     pub(super) coverage: Coverage,
     /// The composer, while one is open.
     pub(super) composer: Option<Composer>,
-    /// Keyboard ownership of the private draft panel.
-    pub(super) draft_focus: FocusHandle,
     /// The pull request's GitHub discussion, and the replies being written to
     /// it. Shared threads are kept apart from the private draft above.
     pub(super) discussion: DiscussionState,
@@ -105,7 +103,6 @@ impl OpenReview {
             findings,
             coverage: Coverage::default(),
             composer: None,
-            draft_focus: cx.focus_handle().tab_stop(true),
             discussion: DiscussionState::default(),
             reply_focus: cx.focus_handle().tab_stop(true),
             submission: SubmissionState::default(),

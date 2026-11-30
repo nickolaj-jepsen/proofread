@@ -22,6 +22,9 @@ An observation about the change under review. It need not identify a defect or r
 **Finding card**:
 A finding as the diff shows it: under its line, under its file's header, or pinned above the first file for the whole change. It shows the words in full, whose they are ("Your finding", or "From the plugin Test gaps, run 2", with "Edited by you since …" after the reviewer changed a plugin's words) and where the finding stands in words ("Not sent", "On GitHub since 26 Nov 2026" with a link, "Not confirmed"). It has an Edit control (`e`) and a menu with Remove and every finding action a loaded plugin provides. It has no destination and no notice that the finding is private.
 
+**Findings tab**:
+The tab of the list column that lists every finding of the draft, whole-change findings first and then in the order the files are read, each with its place, the first lines of its words and where it stands, and a row for words still being written or kept ("Writing now"). Choosing a finding takes the diff to its card; `f` goes to the next one. A finding whose file has left the review is listed here though the diff has nothing to show it under, and offers keep, place and remove.
+
 **Composer**:
 The editor in which a finding is written, placed in the diff under the selected line (under the file's header for a file, in a strip above the diff for the whole change) so the code stays on screen. It has a switch for what the finding is about (the line, the file, the whole change) that moves the typed text with it, a save button, and a separate Discard. Esc closes it and keeps the text, which is held with the draft by the place it was written at, offered again when a composer opens there, marked as waiting at that place, and kept across a restart; only Discard removes it. It has no destination and no notice that the finding is private.
 

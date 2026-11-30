@@ -161,10 +161,8 @@ gpui_kit::actions!(
         WriteFileFinding,
         /// Edit the finding under the selected line.
         EditFinding,
-        /// Show or hide the private draft and its findings.
-        ToggleDraft,
-        /// Close the private draft and return to the diff.
-        CloseDraft,
+        /// Go to the next finding of the draft, from the diff or the Findings tab.
+        ShowNextFinding,
         /// Mark the selected file Reviewed and go to the next file that is not.
         MarkReviewedAndNext,
         /// Remove the Reviewed mark from the selected file.
@@ -254,8 +252,6 @@ const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
 /// field inside it has the keyboard.
 const DETAIL_SINGLE_KEYS: &str = "ProofreadDetail && !Input";
 
-/// The key context of the private draft panel.
-const DRAFT_KEY_CONTEXT: &str = "ProofreadDraft";
 const REPLY_CONFIRM_KEY_CONTEXT: &str = "ProofreadReplyConfirm";
 
 /// The key context of the Finish review panel, in which Esc closes it from
@@ -458,8 +454,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-c", WriteFileFinding, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("e", EditFinding, Some(DETAIL_SINGLE_KEYS)),
         KeyBinding::new("e", EditFinding, Some(FILES_SINGLE_KEYS)),
-        KeyBinding::new("ctrl-alt-d", ToggleDraft, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("escape", CloseDraft, Some(DRAFT_KEY_CONTEXT)),
+        // The next finding is a single key too: it reads the draft through.
+        KeyBinding::new("f", ShowNextFinding, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("f", ShowNextFinding, Some(FILES_SINGLE_KEYS)),
         // `t` steps to the next forge thread, from the diff and from the list
         // column; typed in a text field it is a letter.
         KeyBinding::new("t", ShowNextThread, Some(DETAIL_SINGLE_KEYS)),

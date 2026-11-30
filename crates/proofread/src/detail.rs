@@ -365,6 +365,8 @@ pub struct ReviewDetail {
     /// The focus handle of each thread card in the diff, with the subscription
     /// that brings the card into view when the keyboard moves into it.
     card_focus: std::collections::HashMap<String, (gpui_kit::FocusHandle, Subscription)>,
+    /// Where the pinned strip of whole-change findings is scrolled to.
+    change_scroll: gpui_kit::ScrollHandle,
     /// The title of the provider those threads come from.
     thread_provider: String,
     /// The reply that is open under a thread.
@@ -523,6 +525,7 @@ impl ReviewDetail {
             stands: findings::Stands::default(),
             threads: None,
             card_focus: std::collections::HashMap::new(),
+            change_scroll: gpui_kit::ScrollHandle::new(),
             thread_provider: String::new(),
             reply: None,
             reply_drawn: (false, false),
@@ -1101,23 +1104,52 @@ impl ReviewDetail {
             .update(cx, |state, cx| state.set_selected_lines(None, cx));
     }
 
-    /// Show a finding where it belongs: its file, and its line when it has one.
+    /// Show a finding where it belongs: the card in the pinned strip for a finding
+    /// on the whole change, otherwise its file (opened when it is collapsed) and,
+    /// for a line, the line.
     ///
-    /// Returns whether the finding's file is part of the comparison on screen.
+    /// Returns whether the finding is somewhere on screen: a finding whose file
+    /// left the review is nowhere.
     pub(crate) fn reveal_finding(&mut self, finding: &Finding, cx: &mut Context<Self>) -> bool {
         let Some(file) = finding.shown_file() else {
-            // A comparison finding is everywhere; a finding whose file left the
-            // review is nowhere on screen.
-            return !finding.is_unmatched();
+            // A comparison finding is in the strip, which holds it in view; a
+            // finding whose file left the review is nowhere on screen.
+            if finding.is_unmatched() {
+                return false;
+            }
+            let at = self
+                .findings
+                .iter()
+                .flatten()
+                .filter(|held| matches!(held.shown(), Shown::Comparison))
+                .position(|held| held.id() == finding.id());
+            if let Some(at) = at {
+                self.change_scroll.scroll_to_item(at);
+            }
+            cx.notify();
+            return true;
         };
+        let path = file.path().to_owned();
         if !self.select_file(file.file(), cx) {
             return false;
         }
-        if let Shown::Line(file, line) = finding.shown() {
-            let position =
-                DiffLinePosition::new(file.path().to_owned(), diff_side(line.side()), line.line());
-            self.scroll.bring_line_to_top(position, cx);
+        match finding.shown() {
+            Shown::Line(file, line) => {
+                let position = DiffLinePosition::new(
+                    file.path().to_owned(),
+                    diff_side(line.side()),
+                    line.line(),
+                );
+                self.scroll.bring_line_to_top(position, cx);
+            }
+            _ => {
+                // The card of a file finding is drawn only while the file is
+                // open; opening it does not take away a Reviewed mark.
+                self.scroll.collapse(&path, false, cx);
+                self.scroll.bring_file_to_top(&path, cx);
+            }
         }
+        cx.notify();
         true
     }
 
@@ -3456,23 +3488,31 @@ impl ReviewDetail {
                 )
         });
         let mut list = div()
-            .id("proofread-whole-change")
-            .role(Role::Group)
-            .test_support()
-            .aria_label("Findings on the whole change")
-            .flex_shrink_0()
+            .id("proofread-whole-change-list")
             .flex()
             .flex_col()
             .max_h(rems(24.))
-            .overflow_y_scrollbar()
-            .border_b_1()
-            .border_color(theme.border);
+            .overflow_y_scroll()
+            .track_scroll(&self.change_scroll);
         for finding in cards {
             list = list.child(finding_card::render(finding, Frame::Pinned, &handlers, cx));
         }
+        let list = list
+            .children(waiting_row)
+            .children(composer.map(|composer| div().px_3().py_2().child(composer)));
         Some(
-            list.children(waiting_row)
-                .children(composer.map(|composer| div().px_3().py_2().child(composer)))
+            div()
+                .id("proofread-whole-change")
+                .role(Role::Group)
+                .test_support()
+                .aria_label("Findings on the whole change")
+                .flex_shrink_0()
+                .relative()
+                .max_h(rems(24.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(list)
+                .vertical_scrollbar(&self.change_scroll)
                 .into_any_element(),
         )
     }

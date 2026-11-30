@@ -72,6 +72,7 @@ mod discussion;
 mod file_filters;
 mod finding_actions;
 mod findings;
+mod findings_tab;
 mod finish;
 mod finish_handoff;
 mod finish_history;
@@ -87,12 +88,12 @@ mod sidebar;
 mod switcher;
 mod waiting;
 use crate::{
-    APP_NAME, CloseDraft, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE,
-    DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT, FILES_PANE_MIN_VIEWPORT,
-    HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, SelectFirstCommit,
-    SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit, SelectNextGroup,
-    SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup, SelectPreviousRefTip,
-    ShowNextGroupMember, ShowPreviousGroupMember, ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
+    APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE, DETAIL_KEY_CONTEXT,
+    DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT, FILES_PANE_MIN_VIEWPORT, HISTORY_INITIAL_WIDTH,
+    HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, SelectFirstCommit, SelectFirstGroup, SelectLastCommit,
+    SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextRefTip, SelectPreviousCommit,
+    SelectPreviousGroup, SelectPreviousRefTip, ShowNextGroupMember, ShowPreviousGroupMember,
+    ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
 };
 use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
 use column::{ColumnTab, NameFilter};
@@ -4420,7 +4421,7 @@ impl Proofread {
                 header_id: "proofread-list-column-header",
                 title: title.into(),
                 focus: &self.history_focus,
-                inner: &self.groups_focus,
+                inner: Some(&self.groups_focus),
                 key_context: if files {
                     FILES_KEY_CONTEXT
                 } else {
@@ -4512,9 +4513,8 @@ impl Proofread {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .children(self.render_resume_notice(cx))
+                .children(self.render_resume_notice(window, cx))
                 .child(self.render_metadata(&entry, cx))
-                .children(self.render_draft_panel(window, cx))
                 .child(self.comparison_region(window))
                 // The plugin is an independent bounded region: approving one
                 // adds it below the comparison rather than replacing it.
@@ -4530,8 +4530,7 @@ impl Proofread {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .children(self.render_resume_notice(cx))
-                .children(self.render_draft_panel(window, cx))
+                .children(self.render_resume_notice(window, cx))
                 .child(self.comparison_region(window))
                 .child(self.plugin_slot.clone())
                 .into_any_element(),
@@ -4541,8 +4540,7 @@ impl Proofread {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .children(self.render_resume_notice(cx))
-                .children(self.render_draft_panel(window, cx))
+                .children(self.render_resume_notice(window, cx))
                 .child(render_empty_body(
                     EmptySpec {
                         id: "proofread-detail-empty",
@@ -4561,7 +4559,7 @@ impl Proofread {
                 header_id: "proofread-main-area-header",
                 title: DETAIL_PANE_TITLE.into(),
                 focus: &self.detail_focus,
-                inner: &self.review.draft_focus,
+                inner: None,
                 key_context: DETAIL_KEY_CONTEXT,
                 heading: None,
                 trailing: (self.follow.is_some() || self.detail.read(cx).has_comparison())
@@ -4627,7 +4625,6 @@ impl Proofread {
             .items_center()
             .gap_2()
             .child(scope)
-            .children(self.draft_button(cx))
             .when(showing, |this| this.child(self.render_comparison_tools(cx)))
             .into_any_element()
     }
@@ -5190,9 +5187,6 @@ impl Render for Proofread {
                     this.open_command_palette(window, cx);
                 }),
             )
-            .on_action(cx.listener(|this, _: &CloseDraft, window, cx| {
-                this.close_draft(window, cx);
-            }))
             .flex()
             .flex_col()
             .size_full()
@@ -5594,7 +5588,7 @@ struct PaneSpec<'a> {
     focus: &'a FocusHandle,
     /// A region inside the pane that draws its own outline while it holds the
     /// keyboard, so the pane does not claim the keyboard as well.
-    inner: &'a FocusHandle,
+    inner: Option<&'a FocusHandle>,
     /// The key context the pane's commands dispatch in.
     key_context: &'static str,
     /// What stands in the heading band in place of the title: a review's tab
@@ -5612,8 +5606,10 @@ fn render_pane(
     cx: &App,
 ) -> impl gpui_kit::StatefulInteractiveElement + IntoElement {
     let theme = cx.theme();
-    let has_keyboard =
-        spec.focus.contains_focused(window, cx) && !spec.inner.contains_focused(window, cx);
+    let has_keyboard = spec.focus.contains_focused(window, cx)
+        && !spec
+            .inner
+            .is_some_and(|inner| inner.contains_focused(window, cx));
     div()
         .id(spec.pane_id)
         .role(Role::Region)

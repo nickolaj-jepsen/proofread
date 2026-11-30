@@ -25,7 +25,7 @@ use crate::branch;
 pub(super) enum ColumnTab {
     /// The review's changed files: the map of the change.
     Files,
-    /// The private draft's findings.
+    /// The review's findings: the draft, in the order they are read.
     Findings,
     /// The forge's threads on the review.
     Threads,
@@ -82,12 +82,15 @@ impl ColumnTab {
 pub(super) struct ColumnState {
     /// The open tab.
     pub(super) tab: ColumnTab,
+    /// What the Findings tab keeps: the chosen finding and its list.
+    pub(super) findings: super::findings_tab::FindingsTabState,
 }
 
 impl Default for ColumnState {
     fn default() -> Self {
         Self {
             tab: ColumnTab::Files,
+            findings: Default::default(),
         }
     }
 }
@@ -300,7 +303,7 @@ impl Proofread {
             ColumnTab::Files => self.files_body(window, cx),
             tab => {
                 let view = match tab {
-                    ColumnTab::Findings => self.findings_tab(cx),
+                    ColumnTab::Findings => self.findings_tab(window, cx),
                     ColumnTab::Threads => self.threads_tab(cx),
                     ColumnTab::PluginRuns => self.plugin_runs_tab(cx),
                     _ => self.commits_tab(cx),
@@ -330,7 +333,7 @@ impl Proofread {
     }
 
     /// A line of words standing where a view has nothing to list.
-    fn column_note(id: &'static str, text: String, cx: &App) -> AnyElement {
+    pub(super) fn column_note(id: &'static str, text: String, cx: &App) -> AnyElement {
         div()
             .id(id)
             .role(Role::Status)
@@ -343,26 +346,6 @@ impl Proofread {
             .whitespace_normal()
             .child(text)
             .into_any_element()
-    }
-
-    /// The Findings tab: today's list of the private draft's findings.
-    fn findings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        match self.draft_rows(false, cx) {
-            Some(rows) => div()
-                .id("proofread-findings-tab")
-                .test_support()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(rows)
-                .into_any_element(),
-            None => Self::column_note(
-                "proofread-findings-none",
-                "Private findings are written in a branch review or a pull request.".to_owned(),
-                cx,
-            ),
-        }
     }
 
     /// The Commits view: the review's description, then its commits, with the

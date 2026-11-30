@@ -212,7 +212,6 @@ pub(crate) struct Findings {
     store: Option<DraftStore>,
     scope: Option<ReviewScope>,
     draft: Option<ReviewDraft>,
-    panel_open: bool,
     notice: Option<String>,
     /// What this device sent from the open review, apart from the originals.
     ledger: Ledger,
@@ -356,19 +355,6 @@ impl Findings {
 
     pub(crate) fn draft(&self) -> Option<&ReviewDraft> {
         self.draft.as_ref()
-    }
-
-    pub(crate) fn panel_open(&self) -> bool {
-        self.panel_open
-    }
-
-    pub(crate) fn toggle_panel(&mut self) {
-        self.panel_open = !self.panel_open;
-    }
-
-    /// Show the panel, whatever it was.
-    pub(crate) fn show_panel(&mut self) {
-        self.panel_open = true;
     }
 
     pub(crate) fn notice(&self) -> Option<&str> {
@@ -1073,18 +1059,6 @@ pub(crate) fn count_phrase(count: usize) -> String {
         1 => "1 private finding".to_owned(),
         count => format!("{count} private findings"),
     }
-}
-
-/// Who contributed a finding, when a plugin did: its name as it was then and
-/// the run, in words. Never the reviewer's own finding, so the two cannot be
-/// mistaken for each other by colour or position.
-pub(crate) fn attribution(finding: &Finding) -> Option<String> {
-    let origin = finding.origin()?;
-    Some(format!(
-        "From {} (plugin) · run {}",
-        origin.title(),
-        origin.run()
-    ))
 }
 
 /// What the reviewer did to a contributed finding since it arrived, when they

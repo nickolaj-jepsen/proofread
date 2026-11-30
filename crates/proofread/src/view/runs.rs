@@ -17,10 +17,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button};
 use gpui_kit::{
     ClickEvent, ElementId, InteractiveElement as _, ParentElement as _, Role, Styled as _,
     TestSupportExt as _, div,
@@ -757,29 +754,5 @@ impl Proofread {
             }
         }
         (content.into_any_element(), actions)
-    }
-
-    /// The Plugin runs… button beside Analyzers… in the private draft's heading.
-    pub(super) fn runs_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let count = self
-            .review
-            .findings
-            .draft()
-            .map_or(0, |draft| draft.runs().len());
-        Button::new("proofread-draft-runs")
-            .xsmall()
-            .ghost()
-            .label("Plugin runs\u{2026}")
-            .accessibility_label(format!(
-                "Plugin runs: inspect or undo what a trusted analyzer did, {count} kept"
-            ))
-            .tooltip(
-                "Inspect what each plugin run did to this review and undo a run as one action. \
-                 Opens Plugin runs in the list column",
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.open_plugin_runs(window, cx);
-            }))
-            .into_any_element()
     }
 }

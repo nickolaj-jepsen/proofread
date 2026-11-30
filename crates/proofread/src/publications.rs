@@ -179,11 +179,6 @@ impl SubmissionAttempt {
     }
 }
 
-/// Short form of a revision id.
-pub(crate) fn short(revision: &str) -> String {
-    revision.chars().take(7).collect()
-}
-
 /// What one finding's standing is, from the records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Standing {
@@ -242,90 +237,6 @@ impl Standing {
         }
         (!words.is_empty()).then(|| words.join(" "))
     }
-
-    /// The words that say what became of the finding, one line each: every
-    /// time it was sent, every attempt that is not confirmed, and, after an
-    /// edit, that the published copy is not the current text.
-    pub(crate) fn notes(&self, text: &str) -> Vec<String> {
-        let mut notes = Vec::new();
-        for (record, copy) in &self.sent {
-            notes.push(sent_words(record, copy));
-        }
-        if self.edited_since(text)
-            && let Some((record, copy)) = self.sent.last()
-        {
-            notes.push(format!(
-                "Edited since it was sent. The published copy on {} is unchanged and says: {} \
-                 Your private original now says something else.",
-                record.provider_title,
-                copy.text.replace('\n', " ")
-            ));
-        }
-        for record in &self.uncertain {
-            notes.push(format!(
-                "Not confirmed: an attempt on {} to send it to {} got no answer, so it may be on \
-                 {}. Check the pull request: {}",
-                crate::coverage::describe_time(record.attempted_at),
-                record.provider_title,
-                record.provider_title,
-                record.address
-            ));
-        }
-        notes
-    }
-
-    /// What became of the finding in one run of words: the first thing a row
-    /// says about it.
-    pub(crate) fn summary(&self, text: &str) -> String {
-        let notes = self.notes(text);
-        if notes.is_empty() {
-            return self.headline();
-        }
-        let joined = notes.join(" · ");
-        if self.sent.len() > 1 {
-            format!("{}: {joined}", self.headline())
-        } else {
-            joined
-        }
-    }
-
-    /// The first words of the marker: where the finding stands.
-    pub(crate) fn headline(&self) -> String {
-        if self.sent.is_empty() && self.uncertain.is_empty() {
-            return "Private: never sent".to_owned();
-        }
-        let mut parts = Vec::new();
-        if let Some((record, _)) = self.sent.last() {
-            parts.push(match self.sent.len() {
-                1 => format!("Sent to {}", record.provider_title),
-                times => format!("Sent to {} {times} times", record.provider_title),
-            });
-        }
-        if !self.uncertain.is_empty() {
-            parts.push("not confirmed whether an attempt reached the forge".to_owned());
-        }
-        parts.join(" · ")
-    }
-}
-
-/// One time a finding was sent, in words.
-pub(crate) fn sent_words(record: &SubmissionAttempt, copy: &PublishedCopy) -> String {
-    let when = crate::coverage::describe_time(record.at());
-    let verdict = record.verdict.words();
-    let head = short(&record.head);
-    let place = copy.place.words();
-    let how = match record.by {
-        By::Forge => format!("Sent to {} on {when}", record.provider_title),
-        By::Reviewer => format!(
-            "Sent to {} (recorded by you after you checked; {} did not confirm it to Proofread) \
-             on {when}",
-            record.provider_title, record.provider_title
-        ),
-    };
-    format!(
-        "{how} in a review with the verdict {verdict}, at head {head} ({place}) · {}",
-        record.link()
-    )
 }
 
 /// How a record reads at the top of a history row: a symbol and words, so a
@@ -1188,7 +1099,6 @@ mod tests {
         let id = FindingId::new("finding-1");
         let private = Standing::of(&[], &id);
         assert!(!private.was_sent() && private.uncertain.is_empty());
-        assert_eq!(private.headline(), "Private: never sent");
         assert_eq!(private.resend_warning(), None);
 
         let sent = vec![record("a", State::Confirmed)];
@@ -1196,11 +1106,6 @@ mod tests {
         assert!(standing.was_sent());
         assert!(!standing.edited_since("as sent"));
         assert!(standing.edited_since("changed afterwards"));
-        let notes = standing.notes("changed afterwards");
-        assert!(notes[0].starts_with("Sent to GitHub on "), "{notes:?}");
-        assert!(notes[0].contains("verdict Approve"));
-        assert!(notes[0].contains("at head 9f8e7d6 (src/lib.rs, line 2)"));
-        assert!(notes[1].starts_with("Edited since it was sent"));
         assert!(standing.resend_warning().unwrap().contains("second copy"));
 
         // An attempt that is not confirmed is not "sent".
@@ -1212,7 +1117,6 @@ mod tests {
                 .unwrap()
                 .contains("may have reached")
         );
-        assert!(uncertain.notes("x")[0].starts_with("Not confirmed"));
 
         // A refused attempt is neither.
         let refused = Standing::of(&[record("c", State::NotSubmitted)], &id);
@@ -1223,8 +1127,7 @@ mod tests {
             &[record("a", State::Confirmed), record("d", State::Confirmed)],
             &id,
         );
-        assert_eq!(twice.notes("as sent").len(), 2);
-        assert_eq!(twice.headline(), "Sent to GitHub 2 times");
+        assert_eq!(twice.sent.len(), 2);
     }
 
     #[test]
@@ -1235,8 +1138,6 @@ mod tests {
         by_you.by = By::Reviewer;
         assert!(state_words(&by_forge).contains("confirmed by GitHub"));
         assert!(state_words(&by_you).contains("recorded by you, not confirmed by GitHub"));
-        let copy = by_you.findings[0].clone();
-        assert!(sent_words(&by_you, &copy).contains("recorded by you after you checked"));
         assert!(state_words(&record("n", State::NotConfirmed)).starts_with("? Not confirmed"));
         assert!(state_words(&record("n", State::NotSubmitted)).starts_with("✗ Not submitted"));
     }

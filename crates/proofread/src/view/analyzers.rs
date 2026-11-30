@@ -15,10 +15,7 @@
 //! or exports: the analyzer contract has no operation for those, and this module
 //! has no code path that does them for the analyzer.
 
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button};
 use gpui_kit::{
     ClickEvent, ElementId, InteractiveElement as _, ParentElement as _, Role, Styled as _,
     TestSupportExt as _, div,
@@ -375,29 +372,6 @@ impl Proofread {
             findings,
             marks,
         }
-    }
-
-    /// The Analyzers… button of the private draft's heading.
-    pub(super) fn analyzers_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let count = self.available_analyzers(cx).len();
-        Button::new("proofread-draft-analyzers")
-            .xsmall()
-            .ghost()
-            .label("Analyzers…")
-            .accessibility_label(if count == 0 {
-                "Analyzers: none is available".to_owned()
-            } else {
-                format!("Analyzers: run a trusted analyzer in the background, {count} available")
-            })
-            .tooltip(
-                "Run a trusted analyzer on this review in the background. Its findings are \
-                 private to you and in the selection like any finding of yours. Opens Plugin \
-                 runs in the list column",
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.open_plugin_runs(window, cx);
-            }))
-            .into_any_element()
     }
 
     /// The analyzers of the Plugin runs view: what an analyzer is, why none can

@@ -8,7 +8,6 @@
 //! puts text on the clipboard. Nothing an action answers selects, sends,
 //! exports, marks coverage, updates the review or creates or removes a finding.
 
-use gpui_kit::base::h_flex;
 use proofread_extensions::{ActionEffect, ActionState, ActionSubject};
 use proofread_review::{FindingId, handoff_finding};
 
@@ -279,38 +278,5 @@ impl Proofread {
             }
         }
         rows
-    }
-
-    /// The actions on one draft row: a button each, named with its provider.
-    pub(super) fn draft_action_buttons(
-        &self,
-        finding: &FindingId,
-        offers: &[ActionOffer],
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if offers.is_empty() {
-            return None;
-        }
-        let mut row = h_flex().flex_wrap().gap_1().items_center();
-        for offer in offers {
-            let (id, key) = (finding.clone(), offer.key.clone());
-            row = row.child(
-                Button::new(gpui_kit::ElementId::Name(
-                    format!("proofread-draft-action/{}/{}", finding.as_str(), offer.key).into(),
-                ))
-                .xsmall()
-                .ghost()
-                .label(offer.title.clone())
-                .accessibility_label(format!(
-                    "{}: a finding action from {} (plugin), on this private finding",
-                    offer.title, offer.provider
-                ))
-                .tooltip(actions::provided(&offer.title, &offer.provider))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.run_finding_action(&id, &key, cx);
-                })),
-            );
-        }
-        Some(row.into_any_element())
     }
 }

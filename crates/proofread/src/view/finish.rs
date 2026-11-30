@@ -206,60 +206,12 @@ impl Proofread {
         self.review.branch.is_none() && matches!(self.active, Some(ActiveSource::Forge { .. }))
     }
 
-    /// How many findings are in the forge's selection.
-    pub(super) fn selected_for_github(&self) -> usize {
-        self.review.findings.selected(Destination::Forge).len()
-    }
-
     /// Whether a finding or a reply is open in its editor.
     ///
     /// Sending waits for it, so nothing the reviewer is still writing is left
     /// out of what is sent without their knowing.
     pub(super) fn writing_is_open(&self) -> bool {
         self.composer_open() || self.discussion_editor_open()
-    }
-
-    /// Leave a finding out of the forge review, or put it back. A finding the
-    /// forge already has, or may, is put in only on purpose.
-    pub(super) fn toggle_selection(&mut self, id: &FindingId, cx: &mut Context<Self>) {
-        let provider = self.opened_provider_title(cx);
-        let Some(state) = self.review.findings.inclusion(Destination::Forge, id) else {
-            return;
-        };
-        let result = match state {
-            Inclusion::In => self.review.findings.leave_out(Destination::Forge, id),
-            Inclusion::Unplaced => Err(proofread_review::DraftError::Unplaced),
-            Inclusion::LeftOut | Inclusion::Delivered(_) => {
-                self.review.findings.put_in(Destination::Forge, id)
-            }
-        };
-        match result {
-            Ok(()) => {
-                if self.review.findings.notice().is_none() {
-                    let warning = matches!(state, Inclusion::Delivered(_))
-                        .then(|| self.review.findings.standing(id).resend_warning())
-                        .flatten();
-                    self.review.findings.say(match (state, warning) {
-                        (Inclusion::In, _) => {
-                            format!("Left out of the {provider} review.")
-                        }
-                        (_, Some(warning)) => format!(
-                            "Selected again, on purpose. {warning} Nothing is sent until you \
-                             finish the review and send it."
-                        ),
-                        _ => format!(
-                            "Back in the {provider} review. Nothing is sent until you finish \
-                             the review and send it."
-                        ),
-                    });
-                }
-            }
-            Err(_) => self.review.findings.say(
-                "This finding cannot be sent to GitHub: its line was not found in the updated \
-                 review. Place it on a line, keep it as it is, or remove it.",
-            ),
-        }
-        cx.notify();
     }
 
     /// A tick in the panel: leave the finding out of the review, or put it back.

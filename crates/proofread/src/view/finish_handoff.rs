@@ -170,33 +170,6 @@ impl Proofread {
         self.review.findings.selected(Destination::Handoff).len()
     }
 
-    /// Leave a finding out of the handoff, or put it back, from the draft's own
-    /// control. The panel's ticks do the same without the notice.
-    pub(super) fn toggle_handoff_selection(&mut self, id: &FindingId, cx: &mut Context<Self>) {
-        let Some(state) = self.review.findings.inclusion(Destination::Handoff, id) else {
-            return;
-        };
-        let leaving = state == Inclusion::In;
-        let result = if leaving {
-            self.review.findings.leave_out(Destination::Handoff, id)
-        } else {
-            self.review.findings.put_in(Destination::Handoff, id)
-        };
-        if result.is_ok() && self.review.findings.notice().is_none() {
-            self.review.findings.say(if leaving {
-                "Left out of the handoff.".to_owned()
-            } else {
-                format!(
-                    "Back in the handoff. Nothing is sent or started; the {} selection is not \
-                     changed.",
-                    self.opened_provider_title(cx)
-                )
-            });
-        }
-        self.review.handoff.note = None;
-        cx.notify();
-    }
-
     /// A tick in the panel: leave the finding out of the handoff, or put it back.
     fn toggle_handoff_tick(&mut self, id: &FindingId, cx: &mut Context<Self>) {
         let result = match self.review.findings.inclusion(Destination::Handoff, id) {

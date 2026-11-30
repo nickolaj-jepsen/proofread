@@ -505,9 +505,9 @@ impl Proofread {
             .fail(KnownReview::key_of(&resume.review), reason.clone());
         resume.phase = Phase::Failed { reason, account };
         // The draft belongs to the review, not to the comparison: it is opened
-        // from the record, its panel is shown, and nothing in it is touched.
+        // from the record, its Findings tab is shown, and nothing in it is touched.
         self.sync_findings(cx);
-        self.review.findings.show_panel();
+        self.set_column_tab(super::column::ColumnTab::Findings, cx);
         cx.notify();
     }
 
@@ -590,7 +590,11 @@ impl Proofread {
     /// retry, and keeps the private draft one control away: the findings carry
     /// the context they were written against, so they can be read without the
     /// diff.
-    pub(super) fn render_resume_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_resume_notice(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let resume = self.review.resume.as_ref()?;
         let subject = self.resume_subject_words();
         let theme = cx.theme();
@@ -643,8 +647,8 @@ impl Proofread {
                     .label("Leave this review")
                     .tooltip("Stop trying to reopen it. Your private findings stay saved.")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.leave_resume(cx))),
-            )
-            .children(self.draft_button(cx));
+            );
+        let findings = self.findings_without_the_diff(window, cx);
         let theme = cx.theme();
         Some(
             div()
@@ -664,6 +668,7 @@ impl Proofread {
                 .text_color(theme.danger)
                 .child(div().min_w_0().whitespace_normal().child(text))
                 .child(buttons)
+                .children(findings)
                 .into_any_element(),
         )
     }

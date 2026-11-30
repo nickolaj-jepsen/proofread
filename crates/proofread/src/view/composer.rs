@@ -53,7 +53,7 @@ impl Proofread {
     }
 
     /// Where the open composer's words are kept in the draft.
-    fn composer_place(&self) -> Option<ComposerPlace> {
+    pub(super) fn composer_place(&self) -> Option<ComposerPlace> {
         match &self.review.composer.as_ref()?.purpose {
             Purpose::Rewrite { id, .. } => Some(ComposerPlace::Finding(id.clone())),
             Purpose::New { scope, line, file } => match scope {
@@ -318,7 +318,7 @@ impl Proofread {
         cx.notify();
     }
 
-    fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(composer) = &self.review.composer {
             composer.input.read(cx).focus_handle(cx).focus(window, cx);
             // The composer may not be on screen yet, and the window lets go of a
