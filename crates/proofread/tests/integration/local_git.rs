@@ -4411,26 +4411,18 @@ mod stacked {
             let inputs = window.find_all_by_role(Role::TextInput).len();
             let reviewed = window.find_all_by_label("Reviewed by you").len();
             window.click("proofread-main-area", cx);
-            for key in [
-                "r",
-                "u",
-                "c",
-                "ctrl-alt-l",
-                "ctrl-alt-f",
-                "ctrl-alt-c",
-                "ctrl-alt-d",
-            ] {
+            for key in ["r", "u", "c", "shift-c", "up", "down", "ctrl-alt-d"] {
                 window.press(key, cx);
                 window.render_frame(cx);
             }
             assert_eq!(
                 window.find_all_by_role(Role::TextInput).len(),
                 inputs,
-                "no finding editor opened"
+                "no composer opened"
             );
             assert!(
                 window.try_find("proofread-picker").is_none()
-                    && window.try_find("proofread-finding-editor-place").is_none(),
+                    && window.try_find("proofread-composer").is_none(),
                 "no dialog or composer opened"
             );
             assert_eq!(

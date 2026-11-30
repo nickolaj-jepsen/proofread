@@ -548,8 +548,17 @@ impl ReviewDetail {
 
     /// Show the composer that is open, or none.
     pub(crate) fn set_composer(&mut self, composer: Option<ComposerView>, cx: &mut Context<Self>) {
+        // A composer that is the same one, drawn again, keeps what is known of
+        // where the keyboard is.
+        let same = self
+            .composer
+            .as_ref()
+            .zip(composer.as_ref())
+            .is_some_and(|(held, new)| held.input.entity_id() == new.input.entity_id());
         self.composer = composer;
-        self.composer_drawn = (false, false);
+        if !same {
+            self.composer_drawn = (false, false);
+        }
         cx.notify();
     }
 

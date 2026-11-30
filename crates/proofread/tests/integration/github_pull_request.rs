@@ -1880,8 +1880,7 @@ fn a_finding_written_on_a_threads_line_is_not_a_reply_and_sends_nothing(cx: &mut
     let (github, _environment, handle, _view) = reviewer_with_account(cx);
     let requests = github.received().len();
     // The first changed line of src/lib.rs is line 2, where thread 1001 is.
-    press(cx, handle, "ctrl-alt-l");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "c");
     type_text(cx, handle, "My own note on this line.");
     press(cx, handle, "ctrl-enter");
     cx.update_window(handle, |_, window, _| {
@@ -2076,7 +2075,7 @@ fn a_push_to_a_pull_request_is_announced_by_one_read_and_changes_nothing_on_scre
         window.try_find("proofread-review-title").is_some()
     });
     // A finding is being written when the push happens.
-    press(cx, handle, "ctrl-alt-f");
+    press(cx, handle, "shift-c");
     type_text(cx, handle, "half a thought");
     let before = cx
         .update_window(handle, |_, window, _| {
@@ -2199,8 +2198,7 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
     // An unsent reply, and a private finding on the library's second line.
     confirmation_for(cx, handle, REPLY);
     press(cx, handle, "escape");
-    press(cx, handle, "ctrl-alt-l");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "c");
     type_text(cx, handle, "Why two readers?");
     press(cx, handle, "ctrl-enter");
     cx.update_window(handle, |_, window, _| {
@@ -3537,8 +3535,7 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
     });
 
     // A finding on the first changed line of that file, in the GitHub selection.
-    press(cx, handle, "ctrl-alt-l");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "c");
     type_text(cx, handle, "THIRD: why is this renamed?");
     press(cx, handle, "ctrl-enter");
     press(cx, handle, "ctrl-alt-d");

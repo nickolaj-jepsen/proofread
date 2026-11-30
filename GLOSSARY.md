@@ -19,6 +19,9 @@ One reviewer’s private working collection of findings about a review. Sharing 
 **Finding**:
 An observation about the change under review. It need not identify a defect or refer to a specific line.
 
+**Composer**:
+The editor in which a finding is written, placed in the diff under the selected line (under the file's header for a file, in a strip above the diff for the whole change) so the code stays on screen. It has a switch for what the finding is about (the line, the file, the whole change) that moves the typed text with it, a save button, and a separate Discard. Esc closes it and keeps the text, which is held with the draft by the place it was written at, offered again when a composer opens there, marked as waiting at that place, and kept across a restart; only Discard removes it. It has no destination and no notice that the finding is private.
+
 **Review update**:
 The reviewer's explicit move of a review from the revisions it is pinned to, to the newer ones its branch or pull request has. A review never moves by itself: a newer revision is announced as a chip in the review header, which stays until the review is updated, and the review on screen stays what it was until the reviewer updates. Every finding survives an update.
 
@@ -87,7 +90,7 @@ A self-contained set of selected findings and the context an agent needs to act 
 A plugin contribution that narrows which changed files a branch review's file list shows. The reviewer chooses it from a control at the head of the Files tab that reads "Show: all" while no filter is on, so it is not confused with the diff's Continuous switch; in its chooser "All files" is always first and each filter is named with its provider. It only chooses what is listed: the review's coverage total, findings, selections and draft are about every file, and the list says what the hidden files add up to. When its plugin goes away or fails the list returns to every file.
 
 **Finding action**:
-A plugin contribution the reviewer invokes on one finding. The plugin is told about that finding and the review's identity, and answers with one inert effect from a closed set that Proofread applies itself: suggest text (the finding's editor opens; nothing changes until the reviewer saves) or copy text (to the clipboard). It cannot select, send, export, mark coverage, update the review or create or remove a finding.
+A plugin contribution the reviewer invokes on one finding. The plugin is told about that finding and the review's identity, and answers with one inert effect from a closed set that Proofread applies itself: suggest text (the finding's composer opens with the words; nothing changes until the reviewer saves) or copy text (to the clipboard). It cannot select, send, export, mark coverage, update the review or create or remove a finding.
 
 **Provider**:
 The plugin that supplies a contribution, named wherever the contribution is offered ("Tests only · from Example review tools (plugin)").

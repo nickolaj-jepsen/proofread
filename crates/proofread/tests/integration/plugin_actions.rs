@@ -945,7 +945,9 @@ fn next_unreviewed_stays_inside_the_listed_files_and_says_when_unreviewed_files_
 }
 
 fn write_comparison_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
-    press(cx, handle, "ctrl-alt-c");
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("choose the whole change from the Finding menu");
+    cx.run_until_parked();
     type_text(cx, handle, text);
     press(cx, handle, "ctrl-enter");
 }
@@ -1690,7 +1692,7 @@ fn draft_action(id: &str, plugin: &str, action: &str) -> String {
 
 /// Write a private finding on the file on show, and show the draft.
 fn write_file_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) -> String {
-    press(cx, handle, "ctrl-alt-f");
+    press(cx, handle, "shift-c");
     type_text(cx, handle, words);
     press(cx, handle, "ctrl-enter");
     show_draft(cx, handle);
@@ -1817,6 +1819,11 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
     let repository = Repository::new();
     let world = World::bundled();
     let handle = world.open(cx);
+    // Tall enough for the composer under the finding's file header.
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1260.), gpui_kit::px(1400.)),
+    );
     review_topic(cx, handle, &repository);
     let id = write_file_finding(cx, handle, "Rename this module.");
     let before = world.draft_text();
@@ -1830,14 +1837,14 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
     })
     .unwrap();
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-finding-editor").is_some()
+        window.try_find("proofread-composer").is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             editor_text(window).as_deref(),
             Some("nit: Rename this module.")
         );
-        let banner = label_of(window, "proofread-finding-editor-suggestion").unwrap();
+        let banner = label_of(window, "proofread-composer-suggestion").unwrap();
         assert!(
             banner.starts_with(&format!("Suggested by Mark as nit (plugin {TOOLS_NAME}).")),
             "{banner}"
@@ -1854,10 +1861,10 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
         "the suggestion changed nothing yet"
     );
 
-    // Cancel: still nothing.
-    click(cx, handle, "proofread-finding-cancel");
+    // Discard: still nothing.
+    click(cx, handle, "proofread-composer-discard");
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-finding-editor").is_none());
+        assert!(window.try_find("proofread-composer").is_none());
         assert!(
             draft_rows(window)
                 .iter()
@@ -1866,12 +1873,12 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
         assert!(!draft_rows(window).iter().any(|row| row.contains("nit: ")));
     })
     .unwrap();
-    assert_eq!(world.draft_text(), before, "cancelling changed nothing");
+    assert_eq!(world.draft_text(), before, "discarding changed nothing");
 
     // From the draft row, and saved: an ordinary edit of the reviewer's own words.
     click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, NIT));
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-finding-editor").is_some()
+        window.try_find("proofread-composer").is_some()
     });
     press(cx, handle, "ctrl-enter");
     settle_until(cx, handle, |window| {
@@ -1892,6 +1899,11 @@ fn saving_a_suggestion_on_an_analyzers_finding_makes_it_edited_by_you(cx: &mut T
     let repository = Repository::new();
     let world = World::with_analyzer(&[Package::example()], &[], true);
     let handle = world.open(cx);
+    // Tall enough for the composer under the finding's file header.
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1260.), gpui_kit::px(1400.)),
+    );
     review_topic(cx, handle, &repository);
     press(cx, handle, "ctrl-alt-a");
     settle_until(cx, handle, |window| {
@@ -1911,7 +1923,7 @@ fn saving_a_suggestion_on_an_analyzers_finding_makes_it_edited_by_you(cx: &mut T
 
     click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, NIT));
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-finding-editor").is_some()
+        window.try_find("proofread-composer").is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -1964,7 +1976,7 @@ fn copying_text_reaches_the_clipboard_names_the_action_and_changes_nothing_else(
                  clipboard. The finding was not changed."
             )
         );
-        assert!(window.try_find("proofread-finding-editor").is_none());
+        assert!(window.try_find("proofread-composer").is_none());
     })
     .unwrap();
     let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
@@ -1995,7 +2007,7 @@ fn a_failing_action_says_so_and_changes_nothing(cx: &mut TestAppContext) {
         );
         assert!(notice.contains("the action broke"), "{notice}");
         assert!(notice.ends_with("Nothing was changed."), "{notice}");
-        assert!(window.try_find("proofread-finding-editor").is_none());
+        assert!(window.try_find("proofread-composer").is_none());
     })
     .unwrap();
     assert_eq!(world.draft_text(), before);
@@ -2047,7 +2059,7 @@ fn an_answer_for_a_finding_that_changed_meanwhile_is_dropped_and_says_so(cx: &mu
     // The reviewer edits the finding while the plugin is still working.
     click(cx, handle, &format!("proofread-draft-edit/{id}"));
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-finding-editor").is_some()
+        window.try_find("proofread-composer").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-a", cx);
@@ -2072,7 +2084,7 @@ fn an_answer_for_a_finding_that_changed_meanwhile_is_dropped_and_says_so(cx: &mu
         let notice = notice_of(window).unwrap();
         assert!(notice.contains("the finding's words changed"), "{notice}");
         assert!(notice.ends_with("Nothing was changed."), "{notice}");
-        assert!(window.try_find("proofread-finding-editor").is_none());
+        assert!(window.try_find("proofread-composer").is_none());
     })
     .unwrap();
     assert_eq!(world.draft_text(), after_edit);
@@ -2103,7 +2115,7 @@ fn disabling_the_plugin_while_an_action_is_pending_drops_it_and_keeps_the_draft(
                 .try_find(draft_action(&id, TOOLS_PLUGIN, NIT))
                 .is_none()
         );
-        assert!(window.try_find("proofread-finding-editor").is_none());
+        assert!(window.try_find("proofread-composer").is_none());
     })
     .unwrap();
     assert_eq!(world.draft_text(), before, "the draft is byte-identical");
@@ -2232,7 +2244,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     assert!(published.contains("Rename this module."), "{published}");
     click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, NIT));
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-finding-editor").is_some()
+        window.try_find("proofread-composer").is_some()
     });
     press(cx, handle, "ctrl-enter");
     settle_until(cx, handle, |window| {

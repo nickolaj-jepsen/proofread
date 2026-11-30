@@ -134,6 +134,17 @@ pub fn all_commits_selected(window: &Window) -> bool {
         .is_some_and(|row| row.selected() == Some(true))
 }
 
+/// Choose an entry of the diff bar's Finding menu as a reviewer does: 0 writes
+/// on the selected line, 1 on the file, 2 on the whole change (which has no key).
+#[allow(dead_code)]
+pub fn finding_menu(window: &mut Window, cx: &mut App, index: usize) {
+    window.render_frame(cx);
+    window.click("proofread-finding-menu", cx);
+    window.render_frame(cx);
+    window.within("popup-menu").click(index, cx);
+    window.render_frame(cx);
+}
+
 /// Read one file at a time, as a reviewer does: the "Single file" choice of
 /// the diff bar.
 #[allow(dead_code)]

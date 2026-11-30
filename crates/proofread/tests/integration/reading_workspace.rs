@@ -1515,7 +1515,9 @@ fn line_top(window: &Window, text: &str) -> Option<gpui_kit::Pixels> {
 }
 
 #[gpui_kit::test]
-fn the_arrow_page_and_home_end_keys_scroll_the_diff_once_it_is_read(cx: &mut TestAppContext) {
+fn the_page_home_and_end_keys_scroll_the_diff_and_the_arrows_move_the_selected_line_instead(
+    cx: &mut TestAppContext,
+) {
     // The diff pane is the selected file's alone, so a file long enough to
     // scroll is the one that shows the keys at work.
     let fixture = reader_repo();
@@ -1530,15 +1532,19 @@ fn the_arrow_page_and_home_end_keys_scroll_the_diff_once_it_is_read(cx: &mut Tes
         window.press("down", cx);
         window.render_frame(cx);
         let after_down = line_top(window, "bulk 1").expect("one step keeps line 1 in view");
+        assert_eq!(
+            after_down, start,
+            "Down moves the selected line and leaves the diff where it is while the line is on screen"
+        );
         assert!(
-            after_down < start,
-            "Down scrolls the diff: {start:?} -> {after_down:?}"
+            window.try_find("proofread-selected-line").is_some(),
+            "a line is selected"
         );
         window.press("pagedown", cx);
         window.render_frame(cx);
         assert!(
             line_top(window, "bulk 1").is_none_or(|top| top < after_down),
-            "Page Down scrolls further"
+            "Page Down scrolls"
         );
         window.press("end", cx);
         window.render_frame(cx);

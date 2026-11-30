@@ -380,8 +380,7 @@ pub fn open_review_at(cx: &mut TestAppContext, handle: AnyWindowHandle, url: &st
 
 /// Write a private finding on the first changed line of the file on show.
 pub fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
-    press(cx, handle, "ctrl-alt-l");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "c");
     type_text(cx, handle, words);
     press(cx, handle, "ctrl-enter");
 }

@@ -951,7 +951,7 @@ fn target_place(target: &FindingTarget) -> String {
 }
 
 /// Where a finding is, in words: the same phrase the card, the draft list and
-/// the editor use. After an update it says where the finding is in the review
+/// the composer use. After an update it says where the finding is in the review
 /// now, or what it was written on when that place could not be found.
 pub(crate) fn place(finding: &Finding) -> String {
     match finding.shown() {

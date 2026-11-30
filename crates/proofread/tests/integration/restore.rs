@@ -2467,8 +2467,13 @@ fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
 
 /// Write a private finding with `key` and save it.
 fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
-    cx.update_window(handle, |_, window, cx| window.press(key, cx))
-        .expect("press the command's key");
+    if key == "whole change" {
+        cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+            .expect("choose the whole change from the Finding menu");
+    } else {
+        cx.update_window(handle, |_, window, cx| window.press(key, cx))
+            .expect("press the command's key");
+    }
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2523,7 +2528,7 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
     press(cx, handle, "enter");
     press(cx, handle, "n");
     press(cx, handle, "n");
-    write_with_keys(cx, handle, "ctrl-alt-f", "The third edit needs a test");
+    write_with_keys(cx, handle, "shift-c", "The third edit needs a test");
     cx.update_window(handle, |_, window, _| {
         assert!(change_position(window).starts_with("Change 3 of 3"));
     })
@@ -2688,7 +2693,7 @@ fn read_topic(cx: &mut TestAppContext, root: &Root, reading: &Reading) -> AnyWin
     open_file(cx, handle, "Modified: src/lib.rs");
     press(cx, handle, "enter");
     press(cx, handle, "n");
-    write_with_keys(cx, handle, "ctrl-alt-f", "Check the second edit");
+    write_with_keys(cx, handle, "shift-c", "Check the second edit");
     cx.update_window(handle, |_, window, _| {
         assert!(change_position(window).starts_with("Change 2 of 3"));
     })
@@ -2997,10 +3002,10 @@ fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppCont
     let handle = open_app(cx, &root);
     open_reading_repository(cx, handle, first.path());
     compare(cx, handle, "main", "topic");
-    write_with_keys(cx, handle, "ctrl-alt-c", "About A");
+    write_with_keys(cx, handle, "whole change", "About A");
     // Review B: another feature of the same repository.
     compare(cx, handle, "main", "extra");
-    write_with_keys(cx, handle, "ctrl-alt-c", "About B");
+    write_with_keys(cx, handle, "whole change", "About B");
     // Review C: the same branch names in another repository.
     open_reading_repository(cx, handle, second.path());
     compare(cx, handle, "main", "topic");
@@ -3011,7 +3016,7 @@ fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppCont
         );
     })
     .expect("a fresh draft");
-    write_with_keys(cx, handle, "ctrl-alt-c", "About C");
+    write_with_keys(cx, handle, "whole change", "About C");
     cx.run_until_parked();
     assert_eq!(drafts_of(&root).len(), 3, "one draft file per review");
 
@@ -3057,15 +3062,13 @@ fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn closing_with_words_still_being_typed_waits_for_them_and_never_loses_them(
-    cx: &mut TestAppContext,
-) {
+fn closing_with_words_still_being_typed_does_not_ask_and_keeps_them(cx: &mut TestAppContext) {
     let reading = reading();
     let root = Root::new();
     let handle = read_topic(cx, &root, &reading);
     // A second finding is being typed and has not been saved.
-    cx.update_window(handle, |_, window, cx| window.press("ctrl-alt-c", cx))
-        .expect("open the editor");
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("open the composer on the whole change");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -3074,34 +3077,45 @@ fn closing_with_words_still_being_typed_waits_for_them_and_never_loses_them(
     .expect("type");
     let mut visual = VisualTestContext::from_window(handle, cx);
     assert!(
-        !visual.simulate_close(),
-        "words that no write has saved hold the close back"
+        visual.simulate_close(),
+        "words that are kept with the draft hold nothing back: the close does not wait"
     );
-    visual.update(|window, cx| {
-        window.render_frame(cx);
-        assert!(
-            label_of(window, "proofread-finding-problem")
-                .unwrap_or_default()
-                .contains("not saved yet"),
-            "the editor says why the window stays"
-        );
-        assert!(
-            !sees_part(window, "Publish") && !sees_part(window, "Discard"),
-            "no publish-or-discard question is asked"
-        );
-        window.press("ctrl-enter", cx);
-    });
-    // Saving completes the close the reviewer asked for, and nothing was lost.
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .expect("close the window the workspace allowed");
     wait_until_closed(&mut visual, handle);
+
     let (mut restarted, handle) = restart(cx, &root);
     settle_on_second_change(&mut restarted, handle);
     open_draft(&mut restarted, handle);
     restarted
         .update_window(handle, |_, window, _| {
-            assert!(sees(window, "Private draft, 2 private findings"));
-            assert!(sees_part(window, "Half a thought"));
+            assert!(
+                sees(window, "Private draft, 1 private finding"),
+                "the words were never a finding"
+            );
+            assert!(
+                sees(window, "A draft finding on the whole change is waiting"),
+                "but the whole change says that they wait"
+            );
         })
-        .expect("both findings");
+        .expect("the first finding, and the words waiting");
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-whole-change-continue", cx)
+        })
+        .expect("continue the draft");
+    restarted.run_until_parked();
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let input = window
+                .find_all_by_role(Role::MultilineTextInput)
+                .into_iter()
+                .find(|input| input.label() == Some("Finding text"))
+                .expect("the composer offers the words again");
+            assert_eq!(input.value(), Some("Half a thought"));
+        })
+        .expect("offered again");
 }
 
 // ---------------------------------------------------------------------------
@@ -3189,7 +3203,7 @@ fn read_pull_request(cx: &mut TestAppContext, root: &Root, github: &GitHub) -> A
     open_file(cx, handle, "Modified: src/lib.rs");
     press(cx, handle, "enter");
     press(cx, handle, "n");
-    write_with_keys(cx, handle, "ctrl-alt-f", "Check the second edit");
+    write_with_keys(cx, handle, "shift-c", "Check the second edit");
     cx.update_window(handle, |_, window, _| {
         assert!(change_position(window).starts_with("Change 2 of 3"));
     })
@@ -3388,7 +3402,7 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
         label_of(window, "proofread-file-indicator").is_some()
     });
     open_file(cx, handle, "Modified: src/lib.rs");
-    write_with_keys(cx, handle, "ctrl-alt-f", "Check the second edit");
+    write_with_keys(cx, handle, "shift-c", "Check the second edit");
     cx.run_until_parked();
 
     // The account is rejected later (the token was revoked): resuming says so.
@@ -3430,9 +3444,9 @@ fn the_drafts_of_two_pull_requests_stay_apart_across_restarts(cx: &mut TestAppCo
     };
     cx.run_until_parked();
     open_by_address(cx, PR_URL);
-    write_with_keys(cx, handle, "ctrl-alt-c", "About twelve");
+    write_with_keys(cx, handle, "whole change", "About twelve");
     open_by_address(cx, "https://github.com/octo/proofread/pull/13");
-    write_with_keys(cx, handle, "ctrl-alt-c", "About thirteen");
+    write_with_keys(cx, handle, "whole change", "About thirteen");
     cx.run_until_parked();
 
     // The next run is in the second one, and only its finding is there.
@@ -3937,7 +3951,7 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     open_reading_repository(cx, handle, reading.path());
     set_clock(cx, NOW - 3_600);
     compare(cx, handle, "main", "topic");
-    write_with_keys(cx, handle, "ctrl-alt-c", "Words about the topic review");
+    write_with_keys(cx, handle, "whole change", "Words about the topic review");
     review_and_mark(cx, handle, "extra", NOW - 600);
     set_clock(cx, NOW);
 
@@ -4030,7 +4044,7 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
     press(cx, handle, "r");
     set_clock(cx, NOW - 600);
     open_pull_request(cx, handle);
-    write_with_keys(cx, handle, "ctrl-alt-c", "Words about the pull request");
+    write_with_keys(cx, handle, "whole change", "Words about the pull request");
     press(cx, handle, "r");
     set_clock(cx, NOW);
 

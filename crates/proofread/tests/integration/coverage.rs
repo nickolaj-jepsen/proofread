@@ -741,11 +741,10 @@ fn scrolling_to_a_finding_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
     review_topic(cx, handle, &fixture);
     open_file(cx, handle, LIB);
     press(cx, handle, "enter");
-    press(cx, handle, "ctrl-alt-l");
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-alt-l", cx);
+        window.press("c", cx);
     })
-    .expect("open the editor");
+    .expect("open the composer");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -783,6 +782,38 @@ fn scrolling_to_a_finding_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
             sees(window, "Modified: src/lib.rs, 1 private finding, reviewed"),
             "{:#?}",
             rows(window)
+        );
+    })
+    .expect("opened, still reviewed");
+}
+
+#[gpui_kit::test]
+fn a_composer_opened_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, LIB);
+    press(cx, handle, "r");
+    cx.update_window(handle, |_, window, _| {
+        assert!(is_collapsed(window, "src/lib.rs"), "marked, so collapsed");
+    })
+    .expect("collapsed");
+
+    // `c` writes on the file's first changed line, and the line has to be seen.
+    press(cx, handle, "c");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-composer").is_some() && !is_collapsed(window, "src/lib.rs"),
+            "the file opened for the composer under its line"
+        );
+        assert_eq!(
+            total(window).as_deref(),
+            Some("1 of 3 reviewed · 1 by you"),
+            "the mark stays"
         );
     })
     .expect("opened, still reviewed");
@@ -858,7 +889,7 @@ fn who_marked_a_file_and_when_can_be_read_without_a_pointer(cx: &mut TestAppCont
 
 /// Write a private finding on the selected file with the keyboard.
 fn write_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
-    cx.update_window(handle, |_, window, cx| window.press("ctrl-alt-f", cx))
+    cx.update_window(handle, |_, window, cx| window.press("shift-c", cx))
         .expect("open the editor");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {

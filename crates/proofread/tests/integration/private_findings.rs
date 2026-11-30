@@ -355,22 +355,22 @@ fn a_finding_on_a_line_is_written_from_the_keyboard_and_shown_at_that_line(
     open_file(cx, handle, "Modified: src/lib.rs");
 
     cx.update_window(handle, |_, window, cx| {
-        // From the list to the diff. The first press selects the first line
-        // of the change, which is a changed line (line 3), not the context
-        // above it; Shift+Down moves the selection to the line below it.
+        // From the list to the diff. The first Down selects the first line of
+        // the change, which is a changed line (line 3), not the context above
+        // it; the next moves the selection to the line below it.
         window.press("enter", cx);
-        window.press("ctrl-alt-l", cx);
+        window.press("down", cx);
         window.render_frame(cx);
-        window.press("shift-down", cx);
-        window.press("ctrl-alt-l", cx);
+        window.press("down", cx);
+        window.press("c", cx);
         window.render_frame(cx);
-        assert!(finding_input(window).is_some(), "the finding editor opens");
+        assert!(finding_input(window).is_some(), "the composer opens");
         assert_eq!(
-            label_of(window, "proofread-finding-editor-place").as_deref(),
-            Some("About line 4 of src/lib.rs (modified side)")
+            label_of(window, "proofread-composer-scope-line").as_deref(),
+            Some("Line 4")
         );
         assert_eq!(
-            label_of(window, "proofread-finding-editor-line").as_deref(),
+            label_of(window, "proofread-composer-line").as_deref(),
             Some("The line says: fn four() {}")
         );
         window.input("Why does this return a number?", cx);
@@ -397,17 +397,16 @@ fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to
     open_file(cx, handle, "Modified: src/lib.rs");
 
     press(cx, handle, "enter");
-    // The first press selects the first changed line; the second writes on it.
-    press(cx, handle, "ctrl-alt-l");
-    press(cx, handle, "ctrl-alt-l");
+    // The first press selects the first changed line and writes on it.
+    press(cx, handle, "c");
     cx.update_window(handle, |_, window, cx| {
         assert!(finding_input(window).is_some(), "the finding editor opens");
         window.input("Half a thought", cx);
     })
     .expect("type in the editor");
 
-    // From inside the text field (the editor is a dialog, which the workspace's
-    // own keys do not reach).
+    // From inside the text field, which the workspace's single keys leave to
+    // the words.
     press(cx, handle, "ctrl-k");
     cx.update_window(handle, |_, window, cx| {
         assert!(
@@ -449,19 +448,24 @@ fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to
 /// Ctrl+Enter. Each step is its own turn of the application, as a reviewer's
 /// keystrokes are: a key's effects land once its handler has returned.
 fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
-    cx.update_window(handle, |_, window, cx| window.press(key, cx))
-        .expect("press the command's key");
-    cx.run_until_parked();
+    if key == "whole change" {
+        // The whole change has no key: the Finding menu offers it.
+        finding_menu(cx, handle, 2);
+    } else {
+        cx.update_window(handle, |_, window, cx| window.press(key, cx))
+            .expect("press the command's key");
+        cx.run_until_parked();
+    }
+    // The composer is drawn once the diff has scrolled to it.
+    settle_until(cx, handle, |window, _| finding_input(window).is_some());
     cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(finding_input(window).is_some(), "{key} opens the editor");
         window.input(words, cx);
         window.press("ctrl-enter", cx);
     })
     .expect("write and save");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .expect("the editor closes");
+        .expect("the composer closes");
 }
 
 /// Press one key and let its effects land.
@@ -494,13 +498,7 @@ fn a_saved_finding_is_there_when_a_fresh_workspace_opens_the_same_review(cx: &mu
     review_topic(cx, handle, &fixture);
     open_file(cx, handle, "Modified: src/lib.rs");
     press(cx, handle, "enter");
-    press(cx, handle, "ctrl-alt-l");
-    write_with_keys(
-        cx,
-        handle,
-        "ctrl-alt-l",
-        "Remember to ask about the return type",
-    );
+    write_with_keys(cx, handle, "c", "Remember to ask about the return type");
     settle_until(cx, handle, |window, _| {
         sees_part(window, "Remember to ask about the return type")
     });
@@ -557,7 +555,7 @@ fn a_finding_can_be_written_on_a_file_with_no_text_diff(cx: &mut TestAppContext)
         ),
     ] {
         open_file(cx, handle, row);
-        write_with_keys(cx, handle, "ctrl-alt-f", words);
+        write_with_keys(cx, handle, "shift-c", words);
         let card = format!("Private finding on file {path}: {words}");
         settle_until(cx, handle, |window, _| sees(window, &card));
     }
@@ -595,7 +593,7 @@ fn single_keys_are_letters_in_the_finding_editor(cx: &mut TestAppContext) {
             label_of(window, "proofread-file-indicator")
         })
         .expect("the file on show");
-    write_with_keys(cx, handle, "ctrl-alt-c", words);
+    write_with_keys(cx, handle, "whole change", words);
     press(cx, handle, "ctrl-alt-d");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -625,7 +623,12 @@ fn a_finding_on_the_whole_comparison_lives_in_the_draft_panel(cx: &mut TestAppCo
         );
     })
     .expect("no draft panel by default");
-    write_with_keys(cx, handle, "ctrl-alt-c", "Overall this is a clear change.");
+    write_with_keys(
+        cx,
+        handle,
+        "whole change",
+        "Overall this is a clear change.",
+    );
     settle_until(cx, handle, |window, _| {
         window
             .find_all_by_label("Private draft, 1 private finding")
@@ -669,7 +672,7 @@ fn a_local_branch_review_has_no_forge_to_submit_to_and_offers_no_selection(
     let data = Data::new();
     let handle = data.open(cx);
     review_topic(cx, handle, &fixture);
-    write_with_keys(cx, handle, "ctrl-alt-c", "Stays on this device.");
+    write_with_keys(cx, handle, "whole change", "Stays on this device.");
     press(cx, handle, "ctrl-alt-d");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -702,13 +705,16 @@ fn each_kind_of_finding_is_edited_and_removed_from_the_keyboard(cx: &mut TestApp
     let fixture = fixture();
     let data = Data::new();
     let handle = data.open(cx);
+    // Tall enough for the cards above the diff and a composer in it.
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1260.), gpui_kit::px(1400.)),
+    );
     review_topic(cx, handle, &fixture);
     open_file(cx, handle, "Modified: src/lib.rs");
-    write_with_keys(cx, handle, "ctrl-alt-c", "comparison words");
-    write_with_keys(cx, handle, "ctrl-alt-f", "file words");
-    press(cx, handle, "enter");
-    press(cx, handle, "ctrl-alt-l");
-    write_with_keys(cx, handle, "ctrl-alt-l", "line words");
+    write_with_keys(cx, handle, "whole change", "comparison words");
+    write_with_keys(cx, handle, "shift-c", "file words");
+    write_with_keys(cx, handle, "c", "line words");
     press(cx, handle, "ctrl-alt-d");
     settle_until(cx, handle, |window, _| {
         sees_part(window, "line 3 of src/lib.rs (modified side): line words")
@@ -817,7 +823,7 @@ fn type_and_save(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str, 
         window.input(words, cx);
     })
     .expect("type");
-    click(cx, handle, "proofread-finding-save");
+    click(cx, handle, "proofread-composer-save");
 }
 
 #[gpui_kit::test]
@@ -829,14 +835,14 @@ fn a_finding_on_a_line_is_written_edited_and_removed_with_the_pointer(cx: &mut T
     open_file(cx, handle, "Modified: src/lib.rs");
 
     click_label(cx, handle, "Select Modified line 3");
-    click(cx, handle, "proofread-finding-write-line");
+    finding_menu(cx, handle, 0);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-finding-editor-place").as_deref(),
-            Some("About line 3 of src/lib.rs (modified side)")
+            label_of(window, "proofread-composer-scope-line").as_deref(),
+            Some("Line 3")
         );
         assert_eq!(
-            label_of(window, "proofread-finding-editor-line").as_deref(),
+            label_of(window, "proofread-composer-line").as_deref(),
             Some("The line says: fn three() -> u8 { 3 }")
         );
     })
@@ -890,11 +896,11 @@ fn a_finding_can_be_written_on_the_original_side_of_a_line(cx: &mut TestAppConte
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            label_of(window, "proofread-finding-editor-place").as_deref(),
-            Some("About line 3 of src/lib.rs (original side)")
+            label_of(window, "proofread-composer-scope-line").as_deref(),
+            Some("Line 3")
         );
         assert_eq!(
-            label_of(window, "proofread-finding-editor-line").as_deref(),
+            label_of(window, "proofread-composer-line").as_deref(),
             Some("The line says: fn three() {}")
         );
     })
@@ -918,7 +924,7 @@ fn findings_on_a_file_and_the_comparison_are_written_edited_and_removed_with_the
     review_topic(cx, handle, &fixture);
     open_file(cx, handle, "Modified: src/lib.rs");
 
-    click(cx, handle, "proofread-finding-write-file");
+    finding_menu(cx, handle, 1);
     type_and_save(cx, handle, "File words", false);
     settle_until(cx, handle, |window, _| {
         sees(window, "Private finding on file src/lib.rs: File words")
@@ -929,7 +935,7 @@ fn findings_on_a_file_and_the_comparison_are_written_edited_and_removed_with_the
         sees(window, "Private finding on file src/lib.rs: File reworded")
     });
 
-    click(cx, handle, "proofread-finding-write-comparison");
+    finding_menu(cx, handle, 2);
     type_and_save(cx, handle, "Comparison words", false);
     click(cx, handle, "proofread-draft-toggle");
     settle_until(cx, handle, |window, _| {
@@ -958,8 +964,7 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
     open_file(cx, handle, "Modified: src/lib.rs");
 
     press(cx, handle, "enter");
-    press(cx, handle, "ctrl-alt-l");
-    write_with_keys(cx, handle, "ctrl-alt-l", "Nice use of a default here.");
+    write_with_keys(cx, handle, "c", "Nice use of a default here.");
     press(cx, handle, "ctrl-alt-d");
 
     cx.update_window(handle, |_, window, _| {
@@ -1020,7 +1025,7 @@ fn drafts_of_two_reviews_stay_apart_and_a_corrupt_draft_loses_nothing_else(
     open_repository(cx, handle, &fixture);
 
     compare(cx, handle, "main", "topic");
-    write_with_keys(cx, handle, "ctrl-alt-c", "About topic into main");
+    write_with_keys(cx, handle, "whole change", "About topic into main");
     // Another feature of the same target is another review.
     compare(cx, handle, "main", "extra");
     cx.update_window(handle, |_, window, _| {
@@ -1030,7 +1035,7 @@ fn drafts_of_two_reviews_stay_apart_and_a_corrupt_draft_loses_nothing_else(
         );
     })
     .expect("a fresh draft");
-    write_with_keys(cx, handle, "ctrl-alt-c", "About main into extra");
+    write_with_keys(cx, handle, "whole change", "About main into extra");
     assert_eq!(data.drafts().len(), 2, "one saved draft for each review");
 
     // Back in the first review its own finding is there, and only that one.
@@ -1071,7 +1076,7 @@ fn drafts_of_two_reviews_stay_apart_and_a_corrupt_draft_loses_nothing_else(
             );
         })
         .expect("an empty draft");
-    write_with_keys(&mut restarted, reopened, "ctrl-alt-c", "Starting again");
+    write_with_keys(&mut restarted, reopened, "whole change", "Starting again");
     compare(&mut restarted, reopened, "main", "extra");
     press(&mut restarted, reopened, "ctrl-alt-d");
     restarted
@@ -1141,7 +1146,7 @@ fn private_findings_on_a_pull_request_never_reach_the_forge(cx: &mut TestAppCont
     // Tall enough for the reading chrome and a finding card under its line.
     cx.simulate_window_resize(
         handle,
-        gpui_kit::size(gpui_kit::px(1104.), gpui_kit::px(900.)),
+        gpui_kit::size(gpui_kit::px(1104.), gpui_kit::px(1400.)),
     );
     open_pull_request(cx, handle);
     open_file(cx, handle, "Modified: src/lib.rs");
@@ -1152,11 +1157,9 @@ fn private_findings_on_a_pull_request_never_reach_the_forge(cx: &mut TestAppCont
         "opening only reads"
     );
 
-    write_with_keys(cx, handle, "ctrl-alt-c", "Overall: reads well.");
-    write_with_keys(cx, handle, "ctrl-alt-f", "About the file as a whole.");
-    press(cx, handle, "enter");
-    press(cx, handle, "ctrl-alt-l");
-    write_with_keys(cx, handle, "ctrl-alt-l", "About a line.");
+    write_with_keys(cx, handle, "whole change", "Overall: reads well.");
+    write_with_keys(cx, handle, "shift-c", "About the file as a whole.");
+    write_with_keys(cx, handle, "c", "About a line.");
     click(cx, handle, "proofread-file-finding-edit/finding-2");
     type_and_save(cx, handle, "About the file, reworded.", true);
     click(cx, handle, "proofread-finding-remove/finding-3");
@@ -1200,14 +1203,13 @@ fn the_draft_leads_to_each_finding_where_it_was_written(cx: &mut TestAppContext)
     review_topic(cx, handle, &fixture);
     open_file(cx, handle, "Modified: src/lib.rs");
     press(cx, handle, "enter");
-    press(cx, handle, "ctrl-alt-l");
-    write_with_keys(cx, handle, "ctrl-alt-l", "A line of the library");
+    write_with_keys(cx, handle, "c", "A line of the library");
     open_file(
         cx,
         handle,
         "Renamed from moved-from.txt, no content change: moved.txt",
     );
-    write_with_keys(cx, handle, "ctrl-alt-f", "About the rename");
+    write_with_keys(cx, handle, "shift-c", "About the rename");
     open_file(
         cx,
         handle,
@@ -1333,8 +1335,7 @@ fn a_push_while_a_finding_is_being_written_is_announced_and_changes_nothing_on_s
     review_topic(cx, handle, &fixture);
     open_file(cx, handle, "Modified: src/lib.rs");
     press(cx, handle, "enter");
-    press(cx, handle, "ctrl-alt-l");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "c");
     cx.update_window(handle, |_, window, cx| {
         assert!(finding_input(window).is_some(), "the editor is open");
         window.input("half a thought", cx);
@@ -1468,22 +1469,26 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
     let fixture = fixture();
     let data = Data::new();
     let handle = data.open(cx);
+    // Tall enough for the composer and the cards between the lines.
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1260.), gpui_kit::px(1400.)),
+    );
     review_topic(cx, handle, &fixture);
 
-    write_with_keys(cx, handle, "ctrl-alt-c", "Overall: a clear change.");
+    write_with_keys(cx, handle, "whole change", "Overall: a clear change.");
     open_file(
         cx,
         handle,
         "Modified, binary file, no text diff: assets/logo.bin",
     );
-    write_with_keys(cx, handle, "ctrl-alt-f", "Who regenerated the logo?");
+    write_with_keys(cx, handle, "shift-c", "Who regenerated the logo?");
     open_file(cx, handle, "Modified: src/lib.rs");
     press(cx, handle, "enter");
     // The line the push will edit, and the last line, which only moves.
-    press(cx, handle, "ctrl-alt-l");
-    write_with_keys(cx, handle, "ctrl-alt-l", "Why this return type?");
+    write_with_keys(cx, handle, "c", "Why this return type?");
     click_label(cx, handle, "Select Modified line 6");
-    write_with_keys(cx, handle, "ctrl-alt-l", "Is six needed?");
+    write_with_keys(cx, handle, "c", "Is six needed?");
     let state_before = checkout_state(&fixture);
     let old_tip = fixture.topic_tip.clone();
 
@@ -1543,7 +1548,7 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
         let rows = visible_labels(window);
         let row = |part: &str| {
             rows.iter()
-                .find(|row| row.contains(part))
+                .find(|row| row.contains(part) && !row.starts_with("Private "))
                 .unwrap_or_else(|| panic!("a draft row with {part}: {rows:#?}"))
                 .clone()
         };
@@ -1618,11 +1623,10 @@ fn with_three_anchors_broken(
     review_topic(cx, handle, fixture);
     open_file(cx, handle, "Modified: src/lib.rs");
     press(cx, handle, "enter");
-    press(cx, handle, "ctrl-alt-l");
-    write_with_keys(cx, handle, "ctrl-alt-l", "About three");
+    write_with_keys(cx, handle, "c", "About three");
     for (line, words) in [(4, "About four"), (5, "About five")] {
         click_label(cx, handle, &format!("Select Modified line {line}"));
-        write_with_keys(cx, handle, "ctrl-alt-l", words);
+        write_with_keys(cx, handle, "c", words);
     }
     let pushed = push_to_topic(
         fixture,
@@ -1725,10 +1729,9 @@ fn a_file_the_new_comparison_records_as_renamed_keeps_its_findings(cx: &mut Test
     review_topic(cx, handle, &fixture);
     open_file(cx, handle, "Modified: src/lib.rs");
     press(cx, handle, "enter");
-    press(cx, handle, "ctrl-alt-l");
     click_label(cx, handle, "Select Modified line 4");
-    write_with_keys(cx, handle, "ctrl-alt-l", "About four");
-    write_with_keys(cx, handle, "ctrl-alt-f", "About the library as a whole");
+    write_with_keys(cx, handle, "c", "About four");
+    write_with_keys(cx, handle, "shift-c", "About the library as a whole");
 
     push_to_topic(
         &fixture,
@@ -1922,6 +1925,30 @@ fn an_update_neither_rewrites_nor_falsely_shows_the_reviewers_marks(cx: &mut Tes
     );
 }
 
+/// Type `words` into whatever has the keyboard.
+fn write(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+    cx.update_window(handle, |_, window, cx| window.input(words, cx))
+        .expect("type");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+/// Choose entry `index` of the diff bar's Finding menu.
+fn finding_menu(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-finding-menu", cx);
+        window.render_frame(cx);
+        window.within("popup-menu").click(index, cx);
+        window.render_frame(cx);
+    })
+    .expect("choose from the Finding menu");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
 /// The composer under the line, the keys that move the selected line and the
 /// words kept when it closes.
 mod composer {
@@ -2101,30 +2128,6 @@ mod composer {
         });
     }
 
-    /// Press `key` and type `words` into whatever has the keyboard.
-    fn write(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
-        cx.update_window(handle, |_, window, cx| window.input(words, cx))
-            .expect("type");
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-            .expect("render");
-    }
-
-    /// Choose entry `index` of the diff bar's Finding menu.
-    fn finding_menu(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("proofread-finding-menu", cx);
-            window.render_frame(cx);
-            window.within("popup-menu").click(index, cx);
-            window.render_frame(cx);
-        })
-        .expect("choose from the Finding menu");
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-            .expect("render");
-    }
-
     #[gpui_kit::test]
     fn a_run_is_written_on_at_its_last_line_and_clicking_a_line_number_selects_either_side(
         cx: &mut TestAppContext,
@@ -2192,7 +2195,19 @@ mod composer {
     fn shift_c_writes_on_the_file_and_the_menu_writes_on_the_whole_change(cx: &mut TestAppContext) {
         let data = Data::new();
         let (handle, _fixture) = reading(cx, &data);
+        let position = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, _| {
+                label_of(window, "proofread-change-indicator")
+            })
+            .expect("the change indicator")
+        };
+        let before = position(cx);
         press(cx, handle, "shift-c");
+        assert_eq!(
+            position(cx),
+            before,
+            "writing on the file does not move the reader"
+        );
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-composer").is_some());
             assert_eq!(

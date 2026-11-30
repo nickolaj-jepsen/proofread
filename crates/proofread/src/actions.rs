@@ -98,11 +98,11 @@ pub(crate) fn copied(pending: &Pending) -> String {
     )
 }
 
-/// What the editor says above a suggestion, so it is never mistaken for words
+/// What the composer says above a suggestion, so it is never mistaken for words
 /// the reviewer wrote.
 pub(crate) fn suggestion_banner(pending: &Pending) -> String {
     format!(
-        "Suggested by {} (plugin {}). Nothing changes until you save (Ctrl+Enter); Cancel keeps \
+        "Suggested by {} (plugin {}). Nothing changes until you save (Ctrl+Enter); Discard keeps \
          the finding as it is.",
         pending.title, pending.provider
     )

@@ -569,8 +569,8 @@ impl Proofread {
         }
         if self.writing_is_open() {
             return Some(
-                "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \
-                 cancel it first; nothing is lost either way."
+                "A finding or a reply is still open. Save it (Ctrl+Enter), or close it (Esc \
+                 keeps what you typed), then finish the review."
                     .to_owned(),
             );
         }

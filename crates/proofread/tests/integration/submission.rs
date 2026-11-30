@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, MouseButton, Role, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, MouseButton, Role, TestAppContext, VisualTestContext};
 use proofread_extensions::ExtensionSources;
 
 use crate::support;
@@ -331,15 +331,20 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 
 /// Write a private finding on the first changed line of the file on show.
 fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
-    press(cx, handle, "ctrl-alt-l");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "c");
     type_text(cx, handle, words);
     press(cx, handle, "ctrl-enter");
 }
 
 /// Write a private finding with the command bound to `key`.
 fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
-    press(cx, handle, key);
+    if key == "whole change" {
+        cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+            .expect("choose the whole change from the Finding menu");
+        cx.run_until_parked();
+    } else {
+        press(cx, handle, key);
+    }
     type_text(cx, handle, words);
     press(cx, handle, "ctrl-enter");
 }
@@ -688,13 +693,12 @@ fn a_finding_still_being_written_holds_back_sending_and_is_not_lost(cx: &mut Tes
     .unwrap();
 
     // The reviewer starts a finding while the panel is open: sending waits.
-    press(cx, handle, "ctrl-alt-l");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "c");
     type_text(cx, handle, "Half a thought");
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-finding-editor").is_some());
+        assert!(window.try_find("proofread-composer").is_some());
         let why = label_of(window, "proofread-finish-blocked").unwrap();
-        assert!(why.contains("still open in its editor"), "{why}");
+        assert!(why.contains("still open"), "{why}");
         assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
     })
     .unwrap();
@@ -876,8 +880,8 @@ fn findings_on_the_comparison_and_on_a_file_are_sent_in_the_summary_as_the_previ
         environment: _environment,
         ..
     } = reviewer(cx, github, None);
-    write_with(cx, handle, "ctrl-alt-c", "GENERAL: split this up.");
-    write_with(cx, handle, "ctrl-alt-f", "FILE: this file needs a header.");
+    write_with(cx, handle, "whole change", "GENERAL: split this up.");
+    write_with(cx, handle, "shift-c", "FILE: this file needs a header.");
     show_draft(cx, handle);
 
     prepare(cx, handle, "request-changes", Some("Some changes please."));
@@ -2086,7 +2090,7 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
     type_text(&mut app, handle, "FIRST, reworded after sending.");
     press(&mut app, handle, "ctrl-enter");
     settle_until(&mut app, handle, |window| {
-        window.try_find("proofread-finding-editor").is_none()
+        window.try_find("proofread-composer").is_none()
     });
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, "reworded after sending");
@@ -2838,10 +2842,6 @@ fn three_line_pull_request() -> PullRequest {
     pull
 }
 
-fn finding_notice(window: &gpui_kit::Window) -> Option<String> {
-    label_of(window, "proofread-finding-notice")
-}
-
 #[gpui_kit::test]
 fn a_line_selected_in_one_file_is_not_carried_to_another(cx: &mut TestAppContext) {
     let reviewer = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
@@ -2860,47 +2860,52 @@ fn a_line_selected_in_one_file_is_not_carried_to_another(cx: &mut TestAppContext
     .unwrap();
     cx.run_until_parked();
 
-    // Moving to the next file leaves that selection behind: the same command
-    // selects a line of the file on screen instead of opening an editor about
-    // the file left.
+    // Moving to the next file leaves that selection behind: the same key
+    // selects a line of the file on screen and writes on it, instead of writing
+    // about the file left.
     press(cx, handle, "]");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "c");
     cx.update_window(handle, |_, window, _| {
         assert!(
-            window.try_find("proofread-finding-editor").is_none(),
-            "no finding is being written about the file that was left"
+            window.try_find("proofread-composer").is_some(),
+            "a composer opened"
         );
-        let notice = finding_notice(window).expect("the selection is described");
-        assert!(
-            notice.starts_with("Selected line 1 of docs/notes.md."),
-            "{notice}"
+        assert_eq!(
+            label_of(window, "proofread-composer-scope-line").as_deref(),
+            Some("Line 1"),
+            "on the first line of the file now on screen"
+        );
+        assert_eq!(
+            label_of(window, "proofread-selected-line").as_deref(),
+            Some("Selected: line 1 of docs/notes.md (modified side)"),
+            "not about the file that was left"
         );
     })
     .unwrap();
 }
 
 #[gpui_kit::test]
-fn the_selection_hint_describes_the_lines_that_are_selected_now(cx: &mut TestAppContext) {
+fn the_selected_line_says_which_lines_are_selected_now(cx: &mut TestAppContext) {
     let reviewer = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
     let handle = reviewer.handle();
     press(cx, handle, "]");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "enter");
+    press(cx, handle, "down");
     press(cx, handle, "shift-down");
     cx.update_window(handle, |_, window, _| {
-        let notice = finding_notice(window).expect("the selection is described");
-        assert!(
-            notice.starts_with("Selected lines 1 to 2 of docs/notes.md."),
-            "the hint follows the selection: {notice}"
+        let selected = label_of(window, "proofread-selected-line").expect("the selection");
+        assert_eq!(
+            selected,
+            "Selected: from line 1 (modified side) to line 2 (modified side) of docs/notes.md",
+            "the marker follows the selection"
         );
-        assert!(notice.contains("on line 2"), "{notice}");
     })
     .unwrap();
     press(cx, handle, "shift-up");
     cx.update_window(handle, |_, window, _| {
-        let notice = finding_notice(window).expect("the selection is described");
-        assert!(
-            notice.starts_with("Selected line 1 of docs/notes.md."),
-            "{notice}"
+        assert_eq!(
+            label_of(window, "proofread-selected-line").as_deref(),
+            Some("Selected: line 1 of docs/notes.md (modified side)")
         );
     })
     .unwrap();
@@ -2986,38 +2991,57 @@ fn a_server_error_on_submit_is_said_in_one_clear_sentence_with_its_status(cx: &m
 }
 
 #[gpui_kit::test]
-fn ctrl_q_does_not_discard_a_finding_that_is_still_being_typed(cx: &mut TestAppContext) {
+fn closing_the_window_with_a_finding_still_being_typed_keeps_the_words_and_does_not_ask(
+    cx: &mut TestAppContext,
+) {
+    let Reviewer {
+        github: _github,
+        handle,
+        environment,
+    } = reviewer(cx, GitHub::serving([pull_request()]), None);
+    press(cx, handle, "c");
+    type_text(cx, handle, "Half a thought");
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    assert!(
+        visual.simulate_close(),
+        "the window closes at once: words that are kept need no question"
+    );
+    drop(visual);
+
+    // The words are there, waiting where they were written, when the review is
+    // opened again.
+    let (mut app, restarted) = restart(cx, &environment);
+    app.update_window(restarted, |_, window, _| {
+        let waiting = [Role::Label, Role::Status]
+            .into_iter()
+            .flat_map(|role| window.find_all_by_role(role))
+            .filter_map(|element| element.label().map(str::to_owned))
+            .any(|label| label.contains("A draft finding is waiting"));
+        assert!(waiting, "the place says that a draft is waiting");
+    })
+    .unwrap();
+    press(&mut app, restarted, "c");
+    app.update_window(restarted, |_, window, _| {
+        let input = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Finding text"))
+            .expect("the composer offers the words again");
+        assert_eq!(input.value(), Some("Half a thought"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn quitting_with_a_finding_still_being_typed_does_not_wait_for_it(cx: &mut TestAppContext) {
     let Reviewer {
         handle,
         environment: _environment,
         ..
     } = reviewer(cx, GitHub::serving([pull_request()]), None);
-    press(cx, handle, "ctrl-alt-l");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "c");
     type_text(cx, handle, "Half a thought");
-    press(cx, handle, "ctrl-q");
-    cx.run_until_parked();
-    assert_eq!(
-        cx.windows().len(),
-        1,
-        "quitting is held back by words nothing has saved"
-    );
-    cx.update_window(handle, |_, window, _| {
-        let input = window
-            .find_all_by_role(Role::MultilineTextInput)
-            .into_iter()
-            .find(|input| input.label() == Some("Finding text"))
-            .expect("the finding editor is still open");
-        assert_eq!(input.value(), Some("Half a thought"));
-        assert!(
-            label_of(window, "proofread-finding-problem")
-                .expect("the editor says why the close waits")
-                .contains("not saved yet")
-        );
-    })
-    .unwrap();
-    // Saving the words lets the quit go on, without asking again.
-    cx.update_window(handle, |_, window, cx| window.press("ctrl-enter", cx))
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-q", cx))
         .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !cx.windows().is_empty() && std::time::Instant::now() < deadline {
@@ -3025,10 +3049,7 @@ fn ctrl_q_does_not_discard_a_finding_that_is_still_being_typed(cx: &mut TestAppC
         let _ = cx.update_window(handle, |_, window, cx| window.render_frame(cx));
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(
-        cx.windows().is_empty(),
-        "the quit went on once the words were saved"
-    );
+    assert!(cx.windows().is_empty(), "the quit went ahead");
 }
 
 #[gpui_kit::test]

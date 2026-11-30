@@ -266,8 +266,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 
 /// Write a private finding on the first changed line of the file on show.
 fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
-    press(cx, handle, "ctrl-alt-l");
-    press(cx, handle, "ctrl-alt-l");
+    press(cx, handle, "c");
     type_text(cx, handle, words);
     press(cx, handle, "ctrl-enter");
 }
@@ -838,7 +837,13 @@ fn scopes_pull_request() -> PullRequest {
 
 /// Write with the command bound to `key`.
 fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
-    press(cx, handle, key);
+    if key == "whole change" {
+        cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+            .expect("choose the whole change from the Finding menu");
+        cx.run_until_parked();
+    } else {
+        press(cx, handle, key);
+    }
     type_text(cx, handle, words);
     press(cx, handle, "ctrl-enter");
 }
@@ -886,13 +891,13 @@ fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_int
         handle,
         gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(1400.)),
     );
-    write_with(cx, handle, "ctrl-alt-c", COMPARISON_WORDS);
+    write_with(cx, handle, "whole change", COMPARISON_WORDS);
     write_line(cx, handle, "On the modified side.");
     write_on_original(cx, handle, 2, "On the original side.");
     press(cx, handle, "]");
     write_line(cx, handle, "About the fences.\n\n```\nnot closed");
     press(cx, handle, "]");
-    write_with(cx, handle, "ctrl-alt-f", "About the rename.");
+    write_with(cx, handle, "shift-c", "About the rename.");
     show_draft(cx, handle);
     begin_handoff(cx, handle);
     preview_holds(cx, handle, "About the rename.");
@@ -1207,7 +1212,9 @@ fn what_was_left_out_and_the_outcome_survive_a_restart_and_the_other_selection_s
     let state = tempfile::tempdir().unwrap();
     let handle = open_local_review(cx, state.path(), &local);
     write_line(cx, handle, "First note.");
-    press(cx, handle, "ctrl-alt-c");
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("choose the whole change from the Finding menu");
+    cx.run_until_parked();
     type_text(cx, handle, "Second note.");
     press(cx, handle, "ctrl-enter");
     show_draft(cx, handle);

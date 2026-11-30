@@ -199,10 +199,7 @@ impl ReviewDetail {
             }
             Site::File(path) => {
                 self.scroll.collapse(path, false, cx);
-                if let Some(index) = self.scroll.index_of(path) {
-                    self.scroll.select(index, 0, true);
-                    self.scroll.bring_to_top(cx);
-                }
+                self.scroll.bring_file_to_top(path, cx);
             }
             Site::Change => {}
         }
@@ -229,5 +226,10 @@ impl ReviewDetail {
             handle.focus(window, cx);
         }
         self.composer_drawn = (true, handle.is_focused(window));
+    }
+
+    /// The keyboard was just put in the composer, which may not be drawn yet.
+    pub(crate) fn expect_keyboard_in_composer(&mut self) {
+        self.composer_drawn.1 = true;
     }
 }

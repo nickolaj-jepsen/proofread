@@ -83,6 +83,8 @@ impl Proofread {
             // are dropped by their `follow`, and these are the window's.
             self.review.analyzers.clear_status();
             self.review.file_filter.note = None;
+            // A composer belongs to the review it was opened in.
+            self.push_composer(cx);
         }
         self.push_findings(cx);
     }

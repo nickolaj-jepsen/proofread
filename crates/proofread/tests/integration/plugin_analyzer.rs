@@ -358,6 +358,12 @@ impl World {
         let (handle, view) = cx
             .update(|cx| proofread::open_with_state(self.sources(), Some(store), cx))
             .expect("open the production Proofread window");
+        // Tall enough for the bar above the diff to wrap and the diff to keep
+        // room for its lines.
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(1260.), gpui_kit::px(1600.)),
+        );
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
         cx.run_until_parked();
@@ -767,7 +773,9 @@ fn the_reviewer_keeps_reading_and_writing_while_a_run_is_in_the_background(
 
     // Still reading and writing: step to the next file and write a finding.
     press(cx, handle, "]");
-    press(cx, handle, "ctrl-alt-c");
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("choose the whole change from the Finding menu");
+    cx.run_until_parked();
     type_text(cx, handle, "My own note while it runs.");
     press(cx, handle, "ctrl-enter");
     cx.update_window(handle, |_, window, _| {
@@ -1208,7 +1216,9 @@ fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
     let world = World::bundled();
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    press(cx, handle, "ctrl-alt-c");
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("choose the whole change from the Finding menu");
+    cx.run_until_parked();
     type_text(cx, handle, "Mine, written before.");
     press(cx, handle, "ctrl-enter");
     hold(cx, handle);
@@ -1259,7 +1269,9 @@ fn an_analyzer_that_fails_says_so_and_costs_the_review_nothing(cx: &mut TestAppC
     let world = World::new(&[Package::example().mode("throw")], &[]);
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    press(cx, handle, "ctrl-alt-c");
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("choose the whole change from the Finding menu");
+    cx.run_until_parked();
     type_text(cx, handle, "Mine.");
     press(cx, handle, "ctrl-enter");
 
@@ -1641,6 +1653,10 @@ fn editing_an_analyzers_finding_keeps_its_attribution_and_says_the_reviewer_edit
         })
         .unwrap();
     click(cx, handle, &format!("proofread-draft-edit/{id}"));
+    // The composer is drawn once the diff has scrolled to its place.
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-composer").is_some()
+    });
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-a", cx);
         window.input("I will write this guide myself.", cx);
@@ -2232,6 +2248,10 @@ fn undo_run(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
 
 fn edit_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, words: &str) {
     click(cx, handle, &format!("proofread-draft-edit/{id}"));
+    // The composer is drawn once the diff has scrolled to its place.
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-composer").is_some()
+    });
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-a", cx);
         window.input(words, cx);
@@ -2263,7 +2283,9 @@ fn a_later_run_updates_and_withdraws_its_own_untouched_findings_and_may_contribu
     let world = evolving();
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    press(cx, handle, "ctrl-alt-c");
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("choose the whole change from the Finding menu");
+    cx.run_until_parked();
     type_text(cx, handle, "My own note, which no analyzer can reach.");
     press(cx, handle, "ctrl-enter");
     run(cx, handle, ANALYZER);
@@ -2451,7 +2473,9 @@ fn a_withdrawal_of_a_key_it_never_contributed_or_another_plugins_is_refused_and_
     );
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    press(cx, handle, "ctrl-alt-c");
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("choose the whole change from the Finding menu");
+    cx.run_until_parked();
     type_text(cx, handle, "Mine.");
     press(cx, handle, "ctrl-enter");
     run(cx, handle, ANALYZER);

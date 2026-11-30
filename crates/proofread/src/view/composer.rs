@@ -261,7 +261,7 @@ impl Proofread {
     /// Put the composer in the diff where it belongs and the keyboard in it.
     fn show_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.push_composer(cx);
-        if let Some(site) = self.composer_site() {
+        if let Some(site) = self.composer_site(cx) {
             self.detail
                 .update(cx, |detail, cx| detail.make_room_for(&site, cx));
         }
@@ -272,11 +272,18 @@ impl Proofread {
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(composer) = &self.review.composer {
             composer.input.read(cx).focus_handle(cx).focus(window, cx);
+            // The composer may not be on screen yet, and the window lets go of a
+            // keyboard held by what is not drawn: the detail puts it back.
+            self.detail
+                .update(cx, |detail, _| detail.expect_keyboard_in_composer());
         }
     }
 
-    /// Where the open composer is drawn.
-    fn composer_site(&self) -> Option<Site> {
+    /// Where the open composer is drawn. A finding whose file is not in the
+    /// review any more has no line or header to sit under, so its composer sits
+    /// in the strip above the diff, where it is always on screen.
+    fn composer_site(&self, cx: &App) -> Option<Site> {
+        let in_review = |path: &str| self.detail.read(cx).file_at_path(path).is_some();
         match &self.review.composer.as_ref()?.purpose {
             Purpose::New { scope, line, file } => match scope {
                 Scope::Line => line.clone().map(Site::Line),
@@ -286,15 +293,15 @@ impl Proofread {
             Purpose::Rewrite { id, .. } => {
                 let finding = self.review.findings.draft()?.finding(id)?;
                 Some(match finding.shown() {
-                    Shown::Line(file, line) => Site::Line(LinePick {
+                    Shown::Line(file, line) if in_review(file.path()) => Site::Line(LinePick {
                         path: file.path().to_owned(),
                         side: line.side(),
                         line: line.line(),
                     }),
-                    Shown::File(file) | Shown::Unmatched(Some(file)) => {
+                    Shown::File(file) | Shown::Unmatched(Some(file)) if in_review(file.path()) => {
                         Site::File(file.path().to_owned())
                     }
-                    Shown::Comparison | Shown::Unmatched(None) => Site::Change,
+                    _ => Site::Change,
                 })
             }
         }
@@ -309,7 +316,7 @@ impl Proofread {
 
     fn composer_view(&self, cx: &App) -> Option<ComposerView> {
         let composer = self.review.composer.as_ref()?;
-        let site = self.composer_site()?;
+        let site = self.composer_site(cx)?;
         let own = self.composer_place();
         let waiting_at = |place: ComposerPlace| {
             Some(&place) != own.as_ref() && self.review.findings.unsaved(&place).is_some()

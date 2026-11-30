@@ -397,6 +397,24 @@ impl ReadingScroll {
         }
     }
 
+    /// Bring the header of the file at `path` to the top, whichever file the
+    /// reading position is at, and leave the position where it is: the file is
+    /// opened to be written on, not stepped to.
+    pub(crate) fn bring_file_to_top<T: 'static>(&mut self, path: &str, cx: &mut Context<T>) {
+        let Some(index) = self.index_of(path) else {
+            return;
+        };
+        if !self.holds(index) {
+            return;
+        }
+        self.landing = Some(Landing {
+            file: index,
+            frames: 0,
+        });
+        self.diff
+            .update(cx, |state, cx| state.scroll_to_file(path, cx));
+    }
+
     /// Bring one line of the current file to the top.
     pub(crate) fn bring_line_to_top<T: 'static>(
         &mut self,
