@@ -1948,7 +1948,7 @@ fn saving_a_suggestion_on_an_analyzers_finding_makes_it_edited_by_you(cx: &mut T
         gpui_kit::size(gpui_kit::px(1260.), gpui_kit::px(1400.)),
     );
     review_topic(cx, handle, &repository);
-    press(cx, handle, "ctrl-alt-a");
+    support::run_command_via(cx, handle, "run an analyzer");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-analyzers").is_some()
     });

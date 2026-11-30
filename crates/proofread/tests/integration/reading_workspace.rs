@@ -408,8 +408,8 @@ fn the_features_commits_are_under_more_and_open_on_their_own(cx: &mut TestAppCon
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-list-more").as_deref(),
-            Some("More: commits"),
-            "the commits are offered by name under more"
+            Some("More: commits, plugin runs"),
+            "the commits and the plugin runs are offered by name under more"
         );
         assert!(
             window.try_find("proofread-branch-commits-toggle").is_none(),

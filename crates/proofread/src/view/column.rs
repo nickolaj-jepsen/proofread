@@ -31,6 +31,9 @@ pub(super) enum ColumnTab {
     Threads,
     /// The review's description and commits, under "more".
     Commits,
+    /// The analyzers the loaded plugins provide and the runs kept with the
+    /// review, under "more".
+    PluginRuns,
 }
 
 impl ColumnTab {
@@ -44,6 +47,7 @@ impl ColumnTab {
             Self::Findings => "Findings",
             Self::Threads => "Threads",
             Self::Commits => "Commits",
+            Self::PluginRuns => "Plugin runs",
         }
     }
 
@@ -54,16 +58,23 @@ impl ColumnTab {
             Self::Findings => "findings",
             Self::Threads => "threads",
             Self::Commits => "commits",
+            Self::PluginRuns => "plugin-runs",
         }
     }
 
     /// The tab a saved token names. A token from another build opens the first
     /// tab.
     pub(super) fn from_token(token: Option<&str>) -> Self {
-        [Self::Files, Self::Findings, Self::Threads, Self::Commits]
-            .into_iter()
-            .find(|tab| Some(tab.token()) == token)
-            .unwrap_or(Self::Files)
+        [
+            Self::Files,
+            Self::Findings,
+            Self::Threads,
+            Self::Commits,
+            Self::PluginRuns,
+        ]
+        .into_iter()
+        .find(|tab| Some(tab.token()) == token)
+        .unwrap_or(Self::Files)
     }
 }
 
@@ -146,15 +157,20 @@ impl Proofread {
                 // A review with no forge has no threads.
                 None => Some(0),
             },
-            ColumnTab::Commits => None,
+            ColumnTab::Commits | ColumnTab::PluginRuns => None,
         }
     }
 
     /// The views the "more" menu opens in the column.
     pub(super) fn more_entries(&self) -> Vec<MoreEntry> {
-        vec![MoreEntry {
-            tab: ColumnTab::Commits,
-        }]
+        vec![
+            MoreEntry {
+                tab: ColumnTab::Commits,
+            },
+            MoreEntry {
+                tab: ColumnTab::PluginRuns,
+            },
+        ]
     }
 
     /// Open one view in the column, and say so to the state file.
@@ -164,6 +180,10 @@ impl Proofread {
             // provider that does not list them is never asked.
             self.extensions
                 .update(cx, |host, cx| host.show_forge_commits(cx));
+        }
+        if tab == ColumnTab::PluginRuns {
+            // Its results are on screen.
+            self.review.analyzers.mark_seen();
         }
         if self.review.column.tab != tab {
             self.review.column.tab = tab;
@@ -231,13 +251,17 @@ impl Proofread {
             .collect::<Vec<_>>()
             .join(", ")
             .to_lowercase();
+        let more_label = match self.plugin_runs_activity() {
+            Some(activity) => format!("More: {more_names}. {activity}"),
+            None => format!("More: {more_names}"),
+        };
         let menu = Button::new("proofread-list-more")
             .xsmall()
             .ghost()
             .icon(Icon::new(IconName::Ellipsis))
             .selected(more.iter().any(|entry| entry.tab == open))
-            .accessibility_label(format!("More: {more_names}"))
-            .tooltip(format!("More: {more_names}"))
+            .accessibility_label(more_label.clone())
+            .tooltip(more_label)
             .dropdown_menu(move |menu, _, _| {
                 more.iter().fold(menu, |menu, entry| {
                     let tab = entry.tab;
@@ -259,7 +283,12 @@ impl Proofread {
             .items_center()
             .gap_1()
             .child(div().flex_1().min_w_0().child(strip))
-            .child(menu)
+            .child(
+                div()
+                    .relative()
+                    .child(menu)
+                    .children(self.plugin_runs_mark(cx)),
+            )
             .into_any_element()
     }
 }
@@ -273,6 +302,7 @@ impl Proofread {
                 let view = match tab {
                     ColumnTab::Findings => self.findings_tab(cx),
                     ColumnTab::Threads => self.threads_tab(cx),
+                    ColumnTab::PluginRuns => self.plugin_runs_tab(cx),
                     _ => self.commits_tab(cx),
                 };
                 div()

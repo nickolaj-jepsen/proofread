@@ -82,6 +82,7 @@ impl Proofread {
             // said about this one: the draft's and the coverage's own notices
             // are dropped by their `follow`, and these are the window's.
             self.review.analyzers.clear_status();
+            self.review.runs.reset();
             self.review.file_filter.note = None;
             // A composer belongs to the review it was opened in.
             self.push_composer(cx);

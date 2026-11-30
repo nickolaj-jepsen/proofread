@@ -406,10 +406,10 @@ commands! {
         |this, window, cx| this.open_finding_action_picker(window, cx);
     "filter-files", "Filter the changed files…", [OpenFileFilter], file_filters,
         |this, window, cx| this.open_file_filter_picker(window, cx);
-    "run-analyzer", "Run an analyzer…", [OpenAnalyzers], needs_a_draft,
-        |this, window, cx| this.open_analyzers(window, cx);
-    "plugin-runs", "Plugin runs…", [OpenRuns], needs_a_draft,
-        |this, window, cx| this.open_runs(window, cx);
+    "run-analyzer", "Run an analyzer…", [], needs_a_draft,
+        |this, window, cx| this.open_plugin_runs(window, cx);
+    "plugin-runs", "Plugin runs…", [], needs_a_draft,
+        |this, window, cx| this.open_plugin_runs(window, cx);
     "show-discussion", "Show or hide the discussion", [ToggleDiscussion], needs_a_pull_request,
         |this, window, cx| this.toggle_discussion(window, cx);
     "next-thread", "Next thread", [ShowNextThread], needs_a_pull_request,

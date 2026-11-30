@@ -560,28 +560,63 @@ fn connect_account(cx: &mut TestAppContext, view: &gpui_kit::Entity<proofread::P
     .expect("keep the account");
 }
 
-/// Open the analyzers from the keyboard.
+/// Open the analyzers as a reviewer does: the palette's Run an analyzer…, which
+/// opens the Plugin runs view of the list column.
 fn open_analyzers(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    press(cx, handle, "ctrl-alt-a");
+    support::run_command_via(cx, handle, "run an analyzer");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-analyzers").is_some()
     });
 }
 
-/// Run `analyzer` as a reviewer does: open the chooser and press its Run.
+/// Run `analyzer` as a reviewer does: open the view and press its Run.
 fn run(cx: &mut TestAppContext, handle: AnyWindowHandle, analyzer: &str) {
     open_analyzers(cx, handle);
     click(cx, handle, &format!("proofread-analyzer-run/{analyzer}"));
+}
+
+/// Go back to the Files tab, where the changed files are listed.
+fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("proofread-list-tabs").click(0usize, cx);
+        window.render_frame(cx);
+    })
+    .expect("open the Files tab");
+    cx.run_until_parked();
 }
 
 fn status(window: &Window) -> Option<String> {
     label_of(window, "proofread-analyzer-status")
 }
 
+/// What the view's line says, read as a reviewer does: open the Plugin runs
+/// view, look, and return to the Files tab.
+fn status_line(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
+    support::run_command_via(cx, handle, "plugin runs");
+    settle_frames(cx, handle);
+    let said = cx
+        .update_window(handle, |_, window, _| status(window))
+        .unwrap();
+    show_files(cx, handle);
+    said
+}
+
+/// Wait until the view's line says `part`, looking at the view as a reviewer
+/// does, and then return to the Files tab.
 fn wait_for_status(cx: &mut TestAppContext, handle: AnyWindowHandle, part: &'static str) {
+    let shown = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("proofread-analyzers").is_some()
+        })
+        .unwrap();
+    if !shown {
+        open_analyzers(cx, handle);
+    }
     settle_until(cx, handle, |window| {
         status(window).is_some_and(|text| text.contains(part))
     });
+    show_files(cx, handle);
 }
 
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
@@ -693,8 +728,9 @@ fn a_run_adds_attributed_private_findings_and_named_coverage_in_the_background(
     wait_for_status(cx, handle, "added 3 findings, marked 2 files reviewed");
 
     show_draft(cx, handle);
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let status = status(window).unwrap();
+        let status = said.clone().unwrap();
         assert_eq!(
             status,
             "Example analyzer: added 3 findings, marked 2 files reviewed"
@@ -765,13 +801,14 @@ fn the_reviewer_keeps_reading_and_writing_while_a_run_is_in_the_background(
             "{text}"
         );
         assert!(
-            window.try_find("proofread-analyzers").is_none(),
-            "the run is not modal: the chooser closed"
+            window.try_find("dialog").is_none(),
+            "the run is not modal: no dialog stands in the way"
         );
     })
     .unwrap();
 
-    // Still reading and writing: step to the next file and write a finding.
+    // Still reading and writing: leave the view, step to the next file and write a finding.
+    show_files(cx, handle);
     press(cx, handle, "]");
     cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
         .expect("choose the whole change from the Finding menu");
@@ -779,10 +816,10 @@ fn the_reviewer_keeps_reading_and_writing_while_a_run_is_in_the_background(
     type_text(cx, handle, "My own note while it runs.");
     press(cx, handle, "ctrl-enter");
     cx.update_window(handle, |_, window, _| {
-        assert!(
-            status(window)
-                .unwrap()
-                .contains("running in the background")
+        assert_eq!(
+            label_of(window, "proofread-list-more").as_deref(),
+            Some("More: commits, plugin runs. 1 plugin run running"),
+            "the menu shows from the Files tab that a run is going"
         );
     })
     .unwrap();
@@ -845,8 +882,9 @@ fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
     .unwrap();
     run(&mut off, handle, ANALYZER);
     wait_for_status(&mut off, handle, "added 3 findings");
-    off.update_window(handle, |_, window, _| {
-        let text = status(window).unwrap();
+    let said = status_line(&mut off, handle);
+    off.update_window(handle, |_, _, _| {
+        let text = said.clone().unwrap();
         assert_eq!(
             text,
             "Example analyzer: added 3 findings · 2 coverage marks were not recorded because \
@@ -878,8 +916,9 @@ fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
     // twice.
     run(&mut on, handle, ANALYZER);
     wait_for_status(&mut on, handle, "marked 2 files reviewed");
+    let said = status_line(&mut on, handle);
     on.update_window(handle, |_, window, _| {
-        let text = status(window).unwrap();
+        let text = said.clone().unwrap();
         assert!(
             text.contains("3 it contributed earlier were left as they are"),
             "{text}"
@@ -936,8 +975,9 @@ fn a_plugin_mark_is_named_in_the_row_the_header_and_the_total_and_never_replaces
 
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "marked 1 file reviewed");
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let text = status(window).unwrap();
+        let text = said.clone().unwrap();
         assert!(text.contains("1 file was already covered"), "{text}");
         assert_eq!(
             total(window).as_deref(),
@@ -1089,9 +1129,10 @@ fn a_result_that_arrives_after_update_review_writes_nothing_and_says_so(cx: &mut
     update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
     toggle_hold(cx, handle);
     wait_for_status(cx, handle, "result discarded");
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            status(window).as_deref(),
+            said.as_deref(),
             Some(
                 "Example analyzer: result discarded: the review moved to a newer comparison. \
                  Nothing was written."
@@ -1138,13 +1179,14 @@ fn a_result_that_arrives_after_the_comparison_mode_changed_writes_nothing(cx: &m
     });
     toggle_hold(cx, handle);
     wait_for_status(cx, handle, "result discarded");
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
-            status(window)
+            said.clone()
                 .unwrap()
                 .contains("the review moved to a newer comparison"),
             "{:?}",
-            status(window)
+            said.clone()
         );
         assert_nothing_written(&world, window);
     })
@@ -1166,9 +1208,10 @@ fn a_result_that_arrives_after_another_review_was_opened_writes_nothing_into_it(
     compare(cx, handle, "main", "extra");
     toggle_hold(cx, handle);
     wait_for_status(cx, handle, "result discarded");
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            status(window).as_deref(),
+            said.as_deref(),
             Some("Example analyzer: result discarded: another review was opened. Nothing was written.")
         );
         assert_eq!(draft_count(window), "Private draft, 0 private findings", "the other review's draft");
@@ -1202,8 +1245,15 @@ fn reopening_the_repository_clears_what_the_last_run_said_about_the_closed_revie
     .unwrap();
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(status(window), None, "the status described a closed review");
         assert!(window.try_find("proofread-branch-review").is_none());
+    })
+    .unwrap();
+    // The same review opened again says nothing of the run that was on the
+    // closed one.
+    compare(cx, handle, "main", "topic");
+    open_runs(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(status(window), None, "the status described a closed review");
     })
     .unwrap();
 }
@@ -1231,9 +1281,10 @@ fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
         &format!("proofread-plugin-unload/{ANALYZER_PLUGIN}"),
     );
     wait_for_status(cx, handle, "result discarded");
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            status(window).as_deref(),
+            said.as_deref(),
             Some(
                 "Example analyzer: result discarded: the plugin was disabled or unloaded before \
                  it answered. Nothing was written."
@@ -1277,6 +1328,7 @@ fn an_analyzer_that_fails_says_so_and_costs_the_review_nothing(cx: &mut TestAppC
 
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "failed");
+    open_runs(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let element = window.find("proofread-analyzer-status");
         assert_eq!(element.role(), Some(Role::Alert), "a failure is an alert");
@@ -1291,6 +1343,10 @@ fn an_analyzer_that_fails_says_so_and_costs_the_review_nothing(cx: &mut TestAppC
             !text.contains("\n") && !text.contains("main.js") && !text.contains("/tmp"),
             "no stack or local path in a reviewer's sentence: {text}"
         );
+    })
+    .unwrap();
+    show_files(cx, handle);
+    cx.update_window(handle, |_, window, _| {
         assert_eq!(draft_count(window), "Private draft, 1 private finding");
         assert!(total(window).is_some_and(|text| text.starts_with("0 of 5")));
     })
@@ -1306,8 +1362,9 @@ fn an_answer_that_breaks_the_contract_as_a_whole_is_refused_and_says_why(cx: &mu
     review_topic(cx, handle, &repository);
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "failed");
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let text = status(window).unwrap();
+        let text = said.clone().unwrap();
         assert!(
             text.contains(
                 "its result was refused: the result's schema is `proofread.analyzer-result/9`, \
@@ -1330,8 +1387,9 @@ fn items_that_break_the_contract_are_refused_one_by_one_and_the_rest_is_kept(
     review_topic(cx, handle, &repository);
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added 1 finding");
-    cx.update_window(handle, |_, window, _| {
-        let text = status(window).unwrap();
+    let said = status_line(cx, handle);
+    cx.update_window(handle, |_, _, _| {
+        let text = said.clone().unwrap();
         assert!(
             text.starts_with("Example analyzer: added 1 finding, marked 1 file reviewed · "),
             "{text}"
@@ -1515,7 +1573,7 @@ fn an_unapproved_analyzer_cannot_run_and_an_approved_one_can(cx: &mut TestAppCon
         );
     })
     .unwrap();
-    click(cx, handle, "proofread-analyzers-close");
+    show_files(cx, handle);
 
     approve(cx, handle, ANALYZER_PLUGIN);
     run(cx, handle, ANALYZER);
@@ -1529,7 +1587,7 @@ fn an_unapproved_analyzer_cannot_run_and_an_approved_one_can(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn the_chooser_names_where_a_bundled_analyzer_comes_from(cx: &mut TestAppContext) {
+fn the_view_names_where_a_bundled_analyzer_comes_from(cx: &mut TestAppContext) {
     let repository = Repository::new();
     let world = World::bundled();
     let handle = world.open(cx);
@@ -1554,21 +1612,24 @@ fn the_chooser_names_where_a_bundled_analyzer_comes_from(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn nothing_can_run_without_a_review_and_the_chooser_says_so(cx: &mut TestAppContext) {
+fn nothing_can_run_without_a_review_and_the_palette_says_so(cx: &mut TestAppContext) {
     let world = World::bundled();
     let handle = world.open(cx);
-    open_analyzers(cx, handle);
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
+        for (query, id) in [
+            ("run an analyzer", "run-analyzer"),
+            ("plugin runs", "plugin-runs"),
+        ] {
+            let label = support::command_label(window, cx, query, id)
+                .unwrap_or_else(|| panic!("the palette lists {id}"));
+            assert!(
+                label.contains("Private findings belong to a branch review or a pull request."),
+                "{id} says why it cannot be used: {label}"
+            );
+        }
         assert!(
-            label_of(window, "proofread-analyzers-blocked")
-                .unwrap()
-                .starts_with("Analyzers run on a branch review or a pull request.")
-        );
-        assert_eq!(
-            window
-                .find(format!("proofread-analyzer-run/{ANALYZER}"))
-                .disabled(),
-            Some(true)
+            window.try_find("proofread-analyzers").is_none(),
+            "there is no list column to show analyzers without a review"
         );
     })
     .unwrap();
@@ -1585,9 +1646,10 @@ fn a_rerun_does_not_duplicate_what_the_analyzer_already_contributed(cx: &mut Tes
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "nothing to add");
     show_draft(cx, handle);
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            status(window).as_deref(),
+            said.as_deref(),
             Some(
                 "Example analyzer: nothing to add · 3 it contributed earlier were left as they \
                  are · 2 files were already covered"
@@ -2184,9 +2246,10 @@ fn a_run_nothing_answers_ends_as_failed_and_a_later_answer_writes_nothing(cx: &m
     cx.executor()
         .advance_clock(proofread_extensions::ANALYSIS_TIMEOUT + std::time::Duration::from_secs(1));
     wait_for_status(cx, handle, "failed");
-    cx.update_window(handle, |_, window, _| {
+    let said = status_line(cx, handle);
+    cx.update_window(handle, |_, _, _| {
         assert_eq!(
-            status(window).as_deref(),
+            said.as_deref(),
             Some(
                 "Example analyzer: failed: it did not answer within 120 s. Your draft and the \
                  other plugins are untouched."
@@ -2197,8 +2260,9 @@ fn a_run_nothing_answers_ends_as_failed_and_a_later_answer_writes_nothing(cx: &m
     // The analyzer finally answers: the run is over, so nothing is written.
     toggle_hold(cx, handle);
     settle_frames(cx, handle);
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert!(status(window).unwrap().contains("did not answer"));
+        assert!(said.clone().unwrap().contains("did not answer"));
         assert_eq!(draft_count(window), "Private draft, 0 private findings");
     })
     .unwrap();
@@ -2212,10 +2276,11 @@ fn evolving() -> World {
     World::new(&[Package::example().mode("evolve")], &[])
 }
 
+/// Open the list of runs: the palette's Plugin runs…
 fn open_runs(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    press(cx, handle, "ctrl-alt-i");
+    support::run_command_via(cx, handle, "plugin runs");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-runs").is_some()
+        window.try_find("proofread-runs-heading").is_some()
     });
 }
 
@@ -2258,7 +2323,8 @@ fn preview_undo(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Inspect run `number`, preview its undo and confirm it, then close the dialog.
+/// Inspect run `number`, preview its undo and confirm it, then go back to the
+/// Files tab.
 fn undo_run(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
     inspect(cx, handle, number);
     preview_undo(cx, handle);
@@ -2266,7 +2332,7 @@ fn undo_run(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
     settle_until(cx, handle, |window| {
         window.try_find("proofread-inspect-undone/0").is_some()
     });
-    press(cx, handle, "escape");
+    show_files(cx, handle);
 }
 
 fn edit_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, words: &str) {
@@ -2414,7 +2480,7 @@ fn a_finding_the_reviewer_edited_is_not_overwritten_or_withdrawn_but_leaving_one
     .unwrap();
     // The reviewer removes it: it stays removed, and a withdrawal of it is
     // already done.
-    press(cx, handle, "escape");
+    show_files(cx, handle);
     click(cx, handle, &format!("proofread-draft-remove/{note}"));
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "Example analyzer: ");
@@ -2511,8 +2577,9 @@ fn a_withdrawal_of_a_key_it_never_contributed_or_another_plugins_is_refused_and_
         handle,
         "3 items were refused for breaking the analyzer contract",
     );
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let text = status(window).unwrap();
+        let text = said.clone().unwrap();
         assert!(
             text.contains("never contributed a finding with that key"),
             "{text}"
@@ -2653,8 +2720,9 @@ fn after_an_update_the_hold_ends_for_a_changed_file_and_stays_for_an_identical_o
     update_review(cx, handle, &repository, LIB_AFTER, "fn util() { 2 }\n");
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "marked 1 file reviewed");
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let text = status(window).unwrap();
+        let text = said.clone().unwrap();
         assert!(
             text.contains("1 file you unreviewed was left unreviewed"),
             "{text}"
@@ -2867,18 +2935,19 @@ fn undo_run_reverses_what_is_still_the_runs_and_keeps_what_the_reviewer_touched_
         );
     })
     .unwrap();
-    press(cx, handle, "escape");
+    show_files(cx, handle);
+    let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(row_with(window, "I will write this guide myself.").is_some());
         assert!(row_with(window, "A TODO was added").is_none());
         assert_eq!(draft_count(window), "Private draft, 1 private finding");
         let total = total(window).unwrap();
         assert_eq!(total, "1 of 5 reviewed · 1 by you", "{total}");
-        assert!(status(window).unwrap().starts_with(
+        assert!(said.clone().unwrap().starts_with(
             "Undid run 1 of Example analyzer: removed 2 findings, removed 1 coverage mark"
         ));
         assert!(
-            status(window)
+            said.clone()
                 .unwrap()
                 .ends_with("Nothing on GitHub was changed.")
         );
@@ -2931,7 +3000,7 @@ fn undoing_a_run_reverses_its_update_and_its_withdrawal_and_leaves_other_runs_al
         assert!(label_of(window, "proofread-undo-nothing").is_some());
     })
     .unwrap();
-    press(cx, handle, "escape");
+    show_files(cx, handle);
 
     undo_run(cx, handle, 2);
     cx.update_window(handle, |_, window, _| {
@@ -3025,7 +3094,7 @@ fn undo_works_after_an_update_a_restart_and_with_the_plugin_disabled(cx: &mut Te
     settle_until(&mut restarted, reopened, |window| {
         window.try_find("proofread-inspect-undone/0").is_some()
     });
-    press(&mut restarted, reopened, "escape");
+    show_files(&mut restarted, reopened);
     restarted
         .update_window(reopened, |_, window, _| {
             assert!(total(window).is_none_or(|text| !text.contains("Example analyzer")));
@@ -3070,7 +3139,7 @@ fn undoing_with_coverage_off_removes_the_runs_marks_and_says_exactly_that(cx: &m
         );
     })
     .unwrap();
-    press(cx, handle, "escape");
+    show_files(cx, handle);
     world.prefer("manual");
     let (mut on, handle) = world.restart(cx);
     let cx = &mut on;
@@ -3145,7 +3214,7 @@ fn a_sent_finding_is_kept_by_an_undo_which_changes_nothing_on_github(cx: &mut Te
     settle_until(cx, handle, |window| {
         window.try_find("proofread-inspect-undone/0").is_some()
     });
-    press(cx, handle, "escape");
+    show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(row_with(window, "A TODO was added").is_some());
         assert!(
@@ -3175,18 +3244,19 @@ fn the_keyboard_alone_opens_the_runs_inspects_one_and_undoes_it(cx: &mut TestApp
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
     mixed_run(cx, handle);
-    press(cx, handle, "ctrl-alt-i");
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-runs-inspect/1").is_some()
-    });
+    open_runs(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window
-                .try_find("proofread-runs-inspect/1")
+                .try_find(format!("proofread-analyzer-run/{ANALYZER}"))
                 .and_then(|e| e.focused()),
             Some(true),
-            "the keyboard starts on the newest run's Inspect"
+            "the keyboard starts on the first analyzer's Run"
         );
+    })
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        tab_to(window, cx, "proofread-runs-inspect/1")
     })
     .unwrap();
     press(cx, handle, "enter");
@@ -3226,14 +3296,13 @@ fn the_keyboard_alone_opens_the_runs_inspects_one_and_undoes_it(cx: &mut TestApp
     settle_until(cx, handle, |window| {
         window.try_find("proofread-inspect-undone/0").is_some()
     });
-    press(cx, handle, "escape");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(draft_count(window), "Private draft, 0 private findings");
     })
     .unwrap();
 }
 
-fn runs_dialog_fits_at(
+fn runs_view_fits_at(
     cx: &mut TestAppContext,
     size: impl FnOnce(&mut TestAppContext) -> gpui_kit::Size<gpui_kit::Pixels>,
 ) {
@@ -3247,10 +3316,12 @@ fn runs_dialog_fits_at(
     settle_frames(cx, handle);
     open_runs(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert!(
-            reachable(window, "proofread-runs-close"),
-            "Close at {size:?}"
-        );
+        for id in [
+            format!("proofread-analyzer-run/{ANALYZER}"),
+            "proofread-runs-inspect/1".to_owned(),
+        ] {
+            assert!(reachable(window, &id), "{id} at {size:?}");
+        }
     })
     .unwrap();
     click(cx, handle, "proofread-runs-inspect/1");
@@ -3260,22 +3331,14 @@ fn runs_dialog_fits_at(
             .is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        for id in [
-            "proofread-runs-back",
-            "proofread-runs-undo",
-            "proofread-runs-close",
-        ] {
+        for id in ["proofread-runs-back", "proofread-runs-undo"] {
             assert!(reachable(window, id), "{id} at {size:?}");
         }
     })
     .unwrap();
     preview_undo(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        for id in [
-            "proofread-runs-cancel",
-            "proofread-runs-confirm",
-            "proofread-runs-close",
-        ] {
+        for id in ["proofread-runs-cancel", "proofread-runs-confirm"] {
             assert!(reachable(window, id), "{id} at {size:?}");
         }
     })
@@ -3283,15 +3346,10 @@ fn runs_dialog_fits_at(
 }
 
 #[gpui_kit::test]
-fn the_runs_dialog_fits_at_1366_by_768(cx: &mut TestAppContext) {
-    runs_dialog_fits_at(cx, |_| {
+fn the_runs_view_fits_at_1366_by_768(cx: &mut TestAppContext) {
+    runs_view_fits_at(cx, |_| {
         gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.))
     });
-}
-
-#[gpui_kit::test]
-fn the_runs_dialog_fits_at_the_minimum_window(cx: &mut TestAppContext) {
-    runs_dialog_fits_at(cx, |cx| cx.update(|cx| proofread::min_window_size(cx)));
 }
 
 // ---------------------------------------------------------------------------
@@ -3316,10 +3374,14 @@ fn plugin_views_leave_the_diff_its_room_at(
     let repository = Repository::new();
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    let size = size(cx);
-    cx.simulate_window_resize(handle, size);
+    // The analyzer is run where the list column is; the window is then
+    // resized, because a window as small as the minimum gives the column's
+    // place to the diff until the narrow-window ticket moves Plugin runs into
+    // the diff bar's menu.
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added");
+    let size = size(cx);
+    cx.simulate_window_resize(handle, size);
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let pane = window.find("proofread-main-area").bounds();
@@ -3388,4 +3450,142 @@ fn two_plugin_views_leave_the_diff_half_the_pane_at_the_minimum_window(cx: &mut 
     plugin_views_leave_the_diff_its_room_at(cx, |cx| {
         cx.update(|cx| proofread::min_window_size(cx))
     });
+}
+
+// ---------------------------------------------------------------------------
+// The Plugin runs view in the list column
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn the_more_menu_shows_a_run_that_is_going_and_a_result_not_yet_seen(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-list-more").as_deref(),
+            Some("More: commits, plugin runs")
+        );
+        assert!(window.try_find("proofread-list-more-mark").is_none());
+    })
+    .unwrap();
+
+    hold(cx, handle);
+    run(cx, handle, ANALYZER);
+    show_files(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-list-more").as_deref(),
+            Some("More: commits, plugin runs. 1 plugin run running"),
+            "the menu says in words that a run is going"
+        );
+        assert!(
+            window.try_find("proofread-list-more-mark").is_some(),
+            "and carries a mark"
+        );
+        assert!(
+            window.try_find("proofread-analyzer-status").is_none(),
+            "nothing about the run is above the diff or in the Files tab"
+        );
+    })
+    .unwrap();
+
+    toggle_hold(cx, handle);
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-list-more").as_deref()
+            == Some("More: commits, plugin runs. 1 plugin run result not seen")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-list-more-mark").is_some());
+    })
+    .unwrap();
+
+    // Looking at the view is seeing the result.
+    open_runs(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            status(window).is_some_and(|text| text.contains("added 3 findings")),
+            "the line says what the run did"
+        );
+        assert_eq!(
+            label_of(window, "proofread-list-more").as_deref(),
+            Some("More: commits, plugin runs")
+        );
+        assert!(window.try_find("proofread-list-more-mark").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_more_menu_opens_the_view_and_a_failure_in_it_is_an_alert(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::new(&[Package::example().mode("throw")], &[]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-list-more", cx);
+        window.render_frame(cx);
+        window.within("popup-menu").click(1usize, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-analyzers").is_some()
+    });
+    click(cx, handle, &format!("proofread-analyzer-run/{ANALYZER}"));
+    settle_until(cx, handle, |window| {
+        status(window).is_some_and(|text| text.contains("failed"))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-analyzer-status").role(),
+            Some(Role::Alert),
+            "a failure is announced as an alert, in words"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_view_says_where_plugins_are_managed_when_no_analyzer_is_available(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = World::new(&[], &[]);
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    open_analyzers(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let said = label_of(window, "proofread-analyzers-none").expect("a line saying so");
+        assert!(said.starts_with("No analyzer is available."), "{said}");
+        assert!(
+            said.contains("Plugins") && said.contains("command palette"),
+            "{said}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_view_lists_the_runs_newest_first_under_the_analyzers(cx: &mut TestAppContext) {
+    let repository = Repository::new();
+    let world = evolving();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added 2 findings");
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "updated 1 finding, withdrew 1 finding");
+    open_runs(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let analyzer = window
+            .find(format!("proofread-analyzer/{ANALYZER}"))
+            .bounds();
+        let newest = window.find("proofread-run/2").bounds();
+        let oldest = window.find("proofread-run/1").bounds();
+        assert!(
+            analyzer.bottom() <= newest.top() && newest.bottom() <= oldest.top(),
+            "the analyzers, then the newest run, then the older: {analyzer:?} {newest:?} {oldest:?}"
+        );
+    })
+    .unwrap();
 }

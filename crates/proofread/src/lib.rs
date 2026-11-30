@@ -187,10 +187,6 @@ gpui_kit::actions!(
         /// Open Finish review: the panel that sends the findings ticked for
         /// GitHub, with a verdict, as a review.
         SubmitReview,
-        /// Choose a trusted analyzer to run on the review in the background.
-        OpenAnalyzers,
-        /// Inspect what each plugin run did to the review, and undo a run.
-        OpenRuns,
         /// Choose which changed files the list shows, from the filters that
         /// loaded plugins provide.
         OpenFileFilter,
@@ -507,11 +503,6 @@ pub fn init(cx: &mut App) {
         // A plugin's file filter narrows the changed-file list; it is chosen
         // here and "All files" is always the first choice.
         KeyBinding::new("ctrl-alt-j", OpenFileFilter, Some(WORKSPACE_KEY_CONTEXT)),
-        // Running a trusted analyzer is its own command: it starts background
-        // work the reviewer chose, and never publishes anything.
-        KeyBinding::new("ctrl-alt-a", OpenAnalyzers, Some(WORKSPACE_KEY_CONTEXT)),
-        // Inspecting a run is a separate chord from starting one.
-        KeyBinding::new("ctrl-alt-i", OpenRuns, Some(WORKSPACE_KEY_CONTEXT)),
         // Following a file is a workspace command because the file it acts on is
         // the one the detail pane shows, whichever pane owns focus.
         KeyBinding::new("ctrl-shift-f", FollowFile, Some(WORKSPACE_KEY_CONTEXT)),

@@ -1,13 +1,15 @@
 //! Running a trusted analyzer on the review on screen, in the background.
 //!
-//! The reviewer chooses an analyzer (Ctrl+Alt+A, or Analyzers… in the private
-//! draft) and presses Run. The run then proceeds without a dialog: the reviewer
-//! keeps reading, writing and navigating, and a quiet status line says it is
-//! running and then what it did. There is no prompt per item. What an analyzer
-//! adds is written to the private draft, attributed to it and selected for
-//! nothing, and its coverage marks go through the same rule as every other mark
-//! (so Off records none). If the review has moved to another comparison by the
-//! time the result arrives, nothing is written and the status says so.
+//! The reviewer presses an analyzer's Run in the Plugin runs view of the list
+//! column (the palette's Run an analyzer… opens it). The run then proceeds
+//! without a dialog: the reviewer keeps reading, writing and navigating, and one
+//! line of the view says it is running and then what it did, while the "more"
+//! menu shows that a run is going or has a result not yet seen. There is no
+//! prompt per item. What an analyzer adds is written to the private draft,
+//! attributed to it and selected for nothing, and its coverage marks go through
+//! the same rule as every other mark (so Off records none). If the review has
+//! moved to another comparison by the time the result arrives, nothing is
+//! written and the status says so.
 //!
 //! Nothing here selects a finding for a destination, chooses a verdict, submits
 //! or exports: the analyzer contract has no operation for those, and this module
@@ -16,11 +18,10 @@
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    dialog::Dialog,
 };
 use gpui_kit::{
     ClickEvent, ElementId, InteractiveElement as _, ParentElement as _, Role, Styled as _,
-    TestSupportExt as _, div, prelude::FluentBuilder as _,
+    TestSupportExt as _, div,
 };
 use proofread_extensions::{
     AnalysisEnd, AnalysisOutcome, AnalysisSubject, Analyzer, AnalyzerResult,
@@ -46,7 +47,9 @@ pub(super) struct AnalyzerUi {
     runs: Vec<ActiveAnalysis>,
     /// What the last run said, until another run says something else.
     status: Option<(String, bool)>,
-    dialog_open: bool,
+    /// Runs that ended while the Plugin runs view was not open, and whose
+    /// result the reviewer has therefore not seen.
+    unseen: usize,
     /// The keyboard focus of each analyzer's Run button, so the keyboard lands
     /// on the first and Enter runs the one that has it.
     focus: std::rc::Rc<std::cell::RefCell<Vec<(String, FocusHandle)>>>,
@@ -58,22 +61,38 @@ impl AnalyzerUi {
         self.status = Some((text, alert));
     }
 
+    /// What the last run said, and whether it is a failure.
+    pub(super) fn status(&self) -> Option<&(String, bool)> {
+        self.status.as_ref()
+    }
+
     /// Forget what the last run said, because its review is gone.
     pub(super) fn clear_status(&mut self) {
         self.status = None;
+        self.unseen = 0;
+    }
+
+    /// The reviewer has the Plugin runs view open: its results are seen.
+    pub(super) fn mark_seen(&mut self) {
+        self.unseen = 0;
+    }
+
+    /// How many runs are going, and how many ended unseen.
+    pub(super) fn activity(&self) -> (usize, usize) {
+        (self.runs.len(), self.unseen)
     }
 
     pub(super) fn new() -> Self {
         Self {
             runs: Vec::new(),
             status: None,
-            dialog_open: false,
+            unseen: 0,
             focus: std::rc::Rc::default(),
         }
     }
 
     /// The focus handle of `analyzer`'s Run button, made on first use.
-    fn handle_for(&self, analyzer: &str, cx: &mut App) -> FocusHandle {
+    pub(super) fn handle_for(&self, analyzer: &str, cx: &mut App) -> FocusHandle {
         let mut handles = self.focus.borrow_mut();
         if let Some((_, handle)) = handles.iter().find(|(held, _)| held == analyzer) {
             return handle.clone();
@@ -91,7 +110,7 @@ impl Proofread {
     }
 
     /// Why no analyzer can be run on what is on screen, when that is so.
-    fn analyzer_blocker(&self, cx: &App) -> Option<String> {
+    pub(super) fn analyzer_blocker(&self, cx: &App) -> Option<String> {
         if self.shown_scope(cx).is_none() || self.detail.read(cx).comparison().is_none() {
             return Some(
                 "Analyzers run on a branch review or a pull request. Open one, and wait for its \
@@ -102,7 +121,7 @@ impl Proofread {
         None
     }
 
-    fn analyzer_is_running(&self, id: &str) -> bool {
+    pub(super) fn analyzer_is_running(&self, id: &str) -> bool {
         self.review
             .analyzers
             .runs
@@ -110,57 +129,8 @@ impl Proofread {
             .any(|run| run.analyzer.id() == id)
     }
 
-    /// Open the chooser: every analyzer the loaded plugins provide, each with
-    /// its Run command. Running one closes the chooser and carries on in the
-    /// background.
-    pub(super) fn open_analyzers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_findings(cx);
-        if self.review.analyzers.dialog_open {
-            return;
-        }
-        if self.composer_open() || self.discussion_editor_open() {
-            self.review.findings.say(
-                "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \
-                 cancel it first; nothing is lost either way.",
-            );
-            cx.notify();
-            return;
-        }
-        self.review.analyzers.dialog_open = true;
-        let this = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let view = this.clone();
-            this.update(cx, |this, cx| this.render_analyzers(view, dialog, cx))
-        });
-        // The keyboard starts on the first analyzer's Run.
-        if let Some(first) = self.available_analyzers(cx).first() {
-            let handle = self.review.analyzers.handle_for(first.id(), cx);
-            handle.focus(window, cx);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn analyzers_dialog_is_open(&self) -> bool {
-        self.review.analyzers.dialog_open
-    }
-
-    /// Close the chooser to open the list of runs from it.
-    pub(super) fn close_analyzers_for_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_analyzers(window, cx);
-    }
-
-    fn close_analyzers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.review.analyzers.dialog_open {
-            self.review.analyzers.dialog_open = false;
-            window.close_dialog(cx);
-        }
-        self.detail_focus.focus(window, cx);
-        cx.notify();
-    }
-
     /// Run `id` on the review on screen, in the background.
-    pub(super) fn run_analyzer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_analyzers(window, cx);
+    pub(super) fn run_analyzer(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Err(why) = self.start_analyzer(id, cx) {
             self.review.analyzers.status = Some((why, true));
         }
@@ -334,6 +304,9 @@ impl Proofread {
                 }
             }
         }
+        if self.review.column.tab != ColumnTab::PluginRuns {
+            self.review.analyzers.unseen += 1;
+        }
         self.push_findings(cx);
         self.sync_coverage(cx);
     }
@@ -404,32 +377,6 @@ impl Proofread {
         }
     }
 
-    /// The quiet status of the last run, where the reviewer is looking.
-    pub(super) fn render_analyzer_status(&self, cx: &App) -> Option<gpui_kit::AnyElement> {
-        let (text, alert) = self.review.analyzers.status.clone()?;
-        let theme = cx.theme();
-        Some(
-            div()
-                .id("proofread-analyzer-status")
-                .role(if alert { Role::Alert } else { Role::Status })
-                .test_support()
-                .aria_label(text.clone())
-                .flex_shrink_0()
-                .px_3()
-                .py_1()
-                .border_b_1()
-                .border_color(theme.border)
-                .text_xs()
-                .text_color(if alert {
-                    theme.danger
-                } else {
-                    theme.muted_foreground
-                })
-                .child(text)
-                .into_any_element(),
-        )
-    }
-
     /// The Analyzers… button of the private draft's heading.
     pub(super) fn analyzers_button(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let count = self.available_analyzers(cx).len();
@@ -444,15 +391,19 @@ impl Proofread {
             })
             .tooltip(
                 "Run a trusted analyzer on this review in the background. Its findings are \
-                 private to you and in the selection like any finding of yours. Ctrl+Alt+A",
+                 private to you and in the selection like any finding of yours. Opens Plugin \
+                 runs in the list column",
             )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.open_analyzers(window, cx);
+                this.open_plugin_runs(window, cx);
             }))
             .into_any_element()
     }
 
-    fn render_analyzers(&self, this: Entity<Proofread>, dialog: Dialog, cx: &mut App) -> Dialog {
+    /// The analyzers of the Plugin runs view: what an analyzer is, why none can
+    /// be run when that is so, and each analyzer the loaded plugins provide with
+    /// its provider and its Run button.
+    pub(super) fn analyzers_section(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let analyzers = self.extensions.read(cx).analyzers();
         let handles: Vec<FocusHandle> = analyzers
             .iter()
@@ -467,63 +418,69 @@ impl Proofread {
         };
         let blocker = self.analyzer_blocker(cx);
         let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let note = |id: &'static str, text: String| {
+            div()
+                .id(id)
+                .role(Role::Status)
+                .test_support()
+                .aria_label(text.clone())
+                .min_w_0()
+                .whitespace_normal()
+                .text_xs()
+                .text_color(muted)
+                .child(text)
+        };
         let mut content = div()
             .id("proofread-analyzers")
             .test_support()
             .flex()
             .flex_col()
             .gap_2()
-            .min_w_0();
-        content = content.child(
-            div()
-                .id("proofread-analyzers-note")
-                .role(Role::Label)
-                .test_support()
-                .aria_label(
-                    "An analyzer is a plugin you trust with this review. It runs in the \
-                     background; you keep reading and writing.",
-                )
-                .min_w_0()
-                .whitespace_normal()
-                .text_sm()
-                .child(
-                    "An analyzer is a plugin you trust with this review. It runs in the \
-                     background while you keep reading and writing. What it adds is private to \
-                     you, attributed to it, and in the selection like any finding of yours: it \
-                     never sends anything, chooses a verdict or asks you about each item. Its coverage marks follow \
-                     your coverage setting and appear in the total under its name.",
-                ),
-        );
-        if analyzers.is_empty() {
-            content = content.child(
+            .min_w_0()
+            .child(
                 div()
-                    .id("proofread-analyzers-none")
-                    .role(Role::Status)
+                    .id("proofread-analyzers-heading")
+                    .role(Role::Heading)
                     .test_support()
-                    .aria_label("No analyzer is available.")
+                    .aria_label("Analyzers")
+                    .text_sm()
+                    .font_semibold()
+                    .child("Analyzers"),
+            )
+            .child(
+                div()
+                    .id("proofread-analyzers-note")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label(
+                        "An analyzer is a plugin you trust with this review. It runs in the \
+                         background; you keep reading and writing.",
+                    )
                     .min_w_0()
                     .whitespace_normal()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .child(
-                        "No analyzer is available. A plugin that provides one appears here once \
-                         it is bundled or you have approved it in Plugins.",
+                        "An analyzer is a plugin you trust with this review. It runs in the \
+                         background while you keep reading and writing. What it adds is private \
+                         to you, attributed to it, and in the selection like any finding of \
+                         yours: it never sends anything, chooses a verdict or asks you about \
+                         each item. Its coverage marks follow your coverage setting and appear \
+                         in the total under its name.",
                     ),
             );
+        if analyzers.is_empty() {
+            content = content.child(note(
+                "proofread-analyzers-none",
+                "No analyzer is available. A plugin that provides one appears here once it is \
+                 bundled or you have approved it. Plugins are managed in Plugins\u{2026}, from \
+                 the command palette (Ctrl+K)."
+                    .to_owned(),
+            ));
         }
         if let Some(why) = &blocker {
-            content = content.child(
-                div()
-                    .id("proofread-analyzers-blocked")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(why.clone())
-                    .min_w_0()
-                    .whitespace_normal()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(why.clone()),
-            );
+            content = content.child(note("proofread-analyzers-blocked", why.clone()));
         }
         for (index, analyzer) in analyzers.iter().enumerate() {
             let running = self.analyzer_is_running(analyzer.id());
@@ -535,15 +492,7 @@ impl Proofread {
                     analyzer.plugin()
                 )
             };
-            let disabled = running || blocker.is_some();
             let id = analyzer.id().to_owned();
-            let run = {
-                let this = this.clone();
-                let id = id.clone();
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    this.update(cx, |view, cx| view.run_analyzer(&id, window, cx));
-                }
-            };
             let label = format!("Run {}", analyzer.title());
             let button = Button::new(ElementId::Name(
                 format!("proofread-analyzer-run/{}", analyzer.id()).into(),
@@ -551,7 +500,7 @@ impl Proofread {
             .small()
             .outline()
             .label(label.clone())
-            .disabled(disabled)
+            .disabled(running || blocker.is_some())
             .accessibility_label(if running {
                 format!("{label}: already running")
             } else {
@@ -560,8 +509,10 @@ impl Proofread {
                      findings and coverage marks attributed to it"
                 )
             })
-            .on_click(run);
-            let button = button.track_focus(&handles[index]);
+            .track_focus(&handles[index])
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.run_analyzer(&id, cx);
+            }));
             content = content.child(
                 div()
                     .id(ElementId::Name(
@@ -573,6 +524,9 @@ impl Proofread {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(border)
                     .child(
                         div()
                             .min_w_0()
@@ -580,91 +534,11 @@ impl Proofread {
                             .flex()
                             .flex_col()
                             .child(div().text_sm().child(analyzer.title().to_owned()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(from),
-                            ),
+                            .child(div().text_xs().text_color(muted).child(from)),
                     )
-                    .child(button)
-                    .when(running, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("running"),
-                        )
-                    }),
+                    .child(button),
             );
         }
-        let close = {
-            let this = this.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                this.update(cx, |view, cx| view.close_analyzers(window, cx));
-            }
-        };
-        dialog
-            .title("Analyzers")
-            .child(content)
-            .on_ok({
-                // Enter runs the analyzer whose Run has the keyboard, or the
-                // first that can be run.
-                let this = this.clone();
-                let handles = self.review.analyzers.focus.clone();
-                let order: Vec<String> = analyzers
-                    .iter()
-                    .filter(|analyzer| !self.analyzer_is_running(analyzer.id()))
-                    .map(|analyzer| analyzer.id().to_owned())
-                    .collect();
-                let blocked = blocker.is_some();
-                move |_, window, cx| {
-                    if blocked {
-                        return false;
-                    }
-                    let focused = handles
-                        .borrow()
-                        .iter()
-                        .find(|(id, handle)| handle.is_focused(window) && order.contains(id))
-                        .map(|(id, _)| id.clone());
-                    if let Some(id) = focused.or_else(|| order.first().cloned()) {
-                        this.update(cx, |view, cx| view.run_analyzer(&id, window, cx));
-                    }
-                    false
-                }
-            })
-            .footer(
-                gpui_kit::base::h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("proofread-analyzers-runs")
-                            .small()
-                            .outline()
-                            .label("Plugin runs\u{2026}")
-                            .accessibility_label(
-                                "Plugin runs: inspect or undo what an analyzer did. Ctrl+Alt+I",
-                            )
-                            .on_click({
-                                let this = this.clone();
-                                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                                    this.update(cx, |view, cx| view.open_runs(window, cx));
-                                }
-                            }),
-                    )
-                    .child(
-                        Button::new("proofread-analyzers-close")
-                            .small()
-                            .ghost()
-                            .label("Close")
-                            .on_click(close),
-                    ),
-            )
-            .on_close(move |_, _, cx| {
-                this.update(cx, |view, cx| {
-                    view.review.analyzers.dialog_open = false;
-                    view.complete_deferred_close(cx);
-                });
-            })
+        content.into_any_element()
     }
 }

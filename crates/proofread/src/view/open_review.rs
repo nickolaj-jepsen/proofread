@@ -58,7 +58,7 @@ pub(super) struct OpenReview {
     pub(super) action: ActionUi,
     /// The trusted analyzers running on the review, and what the last said.
     pub(super) analyzers: AnalyzerUi,
-    /// The dialog that inspects and undoes plugin runs.
+    /// What the Plugin runs view shows of a run: the list, one run inspected, or its undo.
     pub(super) runs: RunsUi,
     /// Whether the description is shown under the band of a pull request in a
     /// source that lists several reviews, which has no list column to hold it.

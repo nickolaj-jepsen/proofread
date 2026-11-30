@@ -1,19 +1,18 @@
-//! Inspecting and undoing a plugin run.
+//! Inspecting and undoing a plugin run, in the Plugin runs view of the list
+//! column.
 //!
-//! **Plugin runs…** (Ctrl+Alt+I, or the button beside Analyzers…) lists every run
-//! kept with the draft of the review on screen. **Inspect** shows one run's
-//! effects one by one with their state now, and **Undo run…** shows exactly what
-//! will be undone and what will be kept, and why, before one explicit
-//! confirmation. An undo reverses only what is still attributable to the run
-//! and untouched since; it never selects, submits or exports anything, and it
-//! never reads or changes a publication record, so it cannot imply that
-//! anything was taken back from GitHub.
+//! The view lists every run kept with the draft of the review on screen, newest
+//! first. **Inspect** opens one run in the same column and shows its effects one
+//! by one with their state now, and **Undo run…** shows exactly what will be
+//! undone and what will be kept, and why, before one explicit confirmation. An
+//! undo reverses only what is still attributable to the run and untouched since;
+//! it never selects, submits or exports anything, and it never reads or changes a
+//! publication record, so it cannot imply that anything was taken back from
+//! GitHub.
 //!
-//! Keys inside the dialog: Tab and Shift+Tab move between the buttons, Space
-//! presses the focused one, and Enter does what the dialog's primary action is
-//! (inspect the focused run or the newest, open the undo preview, or confirm the
-//! undo) unless the focused button is Back or Cancel, which it presses. Esc
-//! closes the dialog; nothing is undone by closing it.
+//! Each of the three states has its own buttons in the column, with a way back:
+//! Back to runs from Inspect, Cancel from the undo preview. Nothing is undone by
+//! leaving the view.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,11 +20,10 @@ use std::rc::Rc;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    dialog::Dialog,
 };
 use gpui_kit::{
     ClickEvent, ElementId, InteractiveElement as _, ParentElement as _, Role, Styled as _,
-    TestSupportExt as _, div, rems,
+    TestSupportExt as _, div,
 };
 use proofread_review::{CoverageMode, FileId, ReviewDraft};
 
@@ -34,7 +32,7 @@ use crate::coverage::now;
 use crate::findings::{Finish, past};
 use crate::runs::{self, Plan, Step, World};
 
-/// What the dialog shows.
+/// What the runs part of the view shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RunsMode {
     List,
@@ -42,11 +40,10 @@ pub(super) enum RunsMode {
     Undo(u64),
 }
 
-/// What the workspace remembers about the runs dialog.
+/// What the workspace remembers about the runs part of the view.
 pub(super) struct RunsUi {
-    dialog_open: bool,
-    mode: RunsMode,
-    /// What the last undo could not do, shown in the dialog until it changes.
+    pub(super) mode: RunsMode,
+    /// What the last undo could not do, shown in the view until it changes.
     problem: Vec<String>,
     focus: Rc<RefCell<Vec<(String, FocusHandle)>>>,
 }
@@ -54,14 +51,19 @@ pub(super) struct RunsUi {
 impl RunsUi {
     pub(super) fn new() -> Self {
         Self {
-            dialog_open: false,
             mode: RunsMode::List,
             problem: Vec::new(),
             focus: Rc::default(),
         }
     }
 
-    fn handle_for(&self, name: &str, cx: &mut App) -> FocusHandle {
+    /// Show the list again, because the review that was inspected is gone.
+    pub(super) fn reset(&mut self) {
+        self.mode = RunsMode::List;
+        self.problem.clear();
+    }
+
+    pub(super) fn handle_for(&self, name: &str, cx: &mut App) -> FocusHandle {
         let mut handles = self.focus.borrow_mut();
         if let Some((_, handle)) = handles.iter().find(|(held, _)| held == name) {
             return handle.clone();
@@ -69,14 +71,6 @@ impl RunsUi {
         let handle = cx.focus_handle().tab_stop(true);
         handles.push((name.to_owned(), handle.clone()));
         handle
-    }
-
-    fn focused(&self, window: &Window) -> Option<String> {
-        self.focus
-            .borrow()
-            .iter()
-            .find(|(_, handle)| handle.is_focused(window))
-            .map(|(name, _)| name.clone())
     }
 }
 
@@ -110,62 +104,40 @@ impl Proofread {
         Some(read(draft, &world))
     }
 
-    /// Open the list of runs of the review on screen.
-    pub(super) fn open_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_findings(cx);
-        self.sync_coverage(cx);
-        if self.analyzers_dialog_is_open() {
-            self.close_analyzers_for_runs(window, cx);
-        }
-        if self.review.runs.dialog_open {
-            return;
-        }
-        if self.composer_open() || self.discussion_editor_open() {
-            self.review.findings.say(
-                "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \
-                 cancel it first; nothing is lost either way.",
-            );
-            cx.notify();
-            return;
-        }
-        self.review.runs.dialog_open = true;
-        self.review.runs.mode = RunsMode::List;
-        self.review.runs.problem.clear();
-        let this = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let view = this.clone();
-            this.update(cx, |this, cx| this.render_runs(view, dialog, cx))
-        });
-        self.focus_runs(window, cx);
-        cx.notify();
-    }
-
-    fn close_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.review.runs.dialog_open {
-            self.review.runs.dialog_open = false;
-            window.close_dialog(cx);
-        }
-        self.detail_focus.focus(window, cx);
-        cx.notify();
-    }
-
-    fn show_runs(&mut self, mode: RunsMode, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_runs(
+        &mut self,
+        mode: RunsMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.review.runs.mode = mode;
         self.review.runs.problem.clear();
         self.focus_runs(window, cx);
         cx.notify();
     }
 
-    /// Put the keyboard on the primary control of what the dialog shows.
-    fn focus_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Put the keyboard on the primary control of what the view shows: the
+    /// first analyzer's Run, else the newest run's Inspect, in the list.
+    pub(super) fn focus_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = match self.review.runs.mode {
-            RunsMode::List => self
-                .review
-                .findings
-                .draft()
-                .and_then(|draft| draft.runs().last())
-                .map(|run| format!("inspect/{}", run.number))
-                .unwrap_or_else(|| "close".to_owned()),
+            RunsMode::List => {
+                if let Some(first) = self.available_analyzers(cx).first() {
+                    let handle = self.review.analyzers.handle_for(first.id(), cx);
+                    handle.focus(window, cx);
+                    return;
+                }
+                let newest = self
+                    .review
+                    .findings
+                    .draft()
+                    .and_then(|draft| draft.runs().last())
+                    .map(|run| format!("inspect/{}", run.number));
+                let Some(name) = newest else {
+                    self.history_focus.focus(window, cx);
+                    return;
+                };
+                name
+            }
             RunsMode::Inspect(number) => {
                 let undone = self
                     .review
@@ -335,7 +307,12 @@ impl Proofread {
         cx.notify();
     }
 
-    fn text_line(id: String, text: String, muted: bool, cx: &App) -> gpui_kit::AnyElement {
+    pub(super) fn text_line(
+        id: String,
+        text: String,
+        muted: bool,
+        cx: &App,
+    ) -> gpui_kit::AnyElement {
         let theme = cx.theme();
         div()
             .id(ElementId::Name(id.into()))
@@ -354,7 +331,10 @@ impl Proofread {
             .into_any_element()
     }
 
-    fn render_runs(&self, this: Entity<Proofread>, dialog: Dialog, cx: &mut App) -> Dialog {
+    /// The runs part of the Plugin runs view: the list of runs kept with the
+    /// review, or one run inspected, or the undo preview of one; and, for the
+    /// last two, the buttons that go back or go on, which stay in view.
+    pub(super) fn runs_section(&self, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
         let mode = self.review.runs.mode;
         let mut content = div()
             .id("proofread-runs")
@@ -363,9 +343,7 @@ impl Proofread {
             .flex_col()
             .gap_2()
             .min_w_0();
-        let mut footer = gpui_kit::base::h_flex().justify_end().gap_2();
-        let title;
-        let button = |name: &str, label: &str, access: String, cx: &mut App| {
+        let button = |name: &str, label: &str, access: String, cx: &mut Context<Self>| {
             let handle = self.review.runs.handle_for(name, cx);
             Button::new(ElementId::Name(format!("proofread-runs-{name}").into()))
                 .small()
@@ -374,21 +352,40 @@ impl Proofread {
                 .accessibility_label(access)
                 .track_focus(&handle)
         };
+        let view = cx.entity();
+        let to = move |mode: RunsMode| {
+            let view = view.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| this.show_runs(mode, window, cx));
+            }
+        };
+        let mut actions: Option<AnyElement> = None;
         let no_review = self.review.findings.draft().is_none();
         match mode {
             RunsMode::List => {
-                title = "Plugin runs".to_owned();
-                content = content.child(Self::text_line(
-                    "proofread-runs-note".to_owned(),
-                    format!(
-                        "Every run of a trusted analyzer on this review, newest first. Inspect shows \
-                     what a run did and where each effect stands now; Undo run reverses what is \
-                     still its own as one action. Nothing here changes anything on {}.",
-                        self.hint_provider_title(cx)
-                    ),
-                    true,
-                    cx,
-                ));
+                content = content
+                    .child(
+                        div()
+                            .id("proofread-runs-heading")
+                            .role(Role::Heading)
+                            .test_support()
+                            .aria_label("Runs")
+                            .text_sm()
+                            .font_semibold()
+                            .child("Runs"),
+                    )
+                    .child(Self::text_line(
+                        "proofread-runs-note".to_owned(),
+                        format!(
+                            "Every run of a trusted analyzer on this review, newest first. \
+                             Inspect shows what a run did and where each effect stands now; Undo \
+                             run reverses what is still its own as one action. Nothing here \
+                             changes anything on {}.",
+                            self.hint_provider_title(cx)
+                        ),
+                        true,
+                        cx,
+                    ));
                 let rows: Vec<_> = self
                     .review
                     .findings
@@ -401,7 +398,7 @@ impl Proofread {
                         if no_review {
                             "Open a review to see its plugin runs.".to_owned()
                         } else {
-                            "No plugin has run on this review yet. Ctrl+Alt+A starts an analyzer."
+                            "No plugin has run on this review yet. Press an analyzer's Run."
                                 .to_owned()
                         },
                         true,
@@ -411,21 +408,13 @@ impl Proofread {
                 for run in rows {
                     let number = run.number;
                     let row_text = runs::row(&run);
-                    let inspect = {
-                        let this = this.clone();
-                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            this.update(cx, |view, cx| {
-                                view.show_runs(RunsMode::Inspect(number), window, cx)
-                            });
-                        }
-                    };
                     let inspect_button = button(
                         &format!("inspect/{number}"),
                         "Inspect",
                         format!("Inspect run {number} of {}", run.title),
                         cx,
                     )
-                    .on_click(inspect);
+                    .on_click(to(RunsMode::Inspect(number)));
                     content = content.child(
                         div()
                             .id(ElementId::Name(format!("proofread-run/{number}").into()))
@@ -456,36 +445,45 @@ impl Proofread {
                     })
                     .flatten();
                 let Some((run, inspection)) = inspection else {
-                    title = "Plugin runs".to_owned();
                     content = content.child(Self::text_line(
                         "proofread-runs-missing".to_owned(),
                         "That run is no longer kept.".to_owned(),
                         true,
                         cx,
                     ));
-                    return dialog.title(title).child(content).footer(footer).on_close(
-                        move |_, _, cx| {
-                            this.update(cx, |view, cx| {
-                                view.review.runs.dialog_open = false;
-                                view.complete_deferred_close(cx);
-                            });
-                        },
-                    );
+                    let back = button(
+                        "back",
+                        "Back to runs",
+                        "Back to the list of runs".to_owned(),
+                        cx,
+                    )
+                    .on_click(to(RunsMode::List));
+                    return (content.into_any_element(), Some(back.into_any_element()));
                 };
                 if let RunsMode::Undo(_) = mode {
-                    title = format!("Undo run {number} of {}?", run.title);
                     let plan = self.undo_plan(number, cx).unwrap_or_default();
                     let off = self.review.coverage.mode() == CoverageMode::Off;
-                    content = content.child(Self::text_line(
-                        "proofread-undo-intro".to_owned(),
-                        "This is one action: it reverses together everything below that is still \
-                         attributable to this run and that you have not touched since. It never \
-                         selects, submits or exports anything, and it does not change your own \
-                         work or any other run."
-                            .to_owned(),
-                        true,
-                        cx,
-                    ));
+                    content = content
+                        .child(
+                            div()
+                                .id("proofread-undo-heading")
+                                .role(Role::Heading)
+                                .test_support()
+                                .aria_label(format!("Undo run {number} of {}?", run.title))
+                                .text_sm()
+                                .font_semibold()
+                                .child(format!("Undo run {number} of {}?", run.title)),
+                        )
+                        .child(Self::text_line(
+                            "proofread-undo-intro".to_owned(),
+                            "This is one action: it reverses together everything below that is \
+                             still attributable to this run and that you have not touched since. \
+                             It never selects, submits or exports anything, and it does not \
+                             change your own work or any other run."
+                                .to_owned(),
+                            true,
+                            cx,
+                        ));
                     for (index, line) in self.review.runs.problem.iter().enumerate() {
                         content = content.child(Self::text_line(
                             format!("proofread-undo-problem/{index}"),
@@ -524,7 +522,8 @@ impl Proofread {
                             format!(
                                 "Coverage is off. {} this run made will be removed from the \
                                  review's record anyway, because undoing a run is not collecting \
-                                 coverage; you will not see them go until you turn coverage back on.",
+                                 coverage; you will not see them go until you turn coverage back \
+                                 on.",
                                 plural(plan.mark_files().len(), "mark", "marks")
                             ),
                             false,
@@ -577,45 +576,49 @@ impl Proofread {
                         true,
                         cx,
                     ));
-                    let confirm = {
-                        let this = this.clone();
-                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            this.update(cx, |view, cx| view.undo_run(number, window, cx));
-                        }
-                    };
-                    let cancel = {
-                        let this = this.clone();
-                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            this.update(cx, |view, cx| {
-                                view.show_runs(RunsMode::Inspect(number), window, cx)
-                            });
-                        }
-                    };
-                    footer = footer
-                        .child(
-                            button(
-                                "cancel",
-                                "Cancel",
-                                "Cancel: go back to the run without undoing anything".to_owned(),
-                                cx,
+                    let confirm = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.undo_run(number, window, cx)
+                    });
+                    actions = Some(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                button(
+                                    "cancel",
+                                    "Cancel",
+                                    "Cancel: go back to the run without undoing anything"
+                                        .to_owned(),
+                                    cx,
+                                )
+                                .on_click(to(RunsMode::Inspect(number))),
                             )
-                            .on_click(cancel),
-                        )
-                        .child(
-                            button(
-                                "confirm",
-                                "Undo run",
-                                format!(
-                                    "Undo run {number}: reverse what is listed as undone, in one \
-                                     action. Enter also confirms"
-                                ),
-                                cx,
+                            .child(
+                                button(
+                                    "confirm",
+                                    "Undo run",
+                                    format!(
+                                        "Undo run {number}: reverse what is listed as undone, in \
+                                         one action"
+                                    ),
+                                    cx,
+                                )
+                                .disabled(plan.is_empty())
+                                .on_click(confirm),
                             )
-                            .disabled(plan.is_empty())
-                            .on_click(confirm),
-                        );
+                            .into_any_element(),
+                    );
                 } else {
-                    title = inspection.heading.clone();
+                    content = content.child(
+                        div()
+                            .id("proofread-inspect-heading")
+                            .role(Role::Heading)
+                            .test_support()
+                            .aria_label(inspection.heading.clone())
+                            .text_sm()
+                            .font_semibold()
+                            .child(inspection.heading.clone()),
+                    );
                     for (index, fact) in inspection.facts.iter().enumerate() {
                         content = content.child(Self::text_line(
                             format!("proofread-inspect-fact/{index}"),
@@ -710,141 +713,50 @@ impl Proofread {
                             ));
                         }
                     }
-                    let back = {
-                        let this = this.clone();
-                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            this.update(cx, |view, cx| view.show_runs(RunsMode::List, window, cx));
-                        }
-                    };
-                    let undo = {
-                        let this = this.clone();
-                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            this.update(cx, |view, cx| {
-                                view.show_runs(RunsMode::Undo(number), window, cx)
-                            });
-                        }
-                    };
                     let undone = run.undone.is_some();
-                    footer = footer
-                        .child(
-                            button(
-                                "back",
-                                "Back to runs",
-                                "Back to the list of runs".to_owned(),
-                                cx,
+                    actions = Some(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                button(
+                                    "back",
+                                    "Back to runs",
+                                    "Back to the list of runs".to_owned(),
+                                    cx,
+                                )
+                                .on_click(to(RunsMode::List)),
                             )
-                            .on_click(back),
-                        )
-                        .child(
-                            button(
-                                "undo",
-                                if undone {
-                                    "Already undone"
-                                } else {
-                                    "Undo run\u{2026}"
-                                },
-                                if undone {
-                                    format!(
-                                        "Run {number} was already undone; it cannot be undone again"
-                                    )
-                                } else {
-                                    format!(
-                                        "Undo run {number}: show what would be undone and kept, \
-                                         then ask for confirmation"
-                                    )
-                                },
-                                cx,
+                            .child(
+                                button(
+                                    "undo",
+                                    if undone {
+                                        "Already undone"
+                                    } else {
+                                        "Undo run\u{2026}"
+                                    },
+                                    if undone {
+                                        format!(
+                                            "Run {number} was already undone; it cannot be \
+                                             undone again"
+                                        )
+                                    } else {
+                                        format!(
+                                            "Undo run {number}: show what would be undone and \
+                                             kept, then ask for confirmation"
+                                        )
+                                    },
+                                    cx,
+                                )
+                                .disabled(undone)
+                                .on_click(to(RunsMode::Undo(number))),
                             )
-                            .disabled(undone)
-                            .on_click(undo),
-                        );
+                            .into_any_element(),
+                    );
                 }
             }
         }
-        let close = {
-            let this = this.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                this.update(cx, |view, cx| view.close_runs(window, cx));
-            }
-        };
-        let close_handle = self.review.runs.handle_for("close", cx);
-        footer = footer.child(
-            Button::new("proofread-runs-close")
-                .small()
-                .ghost()
-                .label("Close")
-                .accessibility_label("Close the list of plugin runs")
-                .track_focus(&close_handle)
-                .on_click(close),
-        );
-        let newest = self
-            .review
-            .findings
-            .draft()
-            .and_then(|draft| draft.runs().last())
-            .map(|run| run.number);
-        let focus = self.review.runs.focus.clone();
-        dialog
-            .title(title)
-            .child(
-                div()
-                    .max_h(rems(30.))
-                    .overflow_y_scrollbar()
-                    .min_w_0()
-                    .child(content),
-            )
-            .on_ok({
-                let this = this.clone();
-                move |_, window, cx| {
-                    let focused = focus
-                        .borrow()
-                        .iter()
-                        .find(|(_, handle)| handle.is_focused(window))
-                        .map(|(name, _)| name.clone());
-                    this.update(cx, |view, cx| {
-                        let focused = focused.or_else(|| view.review.runs.focused(window));
-                        match (view.review.runs.mode, focused.as_deref()) {
-                            (_, Some("close")) => view.close_runs(window, cx),
-                            (RunsMode::List, Some(name)) if name.starts_with("inspect/") => {
-                                if let Ok(number) = name["inspect/".len()..].parse() {
-                                    view.show_runs(RunsMode::Inspect(number), window, cx);
-                                }
-                            }
-                            (RunsMode::List, _) => {
-                                if let Some(number) = newest {
-                                    view.show_runs(RunsMode::Inspect(number), window, cx);
-                                }
-                            }
-                            (RunsMode::Inspect(_), Some("back")) => {
-                                view.show_runs(RunsMode::List, window, cx)
-                            }
-                            (RunsMode::Inspect(number), _) => {
-                                let undone = view
-                                    .review
-                                    .findings
-                                    .draft()
-                                    .and_then(|draft| draft.run(number))
-                                    .is_some_and(|run| run.undone.is_some());
-                                if !undone {
-                                    view.show_runs(RunsMode::Undo(number), window, cx);
-                                }
-                            }
-                            (RunsMode::Undo(number), Some("cancel")) => {
-                                view.show_runs(RunsMode::Inspect(number), window, cx)
-                            }
-                            (RunsMode::Undo(number), _) => view.undo_run(number, window, cx),
-                        }
-                    });
-                    false
-                }
-            })
-            .footer(footer)
-            .on_close(move |_, _, cx| {
-                this.update(cx, |view, cx| {
-                    view.review.runs.dialog_open = false;
-                    view.complete_deferred_close(cx);
-                });
-            })
+        (content.into_any_element(), actions)
     }
 
     /// The Plugin runs… button beside Analyzers… in the private draft's heading.
@@ -863,10 +775,10 @@ impl Proofread {
             ))
             .tooltip(
                 "Inspect what each plugin run did to this review and undo a run as one action. \
-                 Ctrl+Alt+I",
+                 Opens Plugin runs in the list column",
             )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.open_runs(window, cx);
+                this.open_plugin_runs(window, cx);
             }))
             .into_any_element()
     }

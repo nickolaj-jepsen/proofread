@@ -76,6 +76,7 @@ mod finish;
 mod finish_handoff;
 mod finish_history;
 mod open_review;
+mod plugin_runs;
 mod pull_request;
 mod reading;
 mod resume;
@@ -4513,7 +4514,6 @@ impl Proofread {
                 .min_h_0()
                 .children(self.render_resume_notice(cx))
                 .child(self.render_metadata(&entry, cx))
-                .children(self.render_analyzer_status(cx))
                 .children(self.render_draft_panel(window, cx))
                 .children(self.render_discussion_notice(cx))
                 .child(self.comparison_region(window))
