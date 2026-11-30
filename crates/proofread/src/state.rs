@@ -193,6 +193,10 @@ pub(crate) struct SavedWorkspace {
     /// across reviews.
     sidebar_width_rem: Option<f32>,
     sidebar_collapsed: bool,
+    /// How the reviewer reads a diff, across reviews: one file at a time
+    /// instead of every file in one scroll, and side by side instead of unified.
+    single_file: bool,
+    split: bool,
     review: Option<SavedReview>,
 }
 
@@ -233,8 +237,27 @@ impl SavedWorkspace {
                 .map(|width| width.clamp(MIN_SANE_HISTORY_WIDTH_REM, MAX_SANE_HISTORY_WIDTH_REM)),
             sidebar_width_rem: None,
             sidebar_collapsed: false,
+            single_file: false,
+            split: false,
             review: None,
         }
+    }
+
+    /// The same state remembering how the reviewer reads a diff.
+    pub(crate) fn with_reading(mut self, single_file: bool, split: bool) -> Self {
+        self.single_file = single_file;
+        self.split = split;
+        self
+    }
+
+    /// Whether the reviewer chose one file at a time.
+    pub(crate) fn single_file(&self) -> bool {
+        self.single_file
+    }
+
+    /// Whether the reviewer chose a split diff.
+    pub(crate) fn split(&self) -> bool {
+        self.split
     }
 
     /// The same state remembering the repository sidebar's width and whether it
@@ -678,6 +701,11 @@ struct LayoutField {
     sidebar_width_rem: Option<f32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     sidebar_collapsed: bool,
+    /// Absent means the defaults: every file in one scroll, unified.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    single_file: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    split: bool,
 }
 
 impl Document {
@@ -699,11 +727,15 @@ impl Document {
             }),
             layout: (saved.history_width_rem.is_some()
                 || saved.sidebar_width_rem.is_some()
-                || saved.sidebar_collapsed)
+                || saved.sidebar_collapsed
+                || saved.single_file
+                || saved.split)
                 .then_some(LayoutField {
                     history_width_rem: saved.history_width_rem,
                     sidebar_width_rem: saved.sidebar_width_rem,
                     sidebar_collapsed: saved.sidebar_collapsed,
+                    single_file: saved.single_file,
+                    split: saved.split,
                 }),
             review: saved.review.as_ref().map(ReviewField::of),
         }
@@ -727,12 +759,15 @@ impl Document {
             .active
             .filter(|entry| bounded(&entry.repository) && usable_path(&entry.worktree))
             .map(|entry| SavedWorktree::new(entry.repository, PathBuf::from(entry.worktree)));
-        let (history_width_rem, sidebar_width_rem, sidebar_collapsed) =
-            self.layout.map_or((None, None, false), |layout| {
+        let (history_width_rem, sidebar_width_rem, sidebar_collapsed, single_file, split) = self
+            .layout
+            .map_or((None, None, false, false, false), |layout| {
                 (
                     valid_width(layout.history_width_rem),
                     valid_width(layout.sidebar_width_rem),
                     layout.sidebar_collapsed,
+                    layout.single_file,
+                    layout.split,
                 )
             });
         let review = self.review.and_then(ReviewField::into_review);
@@ -742,6 +777,8 @@ impl Document {
             history_width_rem,
             sidebar_width_rem,
             sidebar_collapsed,
+            single_file,
+            split,
             review,
         }
     }
@@ -1158,6 +1195,33 @@ mod tests {
         assert_eq!(loaded.history_width_rem(), Some(30.));
         assert_eq!(loaded.sidebar_width_rem(), None);
         assert!(!loaded.sidebar_collapsed());
+    }
+
+    /// How the reviewer reads is remembered with the layout, and a file from
+    /// before it loads with every file in one scroll, unified.
+    #[test]
+    fn how_the_reviewer_reads_is_remembered_and_defaults_to_one_scroll_unified() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let path = directory.path().join("workspace.json");
+        let store = StateStore::at(&path);
+        store
+            .save(&SavedWorkspace::default().with_reading(true, true))
+            .expect("a write");
+        let loaded = store.load();
+        assert!(loaded.single_file() && loaded.split());
+        store
+            .save(&SavedWorkspace::default().with_reading(false, true))
+            .expect("a write");
+        let loaded = store.load();
+        assert!(!loaded.single_file() && loaded.split());
+
+        std::fs::write(
+            &path,
+            "{\"version\":2,\"layout\":{\"history_width_rem\":30}}",
+        )
+        .expect("a file from before the choices");
+        let loaded = store.load();
+        assert!(!loaded.single_file() && !loaded.split());
     }
 
     /// Supplemental: a file written before reviews were remembered still loads,
