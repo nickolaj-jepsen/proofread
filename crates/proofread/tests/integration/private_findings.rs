@@ -2781,6 +2781,60 @@ mod composer {
         let text = std::fs::read_to_string(&drafts[0]).expect("the draft");
         assert!(text.contains("Half a thought"), "{text}");
     }
+
+    #[gpui_kit::test]
+    fn tab_leaves_the_text_to_discard_and_shift_tab_comes_back_and_enter_discards(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(1260.), gpui_kit::px(1400.)),
+        );
+        press(cx, handle, "c");
+        write(cx, handle, "Words to throw away");
+        // Tab does not type a tab: it reaches the composer's controls, and
+        // Shift+Tab goes back to the text.
+        press(cx, handle, "tab");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(input_of(window).as_deref(), Some("Words to throw away"));
+            assert_ne!(
+                finding_input(window).and_then(|input| input.focused()),
+                Some(true),
+                "the keyboard left the text"
+            );
+        })
+        .expect("after tab");
+        press(cx, handle, "shift-tab");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                finding_input(window).and_then(|input| input.focused()),
+                Some(true),
+                "Shift+Tab returns to the text"
+            );
+        })
+        .expect("after shift-tab");
+        // Discard is reached on purpose, and pressed on purpose.
+        cx.update_window(handle, |_, window, cx| {
+            tab_to(window, cx, "proofread-composer-discard")
+        })
+        .expect("tab to discard");
+        press(cx, handle, "enter");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-composer").is_none(), "closed");
+            assert!(
+                !sees_part(window, "A draft finding is waiting"),
+                "the kept text is gone"
+            );
+        })
+        .expect("discarded");
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(input_of(window).as_deref(), Some(""), "nothing is offered");
+        })
+        .expect("empty");
+    }
 }
 
 /// Finding cards: where each one hangs, what it says and how it is reached.

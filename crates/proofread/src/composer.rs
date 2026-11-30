@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
-    input::{Escape, Textarea, TextareaState},
+    input::{Escape, IndentInline, OutdentInline, Textarea, TextareaState},
     kbd::Kbd,
 };
 use gpui_kit::{
@@ -222,11 +222,25 @@ pub(crate) fn render(
                 .truncate()
                 .child(quoted)
         }))
+        // A finding has no use for a tab character, so Tab and Shift+Tab leave
+        // the field for the next and the previous control (Discard and Save
+        // after it, the scope switch before it).
         .child(
-            Textarea::new(&view.input)
-                .accessibility_id("proofread-composer-text")
-                .aria_label("Finding text")
-                .h(rems(6.)),
+            div()
+                .capture_action(|_: &IndentInline, window, cx| {
+                    window.focus_next(cx);
+                    cx.stop_propagation();
+                })
+                .capture_action(|_: &OutdentInline, window, cx| {
+                    window.focus_prev(cx);
+                    cx.stop_propagation();
+                })
+                .child(
+                    Textarea::new(&view.input)
+                        .accessibility_id("proofread-composer-text")
+                        .aria_label("Finding text")
+                        .h(rems(6.)),
+                ),
         )
         .children(view.problem.clone().map(|problem| {
             div()
