@@ -37,8 +37,6 @@ impl Proofread {
     /// The body of the Plugin runs tab.
     pub(super) fn plugin_runs_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut body = div()
-            .id("proofread-plugin-runs-tab")
-            .test_support()
             .flex()
             .flex_col()
             .gap_3()
@@ -55,6 +53,8 @@ impl Proofread {
         }
         let (runs, actions) = self.runs_section(cx);
         div()
+            .id("proofread-plugin-runs-tab")
+            .test_support()
             .flex()
             .flex_col()
             .flex_1()

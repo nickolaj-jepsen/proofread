@@ -4275,11 +4275,10 @@ fn the_plugin_runs_view_is_restored_as_the_open_tab_after_a_restart(cx: &mut Tes
     open_reading_repository(cx, handle, reading.path());
     review_and_mark(cx, handle, "topic", NOW);
     support::run_command_via(cx, handle, "plugin runs");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-plugin-runs-tab").is_some()
+    });
     cx.update_window(handle, |_, window, _| {
-        assert!(
-            window.try_find("proofread-plugin-runs-tab").is_some(),
-            "the palette's Plugin runs opens the view in the column"
-        );
         assert!(
             window
                 .find_all_by_role(Role::Tab)
