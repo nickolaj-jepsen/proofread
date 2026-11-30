@@ -4452,4 +4452,54 @@ mod narrow_window {
         })
         .expect("chords");
     }
+
+    #[gpui_kit::test]
+    fn the_narrow_window_draws_unified_and_the_split_comes_back_when_it_widens(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = reader_repo();
+        let handle = review_reader_repo(cx, &fixture);
+        let lines = |window: &Window| {
+            window
+                .find_all_by_label("line 1")
+                .iter()
+                .filter(|line| line.visible())
+                .count()
+        };
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-diff-layout-split", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(
+                lines(window),
+                2,
+                "side by side, a context line is drawn twice"
+            );
+        })
+        .expect("split");
+        at_minimum(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                lines(window),
+                1,
+                "narrow: unified, even where two columns would fit"
+            );
+        })
+        .expect("narrow");
+        // The `v` key still flips the remembered choice, which the menu shows.
+        cx.update_window(handle, |_, window, cx| {
+            window.press("v", cx);
+            window.render_frame(cx);
+            assert_eq!(lines(window), 1, "still unified");
+            window.press("v", cx);
+            window.render_frame(cx);
+        })
+        .expect("v");
+        cx.simulate_window_resize(handle, size(px(1366.), px(768.)));
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(lines(window), 2, "wide again: split, as chosen");
+        })
+        .expect("wide again");
+    }
 }
