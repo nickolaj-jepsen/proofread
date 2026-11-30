@@ -38,7 +38,7 @@ The step in which the reviewer picks one destination for a review's findings and
 The reviewer's choice, made when sharing, of which findings go to one destination, such as a GitHub review. It starts as every finding not already sent there, the reviewer leaves findings out, and each destination keeps its own with the draft; choosing a finding copies nothing out of the draft. A line finding that is unmatched cannot be selected for a forge review, because it has no line to be published on, but it can be selected for an agent handoff, which quotes what it was written on.
 
 **Submission**:
-The one GitHub review a reviewer sends from a pull request: the selected findings, a summary and a verdict, attached to the head the review is pinned to. It is previewed from the prepared request, sent only after confirmation, and paused when the pull request has moved. A failed or uncertain submission is never shown as sent.
+The one GitHub review a reviewer sends from a pull request: the selected findings, a summary and a verdict, attached to the head the review is pinned to. It is shown in the Finish review panel from the prepared request, sent only when the reviewer presses the send button, and paused when the pull request has moved. A failed or uncertain submission is never shown as sent.
 
 **Published copy**:
 What a submission actually sent, kept as a record on this device: the exact summary and comments, the verdict, the pull request, the revisions it was attached to, the account and the time. It is separate from the private finding it came from, so editing or removing the finding leaves it as sent. Deleting a finding or a record retracts nothing on GitHub.
