@@ -1310,7 +1310,7 @@ impl Proofread {
                                         Some(why) => why.clone(),
                                         None => format!(
                                             "Submit the selected findings and a verdict as a \
-                                             {provider} review. Ctrl+Alt+S"
+                                             {provider} review · press s"
                                         ),
                                     })
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {

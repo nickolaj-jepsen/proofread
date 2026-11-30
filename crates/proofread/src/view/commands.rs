@@ -231,6 +231,14 @@ fn submit(this: &Proofread, _: &App) -> Option<String> {
         .then(|| "Open a pull request first.".to_owned())
 }
 
+fn finish_open_reason(this: &Proofread, _: &App) -> Option<String> {
+    this.finish_is_closed_reason()
+}
+
+fn can_send(this: &Proofread, cx: &App) -> Option<String> {
+    this.send_unavailable(cx)
+}
+
 fn publications(this: &Proofread, _: &App) -> Option<String> {
     (!this.is_forge_review() || this.review.findings.draft().is_none())
         .then(|| "The publication history belongs to a pull request.".to_owned())
@@ -406,6 +414,14 @@ commands! {
         |this, _, cx| this.check_for_revisions(true, cx);
     "submit-review", "Finish review…", [SubmitReview], submit,
         |this, window, cx| this.open_submission(window, cx);
+    "verdict-comment", "Verdict: Comment", [ChooseCommentVerdict], finish_open_reason,
+        |this, _, cx| this.choose_verdict(proofread_review::Verdict::Comment, cx);
+    "verdict-approve", "Verdict: Approve", [ChooseApproveVerdict], finish_open_reason,
+        |this, _, cx| this.choose_verdict(proofread_review::Verdict::Approve, cx);
+    "verdict-request-changes", "Verdict: Request changes", [ChooseRequestChangesVerdict], finish_open_reason,
+        |this, _, cx| this.choose_verdict(proofread_review::Verdict::RequestChanges, cx);
+    "send-review", "Send the review", [SendReview], can_send,
+        |this, _, cx| this.send_review(cx);
     "publication-history", "Show what was sent to GitHub", [ShowPublications], publications,
         |this, window, cx| this.open_publications(window, cx);
     "handoff", "Hand findings to an agent…", [OpenHandoff], needs_a_draft,

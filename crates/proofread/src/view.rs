@@ -71,6 +71,7 @@ mod discussion;
 mod file_filters;
 mod finding_actions;
 mod findings;
+mod finish;
 mod handoff;
 mod open_review;
 mod publications;
@@ -81,7 +82,6 @@ mod review_header;
 mod revisions;
 mod runs;
 mod sidebar;
-mod submission;
 mod switcher;
 mod waiting;
 use crate::{
@@ -4948,8 +4948,39 @@ impl Proofread {
         // but must still leave the main area reachable in a smaller window.
         // This is a live layout bound, never a new persisted preference.
         let taken = if sidebar_shown { sidebar_width } else { px(0.) };
-        let history_max = (window.viewport_size().width - taken - DETAIL_MIN_WIDTH.to_pixels(rem))
-            .max(HISTORY_MIN_WIDTH.to_pixels(rem));
+        let finish_open = self.finish_is_open();
+        // The Finish review panel is the last region while it is open. When
+        // the window cannot hold it beside the list column and a diff of useful
+        // width, it takes the window's width (board E5; ticket 23 refines it).
+        if finish_open && !self.finish_fits(window) {
+            return div()
+                .id("proofread-workspace")
+                .test_support()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                // The diff is not drawn, but it stays in the tree: what a
+                // plugin's surface in it asks of the host is still answered.
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(0.))
+                        .overflow_hidden()
+                        .child(self.render_detail_pane(window, cx)),
+                )
+                .children(self.render_finish_panel(cx))
+                .into_any_element();
+        }
+        let finish_taken = if finish_open {
+            crate::FINISH_MIN_WIDTH.to_pixels(rem)
+        } else {
+            px(0.)
+        };
+        let history_max =
+            (window.viewport_size().width - taken - finish_taken - DETAIL_MIN_WIDTH.to_pixels(rem))
+                .max(HISTORY_MIN_WIDTH.to_pixels(rem));
         // In a branch review the diff is the work: a window too narrow to keep
         // the file list beside a diff of useful width gives the list's column to
         // the diff. The files are not lost — the picker and its command list the
@@ -5040,6 +5071,24 @@ impl Proofread {
                         resizable_panel()
                             .size_range(DETAIL_MIN_WIDTH.to_pixels(rem)..Pixels::MAX)
                             .child(self.render_detail_pane(window, cx)),
+                    )
+                    .child(
+                        resizable_panel()
+                            .visible(finish_open)
+                            .size(crate::FINISH_INITIAL_WIDTH.to_pixels(rem))
+                            .fixed()
+                            .size_range(
+                                crate::FINISH_MIN_WIDTH.to_pixels(rem)
+                                    ..(window.viewport_size().width
+                                        - taken
+                                        - HISTORY_MIN_WIDTH.to_pixels(rem)
+                                        - DETAIL_MIN_WIDTH.to_pixels(rem))
+                                    .max(crate::FINISH_MIN_WIDTH.to_pixels(rem)),
+                            )
+                            .child(
+                                self.render_finish_panel(cx)
+                                    .unwrap_or_else(|| div().into_any_element()),
+                            ),
                     ),
             )
             .into_any_element()
@@ -5109,6 +5158,12 @@ impl Render for Proofread {
         if self.coverage_is_stale(cx) {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, |this, cx| this.sync_coverage(cx)));
+        }
+        // What the Finish review panel shows is the prepared request, so a
+        // verdict, tick or update it has not asked about yet is asked about now.
+        if self.finish_is_stale(cx) {
+            let this = cx.entity();
+            cx.defer(move |cx| this.update(cx, |this, cx| this.prepare_finish(cx)));
         }
         // Every command's key goes through the registry, so the palette and the
         // keys run the same code.

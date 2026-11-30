@@ -126,9 +126,6 @@ impl Proofread {
             cx.notify();
             return;
         }
-        if self.review.submission.dialog.is_some() {
-            self.close_submission(window, cx);
-        }
         if self.review.handoff.dialog.is_some() {
             self.close_handoff(window, cx);
         }

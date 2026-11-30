@@ -173,7 +173,8 @@ gpui_kit::actions!(
         UpdateReview,
         /// Look for a newer revision of the review on screen.
         CheckForNewRevisions,
-        /// Submit the findings selected for GitHub, with a verdict, as a review.
+        /// Open Finish review: the panel that sends the findings ticked for
+        /// GitHub, with a verdict, as a review.
         SubmitReview,
         /// Choose a trusted analyzer to run on the review in the background.
         OpenAnalyzers,
@@ -194,14 +195,17 @@ gpui_kit::actions!(
         SaveHandoff,
         /// Show what was sent to GitHub from this review, and where.
         ShowPublications,
-        /// Send the review the confirmation shows, once.
+        /// Send the review the Finish review panel has prepared, once.
         SendReview,
-        /// Choose Comment as the verdict of the review being submitted.
+        /// Choose Comment as the verdict of the review being finished.
         ChooseCommentVerdict,
-        /// Choose Approve as the verdict of the review being submitted.
+        /// Choose Approve as the verdict of the review being finished.
         ChooseApproveVerdict,
-        /// Choose Request changes as the verdict of the review being submitted.
+        /// Choose Request changes as the verdict of the review being finished.
         ChooseRequestChangesVerdict,
+        /// Close the Finish review panel, keeping the verdict, the summary and
+        /// the ticks.
+        CloseFinishReview,
     ]
 );
 
@@ -264,12 +268,20 @@ const DETAIL_SINGLE_KEYS: &str = "ProofreadDetail && !Input";
 const DRAFT_KEY_CONTEXT: &str = "ProofreadDraft";
 const REPLY_CONFIRM_KEY_CONTEXT: &str = "ProofreadReplyConfirm";
 
-/// The key context of the confirmation that shows a review before it is sent.
-const SUBMIT_CONFIRM_KEY_CONTEXT: &str = "ProofreadSubmitConfirm";
+/// The key context of the Finish review panel, in which Esc closes it from
+/// wherever the keyboard is in it, the summary field included.
+const FINISH_KEY_CONTEXT: &str = "ProofreadFinish";
 
-/// The key context of the submission dialog, in which the verdict is chosen
-/// from wherever the keyboard is, including the summary field.
-const SUBMISSION_KEY_CONTEXT: &str = "ProofreadSubmission";
+/// Where the workspace's single keys stand: anywhere in the window, but not
+/// while a text field has the keyboard, so `s`, `1`, `2` and `3` typed in the
+/// summary are letters and nothing else.
+const WORKSPACE_SINGLE_KEYS: &str = "ProofreadWorkspace && !Input";
+
+/// The narrowest Finish review panel that still reads a finding in full.
+pub const FINISH_MIN_WIDTH: Rems = rems(22.);
+
+/// Comfortable initial width of the Finish review panel.
+pub const FINISH_INITIAL_WIDTH: Rems = rems(28.);
 
 /// The key context of the handoff dialog, in which copying and saving are
 /// bound from wherever the keyboard is, including the outcome field.
@@ -475,7 +487,16 @@ pub fn init(cx: &mut App) {
         // Submitting a review is its own command, and sending it is a different
         // chord from reviewing it, so a second press of the one cannot become
         // the other.
-        KeyBinding::new("ctrl-alt-s", SubmitReview, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("s", SubmitReview, Some(WORKSPACE_SINGLE_KEYS)),
+        KeyBinding::new("1", ChooseCommentVerdict, Some(WORKSPACE_SINGLE_KEYS)),
+        KeyBinding::new("2", ChooseApproveVerdict, Some(WORKSPACE_SINGLE_KEYS)),
+        KeyBinding::new(
+            "3",
+            ChooseRequestChangesVerdict,
+            Some(WORKSPACE_SINGLE_KEYS),
+        ),
+        KeyBinding::new("escape", CloseFinishReview, Some(FINISH_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-enter", SendReview, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-alt-h", ShowPublications, Some(WORKSPACE_KEY_CONTEXT)),
         // Handing findings to an agent is its own command; the outcome field
         // keeps Tab for itself, so copying and saving have chords that work
@@ -498,28 +519,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-alt-i", OpenRuns, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-enter", CopyHandoff, Some(HANDOFF_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-s", SaveHandoff, Some(HANDOFF_KEY_CONTEXT)),
-        KeyBinding::new(
-            "ctrl-shift-enter",
-            SendReview,
-            Some(SUBMIT_CONFIRM_KEY_CONTEXT),
-        ),
-        // The summary field keeps Tab for itself, so the verdict has chords
-        // that work from inside it.
-        KeyBinding::new(
-            "ctrl-alt-1",
-            ChooseCommentVerdict,
-            Some(SUBMISSION_KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            "ctrl-alt-2",
-            ChooseApproveVerdict,
-            Some(SUBMISSION_KEY_CONTEXT),
-        ),
-        KeyBinding::new(
-            "ctrl-alt-3",
-            ChooseRequestChangesVerdict,
-            Some(SUBMISSION_KEY_CONTEXT),
-        ),
         // Following a file is a workspace command because the file it acts on is
         // the one the detail pane shows, whichever pane owns focus.
         KeyBinding::new("ctrl-shift-f", FollowFile, Some(WORKSPACE_KEY_CONTEXT)),

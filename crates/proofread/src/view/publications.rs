@@ -36,11 +36,6 @@ impl Proofread {
         if self.review.submission.history_open {
             return;
         }
-        // One dialog at a time: the form is closed first, with everything it
-        // held kept.
-        if self.review.submission.dialog.is_some() {
-            self.close_submission(window, cx);
-        }
         self.review.findings.ledger_mut().reload();
         self.review.submission.history_open = true;
         let this = cx.entity();

@@ -357,9 +357,6 @@ impl Proofread {
             return;
         };
         // One dialog at a time, with what each held kept.
-        if self.review.submission.dialog.is_some() {
-            self.close_submission(window, cx);
-        }
         self.review.findings.clear_notice();
         self.review.handoff.note = None;
         self.review.handoff.saving = false;
