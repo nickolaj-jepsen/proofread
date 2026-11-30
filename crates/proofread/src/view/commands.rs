@@ -611,3 +611,56 @@ impl Proofread {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    /// Actions bound to a key in the workspace, detail, files or finish
+    /// context that are deliberately not commands: movement inside a control,
+    /// closing, confirming. Everything else bound there must be in
+    /// [`COMMANDS`], so it is in the palette too.
+    const NOT_COMMANDS: &[&str] = &[
+        // Home and End inside the file list move its cursor like any list's;
+        // "Next file" and "Previous file" are the commands.
+        "proofread::ShowFirstFile",
+        "proofread::ShowLastFile",
+        // Enter in the file list and Esc in the diff move the keyboard between
+        // the two panes; they run nothing.
+        "proofread::FocusDiff",
+        "proofread::FocusFileList",
+    ];
+
+    #[gpui_kit::test]
+    fn every_action_bound_to_a_key_in_the_workspace_is_a_registered_command(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let registered: Vec<&'static str> = COMMANDS
+            .iter()
+            .filter_map(|command| command.action)
+            .map(|action| action().name())
+            .collect();
+        let missing: Vec<String> = cx.update(|cx| {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            keymap
+                .bindings()
+                .filter_map(|binding| {
+                    let context = binding.predicate()?.to_string();
+                    let in_scope = ["ProofreadWorkspace", "ProofreadDetail", "ProofreadFiles"]
+                        .iter()
+                        .any(|scope| context.contains(scope));
+                    let name = binding.action().name();
+                    (in_scope && !registered.contains(&name) && !NOT_COMMANDS.contains(&name))
+                        .then(|| format!("{name} ({context})"))
+                })
+                .collect()
+        });
+        assert!(
+            missing.is_empty(),
+            "bound to a key but not in the command registry: {missing:#?}"
+        );
+    }
+}
