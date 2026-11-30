@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::{Theme, ThemeRegistry};
+use gpui_kit::component::{Theme, ThemeRegistry, try_parse_color};
 use gpui_kit::{App, Window, px};
 
 const THEMES: &str = include_str!("theme.json");
@@ -47,15 +47,43 @@ pub(crate) fn install(cx: &mut App) {
         theme.font_size = px(BASE_FONT_SIZE);
     });
     Theme::change(cx.window_appearance(), None, cx);
+    restore_selection_fill(cx);
+}
+
+/// Give the selected row back the fill the theme file names.
+///
+/// The Kit keeps a list's selected fill to a fifth of its colour whenever a
+/// theme is applied, so a fill chosen to read on the sidebar and the list
+/// column came out at about 1.05 to 1 against them in light and barely lifted
+/// in dark. Every row Proofread draws selected reads the token, so the file's
+/// own colour is put back after each change.
+fn restore_selection_fill(cx: &mut App) {
+    Theme::update(cx, |theme| {
+        let config = if theme.is_dark() {
+            Rc::clone(&theme.dark_theme)
+        } else {
+            Rc::clone(&theme.light_theme)
+        };
+        if let Some(fill) = config
+            .colors
+            .list_active
+            .as_ref()
+            .and_then(|fill| try_parse_color(fill).ok())
+        {
+            theme.colors.list_active = fill;
+        }
+    });
 }
 
 /// Follow the window's light or dark appearance now and whenever the system
 /// changes it.
 pub(crate) fn follow_system(window: &mut Window, cx: &mut App) {
     Theme::sync_system_appearance(Some(window), cx);
+    restore_selection_fill(cx);
     window
         .observe_window_appearance(|window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
+            restore_selection_fill(cx);
         })
         .detach();
 }
@@ -182,5 +210,23 @@ mod tests {
             }
             assert!(coloured >= 10, "{name} colours the common tokens");
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_selected_row_keeps_the_fill_the_theme_file_names_in_light_and_dark(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install(cx);
+            let light = Theme::global(cx).list_active;
+            assert!(light.a > 0.99, "light: the fill is not cut to a fifth");
+
+            Theme::change(WindowAppearance::Dark, None, cx);
+            restore_selection_fill(cx);
+            let dark = Theme::global(cx).list_active;
+            assert!(dark.a > 0.99, "dark: the fill is not cut to a fifth");
+            assert_ne!(light, dark);
+        });
     }
 }
