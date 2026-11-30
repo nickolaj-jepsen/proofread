@@ -6,49 +6,22 @@
 //! and no file is marked read.
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
-    dialog::Dialog,
-    input::{InputEvent, Textarea, TextareaState},
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, div,
 };
 use proofread_review::{
-    ComparisonContext, Delivery, DraftError, FindingId, FindingTarget, Inclusion, ReviewKey,
+    ComparisonContext, Delivery, FindingId, FindingTarget, Inclusion, ReviewKey,
 };
 
 use super::*;
-use crate::detail::{DetailEvent, LinePick, LineSpan};
-use crate::findings::{self, FindingHandler, PRIVATE_NOTE, ReviewScope};
-
-/// What the editor is writing.
-pub(super) enum EditorPurpose {
-    /// A new finding about `target`, written against `against`.
-    Write {
-        target: Box<FindingTarget>,
-        against: Box<ComparisonContext>,
-        place: String,
-        quoted: Option<String>,
-    },
-    /// New words for an existing finding. A suggestion from a plugin's action
-    /// says so above the words, so it is never mistaken for the reviewer's own.
-    Rewrite {
-        id: FindingId,
-        place: String,
-        suggestion: Option<String>,
-    },
-}
-
-/// The editor of one finding, while it is open.
-pub(super) struct FindingEditor {
-    input: Entity<TextareaState>,
-    purpose: EditorPurpose,
-    problem: Option<String>,
-    _subscription: Subscription,
-}
+use crate::composer::Scope;
+use crate::detail::{DetailEvent, LinePick};
+use crate::findings::{self, FindingHandler, ReviewScope};
 
 impl Proofread {
     /// The review the workspace shows, when it is one a draft can belong to:
@@ -126,6 +99,7 @@ impl Proofread {
             detail.set_marks(marks, cx);
         });
         self.sync_finding_actions(cx);
+        self.push_waiting(cx);
         self.keep_review_record(cx);
         cx.notify();
     }
@@ -147,11 +121,14 @@ impl Proofread {
             DetailEvent::WriteOnFile => self.write_on_file(window, cx),
             DetailEvent::WriteOnComparison => self.write_on_comparison(window, cx),
             DetailEvent::Edit(id) => self.edit_finding(id, window, cx),
+            DetailEvent::ComposerScope(scope) => self.switch_composer_scope(*scope, window, cx),
+            DetailEvent::ComposerSave => self.save_composer(window, cx),
+            DetailEvent::ComposerDiscard => self.discard_composer(window, cx),
+            DetailEvent::ComposerClose => self.close_composer(window, cx),
             DetailEvent::Remove(id) => self.remove_finding(id, cx),
             DetailEvent::RunAction(id, key) => self.run_finding_action(id, key, cx),
             DetailEvent::PlaceUnmatched(id) => self.place_unmatched(id, cx),
             DetailEvent::KeepUnmatched(id) => self.keep_unmatched(id, cx),
-            DetailEvent::LinesSelected(span) => self.restate_selection(span.as_ref(), cx),
             DetailEvent::ReplyTo(_)
             | DetailEvent::SelectThread(_)
             | DetailEvent::SettleReply(..) => {
@@ -178,9 +155,13 @@ impl Proofread {
 
     /// The comparison on screen as a finding records it, once there is a draft
     /// to write in.
-    fn writing_context(&mut self, cx: &mut Context<Self>) -> Option<ComparisonContext> {
+    pub(super) fn writing_context(&mut self, cx: &mut Context<Self>) -> Option<ComparisonContext> {
         self.sync_findings(cx);
         let Some(scope) = self.review.findings.scope().cloned() else {
+            // A commit has no findings: the key that writes one does nothing.
+            if self.reading_a_commit() {
+                return None;
+            }
             self.review.findings.say(
                 "Private findings are written in a branch review or a pull request. \
                  Open one first.",
@@ -211,177 +192,27 @@ impl Proofread {
         ))
     }
 
-    /// Write a finding on the whole comparison.
+    /// Write a finding on the whole change.
     pub(super) fn write_on_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(against) = self.writing_context(cx) else {
-            return;
-        };
-        self.open_finding_editor(
-            EditorPurpose::Write {
-                target: Box::new(FindingTarget::Comparison),
-                against: Box::new(against),
-                place: "the whole comparison".to_owned(),
-                quoted: None,
-            },
-            String::new(),
-            window,
-            cx,
-        );
+        self.compose(Scope::Change, None, window, cx);
     }
 
     /// Write a finding on the file the diff shows, whatever kind of change it is.
     pub(super) fn write_on_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(against) = self.writing_context(cx) else {
-            return;
-        };
-        let target = {
-            let detail = self.detail.read(cx);
-            let (Some(comparison), Some(file)) = (detail.comparison(), detail.selected_file_id())
-            else {
-                return;
-            };
-            FindingTarget::file(comparison, &file)
-        };
-        let Some(target) = target else {
-            self.review.findings.say("Choose a file first.");
-            cx.notify();
-            return;
-        };
-        let place = target
-            .file_context()
-            .map_or_else(String::new, |file| format!("file {}", file.path()));
-        self.open_finding_editor(
-            EditorPurpose::Write {
-                target: Box::new(target),
-                against: Box::new(against),
-                place,
-                quoted: None,
-            },
-            String::new(),
-            window,
-            cx,
-        );
-    }
-
-    /// The selection in the diff changed: if the notice still holds the words
-    /// said about the selection, say what is selected now, or drop them when
-    /// nothing is.
-    fn restate_selection(&mut self, span: Option<&LineSpan>, cx: &mut Context<Self>) {
-        let Some(said) = self.review.selection_hint.clone() else {
-            return;
-        };
-        if self.review.findings.notice() != Some(said.as_str()) {
-            self.review.selection_hint = None;
-            return;
-        }
-        match span {
-            Some(span) => {
-                let words = selection_words(&span.path, span.first, span.last, span.target);
-                self.review.selection_hint = Some(words.clone());
-                self.review.findings.say(words);
-            }
-            None => {
-                self.review.selection_hint = None;
-                self.review.findings.clear_notice();
-            }
-        }
-        cx.notify();
+        self.compose(Scope::File, None, window, cx);
     }
 
     /// Write a finding on a line: the one given, or the one selected in the diff.
     ///
-    /// With nothing selected the keyboard goes into the diff, where the line
-    /// is chosen, and the same command writes on it.
+    /// With nothing selected the first line of the change the reviewer is on is
+    /// selected first, and the composer opens under it.
     pub(super) fn write_on_line(
         &mut self,
         pick: Option<LinePick>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(against) = self.writing_context(cx) else {
-            return;
-        };
-        let pick = pick.or_else(|| self.detail.read(cx).selected_line(cx));
-        let Some(pick) = pick else {
-            // No line is chosen yet: take the first line of the change the
-            // reviewer is on, and leave the choice of another to the diff's
-            // own keys. The same command then writes on it.
-            let chosen = self
-                .detail
-                .update(cx, |detail, cx| detail.select_current_line(window, cx));
-            let selected = chosen.is_some();
-            let words = match chosen {
-                Some(pick) => selection_words(&pick.path, pick.line, pick.line, pick.line),
-                None => "This file has no changed line to select. Click a line number to \
-                         choose one, or write the finding on the file."
-                    .to_owned(),
-            };
-            self.review.selection_hint = selected.then(|| words.clone());
-            self.review.findings.say(words);
-            cx.notify();
-            return;
-        };
-        let target = {
-            let detail = self.detail.read(cx);
-            detail
-                .file_at_path(&pick.path)
-                .zip(detail.comparison())
-                .and_then(|(file, comparison)| {
-                    FindingTarget::line(comparison, &file, pick.side, pick.line)
-                })
-        };
-        let Some(target) = target else {
-            self.review
-                .findings
-                .say("That line has no text to write a finding on. Write one on the file instead.");
-            cx.notify();
-            return;
-        };
-        let (place, quoted) = match &target {
-            FindingTarget::Line(file, line) => (
-                format!(
-                    "line {} of {} ({} side)",
-                    line.line(),
-                    file.path(),
-                    findings::side_word(line.side())
-                ),
-                Some(line.text().to_owned()),
-            ),
-            _ => (String::new(), None),
-        };
-        self.open_finding_editor(
-            EditorPurpose::Write {
-                target: Box::new(target),
-                against: Box::new(against),
-                place,
-                quoted,
-            },
-            String::new(),
-            window,
-            cx,
-        );
-    }
-
-    fn edit_finding(&mut self, id: &FindingId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(finding) = self
-            .review
-            .findings
-            .draft()
-            .and_then(|draft| draft.finding(id))
-            .cloned()
-        else {
-            return;
-        };
-        self.open_finding_editor(
-            EditorPurpose::Rewrite {
-                id: id.clone(),
-                place: findings::place(&finding),
-                suggestion: None,
-            },
-            finding.text().to_owned(),
-            window,
-            cx,
-        );
+        self.compose(Scope::Line, pick, window, cx);
     }
 
     /// Place an unmatched finding on the line the reviewer selected in the diff.
@@ -452,7 +283,7 @@ impl Proofread {
     }
 
     /// The comparison on screen as the findings now stand on it.
-    fn current_context(&self, cx: &App) -> Option<ComparisonContext> {
+    pub(super) fn current_context(&self, cx: &App) -> Option<ComparisonContext> {
         let scope = self.shown_scope(cx)?;
         let comparison = self.detail.read(cx).comparison()?;
         Some(ComparisonContext::new(
@@ -469,289 +300,6 @@ impl Proofread {
                 self.review.findings.say("Private finding removed.");
             }
             self.push_findings(cx);
-        }
-    }
-
-    /// Open the editor over the workspace, with the keyboard in its text.
-    pub(super) fn open_finding_editor(
-        &mut self,
-        purpose: EditorPurpose,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.review.findings.clear_notice();
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("What did you notice? A question, a note or a defect.")
-                .default_value(text)
-        });
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            match event {
-                // Ctrl+Enter saves; plain Enter is a new line.
-                InputEvent::PressEnter {
-                    secondary: true, ..
-                } => this.save_finding(window, cx),
-                InputEvent::Change => {
-                    if let Some(editor) = &mut this.review.finding_editor
-                        && editor.problem.take().is_some()
-                    {
-                        window.refresh();
-                        cx.notify();
-                    }
-                }
-                _ => {}
-            }
-        });
-        self.review.finding_editor = Some(FindingEditor {
-            input: input.clone(),
-            purpose,
-            problem: None,
-            _subscription: subscription,
-        });
-        let this = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let view = this.clone();
-            this.update(cx, |this, cx| this.render_finding_editor(view, dialog, cx))
-        });
-        input.read(cx).focus_handle(cx).focus(window, cx);
-        cx.notify();
-    }
-
-    fn render_finding_editor(
-        &self,
-        this: Entity<Proofread>,
-        dialog: Dialog,
-        cx: &mut App,
-    ) -> Dialog {
-        let Some(editor) = &self.review.finding_editor else {
-            return dialog;
-        };
-        let owner = editor.input.entity_id();
-        let (title, place, quoted) = match &editor.purpose {
-            EditorPurpose::Write { place, quoted, .. } => {
-                ("Write a private finding", place.clone(), quoted.clone())
-            }
-            EditorPurpose::Rewrite { place, .. } => ("Edit a private finding", place.clone(), None),
-        };
-        let theme = cx.theme();
-        let mut content = div()
-            .id("proofread-finding-editor")
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .min_w_0()
-            .child(
-                div()
-                    .id("proofread-finding-editor-note")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(PRIVATE_NOTE)
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "{PRIVATE_NOTE}. It may be a question, a note or a defect; \
-                         writing it does not mark anything reviewed."
-                    )),
-            )
-            .child({
-                let about = format!("About {place}");
-                div()
-                    .id("proofread-finding-editor-place")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(about.clone())
-                    .text_sm()
-                    .font_medium()
-                    .child(about)
-            });
-        if let EditorPurpose::Rewrite {
-            suggestion: Some(banner),
-            ..
-        } = &editor.purpose
-        {
-            content = content.child(
-                div()
-                    .id("proofread-finding-editor-suggestion")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(banner.clone())
-                    .text_sm()
-                    .font_medium()
-                    .text_color(theme.warning)
-                    .child(banner.clone()),
-            );
-        }
-        if let Some(quoted) = quoted {
-            content = content.child(
-                div()
-                    .id("proofread-finding-editor-line")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(format!("The line says: {quoted}"))
-                    .px_2()
-                    .py_1()
-                    .rounded(theme.radius)
-                    .bg(theme.muted)
-                    .text_xs()
-                    .font_family(theme.mono_font_family.clone())
-                    .truncate()
-                    .child(quoted),
-            );
-        }
-        content = content.child(
-            Textarea::new(&editor.input)
-                .accessibility_id("proofread-finding-text")
-                .aria_label("Finding text")
-                .h(rems(9.)),
-        );
-        if let Some(problem) = &editor.problem {
-            content = content.child(
-                div()
-                    .id("proofread-finding-problem")
-                    .role(Role::Alert)
-                    .test_support()
-                    .aria_label(problem.clone())
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .child(problem.clone()),
-            );
-        }
-        content = content.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("Ctrl+Enter saves · Esc cancels"),
-        );
-        let cancel = {
-            let this = this.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                window.close_dialog(cx);
-                this.update(cx, |view, cx| {
-                    view.review.finding_editor = None;
-                    view.complete_deferred_close(cx);
-                });
-            }
-        };
-        let save = {
-            let this = this.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                this.update(cx, |view, cx| view.save_finding(window, cx));
-            }
-        };
-        let footer = gpui_kit::base::h_flex()
-            .justify_end()
-            .gap_2()
-            .child(
-                Button::new("proofread-finding-cancel")
-                    .small()
-                    .ghost()
-                    .label("Cancel")
-                    .on_click(cancel),
-            )
-            .child(
-                Button::new("proofread-finding-save")
-                    .small()
-                    .outline()
-                    .label("Save finding")
-                    .on_click(save),
-            );
-        dialog
-            .title(title)
-            .child(content)
-            .footer(footer)
-            .on_close(move |_, _, cx| {
-                this.update(cx, |view, cx| {
-                    if view
-                        .review
-                        .finding_editor
-                        .as_ref()
-                        .is_some_and(|editor| editor.input.entity_id() == owner)
-                    {
-                        view.review.finding_editor = None;
-                    }
-                    view.complete_deferred_close(cx);
-                });
-            })
-    }
-
-    /// Whether the words typed in the open editor would be lost by closing.
-    ///
-    /// A saved finding is already on disk, so the draft never holds a close
-    /// back. Words still being typed are not saved yet, and closing the window
-    /// would discard them silently: that one case defers the close, and the
-    /// editor says why. Saving them, or cancelling them, completes the close
-    /// the reviewer asked for.
-    pub(super) fn finding_text_blocks_close(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(editor) = &self.review.finding_editor else {
-            return false;
-        };
-        let typed = editor.input.read(cx).value().to_string();
-        let unchanged = match &editor.purpose {
-            EditorPurpose::Rewrite { id, .. } => self
-                .review
-                .findings
-                .draft()
-                .and_then(|draft| draft.finding(id))
-                .is_some_and(|finding| finding.text() == typed),
-            EditorPurpose::Write { .. } => false,
-        };
-        if typed.trim().is_empty() || unchanged {
-            return false;
-        }
-        if let Some(editor) = &mut self.review.finding_editor {
-            editor.problem = Some(
-                "This finding is not saved yet. Save it with Ctrl+Enter, or cancel to \
-                 discard it, then close the window."
-                    .to_owned(),
-            );
-        }
-        cx.notify();
-        true
-    }
-
-    /// Keep what the editor holds, and close it when the draft took it.
-    fn save_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &self.review.finding_editor else {
-            return;
-        };
-        let text = editor.input.read(cx).value().to_string();
-        let outcome = match &editor.purpose {
-            EditorPurpose::Write {
-                target, against, ..
-            } => self
-                .review
-                .findings
-                .add(&text, (**against).clone(), (**target).clone())
-                .map(|_| ()),
-            EditorPurpose::Rewrite { id, .. } => self.review.findings.edit(id, &text),
-        };
-        match outcome {
-            Ok(()) => {
-                self.review.finding_editor = None;
-                window.close_dialog(cx);
-                self.push_findings(cx);
-                self.detail_focus.focus(window, cx);
-                // The words are on disk now: a close they were holding back
-                // goes ahead.
-                self.complete_deferred_close(cx);
-            }
-            Err(error) => {
-                if let Some(editor) = &mut self.review.finding_editor {
-                    editor.problem = Some(
-                        match error {
-                            DraftError::Empty => "Write something first, or cancel.",
-                            DraftError::TooLong => "This finding is too long to keep.",
-                            DraftError::Full => "This draft holds as many findings as it can.",
-                            _ => "This finding could not be kept.",
-                        }
-                        .to_owned(),
-                    );
-                }
-                window.refresh();
-                cx.notify();
-            }
         }
     }
 
@@ -825,28 +373,6 @@ impl Proofread {
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.toggle_draft(window, cx);
                 }))
-                .into_any_element(),
-        )
-    }
-
-    /// What the findings commands last said, where the reviewer is looking.
-    pub(super) fn render_finding_notice(&self, cx: &App) -> Option<AnyElement> {
-        let notice = self.review.findings.notice()?.to_owned();
-        let theme = cx.theme();
-        Some(
-            div()
-                .id("proofread-finding-notice")
-                .role(Role::Status)
-                .test_support()
-                .aria_label(notice.clone())
-                .flex_shrink_0()
-                .px_3()
-                .py_1()
-                .border_b_1()
-                .border_color(theme.border)
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(notice)
                 .into_any_element(),
         )
     }
@@ -1334,21 +860,6 @@ impl Proofread {
                     this.close_draft(window, cx);
                 }))
                 .into_any_element(),
-        )
-    }
-}
-
-/// What the reviewer is told about the lines selected for a finding.
-fn selection_words(path: &str, first: usize, last: usize, target: usize) -> String {
-    if first == last {
-        format!(
-            "Selected line {first} of {path}. Shift+Up and Shift+Down move the selection; \
-             press Ctrl+Alt+L again to write the finding on it."
-        )
-    } else {
-        format!(
-            "Selected lines {first} to {last} of {path}. Shift+Up and Shift+Down move the \
-             selection; press Ctrl+Alt+L again to write the finding on line {target}."
         )
     }
 }

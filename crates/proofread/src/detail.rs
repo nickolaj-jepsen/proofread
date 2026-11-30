@@ -14,7 +14,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
     button::ButtonVariants as _, checkbox::Checkbox, diff::Diff, diff::DiffAnnotation,
     diff::DiffEvent, diff::DiffFile, diff::DiffGutterMarker, diff::DiffLinePosition,
-    diff::DiffLineRange, diff::DiffSide, diff::DiffState, scroll::ScrollableElement as _,
+    diff::DiffLineRange, diff::DiffSide, diff::DiffState, menu::DropdownMenu as _,
+    menu::PopupMenuItem, scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
@@ -24,15 +25,18 @@ use gpui_kit::{
 };
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
-    ChangeIdentity, Comparison, ComparisonId, ComparisonTools, CoverageMode, FileId, Finding,
-    FindingId, Placement, ReviewKey, Shown, Side, ThreadId,
+    ChangeIdentity, Comparison, ComparisonId, ComparisonTools, ComposerPlace, CoverageMode, FileId,
+    Finding, FindingId, Placement, ReviewKey, Shown, Side, ThreadId,
 };
 
+mod selection;
+
 use crate::DETAIL_KEY_CONTEXT;
+use crate::composer::{self, ComposerView, Scope, Site};
 use crate::coverage::{CoverageView, FileMark};
 use crate::discussion::{self, ShownThread, ThreadHandler};
 use crate::files::FileEntry;
-use crate::findings::{self, FindingHandler, PRIVATE_NOTE};
+use crate::findings::{self, FindingHandler};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
 use crate::{GoToFile, SwitchDiffLayout, SwitchFilesView};
@@ -56,17 +60,6 @@ pub(crate) struct LinePick {
     pub(crate) line: usize,
 }
 
-/// The lines the reviewer has selected in the diff: a run on one file, from
-/// its first line to its last (the line a finding would be written on).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LineSpan {
-    pub(crate) path: String,
-    pub(crate) first: usize,
-    pub(crate) last: usize,
-    /// The line a finding written now goes on.
-    pub(crate) target: usize,
-}
-
 /// What the detail region asks the workspace to do about private findings.
 ///
 /// The region draws the controls and the findings it is given; the draft
@@ -81,6 +74,14 @@ pub(crate) enum DetailEvent {
     WriteOnComparison,
     /// Change the words of an existing finding.
     Edit(FindingId),
+    /// The reviewer chose what the open composer's finding is about.
+    ComposerScope(Scope),
+    /// The reviewer saved the open composer's words as a finding.
+    ComposerSave,
+    /// The reviewer threw the open composer's words away.
+    ComposerDiscard,
+    /// The reviewer closed the open composer, keeping its words.
+    ComposerClose,
     /// Remove an existing finding.
     Remove(FindingId),
     /// The reviewer pressed a plugin's finding action on a finding: the action's
@@ -94,8 +95,6 @@ pub(crate) enum DetailEvent {
     ReplyTo(ThreadId),
     /// The reviewer chose a GitHub thread, which the thread commands act on.
     SelectThread(ThreadId),
-    /// The lines selected in the diff changed, or were cleared.
-    LinesSelected(Option<LineSpan>),
     /// The reviewer settled a reply whose send was never confirmed.
     SettleReply(ThreadId, discussion::ReplySettle),
     /// The reviewer allows analyzers to mark this file again.
@@ -360,6 +359,18 @@ pub struct ReviewDetail {
     /// pointer user who chose a line and then reached for a command would
     /// otherwise lose it. It is dropped with the comparison and with the file.
     picked: Option<LinePick>,
+    /// A line just selected from the keyboard that must be on screen: the next
+    /// frame says whether it is, and the diff scrolls to it when it is not.
+    reveal: Option<DiffLinePosition>,
+    /// The composer that is open, and where it sits in the diff.
+    composer: Option<ComposerView>,
+    /// The places that hold words that are not a finding yet.
+    waiting: Vec<ComposerPlace>,
+    /// What the last finding command said, shown in the bar until it is replaced.
+    notice: Option<String>,
+    /// Whether the composer was drawn in the last frame, and whether the
+    /// keyboard was in its words then.
+    composer_drawn: (bool, bool),
     /// Whether the last change step crossed into another file, and which way.
     ///
     /// Stepping past a file's last change moves to the next file; the caption
@@ -451,15 +462,6 @@ impl ReviewDetail {
                     line: range.end(),
                 });
             }
-            DiffEvent::SelectionChanged(range) => {
-                let span = range.as_ref().map(|range| LineSpan {
-                    path: range.path().to_string(),
-                    first: range.start().min(range.end()),
-                    last: range.start().max(range.end()),
-                    target: range.end(),
-                });
-                cx.emit(DetailEvent::LinesSelected(span));
-            }
             // The Kit's own chevron: what it did is what is collapsed now.
             DiffEvent::FileCollapsed(path) => {
                 this.scroll.note_toggled(path, true);
@@ -494,6 +496,11 @@ impl ReviewDetail {
             card_focus: std::collections::HashMap::new(),
             thread_provider: String::new(),
             picked: None,
+            reveal: None,
+            composer: None,
+            composer_drawn: (false, false),
+            waiting: Vec::new(),
+            notice: None,
             crossed: None,
             coverage: None,
             visit: None,
@@ -535,6 +542,29 @@ impl ReviewDetail {
     pub(crate) fn set_findings(&mut self, findings: Option<Vec<Finding>>, cx: &mut Context<Self>) {
         if self.findings != findings {
             self.findings = findings;
+            cx.notify();
+        }
+    }
+
+    /// Show the composer that is open, or none.
+    pub(crate) fn set_composer(&mut self, composer: Option<ComposerView>, cx: &mut Context<Self>) {
+        self.composer = composer;
+        self.composer_drawn = (false, false);
+        cx.notify();
+    }
+
+    /// Show which places hold words that are not a finding yet.
+    pub(crate) fn set_waiting(&mut self, waiting: Vec<ComposerPlace>, cx: &mut Context<Self>) {
+        if self.waiting != waiting {
+            self.waiting = waiting;
+            cx.notify();
+        }
+    }
+
+    /// Say what the last finding command said, in the bar above the diff.
+    pub(crate) fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+        if self.notice != notice {
+            self.notice = notice;
             cx.notify();
         }
     }
@@ -1021,16 +1051,15 @@ impl ReviewDetail {
     /// last line of the run: the diff reports a run as its first and last
     /// lines, and the last is where a selection grown downwards ends.
     pub(crate) fn selected_line(&self, cx: &App) -> Option<LinePick> {
-        // A selection belongs to the file it was made in: one that is left
-        // behind by moving to another file is no selection here.
-        let on_screen = self.selected().map(|file| file.path.as_str());
+        // The diff clears its selection when the files it holds change, and the
+        // detail clears it when the reviewer moves to another file by a command,
+        // so what it reports is a selection still on show.
         match self.diff.read(cx).selected_lines() {
-            Some(range) if on_screen == Some(range.path().as_ref()) => Some(LinePick {
+            Some(range) => Some(LinePick {
                 path: range.path().to_string(),
                 side: side_of(range.end_side()),
                 line: range.end(),
             }),
-            Some(_) => None,
             None => self.picked.clone(),
         }
     }
@@ -1041,7 +1070,6 @@ impl ReviewDetail {
         self.picked = None;
         self.diff
             .update(cx, |state, cx| state.set_selected_lines(None, cx));
-        cx.emit(DetailEvent::LinesSelected(None));
     }
 
     /// Show a finding where it belongs: its file, and its line when it has one.
@@ -1655,6 +1683,10 @@ impl ReviewDetail {
     /// steps, because no list is beside the diff. The change indicator is here
     /// as well as in each file's header, because a header scrolls away.
     fn render_bar(&self, nav: NavState, cx: &mut Context<Self>) -> impl IntoElement {
+        let finding_menu = self
+            .findings
+            .is_some()
+            .then(|| Self::render_finding_menu(cx.entity()));
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let has_previous_file = nav.file > 1;
@@ -1823,6 +1855,7 @@ impl ReviewDetail {
                 has_next_change,
                 cx.listener(|this, _, _, cx| this.show_next_change(cx)),
             ))
+            .children(finding_menu)
             .children(self.follows_scroll().then(|| {
                 self.render_switch(
                     SwitchSpec {
@@ -1864,6 +1897,20 @@ impl ReviewDetail {
             .border_b_1()
             .border_color(theme.border)
             .child(row)
+            // What the last finding command said, in the bar and not in a strip
+            // of its own.
+            .children(self.notice.clone().map(|notice| {
+                div()
+                    .id("proofread-finding-notice")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(notice.clone())
+                    .px_3()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(notice)
+            }))
             // What the last step did, on a line of its own that wraps: a status
             // is said in full, never cut to fit beside the controls.
             .children(note.map(|note| {
@@ -2099,9 +2146,10 @@ impl Render for ReviewDetail {
             root = root.child(self.render_unsupported(cx));
         }
         root = root.child(self.render_bar(nav, cx));
-        if self.findings.is_some() {
-            root = root.child(self.render_finding_strip(cx));
-        }
+        // The findings on the whole change are pinned here, above the diff, and
+        // so is the composer that writes one.
+        let whole_change = self.render_whole_change(cx);
+        root = root.children(whole_change);
         // Where the file list is the navigator, each file's header says what
         // kind of change it is. Elsewhere a change the diff's own header cannot
         // be trusted to make plain (a rename, a mode change, a file with no
@@ -2137,9 +2185,9 @@ impl Render for ReviewDetail {
                 .child(self.render_diff(window, cx))
                 .child({
                     let detail = cx.entity();
-                    self.scroll
-                        .sentinels()
-                        .frame_end(move |cx| detail.update(cx, |detail, cx| detail.settled(cx)))
+                    self.scroll.sentinels().frame_end(move |window, cx| {
+                        detail.update(cx, |detail, cx| detail.settled(window, cx))
+                    })
                 })
                 .children(no_text.map(|notice| {
                     div()
@@ -2213,6 +2261,14 @@ fn diff_side(side: Side) -> DiffSide {
         Side::Original => DiffSide::Original,
         Side::Modified => DiffSide::Modified,
     }
+}
+
+/// The prefix of the identity of a marker that says a draft is waiting.
+const DRAFT_WAITING: &str = "proofread-draft-waiting/";
+
+/// Whether a marker's identity says that words are waiting on its line.
+fn marker_is_a_draft(id: &ElementId) -> bool {
+    matches!(id, ElementId::Name(name) if name.starts_with(DRAFT_WAITING))
 }
 
 /// The prefix of the identity of a marker that only reports where it is.
@@ -2302,6 +2358,9 @@ struct HeaderInfo {
     reading: Option<String>,
     /// What coverage says of the file, while coverage is shown.
     coverage: Option<HeaderCoverage>,
+    /// Whether words for a finding on the whole file are waiting, with no
+    /// composer open on them.
+    draft_waiting: bool,
 }
 
 /// What a file's header says of its coverage.
@@ -2370,6 +2429,20 @@ fn file_header(
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(info.brief.clone())
+                }))
+                .children(info.filter(|info| info.draft_waiting).map(|_| {
+                    div()
+                        .id(format!("proofread-file-draft-waiting/{path}"))
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(format!("A draft finding is waiting on {path}"))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(theme.primary)
+                        .child(Icon::new(IconName::CircleDot).size_3())
+                        .child("Draft finding waiting")
                 }))
                 .children(counts.then(|| {
                     div()
@@ -2707,8 +2780,13 @@ impl ReviewDetail {
         let headers = std::rc::Rc::new(self.header_infos(cx));
         let sentinels = self.scroll.sentinels();
         let anchors = sentinels.clone();
-        let mut markers = self.current_change_markers();
+        // The diff keeps one marker for a line, the first it is given: what the
+        // reviewer is doing comes before what orients them.
+        let mut markers: Vec<DiffGutterMarker> = self.cursor_marker(cx).into_iter().collect();
+        markers.extend(self.waiting_markers());
+        markers.extend(self.current_change_markers());
         markers.extend(self.anchor_markers());
+        let cursor_sentinels = sentinels.clone();
         let header_detail = cx.entity();
         let diff = Diff::new(&self.diff)
             .soft_wrap(true)
@@ -2730,6 +2808,17 @@ impl ReviewDetail {
                         .child(anchors.anchor_sentinel(&path))
                         .into_any_element();
                 }
+                if marker.id() == &ElementId::Name(selection::CURSOR.into()) {
+                    return div()
+                        .id("proofread-selected-line")
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(marker.label().clone())
+                        .relative()
+                        .size_full()
+                        .child(cursor_sentinels.cursor_sentinel())
+                        .into_any_element();
+                }
                 // A shape in the lane beside the line numbers, not a colour: the
                 // marker reads the same in any theme and to assistive technology.
                 div()
@@ -2742,7 +2831,14 @@ impl ReviewDetail {
                     .justify_center()
                     .size_full()
                     .text_color(cx.theme().primary)
-                    .child(Icon::new(IconName::ChevronRight).size_3())
+                    .child(
+                        Icon::new(if marker_is_a_draft(marker.id()) {
+                            IconName::CircleDot
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size_3(),
+                    )
                     .into_any_element()
             });
         let lines: Vec<Finding> = self
@@ -2809,6 +2905,22 @@ impl ReviewDetail {
                 path.clone(),
             ));
         }
+        // The composer sits under its line, or under its file's header. The one
+        // for the whole change is in the strip above the diff.
+        let composing = self.composer.clone();
+        match composing.as_ref().map(|view| &view.site) {
+            Some(Site::Line(pick)) => annotations.push(DiffAnnotation::line(
+                ElementId::Name(composer::COMPOSER_ID.into()),
+                DiffLinePosition::new(pick.path.clone(), diff_side(pick.side), pick.line),
+            )),
+            Some(Site::File(path)) => annotations.push(DiffAnnotation::file(
+                ElementId::Name(composer::COMPOSER_ID.into()),
+                path.clone(),
+            )),
+            _ => {}
+        }
+        let composer_handlers = self.composer_handlers(&cx.entity());
+        let composer_sentinels = self.scroll.sentinels();
         let end_words = if self.history {
             END_OF_THE_COMMIT
         } else {
@@ -2827,6 +2939,16 @@ impl ReviewDetail {
         let diff =
             diff.annotations(annotations)
                 .render_annotation(move |annotation, window, cx| {
+                    if annotation.id() == &ElementId::Name(composer::COMPOSER_ID.into())
+                        && let Some(view) = &composing
+                    {
+                        return composer::render(
+                            view,
+                            &composer_handlers,
+                            composer_sentinels.composer_sentinel(),
+                            cx,
+                        );
+                    }
                     if let Some(path) = scroll::end_path(annotation.id()) {
                         let room = (last_file.as_deref() == Some(path.as_str()))
                             .then_some(space)
@@ -2955,6 +3077,12 @@ impl ReviewDetail {
                         .then(|| reading(&file.file))
                         .flatten(),
                     coverage: self.header_coverage(index, file),
+                    draft_waiting: self.waiting_on(&ComposerPlace::File {
+                        path: file.path.clone(),
+                    }) && !self
+                        .composer
+                        .as_ref()
+                        .is_some_and(|view| view.site == Site::File(file.path.clone())),
                 };
                 (file.path.clone(), info)
             })
@@ -2978,11 +3106,25 @@ impl ReviewDetail {
 
     /// The paint of one frame is complete: the file at the top, the ends that
     /// were seen and the files near the view are now known.
-    fn settled(&mut self, cx: &mut Context<Self>) {
+    fn settled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown.is_none() {
             return;
         }
         let settled = self.scroll.settle();
+        self.keep_composer_focus(settled.composer.is_some(), window, cx);
+        if self.reveal.is_some() {
+            // A composer is taller than its line: what has to be on screen is
+            // the composer.
+            let seen = if matches!(
+                self.composer.as_ref().map(|view| &view.site),
+                Some(Site::Line(_))
+            ) {
+                settled.composer
+            } else {
+                settled.cursor
+            };
+            self.settle_reveal(seen, cx);
+        }
         for (path, visible) in &settled.ends {
             if *visible {
                 self.note_end_seen(path);
@@ -3173,6 +3315,40 @@ impl ReviewDetail {
         markers
     }
 
+    /// A marker beside each line that holds words which are not a finding yet,
+    /// except the one a composer is open at: it shows them itself.
+    fn waiting_markers(&self) -> Vec<DiffGutterMarker> {
+        let open = self.composer.as_ref().and_then(|view| match &view.site {
+            Site::Line(pick) => Some(pick.clone()),
+            _ => None,
+        });
+        self.waiting
+            .iter()
+            .filter_map(|place| match place {
+                ComposerPlace::Line { path, side, line } => {
+                    let here = LinePick {
+                        path: path.clone(),
+                        side: *side,
+                        line: *line,
+                    };
+                    (open.as_ref() != Some(&here)).then(|| {
+                        let side_word = findings::side_word(*side);
+                        DiffGutterMarker::new(
+                            ElementId::Name(
+                                format!("{DRAFT_WAITING}{path}/{side_word}/{line}").into(),
+                            ),
+                            DiffLinePosition::new(path.clone(), diff_side(*side), *line),
+                        )
+                        .with_label(format!(
+                            "A draft finding is waiting on line {line} of {path} ({side_word} side)"
+                        ))
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A marker beside each line of the change the reviewer is on, on whichever
     /// sides it touches.
     fn current_change_markers(&self) -> Vec<DiffGutterMarker> {
@@ -3225,74 +3401,135 @@ impl ReviewDetail {
         })
     }
 
-    /// The finding commands, with the reminder that findings are private.
-    ///
-    /// The commands are always in view when a draft is open, so writing one is
-    /// discoverable without knowing a key; each says its key in its tooltip.
-    fn render_finding_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The findings on the whole change and the composer that writes one, pinned
+    /// above the diff. It is nothing at all while there is neither.
+    fn render_whole_change(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let cards: Vec<&Finding> = self
+            .findings
+            .iter()
+            .flatten()
+            .filter(|finding| matches!(finding.shown(), Shown::Comparison))
+            .collect();
+        let composing = self
+            .composer
+            .as_ref()
+            .filter(|composer| composer.site == Site::Change);
+        let waiting = composing.is_none() && self.waiting_on(&ComposerPlace::Change);
+        if cards.is_empty() && composing.is_none() && !waiting {
+            return None;
+        }
         let theme = cx.theme();
-        let write = |id: &'static str,
-                     label: &'static str,
-                     name: &'static str,
-                     tip: &'static str,
-                     event: DetailEvent,
-                     cx: &mut Context<Self>| {
-            Button::new(id)
-                .xsmall()
-                .ghost()
-                .label(label)
-                .accessibility_label(name)
-                .tooltip(tip)
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(event.clone())))
-        };
-        div()
-            .id("proofread-findings-strip")
+        let detail = cx.entity();
+        let handlers = card_handlers(&detail, self.marks.clone(), self.actions.clone());
+        let composer = composing.map(|view| {
+            composer::render(
+                view,
+                &self.composer_handlers(&detail),
+                self.scroll.sentinels().composer_sentinel(),
+                cx,
+            )
+        });
+        let waiting_row = waiting.then(|| {
+            let detail = detail.clone();
+            div()
+                .id("proofread-whole-change-waiting")
+                .role(Role::Status)
+                .test_support()
+                .aria_label("A draft finding on the whole change is waiting")
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("A draft finding on the whole change is waiting")
+                .child(
+                    Button::new("proofread-whole-change-continue")
+                        .xsmall()
+                        .ghost()
+                        .label("Continue")
+                        .accessibility_label("Continue the draft finding on the whole change")
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            detail.update(cx, |_, cx| cx.emit(DetailEvent::WriteOnComparison));
+                        }),
+                )
+        });
+        let mut list = div()
+            .id("proofread-whole-change")
             .role(Role::Group)
             .test_support()
-            .aria_label("Private findings")
+            .aria_label("Findings on the whole change")
             .flex_shrink_0()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_2()
-            .px_3()
-            .py_1()
+            .flex_col()
+            .max_h(rems(24.))
+            .overflow_y_scrollbar()
             .border_b_1()
-            .border_color(theme.border)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .id("proofread-findings-privacy")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(PRIVATE_NOTE)
-                    .child("Write a private finding:"),
+            .border_color(theme.border);
+        for finding in cards {
+            list = list.child(findings::card("comparison-finding", finding, &handlers, cx));
+        }
+        Some(
+            list.children(waiting_row)
+                .children(composer.map(|composer| div().px_3().py_2().child(composer)))
+                .into_any_element(),
+        )
+    }
+
+    /// Whether words that are not a finding yet are kept for `place`.
+    fn waiting_on(&self, place: &ComposerPlace) -> bool {
+        self.waiting.contains(place)
+    }
+
+    /// What the open composer's controls ask the workspace for.
+    fn composer_handlers(&self, detail: &Entity<ReviewDetail>) -> composer::Handlers {
+        let emit = |event: DetailEvent| {
+            let detail = detail.clone();
+            move |cx: &mut App| detail.update(cx, |_, cx| cx.emit(event.clone()))
+        };
+        let (save, discard, close) = (
+            emit(DetailEvent::ComposerSave),
+            emit(DetailEvent::ComposerDiscard),
+            emit(DetailEvent::ComposerClose),
+        );
+        let scope = detail.clone();
+        composer::Handlers {
+            scope: std::rc::Rc::new(move |chosen, _, cx| {
+                scope.update(cx, |_, cx| cx.emit(DetailEvent::ComposerScope(chosen)))
+            }),
+            save: std::rc::Rc::new(move |_, cx| save(cx)),
+            discard: std::rc::Rc::new(move |_, cx| discard(cx)),
+            close: std::rc::Rc::new(move |_, cx| close(cx)),
+        }
+    }
+
+    /// The Finding menu of the bar: a finding on the selected line, the file or
+    /// the whole change.
+    fn render_finding_menu(detail: Entity<Self>) -> impl IntoElement {
+        Button::new("proofread-finding-menu")
+            .xsmall()
+            .outline()
+            .flex_shrink_0()
+            .label("Finding")
+            .accessibility_label("Finding")
+            .tooltip(
+                "Write a finding on the selected line (c), the file (Shift+C) or the whole change",
             )
-            .child(write(
-                "proofread-finding-write-line",
-                "On a line",
-                "Write a private finding on the selected line",
-                "Select a line first: its number, or Shift+Down in the diff. Ctrl+Alt+L",
-                DetailEvent::WriteOnLine(None),
-                cx,
-            ))
-            .child(write(
-                "proofread-finding-write-file",
-                "On this file",
-                "Write a private finding on this file",
-                "Ctrl+Alt+F",
-                DetailEvent::WriteOnFile,
-                cx,
-            ))
-            .child(write(
-                "proofread-finding-write-comparison",
-                "On the comparison",
-                "Write a private finding on the whole comparison",
-                "Ctrl+Alt+C",
-                DetailEvent::WriteOnComparison,
-                cx,
-            ))
+            .dropdown_menu(move |menu, _, _| {
+                [
+                    ("On the selected line", DetailEvent::WriteOnLine(None)),
+                    ("On the file", DetailEvent::WriteOnFile),
+                    ("On the whole change", DetailEvent::WriteOnComparison),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (label, event)| {
+                    let detail = detail.clone();
+                    menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        detail.update(cx, |_, cx| cx.emit(event.clone()));
+                    }))
+                })
+            })
     }
 
     /// The findings about the selected file as a whole, above its diff.
@@ -3638,6 +3875,7 @@ mod tests {
             unsupported: None,
             summary: None,
             last_line: None,
+            lines: Arc::from(Vec::new()),
         }
     }
 

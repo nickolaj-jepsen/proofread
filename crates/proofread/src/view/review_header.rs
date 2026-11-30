@@ -44,6 +44,7 @@ impl Proofread {
             .read(cx)
             .clone();
         let focused = focus.is_focused(window);
+        let composing = self.composer_open();
         let theme = cx.theme();
         Some(
             div()
@@ -89,9 +90,17 @@ impl Proofread {
                             gpui_kit::transparent_black()
                         })
                         .child(
+                            // While a composer is open its save button is the
+                            // screen's one primary.
                             Button::new("proofread-finish-review")
                                 .small()
-                                .primary()
+                                .map(|button| {
+                                    if composing {
+                                        button.outline()
+                                    } else {
+                                        button.primary()
+                                    }
+                                })
                                 .focus_ring(false)
                                 .track_focus(&focus)
                                 .label("Finish review…")

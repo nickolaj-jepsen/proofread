@@ -1921,3 +1921,652 @@ fn an_update_neither_rewrites_nor_falsely_shows_the_reviewers_marks(cx: &mut Tes
         "the update did not delete or rewrite a mark"
     );
 }
+
+/// The composer under the line, the keys that move the selected line and the
+/// words kept when it closes.
+mod composer {
+    use super::*;
+
+    const MORE: &str = "fn alpha() {}\nfn beta() {}\n";
+
+    /// What the diff says is selected, in words, or `None` when nothing is.
+    fn selected(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
+        cx.update_window(handle, |_, window, _| {
+            label_of(window, "proofread-selected-line")
+        })
+        .expect("read the selection")
+    }
+
+    /// Open the review of `main` and `topic` with a second text file in it, and
+    /// put the keyboard in the diff on the first file.
+    fn reading(cx: &mut TestAppContext, data: &Data) -> (AnyWindowHandle, Fixture) {
+        let (handle, fixture) = reading_with(cx, data, ("src/more.rs", MORE.as_bytes()));
+        open_file(cx, handle, "Modified: src/lib.rs");
+        press(cx, handle, "enter");
+        (handle, fixture)
+    }
+
+    /// Open the review of `main` and `topic` with one more added file in it.
+    fn reading_with(
+        cx: &mut TestAppContext,
+        data: &Data,
+        extra: (&str, &[u8]),
+    ) -> (AnyWindowHandle, Fixture) {
+        let fixture = fixture();
+        push_to_topic(
+            &fixture,
+            &[
+                ("src/lib.rs", LIB_AFTER.as_bytes()),
+                ("moved.txt", b"same words\n"),
+                ("assets/logo.bin", &[0, 1, 2, 3, 4, 255]),
+                extra,
+            ],
+            "Add a second file",
+        );
+        let handle = data.open(cx);
+        review_topic(cx, handle, &fixture);
+        (handle, fixture)
+    }
+
+    /// A file of 300 lines, all added, in the review: a diff longer than the
+    /// window, whose rows are drawn only while they are on screen.
+    fn long_file() -> String {
+        (1..=300).map(|n| format!("fn line_{n}() {{}}\n")).collect()
+    }
+
+    #[gpui_kit::test]
+    fn up_and_down_move_the_selected_line_through_removed_lines_and_into_the_next_file(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        assert_eq!(selected(cx, handle), None, "nothing is selected yet");
+        // The first press selects the first line of the change the reviewer is on.
+        press(cx, handle, "down");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 3 of src/lib.rs (modified side)")
+        );
+        press(cx, handle, "down");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 4 of src/lib.rs (modified side)")
+        );
+        press(cx, handle, "up");
+        press(cx, handle, "up");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 3 of src/lib.rs (original side)"),
+            "the removed line can be reached"
+        );
+        press(cx, handle, "up");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 2 of src/lib.rs (modified side)")
+        );
+
+        // Shift extends the run from where it began.
+        press(cx, handle, "shift-down");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: from line 2 (modified side) to line 3 (original side) of src/lib.rs")
+        );
+        press(cx, handle, "shift-down");
+        press(cx, handle, "shift-down");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: from line 2 (modified side) to line 4 (modified side) of src/lib.rs")
+        );
+        press(cx, handle, "shift-up");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: from line 2 (modified side) to line 3 (modified side) of src/lib.rs")
+        );
+        // A plain step starts a new selection at the line after the run's end.
+        press(cx, handle, "down");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 4 of src/lib.rs (modified side)")
+        );
+
+        // Past the last line of the file the selection enters the next one;
+        // Shift would stop at the end of this one.
+        for _ in 0..2 {
+            press(cx, handle, "down");
+        }
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 6 of src/lib.rs (modified side)")
+        );
+        press(cx, handle, "shift-down");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 6 of src/lib.rs (modified side)"),
+            "a run does not leave its file"
+        );
+        press(cx, handle, "down");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 1 of src/more.rs (modified side)")
+        );
+        press(cx, handle, "up");
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 6 of src/lib.rs (modified side)"),
+            "and back into the one before"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn c_opens_the_composer_under_the_line_and_ctrl_enter_saves_the_finding_there(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        // With no line selected, `c` selects the first line of the change and
+        // writes on it in the same press.
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-composer").is_some());
+            assert!(
+                finding_input(window).is_some_and(|input| input.focused() == Some(true)),
+                "the keyboard is in the words"
+            );
+            assert_eq!(
+                label_of(window, "proofread-composer-scope-line").as_deref(),
+                Some("Line 3"),
+                "the switch names the actual line"
+            );
+            assert_eq!(
+                label_of(window, "proofread-selected-line").as_deref(),
+                Some("Selected: line 3 of src/lib.rs (modified side)")
+            );
+            assert!(
+                sees(window, "fn three() -> u8 { 3 }")
+                    || sees_part(window, "fn three() -> u8 { 3 }"),
+                "the code is still on screen"
+            );
+        })
+        .expect("the composer is open");
+        cx.update_window(handle, |_, window, cx| {
+            window.input("Why does this return a number?", cx);
+            window.press("ctrl-enter", cx);
+        })
+        .expect("write and save");
+        settle_until(cx, handle, |window, _| {
+            sees(
+                window,
+                "Private finding on line 3 of src/lib.rs (modified side): Why does this return a number?",
+            ) && window.try_find("proofread-composer").is_none()
+        });
+    }
+
+    /// Press `key` and type `words` into whatever has the keyboard.
+    fn write(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+        cx.update_window(handle, |_, window, cx| window.input(words, cx))
+            .expect("type");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render");
+    }
+
+    /// Choose entry `index` of the diff bar's Finding menu.
+    fn finding_menu(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("proofread-finding-menu", cx);
+            window.render_frame(cx);
+            window.within("popup-menu").click(index, cx);
+            window.render_frame(cx);
+        })
+        .expect("choose from the Finding menu");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render");
+    }
+
+    #[gpui_kit::test]
+    fn a_run_is_written_on_at_its_last_line_and_clicking_a_line_number_selects_either_side(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        // The original side of line 3 is the removed line.
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let number = window
+                .find_all_by_label("Select Original line 3")
+                .into_iter()
+                .find(|number| number.visible())
+                .expect("a number for the removed line");
+            click_element(window, &number, cx);
+        })
+        .expect("click the original number");
+        cx.run_until_parked();
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 3 of src/lib.rs (original side)")
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let number = window
+                .find_all_by_label("Select Modified line 3")
+                .into_iter()
+                .find(|number| number.visible())
+                .expect("a number for the added line");
+            click_element(window, &number, cx);
+        })
+        .expect("click the modified number");
+        cx.run_until_parked();
+        assert_eq!(
+            selected(cx, handle).as_deref(),
+            Some("Selected: line 3 of src/lib.rs (modified side)")
+        );
+
+        // A run is written on its last line.
+        press(cx, handle, "shift-down");
+        press(cx, handle, "shift-down");
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-composer-scope-line").as_deref(),
+                Some("Line 5")
+            );
+            assert_eq!(
+                label_of(window, "proofread-composer-line").as_deref(),
+                Some("The line says: fn five() {}")
+            );
+        })
+        .expect("the composer names the run's last line");
+        write(cx, handle, "About the run");
+        press(cx, handle, "ctrl-enter");
+        settle_until(cx, handle, |window, _| {
+            sees(
+                window,
+                "Private finding on line 5 of src/lib.rs (modified side): About the run",
+            )
+        });
+    }
+
+    #[gpui_kit::test]
+    fn shift_c_writes_on_the_file_and_the_menu_writes_on_the_whole_change(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "shift-c");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-composer").is_some());
+            assert_eq!(
+                window
+                    .try_find("proofread-composer-scope-file")
+                    .and_then(|segment| segment.checked()),
+                Some(true),
+                "the file is what the finding is about"
+            );
+        })
+        .expect("the file composer");
+        write(cx, handle, "About the file");
+        press(cx, handle, "ctrl-enter");
+        settle_until(cx, handle, |window, _| {
+            sees(window, "Private finding on file src/lib.rs: About the file")
+        });
+
+        // The whole change has no key: the Finding menu offers all three.
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("proofread-finding-menu", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .within("popup-menu")
+                    .find_all_by_role(Role::MenuItem)
+                    .len(),
+                3,
+                "the line, the file and the whole change"
+            );
+            window.press("escape", cx);
+        })
+        .expect("open the menu");
+        finding_menu(cx, handle, 2);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window
+                    .try_find("proofread-composer-scope-change")
+                    .and_then(|segment| segment.checked()),
+                Some(true)
+            );
+        })
+        .expect("the whole-change composer");
+        write(cx, handle, "About everything");
+        press(cx, handle, "ctrl-enter");
+        settle_until(cx, handle, |window, _| {
+            sees(
+                window,
+                "Private finding on the whole comparison: About everything",
+            ) && window.try_find("proofread-composer").is_none()
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_scope_switch_moves_the_typed_text_with_it(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "A thought that grew");
+        for (segment, place) in [
+            ("proofread-composer-scope-file", "file"),
+            ("proofread-composer-scope-change", "change"),
+            ("proofread-composer-scope-line", "line"),
+        ] {
+            click(cx, handle, segment);
+            cx.update_window(handle, |_, window, _| {
+                assert_eq!(
+                    input_of(window).as_deref(),
+                    Some("A thought that grew"),
+                    "the text is still there on the {place}"
+                );
+                assert_eq!(
+                    window.try_find(segment).and_then(|s| s.checked()),
+                    Some(true)
+                );
+                assert!(
+                    finding_input(window).is_some_and(|input| input.focused() == Some(true)),
+                    "the keyboard is in the words on the {place}"
+                );
+            })
+            .expect("switch the scope");
+        }
+        // Back on the line it names, the finding is saved there, once.
+        press(cx, handle, "ctrl-enter");
+        settle_until(cx, handle, |window, _| {
+            sees(
+                window,
+                "Private finding on line 3 of src/lib.rs (modified side): A thought that grew",
+            )
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                !sees_part(window, "Private finding on file"),
+                "only one finding was written"
+            );
+        })
+        .expect("one finding");
+    }
+
+    fn input_of(window: &Window) -> Option<String> {
+        finding_input(window).and_then(|input| input.value().map(str::to_owned))
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_the_composer_and_keeps_the_text_where_it_was_written(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "Half a thought");
+        press(cx, handle, "escape");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-composer").is_none(), "closed");
+            assert!(
+                sees_part(window, "A draft finding is waiting"),
+                "the place says that a draft is waiting"
+            );
+        })
+        .expect("closed");
+        assert!(
+            data.drafts().len() == 1,
+            "the words reached this device, though no finding was saved"
+        );
+        // Moving off the line shows the marker on its own.
+        press(cx, handle, "down");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                sees(
+                    window,
+                    "A draft finding is waiting on line 3 of src/lib.rs (modified side)"
+                ),
+                "{:?}",
+                visible_labels(window)
+            );
+        })
+        .expect("the marker");
+        // Writing on that line again offers the words.
+        press(cx, handle, "up");
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(input_of(window).as_deref(), Some("Half a thought"));
+        })
+        .expect("offered again");
+        write(cx, handle, ", finished");
+        press(cx, handle, "ctrl-enter");
+        settle_until(cx, handle, |window, _| {
+            sees(
+                window,
+                "Private finding on line 3 of src/lib.rs (modified side): Half a thought, finished",
+            ) && !sees_part(window, "A draft finding is waiting")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn what_was_kept_survives_a_restart_and_only_discard_removes_it(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, fixture) = reading(cx, &data);
+        press(cx, handle, "shift-c");
+        write(cx, handle, "About the file, unfinished");
+        press(cx, handle, "escape");
+        finding_menu(cx, handle, 2);
+        write(cx, handle, "About everything, unfinished");
+        press(cx, handle, "escape");
+
+        let mut restarted = cx.new_app();
+        let reopened = data.open(&mut restarted);
+        settle_until(&mut restarted, reopened, |window, _| {
+            support::can_compare(window)
+        });
+        compare(&mut restarted, reopened, "main", "topic");
+        open_file(&mut restarted, reopened, "Modified: src/lib.rs");
+        let cx = &mut restarted;
+        cx.update_window(reopened, |_, window, _| {
+            assert!(
+                sees(window, "A draft finding on the whole change is waiting"),
+                "the whole change says it holds a draft"
+            );
+            assert!(
+                sees(window, "A draft finding is waiting on src/lib.rs"),
+                "so does the file"
+            );
+        })
+        .expect("the places say so after a restart");
+        press(cx, reopened, "enter");
+        press(cx, reopened, "shift-c");
+        cx.update_window(reopened, |_, window, _| {
+            assert_eq!(
+                input_of(window).as_deref(),
+                Some("About the file, unfinished")
+            );
+        })
+        .expect("offered after a restart");
+        // Discard is the one way to remove it.
+        // A window tall enough to show the whole composer.
+        cx.simulate_window_resize(
+            reopened,
+            gpui_kit::size(gpui_kit::px(1260.), gpui_kit::px(1400.)),
+        );
+        settle_until(cx, reopened, |window, _| {
+            window
+                .try_find("proofread-composer-discard")
+                .is_some_and(|discard| discard.visible())
+        });
+        click(cx, reopened, "proofread-composer-discard");
+
+        cx.update_window(reopened, |_, window, _| {
+            assert!(window.try_find("proofread-composer").is_none());
+            assert!(
+                !sees(window, "A draft finding is waiting on src/lib.rs"),
+                "nothing waits on the file any more"
+            );
+            assert!(sees(
+                window,
+                "A draft finding on the whole change is waiting"
+            ));
+        })
+        .expect("discarded");
+        press(cx, reopened, "shift-c");
+        cx.update_window(reopened, |_, window, _| {
+            assert_eq!(input_of(window).as_deref(), Some(""), "nothing is offered");
+        })
+        .expect("empty");
+        drop(fixture);
+    }
+
+    #[gpui_kit::test]
+    fn single_keys_type_letters_in_the_composer_and_run_no_command(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        let before = cx
+            .update_window(handle, |_, window, _| {
+                (
+                    label_of(window, "proofread-file-indicator"),
+                    label_of(window, "proofread-change-indicator"),
+                    label_of(window, "proofread-selected-line")
+                        .map(|words| words.split('.').next().unwrap_or_default().to_owned()),
+                    support::is_chosen(window, "proofread-files-view-continuous"),
+                    support::is_chosen(window, "proofread-diff-layout-unified"),
+                    sees_part(window, "0 of 4 reviewed"),
+                )
+            })
+            .expect("what is on screen");
+        let words = "r u n p o v c s [ ] 1 2 3 C f e t, nothing else";
+        write(cx, handle, words);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                input_of(window).as_deref(),
+                Some(words),
+                "every key is a letter in the composer"
+            );
+            assert!(
+                window.try_find("proofread-picker").is_none(),
+                "no dialog, picker or panel opened"
+            );
+            let after = (
+                label_of(window, "proofread-file-indicator"),
+                label_of(window, "proofread-change-indicator"),
+                label_of(window, "proofread-selected-line")
+                    .map(|words| words.split('.').next().unwrap_or_default().to_owned()),
+                support::is_chosen(window, "proofread-files-view-continuous"),
+                support::is_chosen(window, "proofread-diff-layout-unified"),
+                sees_part(window, "0 of 4 reviewed"),
+            );
+            assert_eq!(
+                after, before,
+                "no file moved, nothing was marked or switched"
+            );
+            assert!(finding_input(window).is_some_and(|input| input.focused() == Some(true)));
+        })
+        .expect("the composer holds the words");
+        // And once the keyboard is out of the words, `c` is a command again.
+        press(cx, handle, "escape");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-composer").is_none());
+        })
+        .expect("closed");
+    }
+
+    #[gpui_kit::test]
+    fn a_composer_keeps_its_words_and_the_keyboard_when_its_line_scrolls_away_and_back(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let long = long_file();
+        let (handle, _fixture) = reading_with(cx, &data, ("src/big.rs", long.as_bytes()));
+        open_file(cx, handle, "Added: src/big.rs");
+        press(cx, handle, "enter");
+        press(cx, handle, "c");
+        write(cx, handle, "Before scrolling");
+        let wheel = |cx: &mut TestAppContext, pixels: f32| {
+            cx.update_window(handle, |_, window, cx| {
+                window.scroll(
+                    "diff-body",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(-pixels),
+                    )),
+                    cx,
+                );
+            })
+            .expect("scroll the diff");
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                    .expect("render");
+            }
+        };
+        wheel(cx, 6000.);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-composer").is_none(),
+                "the composer's line is far off screen"
+            );
+        })
+        .expect("scrolled away");
+        wheel(cx, -6000.);
+        cx.update_window(handle, |_, window, cx| {
+            let input = finding_input(window).expect("the composer is drawn again");
+            assert_eq!(input.value(), Some("Before scrolling"), "its text is kept");
+            assert_eq!(input.focused(), Some(true), "and the keyboard is in it");
+            window.input(", and after", cx);
+        })
+        .expect("type after returning");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                input_of(window).as_deref(),
+                Some("Before scrolling, and after")
+            );
+        })
+        .expect("the text carries on");
+    }
+
+    #[gpui_kit::test]
+    fn the_diff_scrolls_to_a_selected_line_only_when_it_is_not_on_screen(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let long = long_file();
+        let (handle, _fixture) = reading_with(cx, &data, ("src/big.rs", long.as_bytes()));
+        open_file(cx, handle, "Added: src/big.rs");
+        press(cx, handle, "enter");
+        press(cx, handle, "down");
+        let top = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, _| {
+                window
+                    .try_find("proofread-file-path/src/big.rs")
+                    .map(|header| header.bounds().origin.y)
+            })
+            .expect("the header")
+        };
+        let at_first = top(cx);
+        assert!(at_first.is_some(), "the file's header is on screen");
+        for _ in 0..3 {
+            press(cx, handle, "down");
+        }
+        assert_eq!(
+            top(cx),
+            at_first,
+            "a line still on screen does not scroll the diff"
+        );
+        // Many more steps take the selection past the bottom of the window.
+        for _ in 0..80 {
+            press(cx, handle, "down");
+        }
+        cx.update_window(handle, |_, window, _| {
+            let marker = window
+                .try_find("proofread-selected-line")
+                .expect("the selected line is on screen");
+            assert!(marker.visible(), "wholly inside the diff");
+            assert_eq!(
+                marker.label(),
+                Some("Selected: line 84 of src/big.rs (modified side)")
+            );
+        })
+        .expect("scrolled along");
+        assert_ne!(top(cx), at_first, "the diff scrolled to keep up");
+    }
+}

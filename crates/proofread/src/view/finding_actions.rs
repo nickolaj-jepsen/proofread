@@ -177,35 +177,29 @@ impl Proofread {
                 self.finish_finding_action(actions::copied(&pending), cx);
             }
             ActionEffect::SuggestText(text) => {
-                if self.review.finding_editor.is_some() {
+                if self.composer_open() {
                     self.finish_finding_action(
                         actions::dropped(&pending, "a finding is already open in its editor"),
                         cx,
                     );
                     return;
                 }
-                let Some(finding) = self
-                    .review
-                    .findings
-                    .draft()
-                    .and_then(|draft| draft.finding(&pending.finding))
-                    .cloned()
-                else {
+                if self.has_waiting_words(&pending.finding) {
+                    self.finish_finding_action(
+                        actions::dropped(
+                            &pending,
+                            "words you were writing for this finding are waiting: edit it first, \
+                             or discard them",
+                        ),
+                        cx,
+                    );
                     return;
-                };
+                }
                 let banner = actions::suggestion_banner(&pending);
                 self.finish_finding_action(String::new(), cx);
                 self.review.findings.clear_notice();
-                self.open_finding_editor(
-                    findings::EditorPurpose::Rewrite {
-                        id: pending.finding.clone(),
-                        place: crate::findings::place(&finding),
-                        suggestion: Some(banner),
-                    },
-                    text,
-                    window,
-                    cx,
-                );
+                let finding = pending.finding.clone();
+                self.rewrite_finding(&finding, Some(text), Some(banner), window, cx);
             }
             _ => self.finish_finding_action(
                 actions::dropped(&pending, "it is not an effect this version applies"),

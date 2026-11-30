@@ -66,6 +66,7 @@ mod analyzers;
 mod column;
 mod commands;
 mod commits;
+mod composer;
 mod coverage;
 mod discussion;
 mod file_filters;
@@ -571,8 +572,8 @@ impl Proofread {
         // intercept, so both are participants in the window's single close guard
         // — asked together, never as a second callback that would replace the
         // first. Each states its own reason in its own region instead of the
-        // close happening silently. A third waits only for words still being
-        // typed in a finding's editor, which no write has saved yet.
+        // close happening silently. A third writes down the words still being
+        // typed in a composer and never holds the close back.
         let closing_local = local.downgrade();
         let state_owner = cx.entity().downgrade();
         let editor_owner = cx.entity().downgrade();
@@ -589,12 +590,14 @@ impl Proofread {
                         .update(cx, |view, cx| view.state_flushed(cx))
                         .unwrap_or(true)
                 }),
-                // Words still being typed in the finding editor are the one
-                // thing a close would lose: a saved draft is already on disk.
+                // Words still being typed in the composer are written down with
+                // the draft, so a close has nothing to wait for and nothing to
+                // ask.
                 Box::new(move |cx: &mut App| {
                     editor_owner
-                        .update(cx, |view, cx| view.finding_text_blocks_close(cx))
-                        .unwrap_or(false)
+                        .update(cx, |view, cx| view.keep_composer_words(cx))
+                        .ok();
+                    false
                 }),
             ],
             cx,
@@ -4496,6 +4499,10 @@ impl Proofread {
     }
 
     fn render_detail_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // What the last finding command said is shown in the diff's bar.
+        let notice = self.review.findings.notice().map(str::to_owned);
+        self.detail
+            .update(cx, |detail, cx| detail.set_notice(notice, cx));
         let body = match self.selected_entry(cx) {
             Some(entry) => div()
                 .id("proofread-detail-body")
@@ -4506,7 +4513,6 @@ impl Proofread {
                 .min_h_0()
                 .children(self.render_resume_notice(cx))
                 .child(self.render_metadata(&entry, cx))
-                .children(self.render_finding_notice(cx))
                 .children(self.render_analyzer_status(cx))
                 .children(self.render_draft_panel(window, cx))
                 .children(self.render_discussion_notice(cx))

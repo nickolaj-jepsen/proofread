@@ -345,7 +345,7 @@ impl Proofread {
             Ok(subject) => subject,
             Err(why) => return say(self, &why, cx),
         };
-        if self.review.finding_editor.is_some() || self.discussion_editor_open() {
+        if self.composer_open() || self.discussion_editor_open() {
             return say(
                 self,
                 "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \

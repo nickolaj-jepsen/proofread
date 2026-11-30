@@ -407,7 +407,6 @@ impl UnsavedField {
                 field.place = "finding".to_owned();
                 field.finding = Some(id.as_str().to_owned());
             }
-            _ => {}
         }
         field
     }

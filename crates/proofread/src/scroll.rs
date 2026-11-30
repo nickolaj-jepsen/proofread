@@ -75,6 +75,11 @@ struct Frame {
     /// The end markers that were painted, and whether each lay wholly inside
     /// the viewport.
     ends: Vec<(String, bool)>,
+    /// Whether the marker on the end of the selected lines was painted, and lay
+    /// wholly inside the viewport.
+    cursor: Option<bool>,
+    /// The same for the composer that is open, which is taller than its line.
+    composer: Option<bool>,
 }
 
 /// A scroll the reading position asked for and the paint has not shown yet.
@@ -100,6 +105,11 @@ pub(crate) struct Settled {
     /// The files whose headers were painted, in order, and the file after the
     /// last of them: the ones near the view.
     pub(crate) near: Vec<usize>,
+    /// Whether the marker on the end of the selected lines was wholly on screen,
+    /// or `None` when it was not painted.
+    pub(crate) cursor: Option<bool>,
+    /// The same for the composer that is open.
+    pub(crate) composer: Option<bool>,
 }
 
 /// The reading position and the scroll of one diff.
@@ -428,7 +438,11 @@ impl ReadingScroll {
     /// Continuous, and not while a scroll the position asked for has not landed.
     pub(crate) fn settle(&mut self) -> Settled {
         let frame = std::mem::take(&mut *self.frame.borrow_mut());
-        let mut settled = Settled::default();
+        let mut settled = Settled {
+            cursor: frame.cursor,
+            composer: frame.composer,
+            ..Settled::default()
+        };
         for (path, visible) in &frame.ends {
             if *visible {
                 self.ended.insert(path.clone());
@@ -541,6 +555,44 @@ impl Sentinels {
         .into_any_element()
     }
 
+    /// The sentinel the marker on the end of the selection carries: it reports
+    /// whether the line was painted and lay wholly inside the diff's viewport.
+    pub(crate) fn cursor_sentinel(&self) -> gpui_kit::AnyElement {
+        let frame = Rc::clone(&self.frame);
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let viewport = window.content_mask().bounds;
+                let visible =
+                    bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom();
+                let mut frame = frame.borrow_mut();
+                frame.viewport_top = Some(viewport.top());
+                frame.cursor = Some(visible);
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
+    /// The sentinel an open composer carries: the same report as
+    /// [`Self::cursor_sentinel`], for the composer as a whole.
+    pub(crate) fn composer_sentinel(&self) -> gpui_kit::AnyElement {
+        let frame = Rc::clone(&self.frame);
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let viewport = window.content_mask().bounds;
+                let visible =
+                    bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom();
+                frame.borrow_mut().composer = Some(visible);
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
     /// The sentinel an end marker carries: it reports whether the marker lies
     /// wholly inside the diff's viewport.
     pub(crate) fn end_sentinel(&self, path: &str) -> gpui_kit::AnyElement {
@@ -566,8 +618,11 @@ impl Sentinels {
 
     /// The sentinel painted after the diff: it is the moment the reports of one
     /// frame are complete. It calls `settled` once per frame.
-    pub(crate) fn frame_end(&self, settled: impl Fn(&mut App) + 'static) -> gpui_kit::AnyElement {
-        canvas(|_, _, _| (), move |_, (), _, cx| settled(cx))
+    pub(crate) fn frame_end(
+        &self,
+        settled: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> gpui_kit::AnyElement {
+        canvas(|_, _, _| (), move |_, (), window, cx| settled(window, cx))
             .absolute()
             .w(px(1.))
             .h(px(1.))

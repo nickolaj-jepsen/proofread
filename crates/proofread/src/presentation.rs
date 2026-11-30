@@ -25,6 +25,9 @@ pub(crate) struct ShownFile {
     /// The last source line the file's diff draws, which is where the end of
     /// the displayed diff is.
     pub(crate) last_line: Option<(Side, usize)>,
+    /// Every line of the file's patch in the order the diff draws them, which
+    /// is what moving the selected line steps through.
+    pub(crate) lines: std::sync::Arc<[crate::lines::PatchLine]>,
 }
 
 /// One file of a comparison the built-in text tool cannot present.
@@ -84,6 +87,7 @@ impl ComparisonPresentation {
                 unsupported: file.unsupported_summary().map(str::to_owned),
                 summary: file.change_summary().map(str::to_owned),
                 last_line: last_line(file.patch()),
+                lines: crate::lines::patch_lines(file.patch()),
             })
             .collect();
         Ok(Self {

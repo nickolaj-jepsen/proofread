@@ -118,7 +118,7 @@ impl Proofread {
         if self.review.analyzers.dialog_open {
             return;
         }
-        if self.review.finding_editor.is_some() || self.discussion_editor_open() {
+        if self.composer_open() || self.discussion_editor_open() {
             self.review.findings.say(
                 "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \
                  cancel it first; nothing is lost either way.",

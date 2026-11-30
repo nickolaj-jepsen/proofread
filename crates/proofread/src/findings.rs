@@ -20,18 +20,14 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder as _,
 };
 use proofread_review::{
-    Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, Delivered, Delivery,
-    Destination, DraftError, FileId, Finding, FindingId, FindingOrigin, FindingTarget, Inclusion,
-    ReviewDraft, ReviewId, ReviewKey, ReviewSourceId, RunEffect, RunRecord, Shown, Side,
+    Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, ComposerPlace, Delivered,
+    Delivery, Destination, DraftError, FileId, Finding, FindingId, FindingOrigin, FindingTarget,
+    Inclusion, ReviewDraft, ReviewId, ReviewKey, ReviewSourceId, RunEffect, RunRecord, Shown, Side,
 };
 use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UNDO_LINES};
 
 use crate::drafts::DraftStore;
 use crate::publications::{Journal, Ledger, Standing};
-
-/// The words that say, wherever a finding is written or read, that it is the
-/// reviewer's own and goes nowhere.
-pub(crate) const PRIVATE_NOTE: &str = "Private finding · on this device only, not sent";
 
 /// What every private finding says first; what became of it follows.
 pub(crate) const PRIVATE_BASE: &str = "Private finding · on this device only";
@@ -234,6 +230,9 @@ pub(crate) struct Findings {
     /// their line was not found in the new review, until the reviewer has seen
     /// or changed the selection.
     released_by_update: Vec<String>,
+    /// Whether words kept for a composer changed in memory since the draft was
+    /// last written to this device.
+    unsaved_changed: bool,
 }
 
 impl Findings {
@@ -278,11 +277,18 @@ impl Findings {
             .flat_map(|draft| draft.findings())
             .map(|finding| {
                 let standing = self.ledger.standing(finding.id());
+                let mut notes = standing.notes(finding.text());
+                let waiting = ComposerPlace::Finding(finding.id().clone());
+                if self.unsaved(&waiting).is_some() {
+                    notes.push(
+                        "New words for this finding are waiting: Edit offers them.".to_owned(),
+                    );
+                }
                 (
                     finding.id().clone(),
                     Mark {
                         phrase: standing.phrase(),
-                        notes: standing.notes(finding.text()),
+                        notes,
                         has_copy: standing.was_sent() || !standing.uncertain.is_empty(),
                     },
                 )
@@ -309,6 +315,8 @@ impl Findings {
             self.scope = scope;
             return false;
         }
+        // What was typed and not yet written down belongs to the draft being left.
+        self.flush_unsaved();
         self.notice = None;
         self.released_by_update.clear();
         self.draft = scope.as_ref().map(|scope| match &self.store {
@@ -355,6 +363,7 @@ impl Findings {
     }
 
     /// Write a new finding and keep the draft.
+    #[cfg(test)]
     pub(crate) fn add(
         &mut self,
         text: &str,
@@ -368,6 +377,7 @@ impl Findings {
     }
 
     /// Replace a finding's words and keep the draft.
+    #[cfg(test)]
     pub(crate) fn edit(&mut self, id: &FindingId, text: &str) -> Result<(), DraftError> {
         let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
         draft.edit(id, text)?;
@@ -380,6 +390,92 @@ impl Findings {
         let removed = self.draft.as_mut()?.remove(id)?;
         self.keep();
         Some(removed)
+    }
+
+    /// Save new words as a finding, and with them forget the words kept for the
+    /// composer's `place`. One write keeps both.
+    pub(crate) fn save_new(
+        &mut self,
+        place: &ComposerPlace,
+        text: &str,
+        against: ComparisonContext,
+        target: FindingTarget,
+    ) -> Result<FindingId, DraftError> {
+        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
+        let id = draft.add(text, against, target)?;
+        draft.discard_unsaved(place);
+        self.unsaved_changed = false;
+        self.keep();
+        Ok(id)
+    }
+
+    /// Replace a finding's words, and forget the words kept for the composer's
+    /// `place`, in one write.
+    pub(crate) fn save_edit(
+        &mut self,
+        place: &ComposerPlace,
+        id: &FindingId,
+        text: &str,
+    ) -> Result<(), DraftError> {
+        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
+        draft.edit(id, text)?;
+        draft.discard_unsaved(place);
+        self.unsaved_changed = false;
+        self.keep();
+        Ok(())
+    }
+
+    /// The words kept for `place`, which are not a finding.
+    pub(crate) fn unsaved(&self, place: &ComposerPlace) -> Option<&str> {
+        self.draft.as_ref()?.unsaved(place)
+    }
+
+    /// Every place that holds words that are not a finding.
+    pub(crate) fn unsaved_places(&self) -> Vec<ComposerPlace> {
+        self.draft
+            .iter()
+            .flat_map(|draft| draft.unsaved_places())
+            .map(|(place, _)| place.clone())
+            .collect()
+    }
+
+    /// Hold the words typed at `place` in memory. They reach this device when the
+    /// composer closes, when the window does, and when something else writes the
+    /// draft: a write for every keystroke would be a write for every letter.
+    pub(crate) fn hold_unsaved(
+        &mut self,
+        place: ComposerPlace,
+        text: &str,
+    ) -> Result<(), DraftError> {
+        let draft = self.draft.as_mut().ok_or(DraftError::Missing)?;
+        draft.keep_unsaved(place, text)?;
+        self.unsaved_changed = true;
+        Ok(())
+    }
+
+    /// Forget the words kept for `place` in memory: they moved to another place,
+    /// and the write that keeps them there takes this away too.
+    pub(crate) fn forget_unsaved(&mut self, place: &ComposerPlace) {
+        if let Some(draft) = self.draft.as_mut() {
+            draft.discard_unsaved(place);
+            self.unsaved_changed = true;
+        }
+    }
+
+    /// Throw away the words kept for `place`, and write the draft.
+    pub(crate) fn discard_unsaved(&mut self, place: &ComposerPlace) {
+        if let Some(draft) = self.draft.as_mut() {
+            draft.discard_unsaved(place);
+            self.unsaved_changed = false;
+            self.keep();
+        }
+    }
+
+    /// Write the draft to this device if words kept in memory have not reached it.
+    pub(crate) fn flush_unsaved(&mut self) {
+        if std::mem::take(&mut self.unsaved_changed) {
+            self.keep();
+        }
     }
 
     /// What the forge already has, or may: the findings out of its selection by

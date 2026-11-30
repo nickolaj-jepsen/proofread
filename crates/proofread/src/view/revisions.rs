@@ -201,10 +201,10 @@ impl Proofread {
     /// holds, so it waits until the reviewer has saved or cancelled it. The
     /// words stay exactly where they are.
     fn unsaved_words(&self) -> Option<&'static str> {
-        if self.review.finding_editor.is_some() {
+        if self.composer_open() {
             return Some(
-                "Save or cancel the private finding you are writing before updating the review. \
-                 Nothing you typed is lost.",
+                "Close the finding you are writing before updating the review. Esc keeps what \
+                 you typed: nothing is lost.",
             );
         }
         if self.discussion_editor_open() {

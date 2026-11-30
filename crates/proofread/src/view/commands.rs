@@ -382,11 +382,19 @@ commands! {
         |this, _, cx| this.toggle_branch_mode(cx);
     "show-review-context", "Show or hide the review's commits and description", [ToggleReviewContext], needs_a_comparison,
         |this, _, cx| this.toggle_review_context(cx);
+    "select-previous-line", "Select the previous line", [SelectPreviousLine], needs_a_comparison,
+        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(-1, false, window, cx));
+    "select-next-line", "Select the next line", [SelectNextLine], needs_a_comparison,
+        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(1, false, window, cx));
+    "extend-selection-up", "Extend the selected lines up", [ExtendSelectionUp], needs_a_comparison,
+        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(-1, true, window, cx));
+    "extend-selection-down", "Extend the selected lines down", [ExtendSelectionDown], needs_a_comparison,
+        |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(1, true, window, cx));
     "write-line-finding", "Write a finding on the selected line", [WriteLineFinding], needs_a_draft,
         |this, window, cx| this.write_on_line(None, window, cx);
     "write-file-finding", "Write a finding on the file", [WriteFileFinding], needs_a_draft,
         |this, window, cx| this.write_on_file(window, cx);
-    "write-comparison-finding", "Write a finding on the whole change", [WriteComparisonFinding], needs_a_draft,
+    "write-comparison-finding", "Write a finding on the whole change", [], needs_a_draft,
         |this, window, cx| this.write_on_comparison(window, cx);
     "show-draft", "Show or hide the draft", [ToggleDraft], needs_a_draft,
         |this, window, cx| this.toggle_draft(window, cx);

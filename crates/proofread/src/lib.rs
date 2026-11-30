@@ -9,6 +9,7 @@ mod analyzers;
 mod branch;
 mod clock;
 mod close_guard;
+mod composer;
 mod coverage;
 mod detail;
 mod discussion;
@@ -21,6 +22,7 @@ mod graph;
 mod groups;
 mod history;
 pub mod identity;
+mod lines;
 mod local_git;
 mod presentation;
 mod publications;
@@ -143,12 +145,18 @@ gpui_kit::actions!(
         FollowFile,
         /// Leave a followed file's history and restore the review position.
         ReturnToReview,
-        /// Write a private finding on the selected line of the diff.
+        /// Move the selected line of the diff to the line before it.
+        SelectPreviousLine,
+        /// Move the selected line of the diff to the line after it.
+        SelectNextLine,
+        /// Extend the selected lines of the diff up by one line.
+        ExtendSelectionUp,
+        /// Extend the selected lines of the diff down by one line.
+        ExtendSelectionDown,
+        /// Write a finding on the selected line of the diff.
         WriteLineFinding,
-        /// Write a private finding on the file the diff shows.
+        /// Write a finding on the file the diff shows.
         WriteFileFinding,
-        /// Write a private finding on the whole comparison.
-        WriteComparisonFinding,
         /// Show or hide the private draft and its findings.
         ToggleDraft,
         /// Close the private draft and return to the diff.
@@ -383,10 +391,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNextCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("home", SelectFirstCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("end", SelectLastCommit, Some(HISTORY_KEY_CONTEXT)),
-        KeyBinding::new("[", ShowPreviousFile, Some(DETAIL_KEY_CONTEXT)),
-        KeyBinding::new("]", ShowNextFile, Some(DETAIL_KEY_CONTEXT)),
-        KeyBinding::new("p", ShowPreviousChange, Some(DETAIL_KEY_CONTEXT)),
-        KeyBinding::new("n", ShowNextChange, Some(DETAIL_KEY_CONTEXT)),
+        // The diff's single keys stand only where no text field has the keyboard:
+        // a composer is inside the diff, and typed there they are letters.
+        KeyBinding::new("[", ShowPreviousFile, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("]", ShowNextFile, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("p", ShowPreviousChange, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("n", ShowNextChange, Some(DETAIL_SINGLE_KEYS)),
         // The changed-file list is the navigator of a branch review: arrows move
         // through the files, and the diff's own file and change keys work from
         // it too, so the reviewer never has to remember which pane has focus.
@@ -409,8 +419,8 @@ pub fn init(cx: &mut App) {
             gpui_kit::NoAction,
             Some(COLUMN_CONTROLS_KEY_CONTEXT),
         ),
-        KeyBinding::new("r", MarkReviewedAndNext, Some(DETAIL_KEY_CONTEXT)),
-        KeyBinding::new("u", UnmarkReviewed, Some(DETAIL_KEY_CONTEXT)),
+        KeyBinding::new("r", MarkReviewedAndNext, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("u", UnmarkReviewed, Some(DETAIL_SINGLE_KEYS)),
         KeyBinding::new("r", MarkReviewedAndNext, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("u", UnmarkReviewed, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("enter", FocusDiff, Some(FILES_KEY_CONTEXT)),
@@ -422,6 +432,15 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("o", SwitchFilesView, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("v", SwitchDiffLayout, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("ctrl-g", GoToFile, Some(WORKSPACE_KEY_CONTEXT)),
+        // The selected line moves with the arrow keys while the diff has the
+        // keyboard. The Kit's own bindings in its `Diff` context scroll instead
+        // (and cannot step onto a removed line or into the next file); these are
+        // bound after them in the same context, so they win. Inside a composer
+        // the text field's own context is deeper and keeps the arrows.
+        KeyBinding::new("up", SelectPreviousLine, Some("Diff")),
+        KeyBinding::new("down", SelectNextLine, Some("Diff")),
+        KeyBinding::new("shift-up", ExtendSelectionUp, Some("Diff")),
+        KeyBinding::new("shift-down", ExtendSelectionDown, Some("Diff")),
         KeyBinding::new("up", SelectPreviousGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("home", SelectFirstGroup, Some(GROUPS_KEY_CONTEXT)),
@@ -449,15 +468,14 @@ pub fn init(cx: &mut App) {
             Some(WORKSPACE_KEY_CONTEXT),
         ),
         KeyBinding::new("ctrl-l", LoadMoreHistory, Some(WORKSPACE_KEY_CONTEXT)),
-        // Private findings are workspace commands: they act on what the detail
-        // pane shows, whichever pane owns focus.
-        KeyBinding::new("ctrl-alt-l", WriteLineFinding, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-alt-f", WriteFileFinding, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new(
-            "ctrl-alt-c",
-            WriteComparisonFinding,
-            Some(WORKSPACE_KEY_CONTEXT),
-        ),
+        // Writing a finding is a single key, so it stands only where no text
+        // field has the keyboard: typed in a composer, `c` is a letter. A finding
+        // on the whole change has no key; the Finding menu and the palette reach
+        // it.
+        KeyBinding::new("c", WriteLineFinding, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("shift-c", WriteFileFinding, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("c", WriteLineFinding, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("shift-c", WriteFileFinding, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("ctrl-alt-d", ToggleDraft, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("escape", CloseDraft, Some(DRAFT_KEY_CONTEXT)),
         // GitHub threads are other people's words, a different thing from a

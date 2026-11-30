@@ -15,8 +15,8 @@ use proofread_review::{ComparisonId, GroupId};
 use super::Proofread;
 use super::analyzers::AnalyzerUi;
 use super::column::ColumnState;
+use super::composer::Composer;
 use super::discussion::DiscussionState;
-use super::findings::FindingEditor;
 use super::finish::SubmissionState;
 use super::handoff::HandoffUi;
 use super::runs::RunsUi;
@@ -34,8 +34,8 @@ pub(super) struct OpenReview {
     /// The reviewer's private coverage marks of the review on screen and the
     /// coverage mode. Local to this device and never sent.
     pub(super) coverage: Coverage,
-    /// The finding editor, while one is open.
-    pub(super) finding_editor: Option<FindingEditor>,
+    /// The composer, while one is open.
+    pub(super) composer: Option<Composer>,
     /// Keyboard ownership of the private draft panel.
     pub(super) draft_focus: FocusHandle,
     /// The pull request's GitHub discussion, and the replies being written to
@@ -60,10 +60,6 @@ pub(super) struct OpenReview {
     pub(super) analyzers: AnalyzerUi,
     /// The dialog that inspects and undoes plugin runs.
     pub(super) runs: RunsUi,
-    /// The words last said about the lines selected for a finding, so a later
-    /// change of the selection can restate exactly those words and no other
-    /// notice.
-    pub(super) selection_hint: Option<String>,
     /// Whether the description is shown under the band of a pull request in a
     /// source that lists several reviews, which has no list column to hold it.
     pub(super) description_open: bool,
@@ -108,7 +104,7 @@ impl OpenReview {
         Self {
             findings,
             coverage: Coverage::default(),
-            finding_editor: None,
+            composer: None,
             draft_focus: cx.focus_handle().tab_stop(true),
             discussion: DiscussionState::default(),
             reply_focus: cx.focus_handle().tab_stop(true),
@@ -120,7 +116,6 @@ impl OpenReview {
             action: ActionUi::default(),
             analyzers: AnalyzerUi::new(),
             runs: RunsUi::new(),
-            selection_hint: None,
             description_open: false,
             commits_expanded: BTreeSet::new(),
             resume: None,

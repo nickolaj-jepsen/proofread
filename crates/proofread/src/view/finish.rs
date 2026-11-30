@@ -214,7 +214,7 @@ impl Proofread {
     /// Sending waits for it, so nothing the reviewer is still writing is left
     /// out of what is sent without their knowing.
     fn writing_is_open(&self) -> bool {
-        self.review.finding_editor.is_some() || self.discussion_editor_open()
+        self.composer_open() || self.discussion_editor_open()
     }
 
     /// Leave a finding out of the forge review, or put it back. A finding the
