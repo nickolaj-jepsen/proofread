@@ -1128,6 +1128,12 @@ impl ExtensionHost {
             .map(str::to_owned)
     }
 
+    /// How many files' content is being read now. A reader that starts reads as
+    /// files come near the view keeps this bounded.
+    pub fn forge_files_being_read(&self) -> usize {
+        self.forge.borrow().files_being_read()
+    }
+
     /// Whether the content of `file` is being read now.
     pub fn forge_file_is_being_read(&self, comparison: &ComparisonId, file: &FileId) -> bool {
         self.forge.borrow().file_is_being_read(comparison, file)

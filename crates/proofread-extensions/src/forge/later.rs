@@ -97,6 +97,11 @@ impl ForgeState {
         })
     }
 
+    /// How many files' content is being read now.
+    pub(crate) fn files_being_read(&self) -> usize {
+        self.file_reads.len()
+    }
+
     /// Whether a file's content is being read now.
     pub(crate) fn file_is_being_read(&self, comparison: &ComparisonId, file: &FileId) -> bool {
         self.file_reads
