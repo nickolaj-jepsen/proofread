@@ -157,8 +157,6 @@ gpui_kit::actions!(
         MarkReviewedAndNext,
         /// Remove the Reviewed mark from the selected file.
         UnmarkReviewed,
-        /// Switch coverage between Manual and Off.
-        ToggleCoverage,
         /// Show or hide the pull request's GitHub discussion.
         ToggleDiscussion,
         /// Select the next GitHub thread and show where it is.
@@ -405,7 +403,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("u", UnmarkReviewed, Some(DETAIL_KEY_CONTEXT)),
         KeyBinding::new("r", MarkReviewedAndNext, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("u", UnmarkReviewed, Some(FILES_SINGLE_KEYS)),
-        KeyBinding::new("ctrl-alt-m", ToggleCoverage, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("enter", FocusDiff, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusFileList, Some(DETAIL_KEY_CONTEXT)),
         // How the diff is read: `o` and `v` are single keys, so they stand only

@@ -9,8 +9,10 @@
 //! and a coverage file that cannot be read never takes a finding with it.
 //!
 //! The mode is not a property of a review. It is one preference for the
-//! reviewer (`preferences.json` beside the workspace state), and Manual is what
-//! applies when nothing was stored.
+//! reviewer, read from `preferences.json` beside the workspace state when a
+//! window opens: `{"version": 1, "coverage": "manual" | "automatic" | "off"}`.
+//! The reviewer writes that file by hand; nothing in the application changes
+//! it. Manual is what applies when it is missing or unreadable.
 //!
 //! Nothing here makes a request or tells a forge anything: coverage is never
 //! sent.
@@ -138,16 +140,6 @@ impl CoverageStore {
             .and_then(|saved| CoverageMode::from_token(&saved.coverage))
             .unwrap_or_default()
     }
-
-    /// Remember the reviewer's coverage mode.
-    pub(crate) fn save_mode(&self, mode: CoverageMode) -> std::io::Result<()> {
-        let text = serde_json::to_string_pretty(&Preferences {
-            version: PREFERENCES_VERSION,
-            coverage: mode.token().to_owned(),
-        })
-        .map_err(std::io::Error::other)?;
-        replace_atomically(&self.preferences, text.as_bytes())
-    }
 }
 
 fn read_bounded(path: &std::path::Path) -> Option<String> {
@@ -158,8 +150,9 @@ fn read_bounded(path: &std::path::Path) -> Option<String> {
     (text.len() <= MAX_BYTES).then_some(text)
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// The reviewer's preferences document, written by hand: unknown keys are
+/// ignored so a later build's keys do not blank this one's.
+#[derive(Debug, Deserialize)]
 struct Preferences {
     version: u32,
     coverage: String,
@@ -467,8 +460,6 @@ pub(crate) struct MarkTally {
 pub(crate) struct Coverage {
     store: Option<CoverageStore>,
     mode: CoverageMode,
-    /// The mode that collects, which turning coverage back on returns to.
-    resume: CoverageMode,
     scope: Option<ReviewScope>,
     record: Option<ReviewCoverage>,
     comparison: Option<ComparisonId>,
@@ -499,11 +490,6 @@ impl Coverage {
         Self {
             store,
             mode,
-            resume: if mode.collects() {
-                mode
-            } else {
-                CoverageMode::Manual
-            },
             scope: None,
             record: None,
             comparison: None,
@@ -514,16 +500,6 @@ impl Coverage {
 
     pub(crate) fn mode(&self) -> CoverageMode {
         self.mode
-    }
-
-    /// The mode that switching coverage on or off gives: Off, or else the
-    /// collecting mode last in use (Manual when there was none).
-    pub(crate) fn switched(&self) -> CoverageMode {
-        if self.mode.collects() {
-            CoverageMode::Off
-        } else {
-            self.resume
-        }
     }
 
     /// What to tell the reviewer now, given the file they are on.
@@ -631,25 +607,6 @@ impl Coverage {
             notice: self.notice_for(selected).map(str::to_owned),
             review: self.scope.as_ref().map(|scope| scope.key.clone()),
         })
-    }
-
-    /// Choose how coverage is collected. Marks already made are untouched.
-    pub(crate) fn set_mode(&mut self, mode: CoverageMode) {
-        self.mode = mode;
-        if mode.collects() {
-            self.resume = mode;
-        }
-        self.notice = match &self.store {
-            Some(store) => store.save_mode(mode).err().map(|_| {
-                (
-                    None,
-                    "The coverage setting could not be saved on this device. It applies for this \
-                     session."
-                        .to_owned(),
-                )
-            }),
-            None => None,
-        };
     }
 
     fn change_of(&self, file: &FileId) -> Option<&ChangeIdentity> {
@@ -1085,8 +1042,13 @@ mod tests {
     fn the_mode_is_manual_until_chosen_and_then_what_was_chosen() {
         let dir = TempDir::new().unwrap();
         assert_eq!(store(&dir).load_mode(), CoverageMode::Manual);
-        store(&dir).save_mode(CoverageMode::Off).unwrap();
+        let write = |text: &str| std::fs::write(dir.path().join("preferences.json"), text).unwrap();
+        write(r#"{"version": 1, "coverage": "off"}"#);
         assert_eq!(store(&dir).load_mode(), CoverageMode::Off);
+        write(r#"{"version": 1, "coverage": "automatic", "later": true}"#);
+        assert_eq!(store(&dir).load_mode(), CoverageMode::Automatic);
+        write(r#"{"version": 1, "coverage": "sometimes"}"#);
+        assert_eq!(store(&dir).load_mode(), CoverageMode::Manual);
         std::fs::write(dir.path().join("preferences.json"), "{ garbage").unwrap();
         assert_eq!(store(&dir).load_mode(), CoverageMode::Manual);
     }

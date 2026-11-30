@@ -51,25 +51,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Switch coverage off, or back on in the mode it was last collecting in.
-    pub(super) fn toggle_coverage(&mut self, cx: &mut Context<Self>) {
-        self.sync_coverage(cx);
-        let next = self.review.coverage.switched();
-        self.set_coverage_mode(next, cx);
-    }
-
-    /// Choose how coverage is collected from now on. Marks already made are
-    /// kept as they are, with their sources, and nothing is marked because of
-    /// what was seen under another mode.
-    pub(super) fn set_coverage_mode(&mut self, mode: CoverageMode, cx: &mut Context<Self>) {
-        self.sync_coverage(cx);
-        if !self.review.coverage.has_review() {
-            return;
-        }
-        self.review.coverage.set_mode(mode);
-        self.push_coverage(cx);
-    }
-
     /// The reviewer moved off a file whose end the automatic rule saw: mark it,
     /// for the change that was on screen, unless it is already reviewed.
     ///
@@ -138,6 +119,9 @@ impl Proofread {
             self.push_coverage(cx);
             return;
         }
+        // The file collapses before the reviewer is taken on, so the next file
+        // is brought to the top of the scroll as it now stands.
+        self.push_coverage(cx);
         let (ids, paths): (Vec<FileId>, Vec<String>) = self
             .detail
             .read(cx)

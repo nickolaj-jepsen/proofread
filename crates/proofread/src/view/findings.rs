@@ -158,7 +158,15 @@ impl Proofread {
                 self.on_thread_event(event, window, cx);
             }
             DetailEvent::ReadingChoicesChanged => self.persist_workspace(cx),
-            DetailEvent::SetCoverageMode(mode) => self.set_coverage_mode(*mode, cx),
+            DetailEvent::ChooseReviewed { path, reviewed } => {
+                self.detail
+                    .update(cx, |detail, cx| detail.choose_for_command(path, cx));
+                if *reviewed {
+                    self.mark_reviewed_and_next(cx);
+                } else {
+                    self.unmark_reviewed(cx);
+                }
+            }
             DetailEvent::AllowAnalyzers(file) => self.allow_analyzers(file, cx),
             DetailEvent::LeftAfterItsEnd {
                 review,

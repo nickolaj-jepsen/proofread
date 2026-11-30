@@ -272,10 +272,9 @@ fn file_filters(this: &Proofread, cx: &App) -> Option<String> {
 }
 
 fn coverage_is_on(this: &Proofread, _: &App) -> Option<String> {
-    (!this.review.coverage.is_active()).then(|| "Coverage is off, or no review is open.".to_owned())
-}
-
-fn coverage_review(this: &Proofread, _: &App) -> Option<String> {
+    if !this.review.coverage.mode().is_shown() {
+        return Some("Coverage is off in your preferences.".to_owned());
+    }
     (!this.review.coverage.has_review())
         .then(|| "Open a branch review or a pull request first.".to_owned())
 }
@@ -370,8 +369,6 @@ commands! {
         |this, _, cx| this.mark_reviewed_and_next(cx);
     "unreview", "Remove the Reviewed mark from the file", [UnmarkReviewed], coverage_is_on,
         |this, _, cx| this.unmark_reviewed(cx);
-    "switch-coverage", "Switch coverage on or off", [ToggleCoverage], coverage_review,
-        |this, _, cx| this.toggle_coverage(cx);
     "switch-branch-comparison", "Switch the branch comparison between merge base and tip to tip", [ToggleBranchMode], needs_a_branch_review,
         |this, _, cx| this.toggle_branch_mode(cx);
     "show-review-context", "Show or hide the review's commits and description", [ToggleReviewContext], needs_a_comparison,

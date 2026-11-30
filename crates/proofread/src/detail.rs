@@ -12,9 +12,9 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button,
-    button::ButtonVariants as _, diff::Diff, diff::DiffAnnotation, diff::DiffEvent, diff::DiffFile,
-    diff::DiffGutterMarker, diff::DiffLinePosition, diff::DiffLineRange, diff::DiffSide,
-    diff::DiffState, scroll::ScrollableElement as _,
+    button::ButtonVariants as _, checkbox::Checkbox, diff::Diff, diff::DiffAnnotation,
+    diff::DiffEvent, diff::DiffFile, diff::DiffGutterMarker, diff::DiffLinePosition,
+    diff::DiffLineRange, diff::DiffSide, diff::DiffState, scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
@@ -35,7 +35,7 @@ use crate::files::FileEntry;
 use crate::findings::{self, FindingHandler, PRIVATE_NOTE};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
-use crate::{GoToFile, MarkReviewedAndNext, SwitchDiffLayout, SwitchFilesView, UnmarkReviewed};
+use crate::{GoToFile, SwitchDiffLayout, SwitchFilesView};
 use gpui_kit::Action as _;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
@@ -98,14 +98,15 @@ pub(crate) enum DetailEvent {
     LinesSelected(Option<LineSpan>),
     /// The reviewer settled a reply whose send was never confirmed.
     SettleReply(ThreadId, discussion::ReplySettle),
-    /// The reviewer chose how coverage is collected.
-    SetCoverageMode(CoverageMode),
     /// The reviewer allows analyzers to mark this file again.
     AllowAnalyzers(FileId),
     /// The reviewer chose how the diff is read: one file at a time or every file
     /// in one scroll, and unified or split. The choice is the reviewer's, not a
     /// review's, so the workspace remembers it.
     ReadingChoicesChanged,
+    /// The reviewer used the Reviewed control in the header of the file at this
+    /// path: mark it Reviewed (`true`) or remove the mark.
+    ChooseReviewed { path: String, reviewed: bool },
     /// The reviewer moved off a file in Automatic coverage after the end of its
     /// displayed diff had been on screen while it was the file on show.
     LeftAfterItsEnd {
@@ -367,8 +368,26 @@ pub struct ReviewDetail {
     /// The reviewer's coverage of the comparison, or `None` where there is no
     /// review to cover.
     coverage: Option<CoverageView>,
-    /// What Automatic coverage has seen of the file on show.
+    /// What Automatic coverage has seen of the file on show, in Single file.
     visit: Option<Visit>,
+    /// The files the diff holds as their header because they are Reviewed: a
+    /// file is collapsed when it becomes Reviewed and opened when it stops
+    /// being so, and what the reviewer opens or closes by hand in between
+    /// stays as they left it.
+    collapsed_by_mark: std::collections::HashSet<FileId>,
+    /// A comparison was just presented and the first word of coverage on it has
+    /// not come yet: what it collapses puts the reviewer's place back.
+    restoring: bool,
+    /// In a continuous scroll, the files that were above the top of the view at
+    /// the last frame: each is judged once as it scrolls out.
+    scrolled_out: std::collections::HashSet<FileId>,
+    /// Files the reviewer unreviewed while they were on show: leaving them the
+    /// next time marks nothing, as an unreview holds for the visit.
+    not_remarked: std::collections::HashSet<FileId>,
+    /// The change each file had when its end was last on screen.
+    ends_seen: std::collections::HashMap<FileId, ChangeIdentity>,
+    /// What a review update carries across for files it left identical.
+    ends_carried: std::collections::HashMap<FileId, ChangeIdentity>,
     /// Whether the workspace's file list or file picker already tells which
     /// files have no text diff, so no comparison-wide band need.
     files_listed: bool,
@@ -438,6 +457,15 @@ impl ReviewDetail {
                 });
                 cx.emit(DetailEvent::LinesSelected(span));
             }
+            // The Kit's own chevron: what it did is what is collapsed now.
+            DiffEvent::FileCollapsed(path) => {
+                this.scroll.note_toggled(path, true);
+                cx.notify();
+            }
+            DiffEvent::FileExpanded(path) => {
+                this.scroll.note_toggled(path, false);
+                cx.notify();
+            }
             _ => {}
         });
         Self {
@@ -466,6 +494,12 @@ impl ReviewDetail {
             crossed: None,
             coverage: None,
             visit: None,
+            collapsed_by_mark: Default::default(),
+            restoring: false,
+            scrolled_out: Default::default(),
+            not_remarked: Default::default(),
+            ends_seen: Default::default(),
+            ends_carried: Default::default(),
             files_listed: false,
             updated_paths: Default::default(),
             listed: None,
@@ -589,6 +623,7 @@ impl ReviewDetail {
 
     /// Show the reviewer's coverage, or none where there is no review to cover.
     pub(crate) fn set_coverage(&mut self, coverage: Option<CoverageView>, cx: &mut Context<Self>) {
+        let restoring = self.restoring;
         if self.coverage != coverage {
             // What was seen under another mode is not evidence for this one:
             // Manual and Off keep no record of the end, and Automatic starts
@@ -597,14 +632,75 @@ impl ReviewDetail {
                 self.visit = None;
             }
             self.coverage = coverage;
+            if self.reconcile_collapses(cx) && restoring {
+                // The files that collapsed moved what the place was restored to.
+                self.restoring = false;
+                self.scroll.bring_to_top(cx);
+            }
             cx.notify();
         }
+    }
+
+    /// Collapse the files that have become Reviewed and open those that have
+    /// stopped being so, in one go and without handing the diff its files
+    /// again. A file the reviewer opened by hand stays open until its mark
+    /// changes. With coverage Off nothing is Reviewed, so nothing is collapsed.
+    fn reconcile_collapses(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(shown) = self.shown.as_ref() else {
+            return false;
+        };
+        let reviewed: std::collections::HashSet<FileId> = self
+            .coverage
+            .as_ref()
+            .filter(|view| view.mode.is_shown())
+            .map(|view| {
+                view.marks
+                    .iter()
+                    .filter(|(_, mark)| mark.is_reviewed())
+                    .map(|(file, _)| file.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let paths: Vec<(FileId, String)> = shown
+            .files
+            .iter()
+            .map(|file| (file.file.clone(), file.path.clone()))
+            .collect();
+        let mut changed = false;
+        for (file, path) in &paths {
+            match (
+                reviewed.contains(file),
+                self.collapsed_by_mark.contains(file),
+            ) {
+                (true, false) => {
+                    self.scroll.collapse(path, true, cx);
+                    changed = true;
+                }
+                (false, true) => {
+                    self.scroll.collapse(path, false, cx);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        self.collapsed_by_mark = paths
+            .into_iter()
+            .map(|(file, _)| file)
+            .filter(|file| reviewed.contains(file))
+            .collect();
+        changed
     }
 
     fn collecting_automatically(&self) -> bool {
         self.coverage
             .as_ref()
             .is_some_and(|view| view.mode == CoverageMode::Automatic)
+    }
+
+    /// Whether the end-of-file rule is the one that leaves a file in Single
+    /// file; a continuous scroll has its own, [`Self::mark_scrolled_past`].
+    fn visiting(&self) -> bool {
+        self.collecting_automatically() && self.layout() == Layout::Single
     }
 
     /// A visit to the selected file: what is needed to mark it later, or `None`
@@ -632,10 +728,7 @@ impl ReviewDetail {
     /// or was not inside the diff's viewport. Seeing it once is enough: having
     /// seen the end, scrolling back up does not take it back.
     fn end_painted(&mut self, path: &str, visible: bool, cx: &mut Context<Self>) {
-        if !visible
-            || !self.collecting_automatically()
-            || self.selected_file_path().as_deref() != Some(path)
-        {
+        if !visible || !self.visiting() || self.selected_file_path().as_deref() != Some(path) {
             return;
         }
         let selected = self.selected_file_id();
@@ -659,6 +752,14 @@ impl ReviewDetail {
     /// `next` no longer has, ends here, because the end that was painted was the
     /// end of a different change.
     pub(crate) fn carry_visit_into(&mut self, next: &Comparison) {
+        // The same goes for the ends a continuous scroll has seen.
+        self.ends_carried = std::mem::take(&mut self.ends_seen)
+            .into_iter()
+            .filter(|(file, change)| {
+                next.file(file)
+                    .is_some_and(|file| ChangeIdentity::of(file) == *change)
+            })
+            .collect();
         let Some(visit) = self.visit.as_mut() else {
             return;
         };
@@ -676,6 +777,9 @@ impl ReviewDetail {
     /// again, and what was seen of its end is not counted again this visit.
     pub(crate) fn note_unmarked(&mut self, cx: &mut Context<Self>) {
         self.visit = self.visit_of_selected(false, true);
+        if let Some(file) = self.selected_file_id() {
+            self.not_remarked.insert(file);
+        }
         cx.notify();
     }
 
@@ -1052,6 +1156,13 @@ impl ReviewDetail {
         self.error = None;
         self.scroll.clear(cx);
         self.near_view.clear();
+        self.collapsed_by_mark.clear();
+        self.scrolled_out.clear();
+        self.not_remarked.clear();
+        self.ends_seen.clear();
+        if matches!(why, Leaving::Cleared | Leaving::Failed) {
+            self.ends_carried.clear();
+        }
     }
 
     /// Remember where the comparison on screen was left, if one is.
@@ -1100,10 +1211,21 @@ impl ReviewDetail {
                 .collect()
         };
         self.scroll.load(read_files(&shown, presentation.files()));
+        self.collapsed_by_mark.clear();
+        // What a review update left identical keeps what was seen of its end.
+        for (file, change) in std::mem::take(&mut self.ends_carried) {
+            if let Some(shown) = shown.iter().find(|shown| shown.file == file) {
+                self.scroll.mark_ended(&shown.path);
+                self.ends_seen.insert(file, change);
+            }
+        }
         self.shown = Some(ShownComparison {
             files: shown,
             entries,
         });
+        // The Reviewed files are collapsed before the diff is first handed its
+        // files, so the place the reviewer lands on is where they read.
+        self.reconcile_collapses(cx);
         // The one-shot landing intent belongs to this presentation and is
         // consumed by it, whether or not it names a file this comparison has.
         let landing = self
@@ -1124,6 +1246,7 @@ impl ReviewDetail {
         // The same comparison shown again keeps a visit to the file that is
         // still on show; any other presentation ends it.
         self.settle_visit(Leaving::Selection, cx);
+        self.restoring = true;
         cx.notify();
     }
 
@@ -1448,10 +1571,13 @@ impl ReviewDetail {
         }
         self.crossed = crossed;
         self.clear_line_selection(cx);
+        // Stepping to a change is reading it: its file opens.
+        self.scroll.open_current(cx);
         self.reveal_change(cx);
     }
 
     fn reveal_file(&mut self, cx: &mut Context<Self>) {
+        self.restoring = false;
         self.settle_visit(Leaving::Selection, cx);
         self.crossed = None;
         // Whatever line was selected was selected in the file being left.
@@ -1486,6 +1612,7 @@ impl ReviewDetail {
     }
 
     fn reveal_change(&mut self, cx: &mut Context<Self>) {
+        self.restoring = false;
         self.settle_visit(Leaving::Selection, cx);
         self.sync_diff(cx);
         self.scroll.bring_to_top(cx);
@@ -1958,9 +2085,6 @@ impl Render for ReviewDetail {
         if self.findings.is_some() {
             root = root.child(self.render_finding_strip(cx));
         }
-        if self.coverage.is_some() {
-            root = root.child(self.render_coverage_strip(cx));
-        }
         // Where the file list is the navigator, each file's header says what
         // kind of change it is. Elsewhere a change the diff's own header cannot
         // be trusted to make plain (a rename, a mode change, a file with no
@@ -2158,6 +2282,21 @@ struct HeaderInfo {
     /// What happened to reading its content, when it is being read or could not
     /// be.
     reading: Option<String>,
+    /// What coverage says of the file, while coverage is shown.
+    coverage: Option<HeaderCoverage>,
+}
+
+/// What a file's header says of its coverage.
+#[derive(Clone)]
+struct HeaderCoverage {
+    mark: FileMark,
+    /// What leaving the file will do under the automatic rule, while it is the
+    /// file the keys act on.
+    rule: Option<&'static str>,
+    /// Whether the reviewer unreviewed this change, so analyzers will not mark it.
+    held: bool,
+    /// What the reviewer was last told about this file.
+    notice: Option<String>,
 }
 
 /// One file's header in the diff: its path, what kind of change it is, its
@@ -2252,8 +2391,15 @@ fn file_header(
                 .children(
                     info.filter(|info| info.changes > 0)
                         .map(|info| change_controls(&path, info, detail)),
+                )
+                .children(
+                    info.and_then(|info| info.coverage.as_ref())
+                        .map(|coverage| reviewed_control(&path, coverage, detail)),
                 ),
         );
+    if let Some(coverage) = info.and_then(|info| info.coverage.as_ref()) {
+        header = header.children(coverage_notes(&path, coverage, detail, cx));
+    }
     if let Some(info) = info {
         if let Some(reason) = &info.reason {
             header = header.child(
@@ -2281,6 +2427,142 @@ fn file_header(
         }
     }
     header.into_any_element()
+}
+
+/// Who marked a file Reviewed, or why it is open for another look, in a few
+/// words the header can carry.
+fn mark_words(mark: &FileMark) -> Option<String> {
+    match mark {
+        FileMark::Unreviewed => None,
+        FileMark::Reviewed {
+            automatic: true, ..
+        } => Some("Reviewed automatically".to_owned()),
+        FileMark::Reviewed {
+            plugin: Some(title),
+            ..
+        } => Some(format!("Reviewed by {title}")),
+        FileMark::Reviewed { .. } => Some("Reviewed by you".to_owned()),
+        FileMark::Earlier { why, .. } => Some(format!("Needs another look: {}", why.phrase())),
+    }
+}
+
+/// The Reviewed control of a file's header, with who marked it. Marking and
+/// unmarking are the keys `r` and `u`, acting on this file.
+fn reviewed_control(
+    path: &str,
+    coverage: &HeaderCoverage,
+    detail: &Entity<ReviewDetail>,
+) -> impl IntoElement {
+    let reviewed = coverage.mark.is_reviewed();
+    let handler = {
+        let detail = detail.clone();
+        let path = path.to_owned();
+        move |checked: &bool, _: &mut Window, cx: &mut App| {
+            let (path, reviewed) = (path.clone(), *checked);
+            detail.update(cx, |_, cx| {
+                cx.emit(DetailEvent::ChooseReviewed { path, reviewed });
+            });
+        }
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_xs()
+        .children(mark_words(&coverage.mark).map(|words| {
+            div()
+                .id(format!("proofread-file-mark/{path}"))
+                .role(Role::Status)
+                .test_support()
+                .aria_label(coverage.mark.describe())
+                .child(words)
+        }))
+        .child(
+            Checkbox::new(format!("proofread-file-reviewed/{path}"))
+                .label("Reviewed")
+                .checked(reviewed)
+                .tooltip(if reviewed {
+                    "Remove the Reviewed mark from this file \u{b7} press u"
+                } else {
+                    "Mark this file Reviewed and go to the next file that is not \u{b7} press r"
+                })
+                .on_click(handler),
+        )
+}
+
+/// What a header says under its first line about the file's coverage: the
+/// automatic rule, a hold against analyzers, and what the reviewer was told.
+fn coverage_notes(
+    path: &str,
+    coverage: &HeaderCoverage,
+    detail: &Entity<ReviewDetail>,
+    cx: &App,
+) -> Vec<gpui_kit::AnyElement> {
+    let theme = cx.theme();
+    let mut notes = Vec::new();
+    if let Some(rule) = coverage.rule {
+        notes.push(
+            div()
+                .id("proofread-coverage-rule")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(rule)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(rule)
+                .into_any_element(),
+        );
+    }
+    if coverage.held {
+        let words = "You unreviewed this; analyzers will not mark it";
+        let detail = detail.clone();
+        let path = path.to_owned();
+        notes.push(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .child(
+                    div()
+                        .id("proofread-coverage-hold")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(format!("{words}. Allow lets them mark it again."))
+                        .text_color(theme.foreground)
+                        .child(format!("\u{2298} {words} \u{b7}")),
+                )
+                .child(
+                    Button::new("proofread-allow-analyzers")
+                        .xsmall()
+                        .ghost()
+                        .label("Allow")
+                        .accessibility_label("Allow analyzers to mark this file reviewed again")
+                        .tooltip(
+                            "Let a later analyzer run mark this file again. Marking it \
+                             yourself with r also ends this",
+                        )
+                        .on_click(move |_, _, cx| {
+                            detail.update(cx, |detail, cx| detail.allow_analyzers_on(&path, cx));
+                        }),
+                )
+                .into_any_element(),
+        );
+    }
+    if let Some(notice) = &coverage.notice {
+        notes.push(
+            div()
+                .id("proofread-coverage-notice")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(notice.clone())
+                .text_xs()
+                .text_color(theme.foreground)
+                .child(notice.clone())
+                .into_any_element(),
+        );
+    }
+    notes
 }
 
 /// "Change N of M" with the buttons that step to the previous and next change.
@@ -2487,7 +2769,10 @@ impl ReviewDetail {
         // Where the one file on screen ends, said under its last line: the
         // end of its diff is a thing a reviewer can see and, by its label, a
         // check can find.
-        let ends = self.ends_of_diff();
+        // A collapsed file has no last line on show: its end is not drawn, and
+        // the room under the last file hangs on that file's header instead.
+        let mut ends = self.ends_of_diff();
+        ends.retain(|(path, _)| !self.scroll.is_collapsed(path));
         let last_file = self.scroll.files().last().map(|file| file.path.clone());
         let space = (self.layout() == Layout::Continuous && self.files_listed)
             .then(|| scroll::room_for_last_file(window));
@@ -2525,7 +2810,7 @@ impl ReviewDetail {
                             .flatten()
                             .map(|height| (height, END_OF_THE_REVIEW));
                         let sentinel = end_sentinels.end_sentinel(&path);
-                        return if spaced_on_header {
+                        return if spaced_on_header && last_file.as_deref() == Some(path.as_str()) {
                             scroll::review_end(room, cx)
                         } else {
                             scroll::end_marker(path, sentinel, room, cx)
@@ -2646,10 +2931,26 @@ impl ReviewDetail {
                         .is_some()
                         .then(|| reading(&file.file))
                         .flatten(),
+                    coverage: self.header_coverage(index, file),
                 };
                 (file.path.clone(), info)
             })
             .collect()
+    }
+
+    /// What coverage says of the file at `index`, while coverage is shown.
+    fn header_coverage(&self, index: usize, file: &ShownFile) -> Option<HeaderCoverage> {
+        let view = self.coverage.as_ref().filter(|view| view.mode.is_shown())?;
+        let mark = view.marks.get(&file.file)?.clone();
+        let selected = index == self.scroll.file();
+        Some(HeaderCoverage {
+            rule: (selected && view.mode == CoverageMode::Automatic && !mark.is_reviewed())
+                .then(|| self.automatic_rule_note())
+                .flatten(),
+            held: view.held.contains(&file.file) && !mark.is_reviewed(),
+            notice: selected.then(|| view.notice.clone()).flatten(),
+            mark,
+        })
     }
 
     /// The paint of one frame is complete: the file at the top, the ends that
@@ -2660,7 +2961,16 @@ impl ReviewDetail {
         }
         let settled = self.scroll.settle();
         for (path, visible) in &settled.ends {
+            if *visible {
+                self.note_end_seen(path);
+            }
             self.end_painted(path, *visible, cx);
+        }
+        if self.collecting_automatically()
+            && self.files_listed
+            && let Some(top) = settled.top
+        {
+            self.mark_scrolled_past(top, cx);
         }
         let near: Vec<FileId> = match self.layout() {
             Layout::Single => self.selected_file_id().into_iter().collect(),
@@ -2688,6 +2998,72 @@ impl ReviewDetail {
         }
     }
 
+    /// The end of the file at `path` is on screen: remember which change that
+    /// was the end of.
+    fn note_end_seen(&mut self, path: &str) {
+        let Some(shown) = self.shown.as_ref() else {
+            return;
+        };
+        let Some(file) = shown.files.iter().find(|file| file.path == path) else {
+            return;
+        };
+        let Some(change) = self
+            .comparison
+            .as_ref()
+            .and_then(|comparison| comparison.file(&file.file).map(ChangeIdentity::of))
+        else {
+            return;
+        };
+        self.ends_seen.insert(file.file.clone(), change);
+    }
+
+    /// Automatic coverage in a continuous scroll: a file is marked once its end
+    /// has been on screen and its last line has scrolled out of the top of the
+    /// view, which is when another file is at the top. Each file is judged once
+    /// as it goes past; one passed over without its end ever on screen, as by a
+    /// jump, is left alone, and one the reviewer unreviewed is not marked again
+    /// by the same pass. A file back at the top is judged afresh when it leaves.
+    fn mark_scrolled_past(&mut self, top: usize, cx: &mut Context<Self>) {
+        let (Some(shown), Some(comparison), Some(review)) = (
+            self.shown.as_ref(),
+            self.comparison.as_ref(),
+            self.coverage.as_ref().and_then(|view| view.review.clone()),
+        ) else {
+            return;
+        };
+        let mut marks = Vec::new();
+        let mut at_or_below = Vec::new();
+        for (index, file) in shown.files.iter().enumerate() {
+            if index >= top {
+                at_or_below.push(file.file.clone());
+                continue;
+            }
+            if self.scrolled_out.contains(&file.file) {
+                continue;
+            }
+            self.scrolled_out.insert(file.file.clone());
+            if !self.scroll.end_seen(&file.path) {
+                continue;
+            }
+            if self.not_remarked.remove(&file.file) {
+                continue;
+            }
+            if let Some(changed) = comparison.file(&file.file) {
+                marks.push((file.file.clone(), ChangeIdentity::of(changed)));
+            }
+        }
+        for file in at_or_below {
+            self.scrolled_out.remove(&file);
+        }
+        for (file, change) in marks {
+            cx.emit(DetailEvent::LeftAfterItsEnd {
+                review: review.clone(),
+                file,
+                change,
+            });
+        }
+    }
+
     /// The reviewer scrolled until another file is at the top: the reading
     /// position follows it, and so does the file list's selection.
     fn follow_scroll(&mut self, top: usize, cx: &mut Context<Self>) {
@@ -2697,16 +3073,30 @@ impl ReviewDetail {
         self.scroll.select(top, 0, true);
         self.settle_visit(Leaving::Selection, cx);
         self.crossed = None;
-        // A file whose end was on screen before the reviewer reached its top
-        // has been seen to its end: leaving it marks it.
-        if self.collecting_automatically()
-            && let Some(path) = self.selected_file_path()
-            && self.scroll.end_seen(&path)
-        {
-            self.visit = self.visit_of_selected(true, false);
-        }
         self.observe_current_file(cx);
         cx.notify();
+    }
+
+    /// Make the file at `path` the one the coverage keys act on, without moving
+    /// the scroll: a header's own control was used.
+    pub(crate) fn choose_for_command(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.scroll.index_of(path) else {
+            return;
+        };
+        if index != self.scroll.file() {
+            self.scroll.select(index, 0, true);
+            self.clear_line_selection(cx);
+            self.observe_current_file(cx);
+            cx.notify();
+        }
+    }
+
+    /// A header's Allow control: let analyzers mark that file again.
+    fn allow_analyzers_on(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.choose_for_command(path, cx);
+        if let Some(file) = self.selected_file_id() {
+            cx.emit(DetailEvent::AllowAnalyzers(file));
+        }
     }
 
     /// Step to the next or previous change from a file's own header.
@@ -2788,220 +3178,21 @@ impl ReviewDetail {
         markers
     }
 
-    /// The coverage strip: the mode, the total and who made it, the selected
-    /// file's own state, and the commands that mark and unmark it.
-    ///
-    /// Coverage is the reviewer's private progress and says nothing about
-    /// whether the change is good, so the strip says it is not approval. With
-    /// coverage off only the mode control is left.
-    fn render_coverage_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let Some(view) = self.coverage.as_ref() else {
-            return div().into_any_element();
-        };
-        let mode = view.mode;
-        let toggle = |id: &'static str,
-                      label: &'static str,
-                      name: &'static str,
-                      tip: &'static str,
-                      choice: CoverageMode| {
-            let selected = choice == mode;
-            Button::new(id)
-                .xsmall()
-                .ghost()
-                .label(label)
-                .accessibility_label(name)
-                .tooltip(tip)
-                .selected(selected)
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    if !selected {
-                        cx.emit(DetailEvent::SetCoverageMode(choice));
-                    }
-                }))
-        };
-        let selected = self.selected_file_id();
-        let state = selected
-            .as_ref()
-            .and_then(|file| view.marks.get(file))
-            .cloned();
-        let mut strip = div()
-            .id("proofread-coverage-strip")
-            .role(Role::Group)
-            .test_support()
-            .aria_label("File coverage")
-            .flex_shrink_0()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_2()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .id("proofread-coverage-label")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label("Coverage is your private progress, not approval")
-                    .child("Coverage:"),
-            )
-            .child(toggle(
-                "proofread-coverage-manual",
-                "Manual",
-                if mode == CoverageMode::Manual {
-                    "Coverage is Manual: you mark each file reviewed yourself"
-                } else {
-                    "Switch coverage to Manual"
-                },
-                "You mark each file reviewed · Ctrl+Alt+M switches coverage on or off",
-                CoverageMode::Manual,
-            ))
-            .child(toggle(
-                "proofread-coverage-automatic",
-                "Automatic",
-                if mode == CoverageMode::Automatic {
-                    "Coverage is Automatic: moving on from a file whose end you saw marks it reviewed"
-                } else {
-                    "Switch coverage to Automatic"
-                },
-                "Moving on from a file marks it reviewed once the end of its diff was on screen. \
-                 Mere selection never does",
-                CoverageMode::Automatic,
-            ))
-            .child(toggle(
-                "proofread-coverage-off",
-                "Off",
-                if mode == CoverageMode::Off {
-                    "Coverage is Off: nothing is shown or collected"
-                } else {
-                    "Switch coverage off"
-                },
-                "Show and collect no coverage. Marks already made are kept · Ctrl+Alt+M",
-                CoverageMode::Off,
-            ));
-        if !mode.is_shown() {
-            strip = strip.child(
-                div()
-                    .id("proofread-coverage-off-note")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label("Coverage is off. Marks you made are kept.")
-                    .child("Coverage is off. Marks you made are kept."),
-            );
-            return strip.into_any_element();
-        }
-        if let Some(progress) = &view.progress {
-            let phrase = progress.phrase();
-            strip = strip.child(
-                div()
-                    .id("proofread-coverage-total")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(phrase.clone())
-                    .font_semibold()
-                    .text_color(theme.foreground)
-                    .child(phrase),
-            );
-        }
-        if let Some(state) = state {
-            let (text, reviewed) = (state.describe(), state.is_reviewed());
-            strip = strip.child(
-                div()
-                    .id("proofread-coverage-file")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(text.clone())
-                    .child(text),
-            );
-            if mode == CoverageMode::Automatic
-                && !reviewed
-                && let Some(rule) = self.automatic_rule_note()
-            {
-                strip = strip.child(
-                    div()
-                        .id("proofread-coverage-rule")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(rule)
-                        .child(rule),
-                );
-            }
-            if !reviewed
-                && let Some(file) = selected.as_ref().filter(|file| view.held.contains(file))
-            {
-                let file = file.clone();
-                let words = "You unreviewed this; analyzers will not mark it";
-                strip = strip
-                    .child(
-                        div()
-                            .id("proofread-coverage-hold")
-                            .role(Role::Status)
-                            .test_support()
-                            .aria_label(format!("{words}. Allow lets them mark it again."))
-                            .text_color(theme.foreground)
-                            .child(format!("\u{2298} {words} \u{b7}")),
-                    )
-                    .child(
-                        Button::new("proofread-allow-analyzers")
-                            .xsmall()
-                            .ghost()
-                            .label("Allow")
-                            .accessibility_label("Allow analyzers to mark this file reviewed again")
-                            .tooltip(
-                                "Let a later analyzer run mark this file again. Marking it \
-                                 yourself with r also ends this",
-                            )
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                cx.emit(DetailEvent::AllowAnalyzers(file.clone()));
-                            })),
-                    );
-            }
-            strip = strip.child(if reviewed {
-                Button::new("proofread-unmark-reviewed")
-                    .xsmall()
-                    .ghost()
-                    .label("Unmark")
-                    .accessibility_label("Unmark this file: it is no longer reviewed")
-                    .tooltip("Remove the reviewed mark from this file · press u")
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(UnmarkReviewed.boxed_clone(), cx);
-                    })
-            } else {
-                Button::new("proofread-mark-reviewed")
-                    .xsmall()
-                    .ghost()
-                    .label("Mark reviewed · next file")
-                    .accessibility_label("Mark this file reviewed and go to the next file")
-                    .tooltip(
-                        "Mark this file reviewed, then go to the next file that is not · press r",
-                    )
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(MarkReviewedAndNext.boxed_clone(), cx);
-                    })
-            });
-        }
-        if let Some(notice) = &view.notice {
-            strip = strip.child(
-                div()
-                    .id("proofread-coverage-notice")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(notice.clone())
-                    .text_color(theme.foreground)
-                    .child(notice.clone()),
-            );
-        }
-        strip.into_any_element()
-    }
-
     /// What leaving the selected file will do under the automatic rule.
     fn automatic_rule_note(&self) -> Option<&'static str> {
         let file = self.selected_file_id()?;
+        let path = self.selected_file_path()?;
         if self.end_of_diff().is_none() {
             return Some("No diff end: mark it");
+        }
+        if self.layout() == Layout::Continuous {
+            return Some(if self.not_remarked.contains(&file) {
+                "Unmarked: not re-marked"
+            } else if self.scroll.end_seen(&path) {
+                "End shown: marks on leaving"
+            } else {
+                "End not shown yet"
+            });
         }
         let visit = self.visit.as_ref().filter(|visit| visit.file == file);
         Some(match visit {
@@ -3366,6 +3557,28 @@ impl ReviewDetail {
             .text_color(theme.muted_foreground)
             .child(div().text_color(theme.foreground).child(summary))
             .child("There is no text diff for this file. ] next file · [ previous file · Ctrl+G go to a file")
+            .children(self.no_text_coverage(cx))
+    }
+
+    /// Alone, a file with no text has no header in the diff: its Reviewed
+    /// control, who marked it and what the reviewer was told stand under the
+    /// sentence that takes the diff's place.
+    fn no_text_coverage(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let shown = self.shown.as_ref()?;
+        let index = self.scroll.file();
+        let file = shown.files.get(index)?;
+        let coverage = self.header_coverage(index, file)?;
+        let detail = cx.entity();
+        let notes = coverage_notes(&file.path, &coverage, &detail, cx);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(reviewed_control(&file.path, &coverage, &detail))
+                .children(notes)
+                .into_any_element(),
+        )
     }
 }
 
