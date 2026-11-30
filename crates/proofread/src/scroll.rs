@@ -13,11 +13,13 @@
 //! four things: bring this file or change to the top, which file is at the
 //! top, has this file's end been on screen, and what is the reading position.
 //!
-//! The Kit resets the scroll, the line selection and the collapsed files on
-//! every `set_files`, and colours files again from the first one. So the files
-//! are handed over as seldom as the layout allows, and every hand-over goes
-//! through [`ReadingScroll::show`], which puts the scroll and the line
-//! selection back.
+//! The Kit resets the scroll and the line selection on every `set_files`, keeps
+//! only the collapsed files it still has, and colours files again from the
+//! first one. So the files are handed over as seldom as the layout allows, and
+//! every hand-over goes through [`ReadingScroll::show`], which puts the
+//! collapsed files, the scroll and the line selection back. What is collapsed
+//! is the reader's to say ([`ReadingScroll::collapse`]); the Kit's own chevron
+//! reports a toggle, which [`ReadingScroll::note_toggled`] keeps in step.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -90,6 +92,9 @@ pub(crate) struct Settled {
     /// The file now at the top, when it is not the one the position names and
     /// the reviewer got there by scrolling.
     pub(crate) scrolled_to: Option<usize>,
+    /// The file at the top of a continuous scroll, once any scroll the position
+    /// asked for has landed: every file before it has scrolled out of the top.
+    pub(crate) top: Option<usize>,
     /// The end markers painted, and whether each was wholly on screen.
     pub(crate) ends: Vec<(String, bool)>,
     /// The files whose headers were painted, in order, and the file after the
@@ -113,6 +118,8 @@ pub(crate) struct ReadingScroll {
     landing: Option<Landing>,
     /// The files whose end has been wholly on screen since they were loaded.
     ended: HashSet<String>,
+    /// The files shown as their header alone.
+    collapsed: HashSet<String>,
     frame: Rc<RefCell<Frame>>,
 }
 
@@ -136,6 +143,7 @@ impl ReadingScroll {
             held: Held::Nothing,
             landing: None,
             ended: HashSet::new(),
+            collapsed: HashSet::new(),
             frame: Rc::default(),
         }
     }
@@ -155,6 +163,7 @@ impl ReadingScroll {
         self.held = Held::Nothing;
         self.landing = None;
         self.ended.clear();
+        self.collapsed.clear();
         *self.frame.borrow_mut() = Frame::default();
     }
 
@@ -215,6 +224,88 @@ impl ReadingScroll {
         self.ended.contains(path)
     }
 
+    /// Count the end of file `path` as seen: for a file that came again in a
+    /// new set unchanged, so what was seen of it is not lost.
+    pub(crate) fn mark_ended(&mut self, path: &str) {
+        if self.by_path.contains_key(path) {
+            self.ended.insert(path.to_owned());
+        }
+    }
+
+    /// Whether file `path` is shown as its header alone.
+    pub(crate) fn is_collapsed(&self, path: &str) -> bool {
+        self.collapsed.contains(path)
+    }
+
+    /// Show file `path` as its header alone, or open it. The diff is not handed
+    /// its files again, and what is on screen stays where it is.
+    pub(crate) fn collapse<T: 'static>(
+        &mut self,
+        path: &str,
+        collapsed: bool,
+        cx: &mut Context<T>,
+    ) {
+        if !self.by_path.contains_key(path) {
+            return;
+        }
+        let changed = if collapsed {
+            self.collapsed.insert(path.to_owned())
+        } else {
+            self.collapsed.remove(path)
+        };
+        if changed {
+            self.apply_collapsed(cx);
+        }
+    }
+
+    /// Open the file the position is at, to read one of its changes.
+    pub(crate) fn open_current<T: 'static>(&mut self, cx: &mut Context<T>) {
+        if let Some(file) = self.files.get(self.file) {
+            let path = file.path.clone();
+            self.collapse(&path, false, cx);
+        }
+    }
+
+    /// The Kit's chevron collapsed or opened a file: keep the set in step.
+    pub(crate) fn note_toggled(&mut self, path: &str, collapsed: bool) {
+        if collapsed {
+            self.collapsed.insert(path.to_owned());
+        } else {
+            self.collapsed.remove(path);
+        }
+    }
+
+    /// Make the diff's collapsed files the set held here, in at most two
+    /// rebuilds.
+    fn apply_collapsed<T: 'static>(&self, cx: &mut Context<T>) {
+        let (mut close, mut open) = (Vec::new(), Vec::new());
+        {
+            let state = self.diff.read(cx);
+            for (index, file) in self.files.iter().enumerate() {
+                if !self.holds(index) {
+                    continue;
+                }
+                let wanted = self.collapsed.contains(&file.path);
+                if wanted != state.is_file_collapsed(&file.path) {
+                    let path = gpui_kit::SharedString::from(file.path.clone());
+                    if wanted {
+                        close.push(path);
+                    } else {
+                        open.push(path);
+                    }
+                }
+            }
+        }
+        if !close.is_empty() {
+            self.diff
+                .update(cx, |state, cx| state.set_files_collapsed(close, true, cx));
+        }
+        if !open.is_empty() {
+            self.diff
+                .update(cx, |state, cx| state.set_files_collapsed(open, false, cx));
+        }
+    }
+
     /// Hold what the layout and the position call for. Returns whether the
     /// files were handed to the diff again, which put its scroll back at the top
     /// and then back where the reading position is.
@@ -244,6 +335,7 @@ impl ReadingScroll {
         self.held = wanted;
         self.diff
             .update(cx, |state, cx| state.set_files(documents, cx));
+        self.apply_collapsed(cx);
         self.bring_to_top(cx);
         if let Some(range) = selection {
             self.diff
@@ -279,7 +371,9 @@ impl ReadingScroll {
             file: self.file,
             frames: 0,
         });
-        let line = (!self.at_header)
+        // A collapsed file has no change on show: the scroll goes to its header,
+        // and the Kit does not open it, as it would for a line.
+        let line = (!self.at_header && !self.collapsed.contains(&file.path))
             .then(|| file.changes.get(self.change).cloned().flatten())
             .flatten();
         let path = file.path.clone();
@@ -306,6 +400,9 @@ impl ReadingScroll {
             file: self.file,
             frames: 0,
         });
+        // A line is read where it is: its file opens, and a mark on it stays.
+        let path = line.path().to_string();
+        self.collapse(&path, false, cx);
         self.diff
             .update(cx, |state, cx| state.scroll_to_line(line, cx));
     }
@@ -384,6 +481,9 @@ impl ReadingScroll {
                 landing.frames += 1;
                 return settled;
             }
+        }
+        if self.layout == Layout::Continuous {
+            settled.top = top;
         }
         if let Some(top) = top
             && self.layout == Layout::Continuous
