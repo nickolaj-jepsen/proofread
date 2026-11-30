@@ -567,6 +567,16 @@ fn open_analyzers(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     settle_until(cx, handle, |window| {
         window.try_find("proofread-analyzers").is_some()
     });
+    // In a window with no list column the view is over the diff, in the Kit's
+    // sheet, which slides in.
+    let over_the_diff = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("sheet-content").is_some()
+        })
+        .unwrap();
+    if over_the_diff {
+        slide_in(cx, handle);
+    }
 }
 
 /// Run `analyzer` as a reviewer does: open the view and press its Run.
@@ -3508,15 +3518,11 @@ fn plugin_views_leave_the_diff_its_room_at(
     let repository = Repository::new();
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    // The analyzer is run where the list column is; the window is then
-    // resized, because a window as small as the minimum gives the column's
-    // place to the diff until the narrow-window ticket moves Plugin runs into
-    // the diff bar's menu.
-    run(cx, handle, ANALYZER);
-    wait_for_status(cx, handle, "added");
     let size = size(cx);
     cx.simulate_window_resize(handle, size);
     settle_frames(cx, handle);
+    run(cx, handle, ANALYZER);
+    wait_for_status(cx, handle, "added");
     cx.update_window(handle, |_, window, _| {
         let pane = window.find("proofread-main-area").bounds();
         let slot = window.find("proofread-plugin-slot").bounds();
@@ -3722,4 +3728,101 @@ fn the_view_lists_the_runs_newest_first_under_the_analyzers(cx: &mut TestAppCont
         );
     })
     .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// The Plugin runs view in a narrow window
+// ---------------------------------------------------------------------------
+
+/// Let the Kit's sheet finish sliding in: its controls are on screen only then.
+fn slide_in(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    for _ in 0..4 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render");
+    }
+}
+
+fn plugin_runs_view_fits_at(cx: &mut TestAppContext, base_font: f32) {
+    let repository = Repository::new();
+    let world = World::bundled();
+    let handle = world.open(cx);
+    review_topic(cx, handle, &repository);
+    cx.update(|cx| {
+        gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(base_font))
+    });
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    cx.simulate_window_resize(handle, minimum);
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-list-column").is_none(),
+            "the window is narrow: the list column has given way"
+        );
+    })
+    .unwrap();
+    // The way in is the bar's overflow menu.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-narrow-overflow", cx);
+        window.render_frame(cx);
+        let entry = window
+            .find_all_by_label("Plugin runs")
+            .into_iter()
+            .find(|entry| entry.visible())
+            .expect("Plugin runs is in the overflow menu");
+        let center = entry.bounds().center();
+        window.pointer_down(center, MouseButton::Left, cx);
+        window.pointer_up(center, MouseButton::Left, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    slide_in(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            reachable(window, &format!("proofread-analyzer-run/{ANALYZER}")),
+            "the Run button is on screen at {minimum:?}"
+        );
+    })
+    .unwrap();
+    click(cx, handle, &format!("proofread-analyzer-run/{ANALYZER}"));
+    settle_until(cx, handle, |window| {
+        status(window).is_some_and(|text| text.contains("added"))
+    });
+    slide_in(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            reachable(window, "proofread-analyzer-status"),
+            "the status line is on screen at {minimum:?}"
+        );
+        assert!(
+            reachable(window, &format!("proofread-analyzer-run/{ANALYZER}")),
+            "and so is the Run button"
+        );
+        let list = window.find("proofread-list-column").bounds();
+        assert!(
+            list.right() <= window.viewport_size().width,
+            "the view lies inside the window: {list:?}"
+        );
+    })
+    .unwrap();
+    // Esc gives the diff the window and the keyboard back.
+    press(cx, handle, "escape");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-plugin-runs-tab").is_none());
+        assert_eq!(window.find("proofread-main-area").focused(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_plugin_runs_view_fits_at_the_minimum_window_from_the_overflow_menu(cx: &mut TestAppContext) {
+    plugin_runs_view_fits_at(cx, 15.);
+}
+
+#[gpui_kit::test]
+fn the_plugin_runs_view_fits_at_the_minimum_window_zoomed(cx: &mut TestAppContext) {
+    plugin_runs_view_fits_at(cx, 20.);
 }

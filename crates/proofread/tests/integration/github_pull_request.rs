@@ -5103,4 +5103,202 @@ mod threads_in_place {
         })
         .unwrap();
     }
+
+    /// Let the Kit's sheet finish sliding in; its controls are on screen only then.
+    fn slide_in(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        for _ in 0..4 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+    }
+
+    fn narrow_threads(cx: &mut TestAppContext, base_font: f32) {
+        let (github, _environment, handle, _view) = reviewer_with_account(cx);
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| {
+                theme.font_size = gpui_kit::px(base_font)
+            })
+        });
+        let minimum = cx.update(|cx| proofread::min_window_size(cx));
+        cx.simulate_window_resize(handle, minimum);
+        slide_in(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-list-column").is_none());
+            let count = label_of(window, "proofread-narrow-threads").unwrap();
+            assert!(
+                count.starts_with("Threads · "),
+                "the count is on the button: {count}"
+            );
+        })
+        .unwrap();
+        // The Threads button opens the list over the diff.
+        click_by_id(cx, handle, "proofread-narrow-threads");
+        slide_in(cx, handle);
+        settle_until(cx, handle, |window| {
+            window
+                .try_find("proofread-outdated-thread-reply/github/1004")
+                .is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            let viewport = window.viewport_size();
+            for id in [
+                "proofread-thread-row/github/1001",
+                "proofread-outdated-thread/github/1004",
+                "proofread-outdated-thread-reply/github/1004",
+            ] {
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.left() >= gpui_kit::px(-1.)
+                        && bounds.right() <= viewport.width + gpui_kit::px(1.)
+                        && bounds.size.width > gpui_kit::px(50.),
+                    "at {base_font}px {id} is on screen: {bounds:?} in {viewport:?}"
+                );
+            }
+        })
+        .unwrap();
+        // A thread with no place is replied to in the list, as in a wide window.
+        click_by_id(cx, handle, "proofread-outdated-thread-reply/github/1004");
+        type_text(cx, handle, REPLY);
+        press(cx, handle, "ctrl-enter");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-reply-confirmation").is_some()
+        });
+        // The confirmation is taller than the window leaves: its buttons are
+        // reached by scrolling the list, as a reviewer does with the wheel.
+        for _ in 0..12 {
+            let reached = cx
+                .update_window(handle, |_, window, _| {
+                    let viewport = window.viewport_size();
+                    ["proofread-reply-post", "proofread-reply-back"]
+                        .iter()
+                        .all(|id| {
+                            let bounds = window.find(*id).bounds();
+                            window.find(*id).visible() && bounds.bottom() <= viewport.height
+                        })
+                })
+                .unwrap();
+            if reached {
+                break;
+            }
+            cx.update_window(handle, |_, window, cx| {
+                window.scroll(
+                    "proofread-list-column",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(-120.),
+                    )),
+                    cx,
+                );
+                window.render_frame(cx);
+            })
+            .unwrap();
+        }
+        cx.update_window(handle, |_, window, _| {
+            let viewport = window.viewport_size();
+            for id in [
+                "proofread-reply-confirmation",
+                "proofread-reply-post",
+                "proofread-reply-back",
+            ] {
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.left() >= gpui_kit::px(-1.)
+                        && bounds.right() <= viewport.width + gpui_kit::px(1.),
+                    "at {base_font}px {id} is inside the window's width: {bounds:?} in {viewport:?}"
+                );
+            }
+            for id in ["proofread-reply-post", "proofread-reply-back"] {
+                assert!(
+                    window.find(id).visible()
+                        && window.find(id).bounds().bottom() <= viewport.height,
+                    "at {base_font}px {id} can be reached by scrolling"
+                );
+            }
+            assert_eq!(
+                label_of(window, "proofread-reply-confirm-text").as_deref(),
+                Some(REPLY)
+            );
+        })
+        .unwrap();
+        assert!(
+            github.writes().is_empty(),
+            "nothing is sent before the reviewer confirms"
+        );
+        press(cx, handle, "ctrl-shift-enter");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-reply-editor").is_none()
+                && label_of(window, "proofread-outdated-thread/github/1004")
+                    .unwrap_or_default()
+                    .contains("Reply sent to GitHub")
+        });
+        let writes = github.writes();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        assert_eq!(
+            writes[0].target,
+            "/repos/octo/proofread/pulls/12/comments/1004/replies"
+        );
+        // Choosing a thread that has a place closes the list over the diff and
+        // goes to it. The list is scrolled back up to its row first.
+        for _ in 0..12 {
+            let seen = cx
+                .update_window(handle, |_, window, _| {
+                    window
+                        .try_find("proofread-thread-row/github/1001")
+                        .is_some_and(|row| row.visible())
+                })
+                .unwrap();
+            if seen {
+                break;
+            }
+            cx.update_window(handle, |_, window, cx| {
+                window.scroll(
+                    "proofread-list-column",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(240.),
+                    )),
+                    cx,
+                );
+                window.render_frame(cx);
+            })
+            .unwrap();
+        }
+        click_by_id(cx, handle, "proofread-thread-row/github/1001");
+        slide_in(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window
+                    .try_find("proofread-thread-row/github/1001")
+                    .is_none(),
+                "the list is closed"
+            );
+            assert_eq!(window.find("proofread-main-area").focused(), Some(true));
+            assert!(window.find("proofread-thread/github/1001").visible());
+        })
+        .unwrap();
+        // `t` steps to the next thread in the diff without the list.
+        press(cx, handle, "t");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-list-column").is_none());
+            assert!(window.try_find("proofread-thread-notice").is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_threads_list_over_the_diff_replies_in_place_at_the_minimum_window(
+        cx: &mut TestAppContext,
+    ) {
+        narrow_threads(cx, 15.);
+    }
+
+    #[gpui_kit::test]
+    fn the_threads_list_over_the_diff_replies_in_place_at_the_minimum_window_zoomed(
+        cx: &mut TestAppContext,
+    ) {
+        narrow_threads(cx, 20.);
+    }
 }

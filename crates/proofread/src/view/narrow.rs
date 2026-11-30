@@ -47,6 +47,10 @@ impl Proofread {
 /// wider than the minimum keeps part of the diff in sight beside it.
 const NARROW_LIST_WIDTH: Rems = rems(30.);
 
+/// What the Kit's sheet spends on its title row, which the list under it must
+/// leave: a little more than the row, so the sheet itself never scrolls.
+const SHEET_TITLE_HEIGHT: Rems = rems(3.2);
+
 impl Proofread {
     /// Whether this window is a narrow one: a review is open and its list
     /// column has given its place to the diff.
@@ -111,13 +115,20 @@ impl Proofread {
             let width = NARROW_LIST_WIDTH
                 .to_pixels(window.rem_size())
                 .min(window.viewport_size().width);
+            // The sheet's body scrolls and gives its content no height of its
+            // own, so the list is given what is left under the title row: its
+            // own lists scroll, and the sheet never does.
+            let height = (window.viewport_size().height
+                - cx.theme().sheet.margin_top
+                - SHEET_TITLE_HEIGHT.to_pixels(window.rem_size()))
+            .max(gpui_kit::px(0.));
             let list = this.update(cx, |this, cx| this.render_narrow_list(window, cx));
             sheet
                 .size(width)
                 .resizable(false)
                 .p_0()
                 .title("Review lists")
-                .child(list)
+                .child(div().w_full().h(height).child(list))
         });
         self.history_focus.focus(window, cx);
         cx.notify();

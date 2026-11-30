@@ -2637,6 +2637,96 @@ fn a_restart_restores_how_the_reviewer_reads_and_the_place_in_both_modes(cx: &mu
         .expect("another review");
 }
 
+/// A narrow window draws the diff unified, and neither that nor anything else the
+/// narrow window does writes Unified over the reviewer's choice.
+#[gpui_kit::test]
+fn a_narrow_window_draws_unified_and_never_writes_that_as_the_choice(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(900.)),
+    );
+    compare(cx, handle, "main", "topic");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-diff-layout-split", cx);
+        window.render_frame(cx);
+    })
+    .expect("choose split");
+    cx.run_until_parked();
+    // The window narrows: the diff is unified, and the choice is as it was.
+    let minimum = cx.update(|cx| proofread::min_window_size(cx));
+    cx.simulate_window_resize(handle, minimum);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-diff-layout-unified").is_none());
+        window.click("proofread-narrow-overflow", cx);
+        window.render_frame(cx);
+        let split = window
+            .find_all_by_label("Split, when the window is wider")
+            .into_iter()
+            .find(|entry| entry.visible())
+            .expect("the menu keeps the choice and says why it is not drawn");
+        assert_eq!(split.checked(), Some(true), "Split is still the choice");
+        // Another choice made from the menu is written with the whole of them:
+        // this is the write that could have saved Unified.
+        let single = window
+            .find_all_by_label("Single file")
+            .into_iter()
+            .find(|entry| entry.visible())
+            .expect("Single file");
+        let center = single.bounds().center();
+        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+        window.render_frame(cx);
+    })
+    .expect("choose Single file in the narrow window");
+    cx.run_until_parked();
+    // A restart in a wide window finds Split, and Single file with it.
+    let (mut restarted, handle) = restart(cx, &root);
+    restarted.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(900.)),
+    );
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+    });
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(
+                support::is_chosen(window, "proofread-diff-layout-split")
+                    && support::is_chosen(window, "proofread-files-view-single"),
+                "the narrow window did not save Unified"
+            );
+        })
+        .expect("the choices after a restart");
+    // And widening the same window brings the split diff back.
+    let (mut again, handle) = restart(&mut restarted, &root);
+    again.simulate_window_resize(handle, minimum);
+    settle_until(&mut again, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+    });
+    again.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(900.)),
+    );
+    again.run_until_parked();
+    again
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(
+                support::is_chosen(window, "proofread-diff-layout-split"),
+                "wide again: the remembered Split is back"
+            );
+        })
+        .expect("widened");
+}
+
 #[gpui_kit::test]
 fn a_restart_resumes_the_review_with_the_files_the_reviewer_marked_reviewed(
     cx: &mut TestAppContext,
