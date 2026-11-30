@@ -86,9 +86,12 @@
 // request back against what the reviewer selected, shows it, rechecks the pull
 // request's head and sends it only after the reviewer confirms.
 //
-// Operations this provider does not declare (listing) are not offered by the
-// host; they are future operations on this same contract and need no change to
-// how a request is made.
+// Listing (`list`, asked for a repository) is one read: the open pull requests
+// whose review is requested from the connected account, so the sidebar can say
+// what is waiting. The host sends only the repository's address, with any
+// credential in a remote already removed.
+//
+// Operations this provider does not declare are not offered by the host.
 import { View, div } from "gpui-kit";
 import { ForgeReviews } from "proofread-native";
 import { declare_headless, register_forge_provider } from "proofread";
@@ -141,6 +144,11 @@ const MAX_TREE_DIRS = 24;
 const MAX_PAGES = 5;
 const MAX_BODY = 7800;
 const MAX_BODY_TOTAL = 300000;
+
+const REPOSITORY_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)\/?$/i;
+const WAITING_SCHEMA = "proofread.forge-waiting/1";
+// The contract's bound on a waiting list.
+const MAX_WAITING = 50;
 
 const PULL_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
 
@@ -1066,6 +1074,51 @@ function describeSubmitted(generation, provider, responses) {
   });
 }
 
+// Lists the open pull requests of `repository` whose review is requested from
+// the connected account: one search. The host reads it with the account's
+// credential; without an account the question has no answer (`@me` is nobody),
+// which is said as "account required", not as an empty list.
+function readWaiting(generation, provider, repository, responses) {
+  const fail = (kind, message) =>
+    answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
+  const match = typeof repository === "string" ? REPOSITORY_URL.exec(repository) : null;
+  if (!match) return fail("failed", "That address is not a GitHub repository.");
+  const [, owner, name] = match;
+  const search = responses.get("waiting");
+  if (!search) {
+    const query = `is:pr is:open review-requested:@me repo:${owner}/${name}`;
+    return answer(generation, provider, {
+      schema: FETCH_SCHEMA,
+      requests: [
+        {
+          id: "waiting",
+          path: `/search/issues?q=${encodeURIComponent(query)}&per_page=${MAX_WAITING}`,
+          accept: JSON_ACCEPT,
+        },
+      ],
+    });
+  }
+  if (!search.authenticated) {
+    return fail(
+      "account-required",
+      "GitHub needs an account to say which pull requests wait for your review.",
+    );
+  }
+  const refused = refusal(generation, provider, search, "list of pull requests");
+  if (refused) return refused;
+  const found = parse(search);
+  const waiting = (Array.isArray(found.items) ? found.items : [])
+    .filter((item) => item && item.pull_request && typeof item.html_url === "string")
+    .slice(0, MAX_WAITING)
+    .map((item) => [
+      shorten(item.html_url, 300).replace(/\s/g, ""),
+      item.number,
+      shorten(item.title, 200) || `Pull request ${item.number}`,
+      shorten(item.user && item.user.login, 100) || "unknown",
+    ]);
+  return answer(generation, provider, { schema: WAITING_SCHEMA, waiting });
+}
+
 function provide(generation, provider, operationText, responsesText, _cx) {
   if (provider !== PROVIDER) throw new Error(`unknown forge provider ${provider}`);
   const operation = JSON.parse(operationText);
@@ -1085,6 +1138,8 @@ function provide(generation, provider, operationText, responsesText, _cx) {
       return describeSubmitted(generation, provider, responses);
     case "revisions":
       return checkRevisions(generation, provider, operation.url, responses);
+    case "list":
+      return readWaiting(generation, provider, operation.repository, responses);
     case "commits":
       return readCommits(generation, provider, operation.url, operation.pinned ?? null, responses);
     default:
@@ -1101,7 +1156,10 @@ export default class GitHubProvider extends View {
     // This plugin draws nothing of its own: it only answers the host.
     declare_headless();
     this.token = register_forge_provider(PROVIDER, PROVIDER_TITLE, {
-      operations: ["open", "threads", "reply", "revisions", "commits", "submit"],
+      operations: ["list", "open", "threads", "reply", "revisions", "commits", "submit"],
+      // Its `list` is the pull requests waiting in a repository, not a source
+      // to browse.
+      source: false,
       verdicts: ["comment", "approve", "request-changes"],
       hosts: HOSTS,
       api: API,

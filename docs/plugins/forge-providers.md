@@ -23,6 +23,7 @@ new ForgeReviews("my-forge", this.token, this.provide);
 | Option | Type | Meaning |
 | --- | --- | --- |
 | `operations` | array of `list`, `open`, `threads`, `reply`, `revisions`, `commits`, `submit` | The operations the provider supports; when omitted, only `list`. The host never asks for one that is not declared |
+| `source` | boolean | Default `true`: the provider's `list` is also a source the reviewer browses ("Source: <provider>"). `false` for a provider that lists only the reviews waiting in a repository, so it is not offered as a source |
 | `verdicts` | array of `comment`, `approve`, `request-changes` | Required for a provider that declares `submit` (registration fails without it): the verdicts it takes. A verdict not listed is shown as not offered |
 | `hosts` | array of strings | At most 4 plain host names (at most 100 characters of letters, digits, `.`, `-`) the provider opens links from (lower-cased) |
 | `api` | string | The `https://` address (at most 200 characters, no whitespace) its reads and writes go to. A host decision can override it; a provider that only answers with data of its own, like the example, needs none |
@@ -37,7 +38,7 @@ The element is `ForgeReviews(provider, token, provide)`. `provide` is called wit
 
 | `kind` | Fields | When |
 | --- | --- | --- |
-| `list` | none | The reviewer browses the provider's source (declare `list`) |
+| `list` | none, or `repository` | Without `repository`, the reviewer browses the provider's source (declare `list`). With `repository`, the host asks for the reviews of that repository whose review is requested from the connected account: the sidebar's "Waiting for your review". `repository` is the repository's web address (`https://host/owner/name`) which the host derived from a remote of the open repository **with any user name or password removed**: a credential in a remote is never shown or sent. A provider answers a `list` with `repository` with `proofread.forge-waiting/1` and one without with `proofread.forge-reviews/2`; a provider that is not a source (`source: false`) is never asked the second |
 | `open` | `url`, and `pinned: {base, head}` when the reviewer already read the review at those revisions | The reviewer typed a link, resumed a review, or updated one |
 | `threads` | `url` | Reading the discussion of an opened review |
 | `reply` | `url`, `thread` (the root comment id), `text` (the reviewer's own words) | The reviewer asked to prepare a reply |
@@ -84,6 +85,8 @@ Bounds: ids (review, comparison, snapshot) at most 160 characters after the host
 
 **`proofread.forge-threads/1`** (for `threads`): `threads: [{root, location, comments}]`, `conversation: [{kind, state?, id, author, created_at, body, url?}]` and `truncated: {threads, conversation, summaries}`. `location` is `{kind: "file", path}` or `{kind: "line", path, current, original}` where an anchor is `{side: "original" | "modified", line, revision}` and `current` is `null` when the forge no longer places the thread on a line. A comment is `{id, author, created_at, body, url?}` (body at most 8000 characters). Text is shown exactly as written, never interpreted.
 
+**`proofread.forge-waiting/1`** (for `list` with a `repository`): `waiting`, at most 50 rows, each `[url, number, title, author]`: the pull request's web address (an `http` or `https` address of at most 300 characters, no whitespace and no user name or password, unique in the list: it is what the reviewer opens), its number (a whole number from 1), its title (one printable line of 1 to 200 characters) and its author's login (1 to 100 printable characters). A row, not an object, because the script runtime returns at most 4096 values and 1024 object keys in one answer. An empty list is the real answer "none waiting". The host makes the provider's reads with the connected account's credential; a provider that finds the reads unauthenticated answers `forge-failure/1` with `account-required`, which the sidebar shows as "no account connected" with a way to connect one. The bundled GitHub provider declares `source: false` and reads one search, `search/issues?q=is:pr is:open review-requested:@me repo:{owner}/{name}&per_page=50` (GitHub's most recently updated first), and lists what it returns; a repository address that does not name `owner/name` on a GitHub host is answered with `failed`.
+
 **`proofread.forge-write/1`** (for `reply` and `submit`) describes exactly one write: `write: {method: "POST", path, body, accept?, destination, account?}`. `path` is origin-relative with no query; `body` is a JSON object (at most 20 000 characters for a reply, 512 KiB for a submission); `destination` says where it goes (at most 300 characters). For a reply, the reviewer's `text` must appear unchanged in `body`. For a submission, `body` is the review request `{commit_id, event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES", body?, comments?: [{path, line, side: "LEFT" | "RIGHT", body}]}`. The host refuses it unless the commit is the pinned head, the event is the chosen verdict, every selected line finding is exactly one comment at its path, line and side with its words unchanged and no other comment exists, and the review body carries the summary and every comparison and file finding unchanged.
 
 **`proofread.forge-comment/1`** (after a reply the host sent): `comment`, the created comment, shaped like a thread comment.
@@ -101,7 +104,7 @@ The field-by-field shapes of the discussion, write and submission answers are sp
 | Refused | What is shown |
 | --- | --- |
 | An answer of another schema, version, provider or generation, an unknown field, an out-of-bound value, a path that leaves the API origin, a write that does not carry the reviewer's words or the selected findings | The review area says the provider's answer was refused and why; nothing was sent |
-| `forge-failure/1` | The failure in words (account required, rejected, not found, unavailable, or the provider's message) |
+| `forge-failure/1` | The failure in words (account required, rejected, not found, unavailable, or the provider's message); for the waiting list, the section says it in its own words with a way to connect the account or to try again |
 | A write the reviewer did not confirm | Never sent |
 | An answer for an older request | Dropped silently |
 
@@ -111,6 +114,7 @@ A provider declares what it supports, and the workspace says so in words, naming
 
 | Operation not declared | Where the reviewer sees it |
 | --- | --- |
+| `list` | The sidebar's "Waiting for your review" says "<provider> does not list the pull requests waiting for your review." and nothing else in the sidebar changes; the provider is never asked |
 | `threads` | The discussion button reads "Discussion · not supported", and the notice says "<provider> does not support reading a pull request's discussion, so no threads are shown. The diff is unaffected." |
 | `commits` | The disclosure of Ctrl-Shift-H shows the description and then "<provider> does not list a pull request's commits, so none are shown here. The description, files and discussion are unaffected."; the provider is never asked |
 | `reply` | Each thread says "<provider> does not support replies from Proofread: there is no way to reply in this thread from here."; the reply command says the same |
@@ -122,7 +126,7 @@ Reading, private findings, coverage and the handoff are unaffected. The host nev
 
 ## Generation and staleness
 
-A request belongs to one provider and one generation. An answer is accepted only if it echoes both. Opening another review, or unloading the plugin, drops what the previous request produced, so a late answer cannot land in another review. An update is an `open` at newer revisions whose answer is staged and applied in one step.
+A request belongs to one provider and one generation. An answer is accepted only if it echoes both. Opening another review, or unloading the plugin, drops what the previous request produced, so a late answer cannot land in another review. The waiting list belongs to the open repository, not to a review: opening a review does not end it, and a new read, or another repository, makes an answer to the earlier read stale. An update is an `open` at newer revisions whose answer is staged and applied in one step.
 
 ## What the host owns
 

@@ -1465,6 +1465,7 @@ mod tests {
                     verdicts: vec![Verdict::Comment, Verdict::Approve],
                     hosts: vec!["github.com".to_owned()],
                     api_base: Some("https://api.github.com".to_owned()),
+                    source: None,
                 },
             )
             .expect("declared");

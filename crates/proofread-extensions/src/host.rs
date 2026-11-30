@@ -38,7 +38,7 @@ use crate::forge::{
     DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeCommits, ForgeFailure,
     ForgeProviderContribution, ForgeState, ForgeSubmission, ForgeThreads, ForgeUpdate, ForgeWrite,
     PinnedRevisions, ProviderOptions, REGISTER_PROVIDER_FUNCTION, ReplyRefusal, RevisionCheck,
-    SendJob, SubmitRefusal,
+    SendJob, SubmitRefusal, WaitingRead,
 };
 use crate::group;
 use crate::group::{GroupContext, GroupingState};
@@ -1169,6 +1169,44 @@ impl ExtensionHost {
             self.refresh_loaded_view(cx);
         }
         cx.notify();
+    }
+
+    /// The read of the pull requests waiting for the reviewer in the open
+    /// repository: which provider and repository it was for, and where it
+    /// stands. `None` until one is requested.
+    pub fn forge_waiting(&self) -> Option<WaitingRead> {
+        self.forge.borrow().waiting().cloned()
+    }
+
+    /// Reads the reviews waiting for the reviewer in `repository` (a web
+    /// address with no credential in it) from `provider`, through the host and
+    /// with the account's credential. A read in progress is abandoned. Returns
+    /// whether a read was started: a provider that did not declare `list` is
+    /// never asked.
+    pub fn request_forge_waiting(
+        &mut self,
+        provider: &str,
+        repository: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let started = self
+            .forge
+            .borrow_mut()
+            .request_waiting(provider, repository);
+        if started {
+            self.refresh_loaded_view(cx);
+        }
+        cx.notify();
+        started
+    }
+
+    /// Lets go of the waiting reviews: the repository they were read for is no
+    /// longer the one on screen.
+    pub fn forget_forge_waiting(&mut self, cx: &mut Context<Self>) {
+        if self.forge.borrow().waiting().is_some() {
+            self.forge.borrow_mut().forget_waiting();
+            cx.notify();
+        }
     }
 
     /// The last look at where the opened review is now.

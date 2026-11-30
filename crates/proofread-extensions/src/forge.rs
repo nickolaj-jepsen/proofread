@@ -42,6 +42,7 @@ mod discussion;
 mod later;
 mod revisions;
 mod submission;
+mod waiting;
 
 pub use commits::{CommitList, ForgeCommit, ForgeCommits, MAX_COMMITS};
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
@@ -50,6 +51,7 @@ pub use submission::{
     ForgeSubmission, PreparedSubmission, ReviewMoved, SentFinding, SentReview, SubmissionAttempt,
     SubmitRefusal, WrittenComment,
 };
+pub use waiting::{ForgeWaiting, MAX_WAITING, WaitingList, WaitingRead, WaitingReview};
 
 use crate::accounts::{AccountStore, Secret};
 use crate::exchange::{self, BodyUse, ProviderRequest, ProviderResponse};
@@ -218,6 +220,9 @@ pub(crate) struct ProviderOptions {
     pub(crate) verdicts: Vec<Verdict>,
     pub(crate) hosts: Vec<String>,
     pub(crate) api_base: Option<String>,
+    /// Whether the provider's `list` is a source the reviewer browses; `false`
+    /// when it lists only for a repository.
+    pub(crate) source: Option<bool>,
 }
 
 impl ProviderOptions {
@@ -264,6 +269,12 @@ impl ProviderOptions {
                     };
                     options.api_base = Some(api.to_owned());
                 }
+                "source" => {
+                    let Some(source) = value.as_bool() else {
+                        return Err("`source` must be true or false".to_owned());
+                    };
+                    options.source = Some(source);
+                }
                 other => return Err(format!("unknown provider option `{other}`")),
             }
         }
@@ -298,6 +309,7 @@ pub struct ForgeProviderContribution {
     verdicts: Vec<Verdict>,
     hosts: Vec<String>,
     api_base: Option<String>,
+    source: bool,
 }
 
 impl ForgeProviderContribution {
@@ -321,6 +333,12 @@ impl ForgeProviderContribution {
         self.operations.contains(&capability)
     }
 
+    /// Whether the provider's `list` is a source the reviewer browses. A
+    /// provider that lists only the reviews waiting in a repository is not.
+    pub fn is_source(&self) -> bool {
+        self.supports(ForgeCapability::List) && self.source
+    }
+
     /// The verdicts the provider supports when it submits a review; none when
     /// it does not submit.
     pub fn verdicts(&self) -> &[Verdict] {
@@ -342,6 +360,9 @@ impl ForgeProviderContribution {
 pub(crate) enum ForgeOperation {
     /// Supply the reviews of the source.
     List,
+    /// Supply the reviews of one repository whose review is requested from the
+    /// connected account (`list`, asked for a `repository`).
+    Waiting { repository: String },
     /// Open the review the reviewer's address names.
     ///
     /// With `pinned`, the reviewer already read this review at those revisions
@@ -525,6 +546,8 @@ pub(crate) enum Answer {
     Revisions(ForgeRevisions),
     /// The commits of an opened review.
     Commits(CommitList),
+    /// The reviews waiting for the reviewer in one repository.
+    Waiting(WaitingList),
     /// The review the forge created from an accepted submission.
     Submitted(submission::CreatedReview),
 }
@@ -559,6 +582,11 @@ pub(crate) struct ForgeState {
     /// them, and the request that reads them.
     commits: Option<ForgeCommits>,
     commits_job: Option<discussion::Job>,
+    /// The reviews waiting for the reviewer in the open repository, and the
+    /// request that reads them. They belong to the repository, not to a review,
+    /// so opening or leaving a review does not end the read.
+    waiting: Option<waiting::WaitingRead>,
+    waiting_job: Option<discussion::Job>,
     /// The reply being prepared, confirmed or sent, and the request for it.
     write: Option<ForgeWrite>,
     write_job: Option<discussion::Job>,
@@ -627,6 +655,12 @@ impl ForgeState {
             .and_then(|selected| self.provider(selected))
             .map(|entry| entry.plugin.as_str());
         let owned_selection = selected_owner == Some(plugin);
+        if self.waiting.as_ref().is_some_and(|read| {
+            self.provider(&read.provider)
+                .is_some_and(|entry| entry.plugin == plugin)
+        }) {
+            self.forget_waiting();
+        }
         self.providers.retain(|entry| entry.plugin != plugin);
         self.headless.remove(plugin);
         if owned_selection {
@@ -747,6 +781,7 @@ impl ForgeState {
             verdicts: options.verdicts,
             hosts: options.hosts,
             api_base: options.api_base,
+            source: options.source.unwrap_or(true),
         });
         Ok(session)
     }
@@ -778,7 +813,7 @@ impl ForgeState {
     pub(crate) fn request_reviews(&mut self, provider: &str) -> bool {
         if !self
             .provider(provider)
-            .is_some_and(|entry| entry.supports(ForgeCapability::List))
+            .is_some_and(ForgeProviderContribution::is_source)
         {
             return false;
         }
@@ -930,6 +965,9 @@ impl ForgeState {
             }
             ForgeOperation::Submitted { url } => json!({"kind": "submitted", "url": url}),
             ForgeOperation::List => json!({"kind": "list"}),
+            ForgeOperation::Waiting { repository } => {
+                json!({"kind": "list", "repository": repository})
+            }
             ForgeOperation::Open { url, pinned: None } => json!({"kind": "open", "url": url}),
             ForgeOperation::Open {
                 url,
@@ -1228,6 +1266,7 @@ pub(crate) fn translate_answer(
         discussion::COMMENT_SCHEMA => discussion::translate_comment(value, request),
         revisions::REVISIONS_SCHEMA => revisions::translate_revisions(value, request),
         commits::COMMITS_SCHEMA => commits::translate_commits(value, request),
+        waiting::WAITING_SCHEMA => waiting::translate_waiting(value, request),
         submission::SUBMITTED_SCHEMA => submission::translate_submitted(value, request),
         FAILURE_SCHEMA => {
             only(
@@ -1250,12 +1289,13 @@ pub(crate) fn translate_answer(
         }
         other => Err(format!(
             "the answer schema is `{other}`, expected `{RESULT_SCHEMA}`, `{FETCH_SCHEMA}`, \
-             `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}`, `{}`, `{}` or `{}`",
+             `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}`, `{}`, `{}`, `{}` or `{}`",
             discussion::THREADS_SCHEMA,
             discussion::WRITE_SCHEMA,
             discussion::COMMENT_SCHEMA,
             revisions::REVISIONS_SCHEMA,
             commits::COMMITS_SCHEMA,
+            waiting::WAITING_SCHEMA,
             submission::SUBMITTED_SCHEMA
         )),
     }
@@ -3265,6 +3305,29 @@ mod tests {
     }
 
     /// A state with an opened review of two read-later files.
+    #[test]
+    fn a_provider_that_lists_only_for_a_repository_is_not_a_source_to_browse() {
+        let mut state = ForgeState::default();
+        state.begin_load("dev.proofread.github");
+        state
+            .register_provider(
+                "github",
+                "GitHub",
+                ProviderOptions {
+                    operations: Some(vec![ForgeCapability::List]),
+                    source: Some(false),
+                    ..ProviderOptions::default()
+                },
+            )
+            .expect("declared");
+        state.finish_load("dev.proofread.github");
+        assert!(!state.providers()[0].is_source());
+        assert!(
+            !state.request_reviews("github"),
+            "the whole-source list is not asked of it"
+        );
+    }
+
     fn state_with_unread_files() -> (ForgeState, ComparisonId) {
         let mut state = ForgeState::default();
         state.begin_load("dev.proofread.fixture.comparison");

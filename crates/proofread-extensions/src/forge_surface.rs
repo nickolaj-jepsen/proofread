@@ -252,6 +252,7 @@ fn render_forge(
                 Ok(
                     Answer::Threads(_)
                     | Answer::Commits(_)
+                    | Answer::Waiting(_)
                     | Answer::Prepared(_)
                     | Answer::Comment(_)
                     | Answer::Revisions(_)
@@ -333,6 +334,9 @@ fn answer_side_requests(
                 }
                 Ok(Answer::Commits(list)) => {
                     state.store_commits(payload.token, generation, &provider, list);
+                }
+                Ok(Answer::Waiting(list)) => {
+                    state.store_waiting(payload.token, generation, &provider, list);
                 }
                 Ok(Answer::Revisions(latest)) => {
                     state.store_revisions(payload.token, generation, &provider, latest);

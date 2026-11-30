@@ -504,8 +504,7 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
     .unwrap();
 }
 
-const GITHUB_OPERATIONS: &str =
-    "operations: [\"open\", \"threads\", \"reply\", \"revisions\", \"commits\", \"submit\"],";
+const GITHUB_OPERATIONS: &str = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"revisions\", \"commits\", \"submit\"],";
 
 /// The bundled GitHub package, declaring only `operations`, as a provider that
 /// does less would.

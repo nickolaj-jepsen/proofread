@@ -268,8 +268,9 @@ pub use filter::{
 pub use forge::{
     CommitList, ForgeCapability, ForgeCommit, ForgeCommits, ForgeFailure, ForgeFailureKind,
     ForgeProviderContribution, ForgeRevisions, ForgeSubmission, ForgeThreads, ForgeUpdate,
-    ForgeWrite, MAX_COMMITS, PreparedReply, PreparedSubmission, ReplyRefusal, ReviewMoved,
-    RevisionCheck, SentFinding, SentReview, SubmissionAttempt, SubmitRefusal, WrittenComment,
+    ForgeWaiting, ForgeWrite, MAX_COMMITS, MAX_WAITING, PreparedReply, PreparedSubmission,
+    ReplyRefusal, ReviewMoved, RevisionCheck, SentFinding, SentReview, SubmissionAttempt,
+    SubmitRefusal, WaitingList, WaitingRead, WaitingReview, WrittenComment,
 };
 pub use group::{
     GROUPING_COMPONENT, GROUPING_HOST_FUNCTION, GroupingProviderContribution, GroupingState,
