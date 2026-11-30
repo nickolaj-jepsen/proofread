@@ -122,7 +122,7 @@ pub use history::{
 pub use navigation::{NavigationCatalog, WorktreeEntry, read_navigation};
 pub use open::{HeadState, RepositoryOpen, RepositorySummary, open};
 pub use problem::Problem;
-pub use remotes::{RemoteAddress, read_remotes, without_credentials};
+pub use remotes::{RemoteAddress, read_remotes, web_address, without_credentials};
 
 use proofread_review::ComparisonId;
 

@@ -60,6 +60,59 @@ pub fn without_credentials(url: &str) -> String {
     }
 }
 
+/// The web address of the repository a remote names, `https://host/owner/name`,
+/// with no credential, port of a Git transport, `.git` suffix or trailing slash;
+/// `None` for an address that names no host and at least an owner and a name
+/// (a path on this device, a bare host).
+///
+/// A forge provider is asked about a repository by this address, so a
+/// credential in the remote is never in what is sent: it is removed first, with
+/// [`without_credentials`], whatever the remote's form (`https://`, `ssh://`,
+/// `git://` or `user@host:owner/name`).
+pub fn web_address(url: &str) -> Option<String> {
+    let url = without_credentials(url.trim());
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest.to_owned()),
+        None => {
+            // `user@host:owner/name`: the scp-like form of Git over SSH.
+            let (host, path) = url.split_once(':')?;
+            let host = host.rsplit('@').next()?;
+            if host.contains('/') || path.starts_with('/') || host.is_empty() {
+                return None;
+            }
+            ("ssh".to_owned(), format!("{host}/{path}"))
+        }
+    };
+    let (authority, path) = rest.split_once('/')?;
+    let authority = authority.rsplit('@').next()?;
+    // Only a web remote keeps its port: an SSH or Git port is not the web's.
+    let host = match scheme.as_str() {
+        "http" | "https" => authority,
+        _ => authority.split(':').next()?,
+    };
+    let path = path.split(['?', '#']).next()?.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let mut segments = path.split('/');
+    let (owner, name) = (segments.next()?, segments.next()?);
+    let plain = |text: &str| {
+        !text.is_empty() && !text.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    };
+    if segments.next().is_some()
+        || !plain(host)
+        || !plain(owner)
+        || !plain(name)
+        || host.starts_with('.')
+        || owner == ".."
+        || name == ".."
+    {
+        return None;
+    }
+    Some(format!(
+        "https://{}/{owner}/{name}",
+        host.to_ascii_lowercase()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +170,40 @@ mod tests {
             "reading the remotes writes nothing"
         );
         assert!(read_remotes(&directory.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn a_remote_becomes_the_repository_web_address_without_a_credential() {
+        for (remote, expected) in [
+            (
+                "https://user:secret@github.com/owner/repo.git",
+                Some("https://github.com/owner/repo"),
+            ),
+            (
+                "https://github.com/owner/repo/",
+                Some("https://github.com/owner/repo"),
+            ),
+            (
+                "git@github.com:owner/repo.git",
+                Some("https://github.com/owner/repo"),
+            ),
+            (
+                "ssh://git@GitHub.com:2222/owner/repo.git",
+                Some("https://github.com/owner/repo"),
+            ),
+            (
+                "https://forge.example.test:8443/acme/widgets",
+                Some("https://forge.example.test:8443/acme/widgets"),
+            ),
+            ("/srv/git/repo.git", None),
+            ("../repo", None),
+            ("https://github.com/owner", None),
+            ("https://github.com/owner/repo/extra", None),
+            ("github.com", None),
+        ] {
+            assert_eq!(web_address(remote).as_deref(), expected, "{remote}");
+        }
+        let address = web_address("https://user:secret@github.com/o/r.git").unwrap();
+        assert!(!address.contains("secret") && !address.contains("user"));
     }
 }
