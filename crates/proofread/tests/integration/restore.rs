@@ -3620,7 +3620,10 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
     press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-draft-panel").is_some());
-        assert!(window.try_find("proofread-finding-notice").is_some());
+        assert!(
+            window.try_find("proofread-finish").is_some(),
+            "Finish review opens on a branch review, on its handoff side"
+        );
         assert!(list_has(window, "Modified: notes.md, reviewed"));
     })
     .expect("the second review is open");
@@ -3654,8 +3657,8 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
             "what was open in the other review is closed"
         );
         assert!(
-            window.try_find("proofread-finding-notice").is_none(),
-            "what the other review said is gone"
+            window.try_find("proofread-finish").is_none(),
+            "the panel the other review had open is closed"
         );
     })
     .expect("the first review replaced the second");
