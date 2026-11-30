@@ -666,7 +666,9 @@ impl Proofread {
     }
 
     /// Whether the window is wide enough for the panel beside the list column
-    /// and a diff of useful width.
+    /// and the diff at its own minimum: the panel takes room from the diff's
+    /// comfortable width, and gives the whole window back to it when even that
+    /// does not fit.
     pub(super) fn finish_fits(&self, window: &Window) -> bool {
         let rem = window.rem_size();
         let taken = if self.sidebar_shown() {
@@ -676,7 +678,7 @@ impl Proofread {
         };
         window.viewport_size().width - taken
             >= HISTORY_MIN_WIDTH.to_pixels(rem)
-                + crate::DIFF_USEFUL_WIDTH.to_pixels(rem)
+                + DETAIL_MIN_WIDTH.to_pixels(rem)
                 + crate::FINISH_MIN_WIDTH.to_pixels(rem)
     }
 

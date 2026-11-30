@@ -4991,7 +4991,13 @@ impl Proofread {
         } else {
             px(0.)
         };
-        let floor = Self::main_area_floor(self.files_navigator(cx));
+        // While the Finish review panel is open it takes room from the diff's
+        // comfortable width; the diff keeps its own minimum.
+        let floor = if finish_open {
+            DETAIL_MIN_WIDTH
+        } else {
+            Self::main_area_floor(self.files_navigator(cx))
+        };
         let history_max =
             (window.viewport_size().width - taken - finish_taken - floor.to_pixels(rem))
                 .max(HISTORY_MIN_WIDTH.to_pixels(rem));
