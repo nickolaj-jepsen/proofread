@@ -10,6 +10,9 @@ The subject being examined, such as a proposed branch change, together with the 
 **Review in progress**:
 A review that has a finding or a mark on this device. The window shows one review at a time; the sidebar and the title bar's switcher list the reviews in progress, most recently touched first, each with its coverage total, and choosing one replaces the window's review at the revisions it was pinned to. A review that cannot be reopened stays listed with the reason, and its findings stay readable.
 
+**Waiting for your review**:
+The sidebar's first section: the open pull requests whose review is requested from the connected account, for the open repository's forge remote, read through the forge provider's `list` operation. A pull request that already has a review in progress is shown under Reviews in progress, not in both.
+
 **Review draft**:
 One reviewer’s private working collection of findings about a review. Sharing a finding does not remove the private original or turn it into the published copy.
 
