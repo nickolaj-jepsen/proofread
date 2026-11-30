@@ -11,7 +11,7 @@
 // not support them. To support more, add the operation to `operations` below and
 // answer its `kind` in `provide` (the bundled `plugins/github` does all of them).
 //
-// Try it: choose "Open pull request", paste https://forge.example.test/acme/widgets/pull/7
+// Try it: choose "Review pull request…", paste https://forge.example.test/acme/widgets/pull/7
 import { View, div } from "gpui-kit";
 import { ForgeReviews } from "proofread-native";
 import { register_forge_provider } from "proofread";

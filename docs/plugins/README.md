@@ -65,7 +65,7 @@ XDG_DATA_HOME="$data" PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locke
 
 Then press **Plugins…**, read the trust warning and the authority the plugin requests, and choose **Approve and load**. Nothing of a manually installed plugin runs before that. **Unload** (in the sheet, or on the plugin's band) removes its contributions and leaves the draft untouched; **Approve and load** again brings them back. The bundled plugins appear in the same sheet with a **Load** button.
 
-Each example's header comment says what to do with it. For example, with the text viewer loaded, open a pull request or a branch review, choose **Line statistics** in **Show as**, and the viewer's result for the selected file is shown with the plugin's name. With `fixtures/forge-example-plugin` loaded, **Open pull request** accepts `https://forge.example.test/acme/widgets/pull/7`.
+Each example's header comment says what to do with it. For example, with the text viewer loaded, open a pull request or a branch review, choose **Line statistics** in **Show as**, and the viewer's result for the selected file is shown with the plugin's name. With `fixtures/forge-example-plugin` loaded, **Review pull request…** accepts `https://forge.example.test/acme/widgets/pull/7`.
 
 The manifest is the GPUI Shell manifest (`id`, `name`, `version`, `entry`, optional `shell-version`, `dependencies` and `capabilities`). `capabilities` is permission: it is shown to the reviewer before anything runs, and the runtime grants exactly what it names, starting from nothing. None of the contributions here needs any capability; the examples request none (or only `storage`).
 

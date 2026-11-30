@@ -6,6 +6,7 @@ Use the pinned development shell. [README.md](README.md) is the source for setup
 | --- | --- |
 | Desktop bootstrap or packaging (`proofread-app`, `flake.nix`) | Launch the app; build the Nix package for wrapper/library changes. |
 | Windows, navigation, or persisted UI state (`proofread`) | `proofread` integration modules such as `navigation`, `workspace_layout`, and `restore`. |
+| The command palette, the pickers or the commands registry (`proofread` `view/commands.rs`, the picker in `view.rs`) | `proofread` modules `navigation` (palette, sidebar starters), `sample_review` (unavailable commands), `private_findings` (Ctrl+K from a text field), `checkout`, `github_pull_request`. |
 | Reading a branch review: file list, change labels, narrow windows (`proofread`) | `proofread` module `reading_workspace`, then `branch_review` and `github_pull_request`. |
 | Private findings and review drafts (`proofread-review` draft model, `proofread` `drafts`, `findings`) | `proofread-review` and `proofread` library tests, then `proofread` module `private_findings`. |
 | Local repository reads or history (`proofread-git`) | `proofread-git` tests, then `proofread` module `local_git` for UI integration. |
