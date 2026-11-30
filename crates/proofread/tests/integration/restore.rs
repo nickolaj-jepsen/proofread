@@ -382,8 +382,7 @@ fn settle_until(
             window.render_frame(cx);
             let ids = [
                 "proofread-context",
-                "proofread-crumb-repository",
-                "proofread-crumb-worktree",
+                "proofread-repository-chooser",
                 "proofread-repository-head",
                 "proofread-repository-unusable",
                 "proofread-repository-loading",
@@ -431,7 +430,7 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     .expect("open the repository dialog");
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-crumb-worktree", cx);
+        window.press("ctrl-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -443,7 +442,7 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     })
     .expect("choose the linked worktree");
     settle_until(cx, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("review")
+        support::worktree_is_current(window, "review")
     });
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.run_until_parked();
@@ -478,13 +477,13 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("review")
+        support::worktree_is_current(window, "review")
     });
     settle_until(&mut restarted, handle, |window| row_count(window) == 3);
     restarted
         .update_window(handle, |_, window, _| {
             assert_eq!(
-                window.find("proofread-crumb-repository").label(),
+                window.find("proofread-repository-chooser").label(),
                 Some(fixture.display_name().as_str()),
                 "the repository the reviewer was in is restored"
             );
@@ -500,7 +499,7 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     // path by hand.
     restarted
         .update_window(handle, |_, window, cx| {
-            window.click("proofread-crumb-repository", cx);
+            window.click("proofread-repository-chooser", cx);
             window.render_frame(cx);
             assert!(
                 window
@@ -524,12 +523,12 @@ fn a_restart_restores_the_history_width_the_reviewer_dragged(cx: &mut TestAppCon
     let dragged = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            let divider = window.find(("resizable-handle", 0_usize));
+            let divider = window.find(("resizable-handle", 1_usize));
             assert!(divider.visible(), "the split has a draggable divider");
             let start = divider.bounds().center();
             window.drag(start, point(start.x + px(120.), start.y), cx);
             window.render_frame(cx);
-            pane_width(window, "proofread-history-pane")
+            pane_width(window, "proofread-list-column")
         })
         .expect("drag the divider in the first run");
     cx.run_until_parked();
@@ -541,8 +540,89 @@ fn a_restart_restores_the_history_width_the_reviewer_dragged(cx: &mut TestAppCon
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        (pane_width(window, "proofread-history-pane").as_f32() - dragged.as_f32()).abs() <= 1.
+        (pane_width(window, "proofread-list-column").as_f32() - dragged.as_f32()).abs() <= 1.
     });
+}
+
+#[gpui_kit::test]
+fn a_restart_restores_the_sidebar_width_and_whether_it_was_hidden(cx: &mut TestAppContext) {
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    let dragged = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let divider = window.find(("resizable-handle", 0_usize));
+            assert!(divider.visible(), "the sidebar has a draggable divider");
+            let start = divider.bounds().center();
+            window.drag(start, point(start.x + px(40.), start.y), cx);
+            window.render_frame(cx);
+            pane_width(window, "proofread-sidebar")
+        })
+        .expect("drag the sidebar's divider in the first run");
+    cx.run_until_parked();
+
+    let mut restarted = cx.new_app();
+    let handle = open_app(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        (pane_width(window, "proofread-sidebar").as_f32() - dragged.as_f32()).abs() <= 1.
+    });
+
+    // Hiding it is remembered too, and showing it again brings the width back.
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.press("ctrl-b", cx);
+            window.render_frame(cx);
+        })
+        .expect("hide the sidebar");
+    restarted.run_until_parked();
+    let mut third = restarted.new_app();
+    let handle = open_app(&mut third, &root);
+    third
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find("proofread-sidebar")
+                    .is_none_or(|sidebar| sidebar.bounds().size.width < px(1.)),
+                "the sidebar stays hidden after a restart"
+            );
+            assert_eq!(
+                window.find("proofread-sidebar-toggle").label(),
+                Some("Show the repository sidebar")
+            );
+            window.press("ctrl-b", cx);
+            window.render_frame(cx);
+        })
+        .expect("show the sidebar again");
+    settle_until(&mut third, handle, |window| {
+        (pane_width(window, "proofread-sidebar").as_f32() - dragged.as_f32()).abs() <= 1.
+    });
+}
+
+#[gpui_kit::test]
+fn a_workspace_file_from_before_the_sidebar_still_loads(cx: &mut TestAppContext) {
+    let root = Root::new();
+    std::fs::create_dir_all(root.state_file().parent().expect("a state directory"))
+        .expect("the state directory");
+    std::fs::write(
+        root.state_file(),
+        "{\"version\":2,\"layout\":{\"history_width_rem\":30}}",
+    )
+    .expect("a file written before the sidebar");
+    let handle = open_app(cx, &root);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let rem = window.rem_size().as_f32();
+        assert!(
+            (pane_width(window, "proofread-list-column").as_f32() - 30. * rem).abs() <= 1.,
+            "the list column's saved width is kept"
+        );
+        assert!(
+            pane_width(window, "proofread-sidebar").as_f32() > 1.,
+            "the sidebar is shown by default"
+        );
+    })
+    .expect("open with an older workspace file");
 }
 
 /// A tiling compositor may configure a larger window after the application's
@@ -573,11 +653,11 @@ fn assert_tiling_restore(cx: &mut TestAppContext, distance: f32) {
     tile(cx, handle);
     let dragged = cx
         .update_window(handle, |_, window, cx| {
-            let divider = window.find(("resizable-handle", 0_usize));
+            let divider = window.find(("resizable-handle", 1_usize));
             let start = divider.bounds().center();
             window.drag(start, point(start.x + px(distance), start.y), cx);
             window.render_frame(cx);
-            pane_width(window, "proofread-history-pane")
+            pane_width(window, "proofread-list-column")
         })
         .expect("choose a pane width in the tiled window");
     cx.run_until_parked();
@@ -586,7 +666,7 @@ fn assert_tiling_restore(cx: &mut TestAppContext, distance: f32) {
     tile(&mut restarted, handle);
     let restored = restarted
         .update_window(handle, |_, window, _| {
-            pane_width(window, "proofread-history-pane")
+            pane_width(window, "proofread-list-column")
         })
         .expect("measure the restored tiled window");
     assert!(
@@ -612,11 +692,11 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
     settle_until(cx, handle, |window| row_count(window) == 3);
     let dragged = cx
         .update_window(handle, |_, window, cx| {
-            let divider = window.find(("resizable-handle", 0_usize));
+            let divider = window.find(("resizable-handle", 1_usize));
             let start = divider.bounds().center();
             window.drag(start, point(start.x + px(260.), start.y), cx);
             window.render_frame(cx);
-            pane_width(window, "proofread-history-pane")
+            pane_width(window, "proofread-list-column")
         })
         .expect("drag the divider wide in the first run");
     cx.run_until_parked();
@@ -633,8 +713,8 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
             window.render_frame(cx);
             let viewport = window.viewport_size();
             let rem = window.rem_size();
-            let history = window.find("proofread-history-pane").bounds();
-            let detail = window.find("proofread-detail-pane").bounds();
+            let history = window.find("proofread-list-column").bounds();
+            let detail = window.find("proofread-main-area").bounds();
             assert!(
                 detail.size.width >= proofread::DETAIL_MIN_WIDTH.to_pixels(rem),
                 "the detail pane keeps its usable minimum: {:?}",
@@ -658,7 +738,7 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
             );
             // The small window still navigates normally: choosing the other
             // checkout commits a new context, and with it the layout.
-            window.click("proofread-crumb-worktree", cx);
+            window.press("ctrl-shift-w", cx);
             window.render_frame(cx);
         })
         .expect("render the minimum-size window");
@@ -671,7 +751,7 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
         })
         .expect("choose the linked worktree in the small window");
     settle_until(&mut small, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("review")
+        support::worktree_is_current(window, "review")
     });
     small.run_until_parked();
     // The fit was this window's limit, not the reviewer's choice: the next run
@@ -680,10 +760,10 @@ fn a_small_window_clamps_the_restored_width_without_losing_it(cx: &mut TestAppCo
     let mut comfortable = cx.new_app();
     let handle = open_app(&mut comfortable, &root);
     settle_until(&mut comfortable, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("review")
+        support::worktree_is_current(window, "review")
     });
     settle_until(&mut comfortable, handle, |window| {
-        (pane_width(window, "proofread-history-pane").as_f32() - dragged.as_f32()).abs() <= 1.
+        (pane_width(window, "proofread-list-column").as_f32() - dragged.as_f32()).abs() <= 1.
     });
     assert_eq!(
         fixture.snapshot(),
@@ -699,12 +779,12 @@ fn the_restored_width_follows_the_interface_scale(cx: &mut TestAppContext) {
     let (dragged, rem) = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            let divider = window.find(("resizable-handle", 0_usize));
+            let divider = window.find(("resizable-handle", 1_usize));
             let start = divider.bounds().center();
             window.drag(start, point(start.x + px(120.), start.y), cx);
             window.render_frame(cx);
             (
-                pane_width(window, "proofread-history-pane"),
+                pane_width(window, "proofread-list-column"),
                 window.rem_size(),
             )
         })
@@ -721,7 +801,7 @@ fn the_restored_width_follows_the_interface_scale(cx: &mut TestAppContext) {
         .update(|cx| proofread::open_with_state(root.sources(), Some(root.store()), cx))
         .expect("open the zoomed Proofread window");
     settle_until(&mut zoomed, handle, |window| {
-        (pane_width(window, "proofread-history-pane").as_f32() - width_rem * 20.).abs() <= 1.
+        (pane_width(window, "proofread-list-column").as_f32() - width_rem * 20.).abs() <= 1.
     });
 }
 
@@ -766,7 +846,7 @@ fn unusable_saved_state_still_starts_and_can_be_replaced(cx: &mut TestAppContext
                 "{kind} state starts with an empty workspace instead of failing"
             );
             assert_eq!(
-                pane_width(window, "proofread-history-pane"),
+                pane_width(window, "proofread-list-column"),
                 proofread::HISTORY_INITIAL_WIDTH.to_pixels(window.rem_size()),
                 "{kind} state is adopted by nothing, not even its layout"
             );
@@ -875,7 +955,7 @@ fn a_missing_saved_checkout_does_not_prevent_opening_another_repository(cx: &mut
     restarted
         .update_window(handle, |_, window, _| {
             assert_eq!(
-                window.find("proofread-crumb-repository").label(),
+                window.find("proofread-repository-chooser").label(),
                 Some(other.display_name().as_str()),
                 "the repository the reviewer opened replaced the stale one"
             );
@@ -917,7 +997,7 @@ fn a_late_restore_never_replaces_a_repository_the_reviewer_opened(cx: &mut TestA
         })
         .expect("open another repository immediately");
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-repository").label() == Some(chosen.display_name().as_str())
+        window.find("proofread-repository-chooser").label() == Some(chosen.display_name().as_str())
     });
     // Give any remaining startup work the time and frames it would need to
     // arrive, then check again: an answer about the saved repository must not
@@ -928,7 +1008,7 @@ fn a_late_restore_never_replaces_a_repository_the_reviewer_opened(cx: &mut TestA
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 assert_eq!(
-                    window.find("proofread-crumb-repository").label(),
+                    window.find("proofread-repository-chooser").label(),
                     Some(chosen.display_name().as_str()),
                     "the reviewer's own choice is still the open repository"
                 );
@@ -1009,7 +1089,7 @@ fn a_restart_never_approves_a_plugin_again(cx: &mut TestAppContext) {
         window
             .try_find(format!("proofread-repository/{}", fixture.path().display()))
             .is_some()
-            || window.find("proofread-crumb-repository").label()
+            || window.find("proofread-repository-chooser").label()
                 == Some(fixture.display_name().as_str())
     });
     restarted
@@ -1077,7 +1157,7 @@ fn a_restart_states_the_branch_that_is_actually_checked_out(cx: &mut TestAppCont
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("this checkout")
+        support::worktree_is_current(window, &fixture.display_name())
     });
     settle_until(&mut restarted, handle, |window| row_count(window) == 3);
     restarted
@@ -1116,7 +1196,7 @@ fn a_repository_opened_by_a_relative_path_restores_after_a_restart(cx: &mut Test
     .expect("open a repository by a relative path");
     settle_until(cx, handle, |window| row_count(window) == 3);
     settle_until(cx, handle, |window| {
-        window.find("proofread-crumb-repository").label() == Some(fixture.display_name().as_str())
+        window.find("proofread-repository-chooser").label() == Some(fixture.display_name().as_str())
     });
     cx.run_until_parked();
 
@@ -1151,7 +1231,7 @@ fn a_repository_opened_by_a_relative_path_restores_after_a_restart(cx: &mut Test
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-repository").label() == Some(fixture.display_name().as_str())
+        window.find("proofread-repository-chooser").label() == Some(fixture.display_name().as_str())
     });
     settle_until(&mut restarted, handle, |window| row_count(window) == 3);
     restarted
@@ -1208,11 +1288,11 @@ fn a_normal_close_waits_for_the_queued_layout_then_the_window_goes(cx: &mut Test
     // and the platform is asked to close, before the writer has run.
     let mut visual = VisualTestContext::from_window(handle, cx);
     let dragged = visual.update(|window, cx| {
-        let divider = window.find(("resizable-handle", 0_usize));
+        let divider = window.find(("resizable-handle", 1_usize));
         let start = divider.bounds().center();
         window.drag(start, point(start.x + px(120.), start.y), cx);
         window.render_frame(cx);
-        pane_width(window, "proofread-history-pane")
+        pane_width(window, "proofread-list-column")
     });
     let closed = visual.simulate_close();
     assert!(
@@ -1234,10 +1314,10 @@ fn a_normal_close_waits_for_the_queued_layout_then_the_window_goes(cx: &mut Test
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-repository").label() == Some(fixture.display_name().as_str())
+        window.find("proofread-repository-chooser").label() == Some(fixture.display_name().as_str())
     });
     settle_until(&mut restarted, handle, |window| {
-        (pane_width(window, "proofread-history-pane").as_f32() - dragged.as_f32()).abs() <= 1.
+        (pane_width(window, "proofread-list-column").as_f32() - dragged.as_f32()).abs() <= 1.
     });
 }
 
@@ -1253,7 +1333,7 @@ fn a_normal_close_after_a_worktree_change_keeps_that_worktree(cx: &mut TestAppCo
     .expect("open the repository");
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-crumb-worktree", cx);
+        window.press("ctrl-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -1265,7 +1345,7 @@ fn a_normal_close_after_a_worktree_change_keeps_that_worktree(cx: &mut TestAppCo
     })
     .expect("choose the linked worktree");
     settle_until(cx, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("review")
+        support::worktree_is_current(window, "review")
     });
 
     // The reviewer closes immediately after the navigation landed. Whether the
@@ -1282,7 +1362,7 @@ fn a_normal_close_after_a_worktree_change_keeps_that_worktree(cx: &mut TestAppCo
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("review")
+        support::worktree_is_current(window, "review")
     });
     settle_until(&mut restarted, handle, |window| {
         window.find("proofread-repository-head").label() == Some("branch review")
@@ -1304,7 +1384,7 @@ fn a_normal_close_is_not_held_forever_when_the_state_cannot_be_written(cx: &mut 
     let mut visual = VisualTestContext::from_window(handle, cx);
     visual.update(|window, cx| {
         window.render_frame(cx);
-        let divider = window.find(("resizable-handle", 0_usize));
+        let divider = window.find(("resizable-handle", 1_usize));
         let start = divider.bounds().center();
         window.drag(start, point(start.x + px(120.), start.y), cx);
         window.render_frame(cx);
@@ -1384,7 +1464,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
         })
         .expect("open a repository through the command");
         settle_until(cx, handle, |window| {
-            window.find("proofread-crumb-repository").label()
+            window.find("proofread-repository-chooser").label()
                 == Some(fixture.display_name().as_str())
         });
         settle_until(cx, handle, |window| row_count(window) == 1);
@@ -1399,12 +1479,12 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-repository").label()
+        window.find("proofread-repository-chooser").label()
             == Some(fixtures[8].display_name().as_str())
     });
     restarted
         .update_window(handle, |_, window, cx| {
-            window.click("proofread-crumb-repository", cx);
+            window.click("proofread-repository-chooser", cx);
             window.render_frame(cx);
             for fixture in &newest_first {
                 assert!(
@@ -1433,7 +1513,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
         })
         .expect("choose a restored recent repository");
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-repository").label()
+        window.find("proofread-repository-chooser").label()
             == Some(fixtures[4].display_name().as_str())
     });
     settle_until(&mut restarted, handle, |window| row_count(window) == 1);
@@ -1444,7 +1524,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
     let mut third = cx.new_app();
     let handle = open_app(&mut third, &root);
     settle_until(&mut third, handle, |window| {
-        window.find("proofread-crumb-repository").label()
+        window.find("proofread-repository-chooser").label()
             == Some(fixtures[4].display_name().as_str())
     });
     let expected: Vec<&Fixture> = std::iter::once(&fixtures[4])
@@ -1457,7 +1537,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
         .collect();
     third
         .update_window(handle, |_, window, cx| {
-            window.click("proofread-crumb-repository", cx);
+            window.click("proofread-repository-chooser", cx);
             window.render_frame(cx);
             for fixture in &expected {
                 assert!(
@@ -1620,7 +1700,7 @@ fn a_symlinked_dot_dot_path_restores_the_repository_it_actually_opened(cx: &mut 
             assert_the_physical_project(window);
             // The restored recent is the checkout that was opened; the
             // repository the lexical path would have named is not offered.
-            window.click("proofread-crumb-repository", cx);
+            window.click("proofread-repository-chooser", cx);
             window.render_frame(cx);
             assert!(
                 window
@@ -1807,11 +1887,11 @@ fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &m
     // production row (starting the write) and closes the window.
     let mut visual = VisualTestContext::from_window(handle, cx);
     let dragged = visual.update(|window, cx| {
-        let divider = window.find(("resizable-handle", 0_usize));
+        let divider = window.find(("resizable-handle", 1_usize));
         let start = divider.bounds().center();
         window.drag(start, point(start.x + px(120.), start.y), cx);
         window.render_frame(cx);
-        let width = pane_width(window, "proofread-history-pane");
+        let width = pane_width(window, "proofread-list-column");
         choose_prepared_checkout(window, cx, "review");
         width
     });
@@ -1875,7 +1955,7 @@ fn a_close_before_either_the_checkout_or_the_save_finishes_waits_for_both(cx: &m
         window.find("proofread-repository-head").label() == Some("branch review")
     });
     settle_until(&mut restarted, handle, |window| {
-        (pane_width(window, "proofread-history-pane").as_f32() - dragged.as_f32()).abs() <= 1.
+        (pane_width(window, "proofread-list-column").as_f32() - dragged.as_f32()).abs() <= 1.
     });
     assert_eq!(
         fixture.head_name(fixture.path()).as_deref(),
@@ -1917,7 +1997,7 @@ fn a_native_completion_commits_its_actual_context_before_the_window_closes(
     // The read-only navigation the completion starts is what commits the new
     // context; it is read here as the committed fact, before any close.
     settle_until(&mut visual.cx, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("review")
+        support::worktree_is_current(window, "review")
     });
     settle_until(&mut visual.cx, handle, |window| {
         window.find("proofread-repository-head").label() == Some("branch review")
@@ -1942,7 +2022,7 @@ fn a_native_completion_commits_its_actual_context_before_the_window_closes(
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("review")
+        support::worktree_is_current(window, "review")
     });
     settle_until(&mut restarted, handle, |window| {
         window.find("proofread-repository-head").label() == Some("branch review")
@@ -2007,7 +2087,7 @@ fn a_close_before_an_occupied_branch_hands_off_keeps_its_settled_context(cx: &mu
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("review")
+        support::worktree_is_current(window, "review")
     });
     settle_until(&mut restarted, handle, |window| {
         window.find("proofread-repository-head").label() == Some("branch review")
@@ -2035,7 +2115,7 @@ fn a_refused_checkout_still_lets_the_deferred_close_finish(cx: &mut TestAppConte
 
     let mut visual = VisualTestContext::from_window(handle, cx);
     visual.update(|window, cx| {
-        let divider = window.find(("resizable-handle", 0_usize));
+        let divider = window.find(("resizable-handle", 1_usize));
         let start = divider.bounds().center();
         window.drag(start, point(start.x + px(120.), start.y), cx);
         window.render_frame(cx);
@@ -2090,7 +2170,7 @@ fn a_failed_state_save_still_lets_the_deferred_close_finish_and_keeps_the_old_st
 
     let mut visual = VisualTestContext::from_window(handle, cx);
     visual.update(|window, cx| {
-        let divider = window.find(("resizable-handle", 0_usize));
+        let divider = window.find(("resizable-handle", 1_usize));
         let start = divider.bounds().center();
         window.drag(start, point(start.x + px(160.), start.y), cx);
         window.render_frame(cx);
@@ -2114,7 +2194,7 @@ fn a_failed_state_save_still_lets_the_deferred_close_finish_and_keeps_the_old_st
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-crumb-repository").label() == Some(fixture.display_name().as_str())
+        window.find("proofread-repository-chooser").label() == Some(fixture.display_name().as_str())
     });
 }
 
@@ -2146,12 +2226,12 @@ fn a_failed_checkout_publish_lands_its_actual_state_and_lets_the_close_finish(
 
     let mut visual = VisualTestContext::from_window(handle, cx);
     let dragged = visual.update(|window, cx| {
-        let divider = window.find(("resizable-handle", 0_usize));
+        let divider = window.find(("resizable-handle", 1_usize));
         let start = divider.bounds().center();
         window.drag(start, point(start.x + px(120.), start.y), cx);
         window.render_frame(cx);
         choose_prepared_checkout(window, cx, "review");
-        pane_width(window, "proofread-history-pane")
+        pane_width(window, "proofread-list-column")
     });
     visual.update(|window, cx| window.render_frame(cx));
     assert!(
@@ -2192,7 +2272,7 @@ fn a_failed_checkout_publish_lands_its_actual_state_and_lets_the_close_finish(
         window.find("proofread-repository-head").label() == Some("branch main")
     });
     settle_until(&mut restarted, handle, |window| {
-        (pane_width(window, "proofread-history-pane").as_f32() - dragged.as_f32()).abs() <= 1.
+        (pane_width(window, "proofread-list-column").as_f32() - dragged.as_f32()).abs() <= 1.
     });
     assert_eq!(
         fixture.head_name(fixture.path()).as_deref(),

@@ -76,6 +76,7 @@ mod reading;
 mod resume;
 mod revisions;
 mod runs;
+mod sidebar;
 mod submission;
 use crate::{
     APP_NAME, CheckoutBranch, ChooseWorktree, CloseDraft, CompareBranches,
@@ -90,17 +91,14 @@ use crate::{
     ToggleCoverage, ToggleDraft, ToggleReviewContext, UnmarkReviewed, WORKSPACE_KEY_CONTEXT,
     WriteComparisonFinding, WriteFileFinding, WriteLineFinding,
 };
-use crate::{CheckForNewRevisions, UpdateReview};
+use crate::{CheckForNewRevisions, ToggleSidebar, UpdateReview};
 use crate::{FocusDiff, FocusFileList, GoToFile, ShowFirstFile, ShowLastFile, ToggleKeys};
 use discussion::DiscussionState;
 use open_review::OpenReview;
 use pull_request::{AccountDialog, PullRequestDialog};
+use sidebar::SidebarState;
 
 /// The workspace context shown while no review source is open.
-/// What the checkout crumb says when the checkout folder carries the repository's
-/// own name.
-const THIS_CHECKOUT: &str = "this checkout";
-
 const NO_REPOSITORY: &str = "No repository";
 
 /// The one production action in an empty workspace.
@@ -339,7 +337,10 @@ pub struct Proofread {
     root_focus: FocusHandle,
     /// Whether the last frame found the keyboard outside the workspace.
     focus_outside_seen: bool,
-    /// Keyboard ownership of the history pane.
+    /// The repository sidebar: its width, whether it is collapsed, and where
+    /// its keyboard cursor is.
+    sidebar: SidebarState,
+    /// Keyboard ownership of the list column.
     history_focus: FocusHandle,
     /// Keyboard ownership of the detail pane.
     detail_focus: FocusHandle,
@@ -519,6 +520,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) -> Self {
         let root_focus = cx.focus_handle();
+        let sidebar_focus = cx.focus_handle().tab_stop(true);
         let history_focus = cx.focus_handle().tab_stop(true);
         let detail_focus = cx.focus_handle().tab_stop(true);
         let groups_focus = cx.focus_handle().tab_stop(true);
@@ -698,6 +700,7 @@ impl Proofread {
             picker: None,
             pull_request: None,
             account: None,
+            sidebar: SidebarState::new(sidebar_focus),
             history_scroll: VirtualListScrollHandle::new(),
             files_scroll: VirtualListScrollHandle::new(),
             files_revealed: std::cell::Cell::new(None),
@@ -775,6 +778,11 @@ impl Proofread {
             self.saved_history_width_rem = Some(width);
             self.history_width_rem = width;
         }
+        self.sidebar.collapsed = saved.sidebar_collapsed();
+        if let Some(width) = saved.sidebar_width_rem() {
+            self.sidebar.saved_width_rem = Some(width);
+            self.sidebar.width_rem = width;
+        }
         if let Some(review) = saved.review().cloned() {
             self.begin_resume(
                 review,
@@ -809,7 +817,12 @@ impl Proofread {
             return rems(self.history_width_rem);
         }
         let min = HISTORY_MIN_WIDTH.0 * rem;
-        let max = (available - DETAIL_MIN_WIDTH.0 * rem).max(min);
+        let sidebar = if self.sidebar_shown() {
+            self.effective_sidebar_width(window).as_f32()
+        } else {
+            0.
+        };
+        let max = (available - sidebar - DETAIL_MIN_WIDTH.0 * rem).max(min);
         let wanted = self.history_width_rem * rem;
         rems(wanted.clamp(min, max) / rem)
     }
@@ -887,6 +900,7 @@ impl Proofread {
             )
         });
         SavedWorkspace::new(recents, active, self.saved_history_width_rem)
+            .with_sidebar(self.sidebar.saved_width_rem, self.sidebar.collapsed)
             .with_review(self.review.committed_review.clone())
     }
 
@@ -2927,16 +2941,14 @@ impl Proofread {
         }
     }
 
-    /// The active source's title and provenance, for the chrome.
-    /// The compact repository → worktree → checked-out-branch breadcrumb.
+    /// The repository chooser and the repository's two write-adjacent commands.
     ///
-    /// Each segment is a real control, not a label: the repository and worktree
-    /// segments open their searchable pickers, while the third segment states
-    /// the branch actually checked out. A ref being inspected is a separate
-    /// fact beside them, so browsing history is never mistaken for checkout.
+    /// What the history shows is chosen in the sidebar, so the title bar keeps
+    /// only the repository's name, as the control that switches repository, and
+    /// the commands that open a review or change the checkout.
     fn render_local_context(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (repository, worktree, actual, inspected, can_inspect) = {
+        let repository = {
             let local = self.local.read(cx);
             let Some(summary) = local.summary() else {
                 let name = match local.state() {
@@ -2956,58 +2968,9 @@ impl Proofread {
                     .child(name)
                     .into_any_element();
             };
-            // The repository crumb names the shared repository, so it stays the
-            // same when the active checkout changes; the worktree crumb names
-            // the checkout.
-            let repository = summary.repository_name();
-            // A bare repository has no checkout; the crumb then repeats the
-            // repository name rather than inventing a worktree.
-            let worktree = summary.workdir().map_or_else(
-                || repository.clone(),
-                |directory| {
-                    directory.file_name().map_or_else(
-                        || repository.clone(),
-                        |name| name.to_string_lossy().into_owned(),
-                    )
-                },
-            );
-            // A checkout folder named like the repository would only repeat it:
-            // the crumb then says what it is, and still opens the checkouts.
-            let worktree = if worktree == repository {
-                THIS_CHECKOUT.to_owned()
-            } else {
-                worktree
-            };
-            // The inspection intent is explicit state, not a guess about the
-            // selected commit. When it names the same commit as the checked-out
-            // branch it is still shown, because the reviewer asked for it.
-            let inspected = self
-                .inspected_ref()
-                .map(proofread_git::RefTip::display)
-                .or_else(|| local.target().map(local_git::ref_display_name));
-            let can_inspect = matches!(local.state(), LocalRepositoryState::Open { .. });
-            (
-                repository,
-                worktree,
-                local_git::head_label(summary.head()),
-                inspected,
-                can_inspect,
-            )
+            summary.repository_name()
         };
-        // The crumb names the checkout, which a review leaves where it was; while
-        // one is open the crumb says so, so "branch main" is not read as the
-        // review's branch.
-        let actual = if self.review.branch.is_some() {
-            format!("checked out {actual}")
-        } else {
-            actual
-        };
-        let label = format!("{repository} · {worktree} · {actual}");
         let mut context = div()
-            .id("proofread-context")
-            .role(Role::Group)
-            .test_support()
-            .aria_label(label)
             .flex()
             .items_center()
             .gap_1()
@@ -3015,102 +2978,21 @@ impl Proofread {
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(
-                Button::new("proofread-crumb-repository")
+                Button::new("proofread-repository-chooser")
                     .xsmall()
                     .ghost()
                     .flex_shrink(3.)
                     // Never squeezed out of the band: long names truncate, the
                     // control keeps a usable width.
                     .min_w(rems(2.))
-                    .max_w(rems(9.))
+                    .max_w(rems(12.))
                     .label(repository)
+                    .tooltip("Switch repository")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.open_picker(PickerKind::Repository, window, cx);
                     })),
-            )
-            .child(div().flex_shrink_0().child("›"))
-            .child(
-                Button::new("proofread-crumb-worktree")
-                    .xsmall()
-                    .ghost()
-                    .flex_shrink(3.)
-                    .min_w(rems(2.))
-                    .max_w(rems(8.))
-                    .label(worktree)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_picker(PickerKind::Worktree, window, cx);
-                    })),
-            )
-            .child(div().flex_shrink_0().child("›"))
-            .child(
-                div()
-                    .id("proofread-repository-head")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(actual.clone())
-                    .flex_shrink(1.)
-                    // The actual branch is the fact that must stay legible even
-                    // when the inspected ref beside it is long. Where it still
-                    // does not fit, the middle gives way — `feature/…-alerts` —
-                    // and the full name is in the tooltip.
-                    .min_w(rems(4.))
-                    .max_w(rems(24.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis_middle()
-                    .tooltip({
-                        let full = actual.clone();
-                        move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(full.clone())
-                                .build(window, cx)
-                        }
-                    })
-                    .child(actual),
             );
-        match inspected {
-            Some(name) => {
-                context = context
-                    .child(
-                        div()
-                            .id("proofread-repository-inspected")
-                            .role(Role::Status)
-                            .test_support()
-                            .aria_label(format!("inspecting {name}"))
-                            .flex_shrink(1.)
-                            // Priority for the fact the reviewer asked for: "insp…"
-                            // alone would not tell inspecting from checked out.
-                            .min_w(rems(6.))
-                            .max_w(rems(10.))
-                            .truncate()
-                            .child(format!("inspecting {name}")),
-                    )
-                    .child(
-                        Button::new("proofread-stop-inspecting")
-                            .xsmall()
-                            .ghost()
-                            // Short visible text keeps the band usable at the
-                            // minimum window; the accessible name stays explicit.
-                            .label("Stop")
-                            .accessibility_label("Stop inspecting")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.choose_ref(None, cx);
-                            })),
-                    );
-            }
-            None if can_inspect => {
-                context = context.child(
-                    Button::new("proofread-inspect-ref")
-                        .xsmall()
-                        .ghost()
-                        .label("Inspect ref…")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.open_picker(PickerKind::Ref, window, cx);
-                        })),
-                );
-            }
-            None => {}
-        }
-        if can_inspect && !compact {
+        if !compact {
             // Reviewing a branch is a read like inspecting a ref: it compares
             // two pinned revisions and leaves the checkout alone.
             context = context.child(
@@ -3130,8 +3012,8 @@ impl Proofread {
                     })),
             );
             // The one command that may change the repository is named for what
-            // it does and is separate from inspecting a ref: Enter in the ref
-            // picker keeps inspecting, and this one switches branches.
+            // it does: choosing a history in the sidebar never switches
+            // branches, and this one does.
             let (busy, label) = {
                 let local = self.local.read(cx);
                 (
@@ -3842,6 +3724,7 @@ impl Proofread {
         // the information a reviewer acts on, at every width. Other sources keep
         // the wordmark beside their context.
         let show_title = !is_local && !compact;
+        let sidebar_toggle = self.render_sidebar_toggle(cx);
         let theme = cx.theme();
         let (context, provenance) = self.source_identity(cx);
         let notice = match provenance {
@@ -3865,6 +3748,7 @@ impl Proofread {
             .border_b_1()
             .border_color(theme.border)
             .font_family(theme.font_family.clone())
+            .child(sidebar_toggle)
             .when(show_title, |this| {
                 this.child(
                     div()
@@ -4491,8 +4375,8 @@ impl Proofread {
         };
         render_pane(
             PaneSpec {
-                pane_id: "proofread-history-pane",
-                header_id: "proofread-history-header",
+                pane_id: "proofread-list-column",
+                header_id: "proofread-list-column-header",
                 title: title.into(),
                 focus: &self.history_focus,
                 inner: &self.groups_focus,
@@ -4654,8 +4538,8 @@ impl Proofread {
         };
         render_pane(
             PaneSpec {
-                pane_id: "proofread-detail-pane",
-                header_id: "proofread-detail-header",
+                pane_id: "proofread-main-area",
+                header_id: "proofread-main-area-header",
                 title: DETAIL_PANE_TITLE.into(),
                 focus: &self.detail_focus,
                 inner: &self.review.draft_focus,
@@ -5094,13 +4978,16 @@ impl Proofread {
     }
 
     fn render_workspace(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        // Pane geometry is expressed in rems so it follows the application's
+        // Region geometry is expressed in rems so it follows the application's
         // base font; the split itself owns clamping and distribution.
         let rem = window.rem_size();
-        // A fixed sidebar keeps its chosen width across compositor resizes,
-        // but must still leave the detail pane reachable in a smaller window.
+        let sidebar_shown = self.sidebar_shown();
+        let sidebar_width = self.effective_sidebar_width(window);
+        // A fixed list column keeps its chosen width across compositor resizes,
+        // but must still leave the main area reachable in a smaller window.
         // This is a live layout bound, never a new persisted preference.
-        let history_max = (window.viewport_size().width - DETAIL_MIN_WIDTH.to_pixels(rem))
+        let taken = if sidebar_shown { sidebar_width } else { px(0.) };
+        let history_max = (window.viewport_size().width - taken - DETAIL_MIN_WIDTH.to_pixels(rem))
             .max(HISTORY_MIN_WIDTH.to_pixels(rem));
         // In a branch review the diff is the work: a window too narrow to keep
         // the file list beside a diff of useful width gives the list's column to
@@ -5115,6 +5002,17 @@ impl Proofread {
                 .min_h_0()
                 .min_w_0()
                 .overflow_hidden()
+                .when(sidebar_shown, |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .w(sidebar_width)
+                            .border_r_1()
+                            .border_color(cx.theme().border)
+                            .child(self.render_sidebar(window, cx)),
+                    )
+                })
                 .child(self.render_detail_pane(window, cx))
                 .into_any_element();
         }
@@ -5134,9 +5032,38 @@ impl Proofread {
                     // width this window had to clamp is not the reviewer's.
                     .on_resize(
                         cx.listener(|this, state: &Entity<ResizableState>, window, cx| {
-                            let width = state.read(cx).sizes().first().copied().unwrap_or_default();
-                            this.commit_pane_width(width, window, cx);
+                            let sizes = state.read(cx).sizes().clone();
+                            let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.);
+                            if this.sidebar_shown()
+                                && let Some(width) = sizes.first().copied()
+                                && !near(width, this.effective_sidebar_width(window))
+                            {
+                                this.commit_sidebar_width(width, window, cx);
+                            }
+                            if let Some(width) = sizes.get(1).copied()
+                                && !near(
+                                    width,
+                                    this.effective_history_width(window)
+                                        .to_pixels(window.rem_size()),
+                                )
+                            {
+                                this.commit_pane_width(width, window, cx);
+                            }
                         }),
+                    )
+                    .child(
+                        resizable_panel()
+                            .visible(sidebar_shown)
+                            .size(sidebar_width)
+                            .fixed()
+                            .size_range(
+                                crate::SIDEBAR_MIN_WIDTH.to_pixels(rem)
+                                    ..(window.viewport_size().width
+                                        - HISTORY_MIN_WIDTH.to_pixels(rem)
+                                        - DETAIL_MIN_WIDTH.to_pixels(rem))
+                                    .max(crate::SIDEBAR_MIN_WIDTH.to_pixels(rem)),
+                            )
+                            .child(self.render_sidebar(window, cx)),
                     )
                     .child(
                         resizable_panel()
@@ -5223,6 +5150,9 @@ impl Render for Proofread {
             .test_support()
             .track_focus(&self.root_focus)
             .key_context(WORKSPACE_KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.toggle_sidebar(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenRepository, window, cx| {
                 this.open_repository_dialog(window, cx);
             }))

@@ -751,13 +751,12 @@ fn a_branch_another_worktree_owns_opens_that_checkout_and_mutates_neither(cx: &m
 
     choose_checkout(cx, handle, "owner");
     settle_until(cx, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("owner")
+        support::worktree_is_current(window, "owner")
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("proofread-crumb-worktree").label(),
-            Some("owner"),
+        assert!(
+            support::worktree_is_current(window, "owner"),
             "the checkout that already owns the branch is opened"
         );
         assert_eq!(
@@ -1077,7 +1076,7 @@ fn the_checkout_command_is_reachable_from_the_keyboard(cx: &mut TestAppContext) 
     settle_until(cx, handle, |window| row_count(window) == 2);
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-pane", cx);
+        window.click("proofread-list-column", cx);
         window.press("ctrl-shift-c", cx);
         window.render_frame(cx);
         let input = support::picker_input(window).expect("the checkout picker's query field");
@@ -1136,12 +1135,7 @@ fn inspecting_a_branch_is_still_a_read_and_never_checks_it_out(cx: &mut TestAppC
         window.click("proofread-ref/refs/heads/review", cx);
     })
     .expect("inspect the branch");
-    settle_until(cx, handle, |window| {
-        window
-            .find("proofread-repository-inspected")
-            .label()
-            .is_some()
-    });
+    settle_until(cx, handle, |window| !support::all_commits_selected(window));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
@@ -1215,7 +1209,7 @@ fn navigating_away_while_a_checkout_runs_does_not_abandon_or_misreport_it(cx: &m
     // The reviewer moves to another existing worktree while the write is still
     // running: the browsing context changes, the write does not.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-crumb-worktree", cx);
+        window.press("ctrl-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker during the checkout");
@@ -1229,7 +1223,7 @@ fn navigating_away_while_a_checkout_runs_does_not_abandon_or_misreport_it(cx: &m
 
     settle_until(cx, handle, |window| {
         window.try_find("proofread-checkout-busy").is_none()
-            && window.find("proofread-crumb-worktree").label() == Some("owner")
+            && support::worktree_is_current(window, "owner")
     });
     // The write finished in the checkout it belonged to, not in the context now
     // on screen, and the workspace still reports the checkout it shows.
@@ -1421,7 +1415,7 @@ fn a_checkout_in_the_middle_of_a_merge_refuses_and_changes_nothing(cx: &mut Test
     })
     .expect("open the repository dialog");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-history-pane").is_some()
+        window.try_find("proofread-list-column").is_some()
     });
 
     cx.update_window(handle, |_, window, cx| {
@@ -1602,7 +1596,7 @@ fn a_detached_checkout_refuses_a_branch_another_worktree_owns(cx: &mut TestAppCo
 
     choose_checkout(cx, handle, "owner");
     settle_until(cx, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("owner")
+        support::worktree_is_current(window, "owner")
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1658,13 +1652,12 @@ fn a_branch_the_main_checkout_owns_is_opened_from_a_linked_checkout(cx: &mut Tes
     choose_checkout(cx, handle, "main");
     settle_until(cx, handle, |window| {
         window.find("proofread-repository-head").label() == Some("branch main")
-            && window.find("proofread-crumb-worktree").label() != Some("side")
+            && !support::worktree_is_current(window, "side")
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_ne!(
-            window.find("proofread-crumb-worktree").label(),
-            Some("side"),
+        assert!(
+            !support::worktree_is_current(window, "side"),
             "the checkout that owns the branch is opened instead"
         );
         let notice = checkout_notice(window).expect("the routing is explained");
@@ -2069,7 +2062,7 @@ fn a_late_checkout_outcome_does_not_replace_a_newer_repository_context(cx: &mut 
     })
     .expect("open the second repository while the checkout runs");
     settle_until(cx, handle, |window| {
-        window.find("proofread-crumb-repository").label() == Some(other.display_name().as_str())
+        window.find("proofread-repository-chooser").label() == Some(other.display_name().as_str())
     });
     // Let the checkout finish, whatever it decided.
     settle_until(cx, handle, |window| {
@@ -2078,7 +2071,7 @@ fn a_late_checkout_outcome_does_not_replace_a_newer_repository_context(cx: &mut 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            window.find("proofread-crumb-repository").label(),
+            window.find("proofread-repository-chooser").label(),
             Some(other.display_name().as_str()),
             "the repository the reviewer opened is still the one shown"
         );
@@ -2164,14 +2157,9 @@ fn a_finished_checkout_refreshes_the_branch_beneath_a_newer_inspected_scope(
             Some("branch review"),
             "the label is what is on disk, not what was on disk when the write started"
         );
-        let inspected = window
-            .find("proofread-repository-inspected")
-            .label()
-            .expect("the inspected scope is still named")
-            .to_owned();
         assert!(
-            inspected.contains("review"),
-            "the reviewer's own scope survived the checkout: {inspected}"
+            support::is_inspecting(window, "refs/heads/review"),
+            "the reviewer's own scope survived the checkout"
         );
         assert_eq!(
             row_count(window),
@@ -2252,9 +2240,8 @@ fn a_late_occupied_answer_explains_itself_without_navigating_away(cx: &mut TestA
             notice.contains("not opened"),
             "it says why that checkout was not opened: {notice}"
         );
-        assert_eq!(
-            window.find("proofread-crumb-worktree").label(),
-            Some("this checkout"),
+        assert!(
+            support::worktree_is_current(window, &fixture.display_name()),
             "the reviewer was not navigated away from what they chose"
         );
         assert_eq!(
@@ -2335,7 +2322,7 @@ fn a_write_that_finishes_first_does_not_cancel_the_worktree_the_reviewer_chose(
     // repository before that write has reported.
     choose_checkout(cx, handle, "review");
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-crumb-worktree", cx);
+        window.press("ctrl-shift-w", cx);
         window.render_frame(cx);
     })
     .expect("open the worktree picker");
@@ -2354,14 +2341,13 @@ fn a_write_that_finishes_first_does_not_cancel_the_worktree_the_reviewer_chose(
     // The user's command is not lost: the worktree they asked for arrives, and
     // the write's own report does not cancel it.
     settle_until(cx, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("owner")
+        support::worktree_is_current(window, "owner")
             && window.try_find("proofread-checkout-busy").is_none()
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("proofread-crumb-worktree").label(),
-            Some("owner"),
+        assert!(
+            support::worktree_is_current(window, "owner"),
             "the worktree the reviewer chose is the one shown"
         );
         assert_eq!(
@@ -2610,14 +2596,9 @@ fn a_checkout_behind_an_inspected_merge_keeps_the_scope_commit_and_chosen_parent
             Some("refs/heads/review"),
             "the checkout really happened on disk"
         );
-        let inspected = window
-            .find("proofread-repository-inspected")
-            .label()
-            .expect("the inspected scope survives the checkout")
-            .to_owned();
         assert!(
-            inspected.contains("main"),
-            "the reviewer's scope is still the one inspected: {inspected}"
+            support::is_inspecting(window, "refs/heads/main"),
+            "the reviewer's scope is still the one inspected"
         );
         assert_eq!(
             window.find(row.clone()).selected(),

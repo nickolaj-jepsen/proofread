@@ -464,9 +464,9 @@ fn a_branch_is_read_file_by_file_and_back_without_a_pointer(cx: &mut TestAppCont
             .collect();
         assert_eq!(order.len(), 9);
 
-        window.click("proofread-history-header", cx);
+        window.click("proofread-list-column-header", cx);
         assert_eq!(
-            window.find("proofread-history-header").label(),
+            window.find("proofread-list-column-header").label(),
             Some("Changed files · 9"),
             "the navigator says what it lists and how many"
         );
@@ -492,13 +492,13 @@ fn a_branch_is_read_file_by_file_and_back_without_a_pointer(cx: &mut TestAppCont
         // Enter hands the keyboard to the diff, and Escape brings it back.
         window.press("down", cx);
         window.press("enter", cx);
-        assert_eq!(window.find("proofread-detail-pane").focused(), Some(true));
-        assert_eq!(window.find("proofread-history-pane").focused(), Some(false));
+        assert_eq!(window.find("proofread-main-area").focused(), Some(true));
+        assert_eq!(window.find("proofread-list-column").focused(), Some(false));
         window.press("]", cx);
         assert_eq!(file_position(window), "File 3 of 9");
         window.press("escape", cx);
         assert_eq!(
-            window.find("proofread-history-pane").focused(),
+            window.find("proofread-list-column").focused(),
             Some(true),
             "Escape returns to the file list"
         );
@@ -557,13 +557,14 @@ fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is
             window.render_frame(cx);
             window.render_frame(cx);
             let viewport = window.viewport_size();
-            let diff = window.find("proofread-detail-pane").bounds();
+            let diff = window.find("proofread-main-area").bounds();
+            let sidebar = window.find("proofread-sidebar").bounds();
             assert!(
-                diff.size.width >= viewport.width - px(2.),
-                "at {base_font}px the diff keeps the whole window: {diff:?} in {viewport:?}"
+                diff.size.width >= viewport.width - sidebar.size.width - px(2.),
+                "at {base_font}px the diff keeps the whole window the sidebar leaves: {diff:?} beside {sidebar:?} in {viewport:?}"
             );
             assert!(
-                window.try_find("proofread-history-pane").is_none(),
+                window.try_find("proofread-list-column").is_none(),
                 "the list does not take a column the diff needs"
             );
             assert_chrome_reachable(window, &CHROME);
@@ -628,10 +629,10 @@ fn a_narrow_window_reaches_any_file_by_name_from_the_keyboard_or_the_pointer(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        assert!(window.try_find("proofread-history-pane").is_none());
+        assert!(window.try_find("proofread-list-column").is_none());
         // The diff has the keyboard in a window with no list beside it.
-        window.click("proofread-detail-header", cx);
-        assert_eq!(window.find("proofread-detail-pane").focused(), Some(true));
+        window.click("proofread-main-area-header", cx);
+        assert_eq!(window.find("proofread-main-area").focused(), Some(true));
 
         // Escape is "back to the file list", which here is the picker.
         window.press("escape", cx);
@@ -685,7 +686,7 @@ fn a_narrow_window_reaches_any_file_by_name_from_the_keyboard_or_the_pointer(
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-detail-pane").focused(),
+            window.find("proofread-main-area").focused(),
             Some(true),
             "the keyboard stays with the diff the file was opened in"
         );
@@ -792,8 +793,8 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
         window.render_frame(cx);
         window.render_frame(cx);
         let rem = window.rem_size();
-        let list = window.find("proofread-history-pane").bounds();
-        let diff = window.find("proofread-detail-pane").bounds();
+        let list = window.find("proofread-list-column").bounds();
+        let diff = window.find("proofread-main-area").bounds();
         assert!(
             diff.size.width >= px(36.) * rem.as_f32() / 16.,
             "the diff keeps at least 36rem at laptop width: {diff:?}"
@@ -819,8 +820,8 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
         window.render_frame(cx);
         window.render_frame(cx);
         let rem = window.rem_size();
-        let list = window.find("proofread-history-pane").bounds();
-        let diff = window.find("proofread-detail-pane").bounds();
+        let list = window.find("proofread-list-column").bounds();
+        let diff = window.find("proofread-main-area").bounds();
         let long_label = format!("Modified: {LONG_PATH}");
         let row = window
             .find_all_by_label(&long_label)
@@ -838,12 +839,12 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
             row.bounds()
         );
         assert_eq!(
-            window.find("proofread-detail-pane").bounds().size.width,
+            window.find("proofread-main-area").bounds().size.width,
             diff.size.width,
             "the path does not move the divider"
         );
         assert!(
-            window.find("proofread-detail-pane").bounds().right() <= window.viewport_size().width
+            window.find("proofread-main-area").bounds().right() <= window.viewport_size().width
         );
     })
     .expect("the laptop window");
@@ -851,16 +852,16 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
     // Zoomed in, the list keeps its column only while the diff keeps its width;
     // past that the diff takes the window.
     let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
-    for (base_font, list_stays) in [(20., true), (24., false)] {
+    for (base_font, list_stays) in [(16., true), (20., false), (24., false)] {
         cx.update(|cx| {
             gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(base_font))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.render_frame(cx);
-            let diff = window.find("proofread-detail-pane").bounds();
+            let diff = window.find("proofread-main-area").bounds();
             assert_eq!(
-                window.try_find("proofread-history-pane").is_some(),
+                window.try_find("proofread-list-column").is_some(),
                 list_stays,
                 "at {base_font}px the list is {}",
                 if list_stays { "kept" } else { "given up" }
@@ -1056,7 +1057,7 @@ fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            window.find("proofread-history-header").label(),
+            window.find("proofread-list-column-header").label(),
             Some("Changed files · 4"),
             "the same navigator serves a pull request"
         );
@@ -1104,7 +1105,7 @@ fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        assert!(window.try_find("proofread-history-pane").is_none());
+        assert!(window.try_find("proofread-list-column").is_none());
         window.click("proofread-more-commands", cx);
         window.render_frame(cx);
     })
@@ -1214,8 +1215,8 @@ fn narrowing_the_window_does_not_strand_the_keyboard_on_the_list_that_left(
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-header", cx);
-        assert_eq!(window.find("proofread-history-pane").focused(), Some(true));
+        window.click("proofread-list-column-header", cx);
+        assert_eq!(window.find("proofread-list-column").focused(), Some(true));
     })
     .expect("focus the list");
 
@@ -1225,9 +1226,9 @@ fn narrowing_the_window_does_not_strand_the_keyboard_on_the_list_that_left(
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        assert!(window.try_find("proofread-history-pane").is_none());
+        assert!(window.try_find("proofread-list-column").is_none());
         assert_eq!(
-            window.find("proofread-detail-pane").focused(),
+            window.find("proofread-main-area").focused(),
             Some(true),
             "the keyboard moved to the diff with the list's column"
         );
@@ -1657,7 +1658,7 @@ fn the_keys_for_reading_a_review_are_on_screen_without_a_pointer(cx: &mut TestAp
             window.find("proofread-keys-toggle").label(),
             Some("Show or hide the keys for reading a review")
         );
-        window.click("proofread-detail-header", cx);
+        window.click("proofread-main-area-header", cx);
         window.press("?", cx);
         window.render_frame(cx);
         let viewport = window.viewport_size();
@@ -2124,30 +2125,30 @@ fn the_region_that_has_the_keyboard_is_outlined_and_the_outline_moves_with_it(
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-header", cx);
+        window.click("proofread-list-column-header", cx);
         window.render_frame(cx);
         assert!(
-            focus_outline_of(window, "proofread-history-pane").is_some(),
+            focus_outline_of(window, "proofread-list-column").is_some(),
             "the file list with the keyboard is outlined"
         );
         assert!(
-            focus_outline_of(window, "proofread-detail-pane").is_none(),
+            focus_outline_of(window, "proofread-main-area").is_none(),
             "the diff without the keyboard is not"
         );
         window.press("enter", cx);
         window.render_frame(cx);
         assert!(
-            focus_outline_of(window, "proofread-detail-pane").is_some(),
+            focus_outline_of(window, "proofread-main-area").is_some(),
             "Enter moves the outline to the diff"
         );
         assert!(
-            focus_outline_of(window, "proofread-history-pane").is_none(),
+            focus_outline_of(window, "proofread-list-column").is_none(),
             "and takes it from the list"
         );
         window.press("escape", cx);
         window.render_frame(cx);
-        assert!(focus_outline_of(window, "proofread-history-pane").is_some());
-        assert!(focus_outline_of(window, "proofread-detail-pane").is_none());
+        assert!(focus_outline_of(window, "proofread-list-column").is_some());
+        assert!(focus_outline_of(window, "proofread-main-area").is_none());
     })
     .expect("move the keyboard between the list and the diff");
 }
@@ -2170,7 +2171,7 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-header", cx);
+        window.click("proofread-list-column-header", cx);
         // With the draft open, its own buttons join the tour.
         window.press("ctrl-alt-d", cx);
         window.render_frame(cx);
@@ -2266,7 +2267,7 @@ fn the_selected_file_looks_different_when_the_list_has_the_keyboard_than_when_it
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-header", cx);
+        window.click("proofread-list-column-header", cx);
         window.render_frame(cx);
         assert!(
             selected_row_has_focus_bar(window),
@@ -2294,7 +2295,7 @@ fn the_draft_panel_is_outlined_while_it_has_the_keyboard_and_gives_it_back(
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-header", cx);
+        window.click("proofread-list-column-header", cx);
         window.press("ctrl-alt-d", cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -2304,18 +2305,18 @@ fn the_draft_panel_is_outlined_while_it_has_the_keyboard_and_gives_it_back(
             "the draft that has the keyboard is outlined"
         );
         assert!(
-            focus_outline_of(window, "proofread-history-pane").is_none(),
+            focus_outline_of(window, "proofread-list-column").is_none(),
             "and the list that lost it is not"
         );
         assert!(
-            focus_outline_of(window, "proofread-detail-pane").is_none(),
+            focus_outline_of(window, "proofread-main-area").is_none(),
             "nor is the pane around the draft: one outline says one place"
         );
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(window.try_find("proofread-draft-panel").is_none());
         assert!(
-            focus_outline_of(window, "proofread-detail-pane").is_some(),
+            focus_outline_of(window, "proofread-main-area").is_some(),
             "closing the draft hands the outline to the diff it was written about"
         );
     })
@@ -2355,7 +2356,7 @@ fn a_dialog_that_has_the_keyboard_is_outlined_and_the_outline_goes_when_it_close
         window.render_frame(cx);
         assert!(window.try_find("proofread-picker").is_none());
         assert!(
-            focus_outline_of(window, "proofread-history-pane").is_some(),
+            focus_outline_of(window, "proofread-list-column").is_some(),
             "closing it returns the outline to the list"
         );
     })
@@ -2597,24 +2598,19 @@ fn two_files_with_the_same_name_are_told_apart_by_their_folders_on_the_row_itsel
 }
 
 #[gpui_kit::test]
-fn the_breadcrumb_names_the_repository_once_and_keeps_the_branch_name_readable(
+fn the_title_bar_names_the_repository_and_the_sidebar_keeps_the_branch_name_readable(
     cx: &mut TestAppContext,
 ) {
     let fixture = reader_repo();
     let handle = review_reader_repo(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let repository = window
-            .find("proofread-crumb-repository")
-            .label()
-            .map(str::to_owned);
-        let checkout = window
-            .find("proofread-crumb-worktree")
-            .label()
-            .map(str::to_owned);
-        assert_ne!(
-            repository, checkout,
-            "the repository's name is shown once: the checkout beside it is not a second copy"
+        assert!(
+            window
+                .find("proofread-repository-chooser")
+                .label()
+                .is_some(),
+            "the title bar names the repository"
         );
         let head = window.find("proofread-repository-head");
         assert!(
@@ -2624,16 +2620,17 @@ fn the_breadcrumb_names_the_repository_once_and_keeps_the_branch_name_readable(
             "the branch is named in full: {:?}",
             head.label()
         );
-        // Room enough that the name is not cut to a stub at laptop width.
+        // The status sits inside the sidebar rather than spilling over the
+        // list column beside it.
         assert!(
-            head.bounds().size.width >= px(220.),
-            "the branch name has room at 1366 px: {:?}",
+            head.bounds().right() <= window.find("proofread-sidebar").bounds().right(),
+            "the branch status stays inside the sidebar: {:?}",
             head.bounds()
         );
-        let context = window.find("proofread-context").bounds();
-        assert!(context.right() <= window.viewport_size().width);
+        let chooser = window.find("proofread-repository-chooser").bounds();
+        assert!(chooser.right() <= window.viewport_size().width);
     })
-    .expect("read the breadcrumb");
+    .expect("read the title bar and the sidebar");
 }
 
 #[gpui_kit::test]
@@ -2740,7 +2737,7 @@ mod one_file_at_a_time {
     /// Whether the diff pane (not the file list beside it) has an element with
     /// exactly this label, drawn or not.
     fn in_diff_pane(window: &Window, label: &str) -> bool {
-        let pane = window.find("proofread-detail-pane").bounds();
+        let pane = window.find("proofread-main-area").bounds();
         window.find_all_by_label(label).iter().any(|element| {
             element.role() != Some(Role::ListItem) && element.bounds().left() >= pane.left()
         })
@@ -2784,7 +2781,7 @@ mod one_file_at_a_time {
         window.render_frame(cx);
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(window.find("proofread-detail-pane").focused(), Some(true));
+        assert_eq!(window.find("proofread-main-area").focused(), Some(true));
     }
 
     /// Scroll as far down as the keyboard and the wheel can, and check again.
@@ -2949,7 +2946,7 @@ mod one_file_at_a_time {
     fn assert_note_is_readable(window: &Window, text: &str) {
         assert_eq!(change_note(window), text);
         let note = window.find("proofread-change-note");
-        let pane = window.find("proofread-detail-pane").bounds();
+        let pane = window.find("proofread-main-area").bounds();
         let viewport = window.viewport_size();
         let rem = window.rem_size();
         assert!(

@@ -1563,8 +1563,8 @@ fn title_bar_in_a_local_review(cx: &mut TestAppContext, base_font: f32) {
             "{rows:#?}"
         );
         assert!(
-            window.try_find("proofread-inspect-ref").is_some(),
-            "the breadcrumb's own Inspect ref… stays on the bar"
+            window.try_find("proofread-inspect-ref").is_none(),
+            "the sidebar chooses what history shows, so Inspect ref… is not on the bar"
         );
         assert!(
             rows.contains(&"Check out branch… · Ctrl+Shift+C".to_owned()),
@@ -1626,7 +1626,6 @@ fn the_title_bar_keeps_a_button_for_each_command_in_a_wide_window(cx: &mut TestA
             "proofread-open-sample",
             "proofread-plugins",
             "proofread-compare-branches",
-            "proofread-inspect-ref",
             "proofread-checkout-branch",
         ] {
             assert!(window.try_find(id).is_some(), "{id}");
@@ -2359,7 +2358,7 @@ fn assert_that_plugin_controls_fit(
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let viewport = window.viewport_size();
-        let diff = window.find("proofread-detail-pane").bounds();
+        let diff = window.find("proofread-main-area").bounds();
         let region = window.find("proofread-comparison-region").bounds();
         if wide {
             assert!(
@@ -2375,7 +2374,7 @@ fn assert_that_plugin_controls_fit(
                 assert_inside(
                     window,
                     part,
-                    "proofread-history-pane",
+                    "proofread-list-column",
                     "the file list's own header",
                 );
             }

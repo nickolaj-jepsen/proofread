@@ -1956,7 +1956,7 @@ fn the_automatic_strip_keeps_the_diff_at_least_half_the_window(cx: &mut TestAppC
     let handle = data.open(cx);
     cx.simulate_window_resize(
         handle,
-        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.)),
+        gpui_kit::size(gpui_kit::px(1600.), gpui_kit::px(768.)),
     );
     review_automatically(cx, handle, &fixture);
     for row in [SHORT_A, BIN_D] {

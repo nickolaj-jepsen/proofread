@@ -373,7 +373,7 @@ fn attempting_ungranted_authority_is_denied_and_the_approved_grant_is_unchanged(
                 .is_none(),
             "the built-in tool clears the denied-capability failure"
         );
-        assert!(window.find("proofread-history-pane").visible());
+        assert!(window.find("proofread-list-column").visible());
         assert!(window.find("proofread-file-indicator").visible());
     })
     .unwrap();
@@ -738,7 +738,7 @@ fn a_comparison_with_no_artifact_is_not_presented_as_pending_work(cx: &mut TestA
         );
         // The detail region and the rest of the workspace stay usable, and the
         // built-in tool is one click away.
-        assert!(window.find("proofread-history-pane").visible());
+        assert!(window.find("proofread-list-column").visible());
         window.click("proofread-comparison-tool-text", cx);
         render(window, cx);
         assert!(
@@ -892,7 +892,7 @@ fn a_computation_that_outlives_the_frame_budget_is_stopped_and_the_workspace_rec
         // The rest of the workspace is untouched: the detail region still
         // shows the comparison, history is still listed, and the built-in
         // route is selectable without unloading anything.
-        assert!(window.find("proofread-history-pane").visible());
+        assert!(window.find("proofread-list-column").visible());
         assert!(window.find("proofread-file-indicator").visible());
         window.click("proofread-comparison-tool-text", cx);
         render(window, cx);

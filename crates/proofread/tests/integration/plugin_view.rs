@@ -226,13 +226,13 @@ fn approving_mounts_the_script_view_in_the_bounded_slot(cx: &mut TestAppContext)
             "the plugin view draws in a bounded band, not the whole workspace"
         );
 
-        let detail = window.find("proofread-detail-pane");
+        let detail = window.find("proofread-main-area");
         assert!(slot.bounds().top() >= detail.bounds().top());
         assert!(slot.bounds().bottom() <= detail.bounds().bottom());
 
         // The built-in workspace is still there; the plugin is a detail region.
         assert!(window.find("proofread-detail-empty").visible());
-        assert!(window.find("proofread-history-pane").visible());
+        assert!(window.find("proofread-list-column").visible());
     })
     .unwrap();
 
@@ -539,7 +539,7 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
             slot.bounds().top() >= window.find("proofread-commit-metadata").bounds().bottom(),
             "the plugin region sits below the comparison's own surfaces"
         );
-        let detail = window.find("proofread-detail-pane");
+        let detail = window.find("proofread-main-area");
         assert!(slot.bounds().bottom() <= detail.bounds().bottom());
         assert!(
             window
@@ -579,7 +579,7 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
         // the history context moves the persistent selection with `up`.
         click_observed(window, &rows[0], cx);
         window.render_frame(cx);
-        window.click("proofread-history-pane", cx);
+        window.click("proofread-list-column", cx);
         window.press("up", cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -633,7 +633,7 @@ fn a_plugin_stays_subordinate_at_the_minimum_window_with_a_sample_comparison(
         gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.));
         proofread::min_window_size(cx)
     });
-    assert_eq!(zoomed_minimum.width, gpui_kit::px(800.));
+    assert_eq!(zoomed_minimum.width, gpui_kit::px(1000.));
     assert_eq!(zoomed_minimum.height, gpui_kit::px(600.));
     assert_minimum_coexistence(cx, handle, FIRST_FILE_LINE);
 }
@@ -682,13 +682,13 @@ fn assert_minimum_coexistence(
         let rem = window.rem_size();
         let metadata = window.find("proofread-commit-metadata");
         let slot = window.find("proofread-plugin-slot");
-        let detail = window.find("proofread-detail-pane");
+        let detail = window.find("proofread-main-area");
         let comparison = window.find("proofread-comparison-region");
         let expected_comparison_min = gpui_kit::rems(8.).to_pixels(rem);
 
         assert_eq!(window.viewport_size(), minimum);
         assert!(metadata.visible(), "commit metadata stays visible");
-        assert!(window.find("proofread-detail-header").visible());
+        assert!(window.find("proofread-main-area-header").visible());
         assert!(window.find("proofread-file-indicator").visible());
         assert!(
             window.find("proofread-next-file").visible(),
@@ -729,7 +729,11 @@ fn assert_minimum_coexistence(
         assert!(
             comparison.bounds().size.height * 2.
                 >= detail.bounds().size.height
-                    - window.find("proofread-detail-header").bounds().size.height
+                    - window
+                        .find("proofread-main-area-header")
+                        .bounds()
+                        .size
+                        .height
                     - gpui_kit::px(5.),
             "the comparison keeps half the pane's body: {:?} of {:?}",
             comparison.bounds().size.height,

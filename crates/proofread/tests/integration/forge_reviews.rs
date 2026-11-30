@@ -515,8 +515,11 @@ fn the_forge_source_and_its_comparisons_are_reachable_from_the_keyboard(cx: &mut
         open_sample(window, cx);
         approve_fixture(window, cx);
 
-        // The source selector is in the chrome before the commands and the
-        // plugin sheet, so Shift-Tab from the review reaches it.
+        // The sidebar sits before the list column; the source selector is in the
+        // chrome before the commands and the plugin sheet, so Shift-Tab from the
+        // review reaches the sidebar, then the plugin sheet.
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
         window.press("shift-tab", cx);
         assert_eq!(window.find("proofread-plugins").focused(), Some(true));
         // The "Open pull request" command sits between the source selector and
@@ -541,7 +544,7 @@ fn the_forge_source_and_its_comparisons_are_reachable_from_the_keyboard(cx: &mut
             Some("Fixture forge")
         );
         assert_eq!(
-            window.find("proofread-history-pane").focused(),
+            window.find("proofread-list-column").focused(),
             Some(true),
             "selecting a source leaves the keyboard in its comparison list"
         );
@@ -875,7 +878,7 @@ fn the_forge_source_controls_stay_usable_at_the_minimum_window_and_zoom(cx: &mut
         gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.));
         proofread::min_window_size(cx)
     });
-    assert_eq!(zoomed.width, gpui_kit::px(800.));
+    assert_eq!(zoomed.width, gpui_kit::px(1000.));
     assert_eq!(zoomed.height, gpui_kit::px(600.));
     assert_minimum_forge_surfaces(cx, handle);
 }

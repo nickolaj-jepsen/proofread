@@ -862,7 +862,7 @@ fn the_outline_fits_the_minimum_window_and_stays_out_of_the_comparison(cx: &mut 
             );
             assert!(
                 band.bounds().right()
-                    <= window.find("proofread-history-pane").bounds().right() + gpui_kit::px(1.),
+                    <= window.find("proofread-list-column").bounds().right() + gpui_kit::px(1.),
                 "the outline stays inside the history pane"
             );
             for group in &expected {

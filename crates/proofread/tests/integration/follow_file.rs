@@ -267,7 +267,7 @@ fn settle_until(
             window.render_frame(cx);
             let ids = [
                 "proofread-context",
-                "proofread-history-header",
+                "proofread-list-column-header",
                 "proofread-follow-band",
                 "proofread-follow-path",
                 "proofread-follow-summary",
@@ -354,7 +354,7 @@ fn following_the_displayed_file_lists_only_its_commits_and_names_its_rename(
 
     // The head commit changes three files; the followed one is the last of them.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
         window.press("]", cx);
         assert_eq!(
@@ -379,7 +379,7 @@ fn following_the_displayed_file_lists_only_its_commits_and_names_its_rename(
         let band = band(window);
         assert_eq!(band.path.as_deref(), Some("src/view.rs"));
         assert_eq!(
-            window.find("proofread-history-header").label(),
+            window.find("proofread-list-column-header").label(),
             Some("File history"),
             "the history pane names its narrowed scope"
         );
@@ -439,7 +439,7 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
 
     // Read position: the third file of the head commit, at its second change.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
         window.press("]", cx);
         window.press("n", cx);
@@ -482,7 +482,7 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
     // first name.
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
-            window.find("proofread-history-pane").focused(),
+            window.find("proofread-list-column").focused(),
             Some(true),
             "following hands the keyboard to the list it opened"
         );
@@ -544,7 +544,7 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
             "the change inside that file is restored, not reset to the first"
         );
         assert_eq!(
-            window.find("proofread-history-header").label(),
+            window.find("proofread-list-column-header").label(),
             Some("History"),
             "the pane is the repository's history again"
         );
@@ -567,7 +567,7 @@ fn the_keyboard_returns_to_the_review_as_well(cx: &mut TestAppContext) {
     let (fixture, _history) = history_fixture();
     let handle = opened_at(cx, &fixture, 4);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
         window.press("]", cx);
         window.press("ctrl-shift-f", cx);
@@ -712,7 +712,7 @@ fn the_scope_stays_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext
         window.render_frame(cx);
         // The command follows the file the pane shows, so reach the followed
         // one first; file navigation itself must still work at this size.
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
         window.press("]", cx);
         assert_eq!(
@@ -728,7 +728,7 @@ fn the_scope_stays_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext
     });
 
     cx.update_window(handle, |_, window, _| {
-        let pane = window.find("proofread-history-pane").bounds();
+        let pane = window.find("proofread-list-column").bounds();
         for id in [
             "proofread-follow-band",
             "proofread-follow-path",
@@ -769,7 +769,7 @@ fn a_file_whose_commits_left_the_reachable_history_states_no_matches(cx: &mut Te
     let (fixture, _history) = history_fixture();
     let handle = opened_at(cx, &fixture, 4);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
         window.press("]", cx);
         window.press("ctrl-shift-f", cx);

@@ -51,10 +51,17 @@ impl Proofread {
 
     /// Whether the window is wide enough to keep the file list beside the diff.
     ///
-    /// Below this width the list does not take a column: the diff keeps the
-    /// whole window, and the same files are one command away in the picker.
+    /// The width the sidebar takes does not count: below this width the list
+    /// does not take a column, the diff keeps all the room the sidebar leaves,
+    /// and the same files are one command away in the picker.
     pub(super) fn files_pane_fits(&self, window: &Window) -> bool {
-        window.viewport_size().width >= FILES_PANE_MIN_VIEWPORT.to_pixels(window.rem_size())
+        let sidebar = if self.sidebar_shown() {
+            self.effective_sidebar_width(window)
+        } else {
+            gpui_kit::px(0.)
+        };
+        window.viewport_size().width - sidebar
+            >= FILES_PANE_MIN_VIEWPORT.to_pixels(window.rem_size()) - gpui_kit::px(1.)
     }
 
     /// The pane's title: what it lists, and how many.

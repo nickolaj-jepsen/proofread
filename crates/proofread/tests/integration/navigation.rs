@@ -285,10 +285,8 @@ fn settle_until(
             window.render_frame(cx);
             let ids = [
                 "proofread-context",
-                "proofread-crumb-repository",
-                "proofread-crumb-worktree",
+                "proofread-repository-chooser",
                 "proofread-repository-head",
-                "proofread-repository-inspected",
                 "proofread-navigation-problem",
                 "proofread-picker-search",
                 "proofread-repository-unusable",
@@ -323,12 +321,245 @@ fn row_count(window: &gpui_kit::Window) -> usize {
 }
 
 fn open_worktree_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
-    window.click("proofread-crumb-worktree", cx);
+    window.press("ctrl-shift-w", cx);
     window.render_frame(cx);
 }
 
+/// A repository with a second branch and a cached remote branch behind `main`,
+/// and a linked worktree on its own branch at the first commit.
+fn sidebar_fixture() -> (Fixture, TempDir, PathBuf) {
+    let (fixture, [root, second, _]) = history_fixture();
+    {
+        let commit = fixture
+            .repository
+            .find_commit(root)
+            .expect("the root commit");
+        fixture
+            .repository
+            .branch("topic", &commit, false)
+            .expect("a second local branch");
+    }
+    fixture.cache_remote_ref("release", second);
+    let (keep, linked) = fixture.link_worktree("side", root);
+    (fixture, keep, linked)
+}
+
+fn open_sidebar_fixture(cx: &mut TestAppContext, fixture: &Fixture) -> AnyWindowHandle {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        row_count(window) == 3 && window.try_find("proofread-sidebar-worktree/side").is_some()
+    });
+    handle
+}
+
 #[gpui_kit::test]
-fn the_breadcrumb_names_the_repository_worktree_and_checked_out_branch(cx: &mut TestAppContext) {
+fn the_sidebar_lists_the_histories_the_repository_can_show(cx: &mut TestAppContext) {
+    let (fixture, _keep, _linked) = sidebar_fixture();
+    let handle = open_sidebar_fixture(cx, &fixture);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-sidebar-all-commits").label(),
+            Some("All commits")
+        );
+        assert_eq!(
+            window.find("proofread-sidebar-ref/refs/heads/main").label(),
+            Some("main · checked out")
+        );
+        assert_eq!(
+            window
+                .find("proofread-sidebar-ref/refs/heads/topic")
+                .label(),
+            Some("topic"),
+            "every local branch is listed"
+        );
+        assert_eq!(
+            window.find("proofread-sidebar-remote/origin").label(),
+            Some("origin · 1 branch"),
+            "a remote is listed with how many branches it holds"
+        );
+        assert!(
+            window
+                .try_find("proofread-sidebar-ref/refs/remotes/origin/release")
+                .is_none(),
+            "a remote's branches wait until it is opened"
+        );
+        assert_eq!(
+            window.find("proofread-sidebar-remote/origin").expanded(),
+            Some(false)
+        );
+        window.click("proofread-sidebar-remote/origin", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find("proofread-sidebar-ref/refs/remotes/origin/release")
+                .label(),
+            Some("release"),
+            "opening the remote lists its cached branches"
+        );
+        assert!(
+            window
+                .find(format!(
+                    "proofread-sidebar-worktree/{}",
+                    fixture.display_name()
+                ))
+                .label()
+                .is_some_and(|label| label.ends_with("this window")),
+            "the worktree this window shows says so"
+        );
+        assert!(window.try_find("proofread-sidebar-worktree/side").is_some());
+    })
+    .expect("read the sidebar");
+}
+
+#[gpui_kit::test]
+fn choosing_a_sidebar_row_shows_that_history_marks_it_and_leaves_the_repository_alone(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, _keep, linked) = sidebar_fixture();
+    let handle = open_sidebar_fixture(cx, &fixture);
+    let refs = fixture.refs();
+    let head = fixture.head(fixture.path());
+    let index = fixture.index_bytes(fixture.path());
+    let files = fixture.worktree_bytes(fixture.path());
+    let linked_files = fixture.worktree_bytes(&linked);
+
+    cx.update_window(handle, |_, window, cx| {
+        assert!(support::all_commits_selected(window));
+        window.click("proofread-sidebar-ref/refs/heads/topic", cx);
+    })
+    .expect("choose a branch");
+    settle_until(cx, handle, |window| {
+        support::is_inspecting(window, "refs/heads/topic") && row_count(window) == 1
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            !support::all_commits_selected(window),
+            "choosing a branch moves the selection off All commits"
+        );
+        assert!(
+            !support::is_inspecting(window, "refs/heads/main"),
+            "one history is selected at a time"
+        );
+    })
+    .expect("read the choice");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-sidebar-remote/origin", cx);
+        window.render_frame(cx);
+        window.click("proofread-sidebar-ref/refs/remotes/origin/release", cx);
+    })
+    .expect("choose a cached remote branch");
+    settle_until(cx, handle, |window| {
+        support::is_inspecting(window, "refs/remotes/origin/release") && row_count(window) == 2
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-sidebar-all-commits", cx);
+    })
+    .expect("choose all commits");
+    settle_until(cx, handle, |window| {
+        support::all_commits_selected(window) && row_count(window) == 3
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-sidebar-worktree/side", cx);
+    })
+    .expect("choose another worktree");
+    settle_until(cx, handle, |window| {
+        support::worktree_is_current(window, "side")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            !support::worktree_is_current(window, &fixture.display_name()),
+            "one worktree is selected at a time"
+        );
+    })
+    .expect("read the choice");
+
+    assert_eq!(fixture.refs(), refs, "no ref moved");
+    assert_eq!(
+        fixture.head(fixture.path()),
+        head,
+        "nothing was checked out"
+    );
+    assert_eq!(fixture.index_bytes(fixture.path()), index);
+    assert_eq!(fixture.worktree_bytes(fixture.path()), files);
+    assert_eq!(fixture.worktree_bytes(&linked), linked_files);
+}
+
+#[gpui_kit::test]
+fn the_keyboard_reaches_the_sidebar_and_chooses_a_history(cx: &mut TestAppContext) {
+    let (fixture, _keep, _linked) = sidebar_fixture();
+    let handle = open_sidebar_fixture(cx, &fixture);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Shift-Tab from the list column reaches the sidebar.
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
+        window.render_frame(cx);
+        // The branches are listed checked-out first, then by name: All commits,
+        // main, side, topic.
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .expect("choose a branch by keyboard");
+    settle_until(cx, handle, |window| {
+        support::is_inspecting(window, "refs/heads/topic") && row_count(window) == 1
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("proofread-sidebar").focused(),
+            Some(true),
+            "the keyboard stays in the sidebar after a choice"
+        );
+        window.press("home", cx);
+        window.press("enter", cx);
+    })
+    .expect("return to all commits by keyboard");
+    settle_until(cx, handle, |window| {
+        support::all_commits_selected(window) && row_count(window) == 3
+    });
+
+    // Right opens the remote under the cursor and Left closes it.
+    cx.update_window(handle, |_, window, cx| {
+        // All commits, main, side, topic, then the origin remote.
+        for _ in 0..4 {
+            window.press("down", cx);
+        }
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-sidebar-ref/refs/remotes/origin/release")
+                .is_some(),
+            "Right opens the remote"
+        );
+        window.press("left", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-sidebar-ref/refs/remotes/origin/release")
+                .is_none(),
+            "Left closes it"
+        );
+    })
+    .expect("open and close a remote by keyboard");
+}
+
+#[gpui_kit::test]
+fn the_title_bar_names_the_repository_and_the_sidebar_the_worktree_and_checked_out_branch(
+    cx: &mut TestAppContext,
+) {
     let (fixture, _commits) = history_fixture();
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
@@ -336,38 +567,50 @@ fn the_breadcrumb_names_the_repository_worktree_and_checked_out_branch(cx: &mut 
     })
     .expect("open the repository dialog");
     settle_until(cx, handle, |window| row_count(window) == 3);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-all-commits").is_some()
+            && window
+                .try_find(format!(
+                    "proofread-sidebar-worktree/{}",
+                    fixture.display_name()
+                ))
+                .is_some()
+    });
 
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-crumb-repository").label(),
+            window.find("proofread-repository-chooser").label(),
             Some(fixture.display_name().as_str()),
-            "the first crumb names the repository"
+            "the title bar names the repository"
         );
-        assert_eq!(
-            window.find("proofread-crumb-worktree").label(),
-            Some("this checkout"),
-            "the second crumb stands for the active worktree and does not repeat the repository's name"
+        assert!(
+            support::worktree_is_current(window, &fixture.display_name()),
+            "the sidebar marks the active worktree as selected"
         );
         assert_eq!(
             window.find("proofread-repository-head").label(),
             Some("branch main"),
-            "the third crumb states the branch actually checked out"
-        );
-        assert!(
-            window.find("proofread-inspect-ref").visible(),
-            "the checkout can be inspected without being changed"
+            "the sidebar states the branch actually checked out"
         );
         assert_eq!(
-            window.find("proofread-context").label(),
-            Some(
-                format!(
-                    "{} · this checkout · branch main",
-                    fixture.display_name()
-                )
-                .as_str()
-            ),
-            "the breadcrumb reads as one compact context"
+            window.find("proofread-sidebar-ref/refs/heads/main").label(),
+            Some("main · checked out")
         );
+        assert!(
+            support::all_commits_selected(window),
+            "no ref is inspected: All commits is the selected history"
+        );
+        for gone in [
+            "proofread-crumb-worktree",
+            "proofread-inspect-ref",
+            "proofread-repository-inspected",
+            "proofread-stop-inspecting",
+        ] {
+            assert!(
+                window.try_find(gone).is_none(),
+                "{gone} is no longer in the title bar"
+            );
+        }
     })
     .expect("render the breadcrumb");
 }
@@ -424,13 +667,12 @@ fn switching_to_an_existing_worktree_opens_its_review_context_without_moving_any
     // reviewed.
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-crumb-worktree").label(),
-            Some("review"),
+        assert!(
+            support::worktree_is_current(window, "review"),
             "the breadcrumb names the checkout that is now active"
         );
         assert_eq!(
-            window.find("proofread-crumb-repository").label(),
+            window.find("proofread-repository-chooser").label(),
             Some(fixture.display_name().as_str()),
             "both checkouts remain one repository"
         );
@@ -497,7 +739,7 @@ fn inspecting_a_cached_remote_ref_navigates_its_history_and_leaves_the_branch_ch
     settle_until(cx, handle, |window| row_count(window) == 3);
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-inspect-ref", cx);
+        window.press("ctrl-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker");
@@ -524,7 +766,7 @@ fn inspecting_a_cached_remote_ref_navigates_its_history_and_leaves_the_branch_ch
     .expect("inspect the cached remote ref");
 
     settle_until(cx, handle, |window| {
-        window.find("proofread-repository-inspected").label() == Some("inspecting origin/topic")
+        support::is_inspecting(window, "refs/remotes/origin/topic")
     });
     settle_until(cx, handle, |window| row_count(window) == 1);
     cx.update_window(handle, |_, window, cx| {
@@ -549,13 +791,13 @@ fn inspecting_a_cached_remote_ref_navigates_its_history_and_leaves_the_branch_ch
         );
 
         // Returning to the checkout's history is its own navigation.
-        window.click("proofread-stop-inspecting", cx);
+        window.click("proofread-sidebar-all-commits", cx);
     })
     .expect("return to the checked-out branch");
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, _| {
         assert!(
-            window.try_find("proofread-repository-inspected").is_none(),
+            support::all_commits_selected(window),
             "no ref is being inspected any more"
         );
         assert_eq!(
@@ -632,9 +874,8 @@ fn a_missing_worktree_is_reported_and_the_current_checkout_stays_usable(cx: &mut
             Some("branch main"),
             "the failed switch did not replace the active context"
         );
-        assert_eq!(
-            window.find("proofread-crumb-worktree").label(),
-            Some("this checkout"),
+        assert!(
+            support::worktree_is_current(window, &fixture.display_name()),
             "the active worktree is still the same one"
         );
     })
@@ -660,8 +901,8 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
     settle_until(cx, handle, |window| row_count(window) == 3);
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-pane", cx);
-        assert_eq!(window.find("proofread-history-pane").focused(), Some(true));
+        window.click("proofread-list-column", cx);
+        assert_eq!(window.find("proofread-list-column").focused(), Some(true));
         // The picker is reachable from the keyboard wherever focus sits.
         window.press("ctrl-shift-w", cx);
         window.render_frame(cx);
@@ -688,7 +929,7 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
     settle_until(cx, handle, |window| support::picker_input(window).is_none());
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-history-pane").focused(),
+            window.find("proofread-list-column").focused(),
             Some(true),
             "dismissing the picker returns focus to the region that opened it"
         );
@@ -726,7 +967,7 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
     settle_until(cx, handle, |window| support::picker_input(window).is_none());
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-history-pane").focused(),
+            window.find("proofread-list-column").focused(),
             Some(true),
             "dismissing the keyboard-opened picker restores focus"
         );
@@ -759,7 +1000,7 @@ fn changing_ref_clears_the_previous_comparison_before_the_new_one_is_ready(
     // Inspect the first ref, then ask for the second before the first result
     // can be shown: only the current request may reach the detail region.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-inspect-ref", cx);
+        window.press("ctrl-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker");
@@ -773,7 +1014,7 @@ fn changing_ref_clears_the_previous_comparison_before_the_new_one_is_ready(
     })
     .expect("inspect the first ref");
     settle_until(cx, handle, |window| {
-        window.find("proofread-repository-inspected").label() == Some("inspecting origin/one")
+        support::is_inspecting(window, "refs/remotes/origin/one")
     });
     settle_until(cx, handle, |window| row_count(window) == 1);
 
@@ -792,7 +1033,7 @@ fn changing_ref_clears_the_previous_comparison_before_the_new_one_is_ready(
     })
     .expect("inspect the second ref");
     settle_until(cx, handle, |window| {
-        window.find("proofread-repository-inspected").label() == Some("inspecting origin/two")
+        support::is_inspecting(window, "refs/remotes/origin/two")
     });
     cx.update_window(handle, |_, window, _| {
         // The detail region never pairs the newly inspected ref with the
@@ -847,7 +1088,7 @@ fn a_detached_head_is_stated_beside_the_ref_being_inspected(cx: &mut TestAppCont
     .expect("the detached checkout");
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-inspect-ref", cx);
+        window.press("ctrl-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker");
@@ -867,10 +1108,7 @@ fn a_detached_head_is_stated_beside_the_ref_being_inspected(cx: &mut TestAppCont
             Some(format!("detached at {}", &second.to_string()[..7]).as_str()),
             "the detached checkout stays stated while a ref is inspected"
         );
-        assert_eq!(
-            window.find("proofread-repository-inspected").label(),
-            Some("inspecting origin/topic")
-        );
+        assert!(support::is_inspecting(window, "refs/remotes/origin/topic"));
     })
     .expect("the detached context");
 }
@@ -898,7 +1136,7 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     settle_until(cx, handle, |window| row_count(window) == 1);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-crumb-repository").label(),
+            window.find("proofread-repository-chooser").label(),
             Some(second.display_name().as_str())
         );
     })
@@ -907,7 +1145,7 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     // Both repositories are offered by name; typing narrows the picker to the
     // first one, and choosing that row returns to it without retyping a path.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-crumb-repository", cx);
+        window.click("proofread-repository-chooser", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(first.display_name().as_str(), cx);
@@ -934,7 +1172,7 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     })
     .expect("confirm the first repository by name");
     settle_until(cx, handle, |window| {
-        window.find("proofread-crumb-repository").label() == Some(first.display_name().as_str())
+        window.find("proofread-repository-chooser").label() == Some(first.display_name().as_str())
     });
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, _| {
@@ -959,14 +1197,14 @@ fn an_explicitly_chosen_ref_is_stated_even_at_the_checked_out_commit(cx: &mut Te
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, _| {
         assert!(
-            window.try_find("proofread-repository-inspected").is_none(),
+            support::all_commits_selected(window),
             "opening a repository with a remote ref on the checked-out commit inspects nothing"
         );
     })
     .expect("no phantom inspection");
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-inspect-ref", cx);
+        window.press("ctrl-shift-b", cx);
         window.render_frame(cx);
     })
     .expect("open the ref picker");
@@ -980,11 +1218,7 @@ fn an_explicitly_chosen_ref_is_stated_even_at_the_checked_out_commit(cx: &mut Te
     })
     .expect("choose the cached ref at the same commit");
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-repository-inspected")
-            .and_then(|element| element.label().map(str::to_owned))
-            .as_deref()
-            == Some("inspecting origin/main")
+        support::is_inspecting(window, "refs/remotes/origin/main")
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -1016,7 +1250,7 @@ fn keyboard_search_confirms_the_matching_worktree(cx: &mut TestAppContext) {
     .unwrap();
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-pane", cx);
+        window.click("proofread-list-column", cx);
         window.press("ctrl-shift-w", cx);
     })
     .unwrap();
@@ -1052,7 +1286,7 @@ fn keyboard_search_confirms_the_matching_worktree(cx: &mut TestAppContext) {
     })
     .unwrap();
     settle_until(cx, handle, |window| {
-        window.find("proofread-crumb-worktree").label() == Some("review")
+        support::worktree_is_current(window, "review")
     });
     settle_until(cx, handle, |window| row_count(window) == 3);
     assert_eq!(fixture.refs(), refs_before);
@@ -1075,7 +1309,7 @@ fn keyboard_search_inspects_the_matching_cached_ref_not_head(cx: &mut TestAppCon
     .unwrap();
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
-        assert!(window.try_find("proofread-repository-inspected").is_none());
+        assert!(support::all_commits_selected(window));
         window.press("ctrl-shift-b", cx);
     })
     .unwrap();
@@ -1111,11 +1345,7 @@ fn keyboard_search_inspects_the_matching_cached_ref_not_head(cx: &mut TestAppCon
     })
     .unwrap();
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-repository-inspected")
-            .and_then(|e| e.label().map(str::to_owned))
-            .as_deref()
-            == Some("inspecting origin/topic")
+        support::is_inspecting(window, "refs/remotes/origin/topic")
     });
     settle_until(cx, handle, |window| row_count(window) == 1);
     cx.update_window(handle, |_, window, _| {
@@ -1147,8 +1377,8 @@ fn keyboard_picker_moves_the_highlight_and_keeps_same_oid_inspection_explicit(
     .unwrap();
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
-        assert!(window.try_find("proofread-repository-inspected").is_none());
-        window.click("proofread-history-pane", cx);
+        assert!(support::all_commits_selected(window));
+        window.click("proofread-list-column", cx);
         window.press("ctrl-shift-b", cx);
     })
     .unwrap();
@@ -1185,7 +1415,7 @@ fn keyboard_picker_moves_the_highlight_and_keeps_same_oid_inspection_explicit(
     .unwrap();
     settle_until(cx, handle, |window| support::picker_input(window).is_none());
     cx.update_window(handle, |_, window, cx| {
-        assert_eq!(window.find("proofread-history-pane").focused(), Some(true));
+        assert_eq!(window.find("proofread-list-column").focused(), Some(true));
         window.press("ctrl-shift-b", cx);
     })
     .unwrap();
@@ -1202,11 +1432,7 @@ fn keyboard_picker_moves_the_highlight_and_keeps_same_oid_inspection_explicit(
     })
     .unwrap();
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-repository-inspected")
-            .and_then(|e| e.label().map(str::to_owned))
-            .as_deref()
-            == Some("inspecting origin/main")
+        support::is_inspecting(window, "refs/remotes/origin/main")
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -1284,7 +1510,7 @@ fn choosing_a_worktree_that_became_another_repository_keeps_the_current_context(
             "the active branch did not change"
         );
         assert_eq!(
-            window.find("proofread-crumb-repository").label(),
+            window.find("proofread-repository-chooser").label(),
             Some(fixture.display_name().as_str())
         );
         assert!(
@@ -1518,11 +1744,7 @@ fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
     .expect("confirm the searched ref");
     cx.run_until_parked();
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-repository-inspected")
-            .and_then(|element| element.label().map(str::to_owned))
-            .as_deref()
-            == Some("inspecting origin/tiny")
+        support::is_inspecting(window, "refs/remotes/origin/tiny")
     });
 
     cx.update_window(handle, |_, window, cx| {
@@ -1559,58 +1781,15 @@ fn confirming_head_while_the_catalog_is_loading_leaves_both_pickers_usable(
 }
 
 /// The local chrome keeps its controls inside the band at the sizes it targets.
-fn assert_chrome_fits(window: &gpui_kit::Window, context: &str, inspecting: bool) {
+fn assert_chrome_fits(window: &gpui_kit::Window, context: &str) {
     let band = window.find("proofread-titlebar").bounds();
-    let mut ids = vec![
-        "proofread-crumb-repository",
-        "proofread-crumb-worktree",
-        "proofread-repository-head",
-    ];
-    if inspecting {
-        // Active inspection is the widest variant of the local chrome: the
-        // inspected ref and its Stop control replace the Inspect button.
-        ids.push("proofread-repository-inspected");
-        ids.push("proofread-stop-inspecting");
-        assert!(
-            window.try_find("proofread-inspect-ref").is_none(),
-            "{context}: the Inspect action is replaced while a ref is inspected"
-        );
-        assert_eq!(
-            window.find("proofread-repository-inspected").label(),
-            Some("inspecting origin/topic"),
-            "{context}: the inspected ref is stated"
-        );
-        assert_eq!(
-            window.find("proofread-stop-inspecting").label(),
-            Some("Stop inspecting")
-        );
-        // The two facts the minimum band must still carry legibly: the actual
-        // branch and a recognisable inspected-ref label (not a clipped glyph).
-        let rem = window.rem_size();
-        assert!(
-            window.try_find("proofread-title").is_none(),
-            "{context}: the local breadcrumb replaces the wordmark"
-        );
-        let rems = |value: f32| rem * value;
-        assert!(
-            window.find("proofread-repository-head").bounds().size.width >= rems(3.),
-            "{context}: the actual branch keeps a readable lane"
-        );
-        assert!(
-            window
-                .find("proofread-repository-inspected")
-                .bounds()
-                .size
-                .width
-                >= rems(5.),
-            "{context}: the inspected ref keeps a readable lane"
-        );
-    } else {
-        ids.push("proofread-inspect-ref");
-    }
     // At this width the commands that open or choose something share one button.
-    ids.push("proofread-more-commands");
-    ids.push("proofread-plugins");
+    let ids = [
+        "proofread-sidebar-toggle",
+        "proofread-repository-chooser",
+        "proofread-more-commands",
+        "proofread-plugins",
+    ];
     for id in ids {
         let target = window.find(id);
         assert!(target.visible(), "{context}: {id} is visible");
@@ -1625,14 +1804,15 @@ fn assert_chrome_fits(window: &gpui_kit::Window, context: &str, inspecting: bool
         );
     }
     assert!(
-        window.find("proofread-history-pane").visible()
-            && window.find("proofread-detail-pane").visible(),
-        "{context}: the breadcrumb does not consume a pane"
+        window.find("proofread-sidebar").visible()
+            && window.find("proofread-list-column").visible()
+            && window.find("proofread-main-area").visible(),
+        "{context}: the title bar does not consume a region"
     );
 }
 
 #[gpui_kit::test]
-fn the_local_breadcrumb_fits_the_minimum_window_and_zoom(cx: &mut TestAppContext) {
+fn the_title_bar_and_every_region_fit_the_minimum_window_and_zoom(cx: &mut TestAppContext) {
     let (fixture, [root, _, _]) = history_fixture();
     fixture.cache_remote_ref("topic", root);
     let handle = open_proofread(cx);
@@ -1646,34 +1826,34 @@ fn the_local_breadcrumb_fits_the_minimum_window_and_zoom(cx: &mut TestAppContext
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_chrome_fits(window, "minimum window", false);
+        assert_chrome_fits(window, "minimum window");
     })
     .expect("the minimum window without an inspection");
 
-    // Inspect a cached ref through the production picker, then exercise the
-    // widest chrome variant at both sizes.
+    // Inspect a cached ref from the sidebar, then exercise the same bounds at
+    // both sizes.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-inspect-ref", cx);
+        window.click("proofread-sidebar-remote/origin", cx);
         window.render_frame(cx);
     })
-    .expect("open the ref picker");
+    .expect("open the remote");
     settle_until(cx, handle, |window| {
         window
-            .try_find("proofread-ref/refs/remotes/origin/topic")
+            .try_find("proofread-sidebar-ref/refs/remotes/origin/topic")
             .is_some()
     });
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-ref/refs/remotes/origin/topic", cx);
+        window.click("proofread-sidebar-ref/refs/remotes/origin/topic", cx);
     })
     .expect("inspect the cached ref");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-repository-inspected").is_some()
+        support::is_inspecting(window, "refs/remotes/origin/topic")
     });
 
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_chrome_fits(window, "minimum window with an inspected ref", true);
+        assert_chrome_fits(window, "minimum window with an inspected ref");
     })
     .expect("the minimum window while inspecting");
 
@@ -1683,13 +1863,13 @@ fn the_local_breadcrumb_fits_the_minimum_window_and_zoom(cx: &mut TestAppContext
     });
     assert_eq!(
         zoomed,
-        gpui_kit::size(px(800.), px(600.)),
-        "20 px rem makes the 40x30 rem minimum 800x600"
+        gpui_kit::size(px(1000.), px(600.)),
+        "20 px rem makes the 50x30 rem minimum 1000x600"
     );
     cx.simulate_window_resize(handle, zoomed);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_chrome_fits(window, "800x600 minimum at 20px rem while inspecting", true);
+        assert_chrome_fits(window, "minimum at 20px rem while inspecting");
     })
     .expect("the zoomed window while inspecting");
 }

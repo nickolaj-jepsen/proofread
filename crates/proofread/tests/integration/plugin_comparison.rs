@@ -764,7 +764,7 @@ fn a_failing_artifact_parser_is_surfaced_without_taking_the_host_down(cx: &mut T
             message.contains("fixture artifact parser refused"),
             "the plugin's own failure reaches the region: {message}"
         );
-        assert!(window.find("proofread-history-pane").visible());
+        assert!(window.find("proofread-list-column").visible());
         assert!(window.find("proofread-file-indicator").visible());
     })
     .unwrap();
@@ -1257,7 +1257,7 @@ fn the_tool_routes_stay_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppCo
         gpui_kit::component::Theme::update(cx, |theme| theme.font_size = gpui_kit::px(20.));
         proofread::min_window_size(cx)
     });
-    assert_eq!(zoomed.width, gpui_kit::px(800.));
+    assert_eq!(zoomed.width, gpui_kit::px(1000.));
     assert_eq!(zoomed.height, gpui_kit::px(600.));
     assert_minimum_tool_surfaces(cx, handle);
 }
@@ -1269,7 +1269,7 @@ fn assert_minimum_tool_surfaces(cx: &mut TestAppContext, handle: AnyWindowHandle
         window.render_frame(cx);
         window.render_frame(cx);
 
-        let header = window.find("proofread-detail-header");
+        let header = window.find("proofread-main-area-header");
         let selector = window.find("proofread-comparison-tool-selector");
         let text = window.find("proofread-comparison-tool-text");
         let tool = window.find(format!("proofread-comparison-tool/{CONTRIBUTION}"));

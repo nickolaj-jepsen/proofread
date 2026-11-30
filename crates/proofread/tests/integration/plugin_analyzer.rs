@@ -3222,11 +3222,16 @@ fn plugin_views_leave_the_diff_its_room_at(
     wait_for_status(cx, handle, "added");
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let pane = window.find("proofread-detail-pane").bounds();
+        let pane = window.find("proofread-main-area").bounds();
         let slot = window.find("proofread-plugin-slot").bounds();
         let strip = window.find("proofread-coverage-strip").bounds();
         let diff = window.find("proofread-comparison-region").bounds();
-        let body = pane.size.height - window.find("proofread-detail-header").bounds().size.height;
+        let body = pane.size.height
+            - window
+                .find("proofread-main-area-header")
+                .bounds()
+                .size
+                .height;
         assert!(
             diff.size.height * 2. >= body - gpui_kit::px(5.),
             "the comparison region keeps half the pane's body at {size:?}: {:?} of {:?}",

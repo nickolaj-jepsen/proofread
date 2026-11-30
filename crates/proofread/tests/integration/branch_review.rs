@@ -539,7 +539,7 @@ fn a_branch_review_can_be_started_and_switched_from_the_keyboard(cx: &mut TestAp
     let handle = open_and_settle(cx, &fixture);
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-pane", cx);
+        window.click("proofread-list-column", cx);
         window.press("ctrl-shift-d", cx);
         window.render_frame(cx);
         assert_eq!(

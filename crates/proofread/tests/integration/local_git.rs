@@ -1330,13 +1330,13 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
     );
     assert_eq!(
         minimum.width,
-        px(40. * 20.),
-        "the minimum window is 40 rem wide at the 20 px font"
+        px(50. * 20.),
+        "the minimum window is 50 rem wide at the 20 px font"
     );
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let pane = window.find("proofread-detail-pane").bounds();
+        let pane = window.find("proofread-main-area").bounds();
         let row = window.find("proofread-parent-choices").bounds();
         let fifth = window.find(choice(&merged.parents[4])).bounds();
         assert!(
@@ -1402,7 +1402,7 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
     }
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let pane = window.find("proofread-detail-pane").bounds();
+        let pane = window.find("proofread-main-area").bounds();
         let fifth = window.find(choice(&merged.parents[4])).bounds();
         assert!(
             fifth.top() >= pane.top() && fifth.bottom() <= pane.bottom(),
@@ -1440,7 +1440,7 @@ fn clicking_the_parent_already_shown_keeps_the_selection_and_does_not_reload(
 
     // Move within the comparison the commit starts from: the second file.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
         assert_eq!(
             window.find("proofread-file-indicator").label(),
@@ -1877,7 +1877,7 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
         // The chrome's breadcrumb names the repository and says where the data
         // came from; the checked-out branch is shown as the worktree's fact.
         assert_eq!(
-            window.find("proofread-crumb-repository").label(),
+            window.find("proofread-repository-chooser").label(),
             Some(
                 fixture
                     .path()
@@ -1969,7 +1969,7 @@ fn the_root_commit_is_reviewed_against_the_empty_tree(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         // The oldest commit is the root: End moves to it, and it compares
         // against an explicit empty tree rather than showing no changes.
-        window.click("proofread-history-pane", cx);
+        window.click("proofread-list-column", cx);
         window.press("end", cx);
     })
     .expect("select the root commit");
@@ -2165,7 +2165,7 @@ fn reviewing_a_repository_changes_no_ref_head_index_or_working_file(cx: &mut Tes
     // Visit both commits, including the root commit whose baseline is the empty
     // tree, and let both comparisons be prepared.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-pane", cx);
+        window.click("proofread-list-column", cx);
         window.press("end", cx);
     })
     .expect("select the root commit");
@@ -2354,7 +2354,7 @@ fn a_large_file_is_summarised_with_its_real_size_not_shown_as_empty(cx: &mut Tes
 /// height and lie inside the detail pane, for a normal commit and for a root
 /// commit whose target names the empty tree.
 fn assert_metadata_lines_are_readable(window: &gpui_kit::Window, context: &str) {
-    let pane = window.find("proofread-detail-pane").bounds();
+    let pane = window.find("proofread-main-area").bounds();
     let one_line = window.find("proofread-commit-subject").bounds().size.height;
     assert!(
         one_line >= px(10.),
@@ -2622,7 +2622,7 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
             Some("branch main")
         );
         assert!(
-            window.try_find("proofread-repository-inspected").is_none(),
+            support::all_commits_selected(window),
             "selecting the checked-out branch inspects no other ref"
         );
     })
@@ -2630,21 +2630,15 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
 
     // Moving to the next ref tip inspects that branch instead.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-pane", cx);
+        window.click("proofread-list-column", cx);
         window.press("ctrl-down", cx);
     })
     .expect("inspect the next ref tip");
     settle_until(cx, handle, |window, _| {
-        window
-            .find("proofread-repository-inspected")
-            .label()
-            .is_some()
+        !support::all_commits_selected(window)
     });
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-repository-inspected").label(),
-            Some("inspecting topic")
-        );
+        assert!(support::is_inspecting(window, "refs/heads/topic"));
         assert_eq!(
             window.find("proofread-repository-head").label(),
             Some("branch main"),
@@ -2666,9 +2660,8 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
         window.find("proofread-commit-subject").label() == Some("Cached release")
     });
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-repository-inspected").label(),
-            Some("inspecting origin/release"),
+        assert!(
+            support::is_inspecting(window, "refs/remotes/origin/release"),
             "a cached remote-tracking ref is inspectable and named as one"
         );
         assert_eq!(
@@ -2683,10 +2676,7 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
     })
     .expect("inspect the previous ref tip");
     settle_until(cx, handle, |window, _| {
-        window
-            .find("proofread-repository-inspected")
-            .label()
-            .is_some_and(|label| label == "inspecting topic")
+        support::is_inspecting(window, "refs/heads/topic")
     });
 }
 
@@ -2743,10 +2733,7 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
         window.find("proofread-commit-subject").label() == Some("Root")
     });
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-repository-inspected").label(),
-            Some("inspecting origin/legacy")
-        );
+        assert!(support::is_inspecting(window, "refs/remotes/origin/legacy"));
         // The commit that was navigated to is revealed, not just selected.
         let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
             &root,
@@ -2836,7 +2823,7 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
 
     // Keyboard selection reaches a row that does not exist yet and reveals it.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-history-pane", cx);
+        window.click("proofread-list-column", cx);
         window.press("end", cx);
     })
     .expect("select the last commit of the page");
@@ -2930,17 +2917,17 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
             Some("branch main")
         );
         assert!(
-            window.try_find("proofread-repository-inspected").is_none(),
+            support::all_commits_selected(window),
             "an ordinary open inspects no reference"
         );
 
         // Stepping visits each distinct commit once, so the alias cannot make
         // the selection look like an inspection of `origin/main`.
-        window.click("proofread-history-pane", cx);
+        window.click("proofread-list-column", cx);
         window.press("ctrl-down", cx);
         window.render_frame(cx);
         assert!(
-            window.try_find("proofread-repository-inspected").is_none(),
+            support::all_commits_selected(window),
             "stepping onto the checked-out branch's tip inspects nothing"
         );
     })
@@ -3155,7 +3142,7 @@ fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
             "the later choice is what the detail region shows"
         );
         assert!(
-            window.try_find("proofread-repository-inspected").is_none(),
+            support::all_commits_selected(window),
             "the abandoned reveal inspects no reference"
         );
     })
@@ -3554,7 +3541,7 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
 
     // Leave the newest commit on its second file, second change.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
         assert_eq!(
             file_and_change(window),
@@ -3589,7 +3576,7 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
         file_and_change(window).0.as_deref() == Some("File 1 of 2")
     });
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
     })
     .expect("navigate within the older commit");
@@ -3693,7 +3680,7 @@ fn each_parent_comparison_of_one_commit_keeps_its_own_place(cx: &mut TestAppCont
 
     // The commit's own comparison is left on file 2.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
         assert_eq!(file_and_change(window).0.as_deref(), Some("File 2 of 3"));
     })
@@ -3719,7 +3706,7 @@ fn each_parent_comparison_of_one_commit_keeps_its_own_place(cx: &mut TestAppCont
             Some("File 1 of 3"),
             "another baseline is another comparison, so nothing is inherited"
         );
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
         window.press("]", cx);
     })
@@ -3778,7 +3765,7 @@ fn leaving_the_review_forgets_the_places_it_remembered(cx: &mut TestAppContext) 
 
     // Leave the newest commit on its second file.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("]", cx);
     })
     .expect("navigate within the newest commit");

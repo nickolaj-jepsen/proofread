@@ -194,7 +194,7 @@ fn keyboard_navigation_moves_the_persistent_commit_selection(cx: &mut TestAppCon
         // Opening the sample leaves the keyboard in the history list, where
         // reviewing starts, and the first commit is selected.
         assert_eq!(
-            window.find("proofread-history-pane").focused(),
+            window.find("proofread-list-column").focused(),
             Some(true),
             "the history pane owns focus after the sample action"
         );
@@ -268,8 +268,11 @@ fn the_sample_action_is_reachable_from_the_keyboard_and_moves_focus_into_the_rev
         let button = window.find("proofread-open-sample");
         assert_eq!(button.label(), Some("Open sample review"));
 
-        // The chrome offers two commands; Shift-Tab from the review reaches the
-        // trailing one (the plugin sheet) and then the sample action.
+        // The sidebar sits before the list column; behind it the chrome offers
+        // two commands, so Shift-Tab reaches the sidebar, then the trailing
+        // command (the plugin sheet), then the sample action.
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
         window.press("shift-tab", cx);
         assert_eq!(
             window.find("proofread-plugins").focused(),
@@ -290,7 +293,7 @@ fn the_sample_action_is_reachable_from_the_keyboard_and_moves_focus_into_the_rev
             Some("Sample review")
         );
         assert_eq!(
-            window.find("proofread-history-pane").focused(),
+            window.find("proofread-list-column").focused(),
             Some(true),
             "the keyboard lands in the commit list after the action"
         );
@@ -428,7 +431,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         );
 
         // Keyboard: the detail pane's bindings navigate the same positions.
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         window.press("[", cx);
         window.render_frame(cx);
         assert_eq!(

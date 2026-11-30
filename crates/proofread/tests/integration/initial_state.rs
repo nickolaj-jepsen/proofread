@@ -42,14 +42,14 @@ fn opens_with_the_application_title(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn opens_with_empty_history_and_detail_panes(cx: &mut TestAppContext) {
+fn opens_with_a_sidebar_and_empty_list_column_and_main_area(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
         let title_bar = window.find("proofread-titlebar");
-        let history = window.find("proofread-history-pane");
+        let history = window.find("proofread-list-column");
         assert_eq!(history.role(), Some(Role::Region));
         assert_eq!(history.label(), Some("History"));
         assert!(history.visible());
@@ -61,7 +61,7 @@ fn opens_with_empty_history_and_detail_panes(cx: &mut TestAppContext) {
         assert!(history_empty.visible());
         assert!(history_empty.bounds().size.width <= history.bounds().size.width);
 
-        let detail = window.find("proofread-detail-pane");
+        let detail = window.find("proofread-main-area");
         assert_eq!(detail.role(), Some(Role::Region));
         assert_eq!(detail.label(), Some("Details"));
         assert!(detail.visible());
@@ -98,6 +98,8 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
             labels,
             vec![
                 "Compare branches".to_owned(),
+                // The sidebar's own control, at the head of the title bar.
+                "Hide the repository sidebar".to_owned(),
                 "Open pull request".to_owned(),
                 // The history pane's heading and the empty state both offer a
                 // repository and the sample; the repository is the first step.

@@ -571,7 +571,7 @@ fn a_finding_on_the_whole_comparison_lives_in_the_draft_panel(cx: &mut TestAppCo
             window.try_find("proofread-draft-panel").is_none(),
             "Escape closes the draft"
         );
-        assert_eq!(window.find("proofread-detail-pane").focused(), Some(true));
+        assert_eq!(window.find("proofread-main-area").focused(), Some(true));
     })
     .expect("the draft panel");
 }

@@ -48,6 +48,22 @@ gpui_kit::actions!(
         /// Quit, as closing every window would: a finding still being typed
         /// holds it back.
         QuitProofread,
+        /// Show or hide the repository sidebar.
+        ToggleSidebar,
+        /// Move the sidebar's cursor to the previous choice.
+        SidebarPrevious,
+        /// Move the sidebar's cursor to the next choice.
+        SidebarNext,
+        /// Move the sidebar's cursor to the first choice.
+        SidebarFirst,
+        /// Move the sidebar's cursor to the last choice.
+        SidebarLast,
+        /// Choose what the sidebar's cursor is on: show that history.
+        SidebarChoose,
+        /// Open the remote the sidebar's cursor is on, listing its branches.
+        SidebarExpand,
+        /// Close the remote the sidebar's cursor is on.
+        SidebarCollapse,
         /// Move the history selection to the previous comparison.
         SelectPreviousCommit,
         /// Move the history selection to the next comparison.
@@ -187,22 +203,31 @@ gpui_kit::actions!(
 pub const APP_NAME: &str = "Proofread";
 
 /// The window's comfortable opening size, in rems.
-pub const INITIAL_WINDOW_SIZE: Size<Rems> = size(rems(69.), rems(45.));
+pub const INITIAL_WINDOW_SIZE: Size<Rems> = size(rems(84.), rems(45.));
 
 /// The smallest window the workspace is designed for, in rems.
 ///
 /// The theme's base font is also the application's zoom scale, so the window
 /// minimum follows it: a zoomed interface needs more room before both pane
 /// minima fit, and a window that did not grow with it would clip them.
-pub const MIN_WINDOW_SIZE: Size<Rems> = size(rems(40.), rems(30.));
+pub const MIN_WINDOW_SIZE: Size<Rems> = size(rems(50.), rems(30.));
 
-/// Comfortable initial width of the subordinate history pane.
+/// Comfortable initial width of the repository sidebar.
+pub const SIDEBAR_INITIAL_WIDTH: Rems = rems(15.);
+
+/// The narrowest sidebar that still reads its branch and worktree names.
+///
+/// With the list column's and the main area's minima it is what the minimum
+/// window width is made of, so all three regions fit side by side.
+pub const SIDEBAR_MIN_WIDTH: Rems = rems(11.);
+
+/// Comfortable initial width of the list column.
 pub const HISTORY_INITIAL_WIDTH: Rems = rems(22.);
 
-/// The narrowest history pane that still reads as a commit list.
+/// The narrowest list column that still reads as a commit list.
 pub const HISTORY_MIN_WIDTH: Rems = rems(15.);
 
-/// The narrowest detail pane that still fits a side-by-side comparison.
+/// The narrowest main area that still fits a side-by-side comparison.
 pub const DETAIL_MIN_WIDTH: Rems = rems(22.);
 
 /// The shortest height the comparison keeps when another region shares the
@@ -215,6 +240,9 @@ pub const DETAIL_COMPARISON_MIN_HEIGHT: Rems = rems(8.);
 /// The share of the detail pane's body the comparison region keeps at least:
 /// half of what is below the pane's heading.
 pub const DETAIL_COMPARISON_SHARE: f32 = 0.5;
+
+/// The key context in which the repository sidebar's navigation is bound.
+const SIDEBAR_KEY_CONTEXT: &str = "ProofreadSidebar";
 
 /// The key context in which history navigation is bound.
 const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
@@ -243,7 +271,8 @@ const FILE_FILTER_KEY_CONTEXT: &str = "ProofreadFileFilter";
 /// The key context in which the changed-file list's navigation is bound.
 const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
 
-/// The narrowest window that keeps the changed-file list beside the diff.
+/// The narrowest window, after the sidebar's width, that keeps the changed-file
+/// list beside the diff.
 ///
 /// The list takes its comfortable width and the diff keeps at least the width a
 /// side-by-side comparison needs; below it the list gives up its column, the
@@ -311,6 +340,15 @@ pub fn init(cx: &mut App) {
             QuitProofread,
             None,
         ),
+        KeyBinding::new("ctrl-b", ToggleSidebar, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new("up", SidebarPrevious, Some(SIDEBAR_KEY_CONTEXT)),
+        KeyBinding::new("down", SidebarNext, Some(SIDEBAR_KEY_CONTEXT)),
+        KeyBinding::new("home", SidebarFirst, Some(SIDEBAR_KEY_CONTEXT)),
+        KeyBinding::new("end", SidebarLast, Some(SIDEBAR_KEY_CONTEXT)),
+        KeyBinding::new("enter", SidebarChoose, Some(SIDEBAR_KEY_CONTEXT)),
+        KeyBinding::new("space", SidebarChoose, Some(SIDEBAR_KEY_CONTEXT)),
+        KeyBinding::new("right", SidebarExpand, Some(SIDEBAR_KEY_CONTEXT)),
+        KeyBinding::new("left", SidebarCollapse, Some(SIDEBAR_KEY_CONTEXT)),
         KeyBinding::new("up", SelectPreviousCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("home", SelectFirstCommit, Some(HISTORY_KEY_CONTEXT)),

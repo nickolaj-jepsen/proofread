@@ -19,38 +19,54 @@ fn pane_width(window: &Window, pane_id: &'static str) -> Pixels {
     window.find(pane_id).bounds().size.width
 }
 
+/// The divider between two regions: `0` is the sidebar's, `1` the list column's.
+const SIDEBAR_DIVIDER: usize = 0;
+const LIST_DIVIDER: usize = 1;
+
+/// Whether a region is drawn with room, not merely present.
+fn region_shown(window: &mut Window, id: &'static str) -> bool {
+    window
+        .try_find(id)
+        .is_some_and(|region| region.visible() && region.bounds().size.width > px(1.))
+}
+
 #[gpui_kit::test]
-fn dragging_the_divider_resizes_the_panes_and_keeps_its_position(cx: &mut TestAppContext) {
+fn dragging_the_list_columns_divider_resizes_it_and_the_main_area(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
-        let history_before = pane_width(window, "proofread-history-pane");
-        let detail_before = pane_width(window, "proofread-detail-pane");
+        let sidebar_before = pane_width(window, "proofread-sidebar");
+        let list_before = pane_width(window, "proofread-list-column");
+        let main_before = pane_width(window, "proofread-main-area");
         assert!(
-            detail_before > history_before,
-            "the detail pane takes the surplus width: {detail_before:?} vs {history_before:?}"
+            main_before > list_before,
+            "the main area takes the surplus width: {main_before:?} vs {list_before:?}"
         );
 
-        let divider = window.find(("resizable-handle", 0_usize));
-        assert!(divider.visible(), "the split has a draggable divider");
+        let divider = window.find(("resizable-handle", LIST_DIVIDER));
+        assert!(divider.visible(), "the list column has a draggable divider");
         let start = divider.bounds().center();
         window.drag(start, point(start.x + px(120.), start.y), cx);
         window.render_frame(cx);
 
-        let history_after = pane_width(window, "proofread-history-pane");
-        let detail_after = pane_width(window, "proofread-detail-pane");
+        let list_after = pane_width(window, "proofread-list-column");
+        let main_after = pane_width(window, "proofread-main-area");
         assert!(
-            history_after.as_f32() > history_before.as_f32() + 100.,
-            "dragging the divider right widens history: {history_after:?} vs {history_before:?}"
+            list_after.as_f32() > list_before.as_f32() + 100.,
+            "dragging the divider right widens the list column: {list_after:?} vs {list_before:?}"
         );
         assert!(
-            detail_after.as_f32() < detail_before.as_f32() - 100.,
-            "the detail pane gives up the dragged width: {detail_after:?} vs {detail_before:?}"
+            main_after.as_f32() < main_before.as_f32() - 100.,
+            "the main area gives up the dragged width: {main_after:?} vs {main_before:?}"
         );
-        let total_before = history_before.as_f32() + detail_before.as_f32();
-        let total_after = history_after.as_f32() + detail_after.as_f32();
+        assert!(
+            (pane_width(window, "proofread-sidebar").as_f32() - sidebar_before.as_f32()).abs() < 2.,
+            "the sidebar keeps its width while the list column is dragged"
+        );
+        let total_before = list_before.as_f32() + main_before.as_f32();
+        let total_after = list_after.as_f32() + main_after.as_f32();
         assert!(
             (total_after - total_before).abs() < 2.,
             "the split keeps filling the same width: {total_after} vs {total_before}"
@@ -60,63 +76,111 @@ fn dragging_the_divider_resizes_the_panes_and_keeps_its_position(cx: &mut TestAp
         window.render_frame(cx);
         window.render_frame(cx);
         assert_eq!(
-            pane_width(window, "proofread-history-pane"),
-            history_after,
+            pane_width(window, "proofread-list-column"),
+            list_after,
             "the divider holds its position across normal frames"
         );
-        assert_eq!(pane_width(window, "proofread-detail-pane"), detail_after);
+        assert_eq!(pane_width(window, "proofread-main-area"), main_after);
 
-        // Dragging back hands the width to the detail pane again.
-        let divider = window.find(("resizable-handle", 0_usize));
+        // Dragging back hands the width to the main area again.
+        let divider = window.find(("resizable-handle", LIST_DIVIDER));
         let start = divider.bounds().center();
         window.drag(start, point(start.x - px(80.), start.y), cx);
         window.render_frame(cx);
         assert!(
-            pane_width(window, "proofread-history-pane").as_f32() < history_after.as_f32() - 60.,
-            "dragging the divider left narrows history again"
+            pane_width(window, "proofread-list-column").as_f32() < list_after.as_f32() - 60.,
+            "dragging the divider left narrows the list column again"
         );
     })
     .expect("render the Proofread window");
 }
 
-/// The production window minimum keeps both panes useful: neither header is
-/// clipped, both panes respect their declared minima, and nothing asks the
-/// window as a whole to scroll.
+#[gpui_kit::test]
+fn dragging_the_sidebars_divider_trades_width_with_the_list_column(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let sidebar_before = pane_width(window, "proofread-sidebar");
+        let list_before = pane_width(window, "proofread-list-column");
+        let main_before = pane_width(window, "proofread-main-area");
+
+        let divider = window.find(("resizable-handle", SIDEBAR_DIVIDER));
+        assert!(divider.visible(), "the sidebar has a draggable divider");
+        let start = divider.bounds().center();
+        window.drag(start, point(start.x + px(40.), start.y), cx);
+        window.render_frame(cx);
+
+        let sidebar_after = pane_width(window, "proofread-sidebar");
+        let list_after = pane_width(window, "proofread-list-column");
+        assert!(
+            sidebar_after.as_f32() > sidebar_before.as_f32() + 30.,
+            "dragging the divider right widens the sidebar: {sidebar_after:?} vs {sidebar_before:?}"
+        );
+        assert!(
+            list_after.as_f32() < list_before.as_f32() - 30.,
+            "the list column beside it gives up the width: {list_after:?} vs {list_before:?}"
+        );
+        assert!(
+            (pane_width(window, "proofread-main-area").as_f32() - main_before.as_f32()).abs() < 2.,
+            "the main area keeps its width while the sidebar is dragged"
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+/// The production window minimum keeps every region useful: no header is
+/// clipped, the regions sit side by side without overlapping, each respects its
+/// declared minimum, and nothing asks the window as a whole to scroll.
 fn assert_workspace_usable(window: &Window) {
     let rem = window.rem_size();
     let viewport = window.viewport_size();
 
-    let history = window.find("proofread-history-pane");
-    let detail = window.find("proofread-detail-pane");
+    let sidebar = window.find("proofread-sidebar");
+    let list = window.find("proofread-list-column");
+    let main = window.find("proofread-main-area");
     assert!(
-        history.bounds().size.width >= proofread::HISTORY_MIN_WIDTH.to_pixels(rem),
-        "history keeps its usable minimum: {:?} at {rem:?}",
-        history.bounds().size.width
+        sidebar.bounds().size.width >= proofread::SIDEBAR_MIN_WIDTH.to_pixels(rem) - px(1.),
+        "the sidebar keeps its usable minimum: {:?} at {rem:?}",
+        sidebar.bounds().size.width
     );
     assert!(
-        detail.bounds().size.width >= proofread::DETAIL_MIN_WIDTH.to_pixels(rem),
-        "detail keeps its usable minimum: {:?} at {rem:?}",
-        detail.bounds().size.width
+        list.bounds().size.width >= proofread::HISTORY_MIN_WIDTH.to_pixels(rem) - px(1.),
+        "the list column keeps its usable minimum: {:?} at {rem:?}",
+        list.bounds().size.width
     );
     assert!(
-        detail.bounds().right() <= viewport.width + px(1.),
-        "the panes stay inside the window: {:?} vs {viewport:?}",
-        detail.bounds().right()
+        main.bounds().size.width >= proofread::DETAIL_MIN_WIDTH.to_pixels(rem) - px(1.),
+        "the main area keeps its usable minimum: {:?} at {rem:?}",
+        main.bounds().size.width
     );
     assert!(
-        detail.bounds().bottom() <= viewport.height + px(1.),
+        sidebar.bounds().right() <= list.bounds().left() + px(1.),
+        "the sidebar is not drawn over the list column"
+    );
+    assert!(
+        list.bounds().right() <= main.bounds().left() + px(1.),
+        "the list column is not drawn over the main area"
+    );
+    assert!(
+        main.bounds().right() <= viewport.width + px(1.),
+        "the regions stay inside the window: {:?} vs {viewport:?}",
+        main.bounds().right()
+    );
+    assert!(
+        main.bounds().bottom() <= viewport.height + px(1.),
         "the workspace fits the window height instead of scrolling it"
     );
 
     for (pane_id, header_id, empty_id) in [
         (
-            "proofread-history-pane",
-            "proofread-history-header",
+            "proofread-list-column",
+            "proofread-list-column-header",
             "proofread-history-empty",
         ),
         (
-            "proofread-detail-pane",
-            "proofread-detail-header",
+            "proofread-main-area",
+            "proofread-main-area-header",
             "proofread-detail-empty",
         ),
     ] {
@@ -138,14 +202,14 @@ fn assert_workspace_usable(window: &Window) {
 }
 
 #[gpui_kit::test]
-fn minimum_window_size_keeps_both_panes_usable_when_zoomed(cx: &mut TestAppContext) {
+fn minimum_window_size_keeps_every_region_usable_when_zoomed(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
 
     let minimum = cx.update(|cx| proofread::min_window_size(cx));
     assert_eq!(
         minimum,
-        size(px(600.), px(450.)),
-        "the default minimum window is comfortable at the default base font"
+        size(px(750.), px(450.)),
+        "the default minimum window keeps the sidebar, the list column and the main area side by side"
     );
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
@@ -215,44 +279,148 @@ fn the_window_follows_light_and_dark_and_keeps_its_zoom_across_a_change(cx: &mut
 }
 
 #[gpui_kit::test]
-fn keyboard_focus_belongs_to_a_pane_and_moves_between_them(cx: &mut TestAppContext) {
+fn keyboard_focus_belongs_to_a_region_and_moves_between_them(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
 
-        // The workspace opens with an explicit keyboard owner: the history
-        // pane, which is where reviewing starts.
+        // The workspace opens with an explicit keyboard owner: the list column,
+        // which is where reviewing starts.
         assert_eq!(
-            window.find("proofread-history-pane").focused(),
+            window.find("proofread-list-column").focused(),
             Some(true),
-            "the history pane owns keyboard focus when the workspace opens"
+            "the list column owns keyboard focus when the workspace opens"
         );
-        assert_eq!(window.find("proofread-detail-pane").focused(), Some(false));
+        assert_eq!(window.find("proofread-sidebar").focused(), Some(false));
+        assert_eq!(window.find("proofread-main-area").focused(), Some(false));
 
-        // Both panes are tab stops, so the keyboard can move the focus
-        // without a pointer.
+        // Every region is a tab stop, in reading order: sidebar, list column,
+        // main area. The keyboard reaches each without a pointer.
+        window.press("shift-tab", cx);
+        assert_eq!(
+            window.find("proofread-sidebar").focused(),
+            Some(true),
+            "shift-tab moves focus to the sidebar"
+        );
+        window.press("tab", cx);
+        assert_eq!(window.find("proofread-list-column").focused(), Some(true));
         window.press("tab", cx);
         assert_eq!(
-            window.find("proofread-detail-pane").focused(),
+            window.find("proofread-main-area").focused(),
             Some(true),
-            "tab moves focus to the detail pane"
+            "tab moves focus on to the main area"
         );
-        assert_eq!(window.find("proofread-history-pane").focused(), Some(false));
+        assert_eq!(window.find("proofread-list-column").focused(), Some(false));
 
         window.press("shift-tab", cx);
         assert_eq!(
-            window.find("proofread-history-pane").focused(),
+            window.find("proofread-list-column").focused(),
             Some(true),
-            "shift-tab returns focus to the history pane"
+            "shift-tab returns focus to the list column"
         );
 
         // Pointer focus is explicit too.
-        window.click("proofread-detail-pane", cx);
+        window.click("proofread-main-area", cx);
         assert_eq!(
-            window.find("proofread-detail-pane").focused(),
+            window.find("proofread-main-area").focused(),
             Some(true),
-            "clicking a pane focuses that pane"
+            "clicking a region focuses that region"
+        );
+        window.click("proofread-sidebar", cx);
+        assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn every_region_has_an_accessible_name(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for (id, name) in [
+            ("proofread-sidebar", "Repository sidebar"),
+            ("proofread-list-column", "History"),
+            ("proofread-main-area", "Details"),
+        ] {
+            let region = window.find(id);
+            assert_eq!(region.role(), Some(gpui_kit::Role::Region), "{id}");
+            assert_eq!(region.label(), Some(name), "{id}");
+        }
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn ctrl_b_and_a_control_hide_and_show_the_sidebar(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(region_shown(window, "proofread-sidebar"));
+        let main_with_sidebar = pane_width(window, "proofread-main-area");
+        assert_eq!(
+            window.find("proofread-sidebar-toggle").label(),
+            Some("Hide the repository sidebar")
+        );
+
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+        assert!(
+            !region_shown(window, "proofread-sidebar"),
+            "Ctrl+B hides the sidebar"
+        );
+        assert!(
+            pane_width(window, "proofread-main-area") > main_with_sidebar,
+            "the room the sidebar had goes to the main area"
+        );
+        assert_eq!(
+            window.find("proofread-sidebar-toggle").label(),
+            Some("Show the repository sidebar"),
+            "the control says what it will do"
+        );
+
+        window.click("proofread-sidebar-toggle", cx);
+        window.render_frame(cx);
+        assert!(
+            region_shown(window, "proofread-sidebar"),
+            "the control shows the sidebar again"
+        );
+        assert_eq!(pane_width(window, "proofread-main-area"), main_with_sidebar);
+
+        window.click("proofread-sidebar-toggle", cx);
+        window.render_frame(cx);
+        assert!(
+            !region_shown(window, "proofread-sidebar"),
+            "the control hides it too"
+        );
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+        assert!(
+            region_shown(window, "proofread-sidebar"),
+            "Ctrl+B shows it again"
+        );
+    })
+    .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn hiding_the_sidebar_does_not_strand_the_keyboard(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-sidebar", cx);
+        assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
+
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+        assert!(!region_shown(window, "proofread-sidebar"));
+        assert_eq!(
+            window.find("proofread-list-column").focused(),
+            Some(true),
+            "focus is still in a region that is on screen"
         );
     })
     .expect("render the Proofread window");

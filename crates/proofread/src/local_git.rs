@@ -2054,18 +2054,6 @@ impl LocalGit {
 
 impl EventEmitter<LocalGitEvent> for LocalGit {}
 
-/// The short human form of a full ref name.
-///
-/// The full name stays the identity; this is only what the chrome shows for a
-/// ref whose catalog entry is not loaded (yet).
-pub(crate) fn ref_display_name(full_name: &str) -> String {
-    full_name
-        .strip_prefix("refs/heads/")
-        .or_else(|| full_name.strip_prefix("refs/remotes/"))
-        .unwrap_or(full_name)
-        .to_owned()
-}
-
 /// A short statement of what `HEAD` names, for the chrome band.
 ///
 /// The checkout's branch is shown beside — never instead of — the repository's
