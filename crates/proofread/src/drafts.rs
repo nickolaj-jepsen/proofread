@@ -163,6 +163,12 @@ impl DraftStore {
                 .into_iter()
                 .filter_map(|(token, text)| Some((Destination::from_token(&token)?, text))),
         );
+        draft.set_verdict(
+            document
+                .verdict
+                .as_deref()
+                .and_then(proofread_review::Verdict::from_token),
+        );
         Some(draft)
     }
 
@@ -348,6 +354,9 @@ struct Document {
     /// The summary being written for each destination.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     summaries: BTreeMap<String, String>,
+    /// The verdict chosen for the forge's review, by token. Absent until chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verdict: Option<String>,
     /// The number the next plugin run gets. Absent until a plugin has run.
     #[serde(default = "first_run", skip_serializing_if = "is_first_run")]
     next_run: u64,
@@ -806,6 +815,7 @@ impl Document {
                 .saved_summaries()
                 .map(|(destination, text)| (destination.token().to_owned(), text.to_owned()))
                 .collect(),
+            verdict: draft.verdict().map(|verdict| verdict.token().to_owned()),
             next_run: draft.next_run_number(),
             runs: draft
                 .runs()
@@ -1633,6 +1643,36 @@ mod tests {
             .unwrap()
             .unwrap()
             .path()
+    }
+
+    #[test]
+    fn the_verdict_survives_and_an_older_file_loads_with_none() {
+        let dir = TempDir::new().unwrap();
+        let store = store(&dir);
+        let mut saved = draft("main..topic");
+        store.save(&saved).unwrap();
+        let path = store.file(&saved.key());
+        assert!(
+            !std::fs::read_to_string(&path).unwrap().contains("verdict"),
+            "a draft with no verdict writes no such key"
+        );
+        assert_eq!(store.load(&saved.key()).verdict(), None);
+
+        saved.set_verdict(Some(proofread_review::Verdict::RequestChanges));
+        store.save(&saved).unwrap();
+        let loaded = store.load(&saved.key());
+        assert_eq!(
+            loaded.verdict(),
+            Some(proofread_review::Verdict::RequestChanges)
+        );
+        assert_eq!(loaded, saved);
+
+        // A token this build does not know is no verdict.
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        value["verdict"] = serde_json::json!("abstain");
+        std::fs::write(&path, value.to_string()).unwrap();
+        assert_eq!(store.load(&saved.key()).verdict(), None);
     }
 
     #[test]

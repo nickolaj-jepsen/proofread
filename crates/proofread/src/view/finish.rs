@@ -318,6 +318,21 @@ impl Proofread {
         self.review.submission.typing_pending = false;
         self.review.submission.hold = false;
         self.review.submission.destination = destination;
+        // The verdict kept with the draft comes back, unless the provider no
+        // longer offers it: none is chosen for the reviewer.
+        if self.review.submission.verdict.is_none() {
+            let kept = self
+                .review
+                .findings
+                .draft()
+                .and_then(|draft| draft.verdict());
+            self.review.submission.verdict = kept.filter(|verdict| {
+                self.extensions
+                    .read(cx)
+                    .forge_submit_support()
+                    .is_ok_and(|offered| offered.contains(verdict))
+            });
+        }
         self.reset_handoff(cx);
         self.review.findings.ledger_mut().reload();
         self.extensions
@@ -400,6 +415,7 @@ impl Proofread {
             return;
         }
         self.review.submission.verdict = Some(verdict);
+        self.review.findings.set_verdict(Some(verdict));
         self.review.submission.problem = None;
         self.review.submission.hold = false;
         self.review.submission.accepted = None;
@@ -722,6 +738,7 @@ impl Proofread {
                     // does not send them again by default.
                     self.review.findings.settle_send_again(&ids);
                     let _ = self.review.findings.set_summary("");
+                    self.review.findings.set_verdict(None);
                     if let Some(panel) = &self.review.submission.panel {
                         panel
                             .summary

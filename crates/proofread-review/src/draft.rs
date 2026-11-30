@@ -27,6 +27,7 @@ use crate::id::{
     ComparisonId, DraftId, FileId, FindingId, ReviewId, ReviewKey, ReviewSourceId, SnapshotId,
 };
 use crate::run::{MAX_DETAILED_RUNS, MAX_RUNS, RunRecord, RunUndone};
+use crate::submission::Verdict;
 
 /// The most characters one finding may hold.
 pub const MAX_FINDING_CHARS: usize = 8_000;
@@ -607,6 +608,8 @@ pub struct ReviewDraft {
     send_again: BTreeSet<FindingId>,
     /// The summary the reviewer is writing for each destination.
     summaries: BTreeMap<Destination, String>,
+    /// The verdict the reviewer chose for the forge's review, if any.
+    verdict: Option<Verdict>,
     /// The next run's number within this review.
     next_run: u64,
     /// What each background run of a plugin did, oldest first.
@@ -634,6 +637,7 @@ impl ReviewDraft {
             left_out: BTreeMap::new(),
             send_again: BTreeSet::new(),
             summaries: BTreeMap::new(),
+            verdict: None,
             next_run: 1,
             runs: Vec::new(),
             contributed: Vec::new(),
@@ -1083,6 +1087,16 @@ impl ReviewDraft {
             self.summaries.insert(destination, text);
         }
         Ok(())
+    }
+
+    /// The verdict the reviewer chose for the forge's review, if they did.
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.verdict
+    }
+
+    /// Keep the verdict chosen for the forge's review, or none.
+    pub fn set_verdict(&mut self, verdict: Option<Verdict>) {
+        self.verdict = verdict;
     }
 
     /// The words kept for `place` that were never saved as a finding.
@@ -1669,6 +1683,16 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn the_verdict_is_none_until_chosen_and_can_be_cleared() {
+        let mut draft = draft();
+        assert_eq!(draft.verdict(), None);
+        draft.set_verdict(Some(Verdict::Approve));
+        assert_eq!(draft.verdict(), Some(Verdict::Approve));
+        draft.set_verdict(None);
+        assert_eq!(draft.verdict(), None);
     }
 
     #[test]

@@ -570,6 +570,15 @@ impl Findings {
         Ok(())
     }
 
+    /// Keep the verdict chosen for the forge's review, or none, and keep the
+    /// draft.
+    pub(crate) fn set_verdict(&mut self, verdict: Option<proofread_review::Verdict>) {
+        if let Some(draft) = self.draft.as_mut() {
+            draft.set_verdict(verdict);
+            self.keep();
+        }
+    }
+
     /// The number of the next plugin run of the open review, kept so it is never
     /// handed out twice.
     pub(crate) fn take_run_number(&mut self) -> Option<u64> {

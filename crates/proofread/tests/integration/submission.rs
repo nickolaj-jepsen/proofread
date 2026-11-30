@@ -1656,9 +1656,7 @@ fn a_provider_that_does_not_submit_reviews_says_so_instead_of_offering_to(cx: &m
 // ---------------------------------------------------------------------------
 
 #[gpui_kit::test]
-fn the_selection_and_the_summary_survive_a_restart_and_the_verdict_is_chosen_again(
-    cx: &mut TestAppContext,
-) {
+fn the_selection_and_the_summary_survive_a_restart(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
     let Reviewer {
         github,
@@ -1687,11 +1685,6 @@ fn the_selection_and_the_summary_survive_a_restart_and_the_verdict_is_chosen_aga
     restarted
         .update_window(handle, |_, window, _| {
             assert_eq!(summary_of(window), "A summary to keep\nacross a restart.");
-            assert_eq!(
-                label_of(window, "proofread-finish-verdict-label").as_deref(),
-                Some("Verdict: none chosen yet"),
-                "a verdict is chosen each time, never carried over"
-            );
             assert_eq!(
                 window.find("proofread-finish-tick/finding-1").checked(),
                 Some(false),
@@ -3760,4 +3753,122 @@ fn card_text(window: &gpui_kit::Window, id: &str) -> String {
         }
     }
     text
+}
+
+/// The verdict is kept with the draft, like the summary and the ticks.
+mod verdict_kept {
+    use super::*;
+
+    fn verdict_words(window: &gpui_kit::Window) -> String {
+        label_of(window, "proofread-finish-verdict-label").unwrap_or_default()
+    }
+
+    #[gpui_kit::test]
+    fn a_chosen_verdict_is_chosen_again_after_a_restart_and_the_send_button_names_it(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([pull_request()]);
+        let Reviewer {
+            github,
+            handle,
+            environment,
+            ..
+        } = reviewer(cx, github, None);
+        write_line(cx, handle, FIRST);
+        prepare(cx, handle, "request-changes", None);
+        close_dialog(cx, handle);
+
+        let (mut restarted, handle) = restart(cx, &environment);
+        begin_submission(&mut restarted, handle);
+        restarted
+            .update_window(handle, |_, window, _| {
+                assert_eq!(
+                    window
+                        .find("proofread-finish-verdict/request-changes")
+                        .label(),
+                    Some("Verdict: Request changes, chosen")
+                );
+                assert!(
+                    window
+                        .find("proofread-finish-send")
+                        .label()
+                        .unwrap()
+                        .contains("Request changes"),
+                    "{:?}",
+                    window.find("proofread-finish-send").label()
+                );
+            })
+            .unwrap();
+        assert!(github.writes().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_with_no_verdict_chosen_opens_with_none(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()]);
+        let Reviewer {
+            github: _github,
+            handle,
+            environment,
+            ..
+        } = reviewer(cx, github, None);
+        write_line(cx, handle, FIRST);
+        begin_submission(cx, handle);
+        close_dialog(cx, handle);
+
+        let (mut restarted, handle) = restart(cx, &environment);
+        begin_submission(&mut restarted, handle);
+        restarted
+            .update_window(handle, |_, window, _| {
+                assert_eq!(verdict_words(window), "Verdict: none chosen yet");
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_verdict_the_provider_no_longer_offers_is_not_restored_as_chosen(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()]);
+        let Reviewer {
+            github: _github,
+            handle,
+            environment,
+            ..
+        } = reviewer(cx, github, None);
+        write_line(cx, handle, FIRST);
+        prepare(cx, handle, "approve", None);
+        close_dialog(cx, handle);
+
+        let environment = environment.with_github_verdicts("[\"comment\"]");
+        let (mut restarted, handle) = restart(cx, &environment);
+        begin_submission(&mut restarted, handle);
+        restarted
+            .update_window(handle, |_, window, _| {
+                assert_eq!(verdict_words(window), "Verdict: none chosen yet");
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn after_a_review_was_sent_the_verdict_and_the_summary_are_not_kept(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()]);
+        let Reviewer {
+            github: _github,
+            handle,
+            environment,
+            ..
+        } = reviewer(cx, github, None);
+        write_line(cx, handle, FIRST);
+        prepare(cx, handle, "comment", Some("Sent words."));
+        preview(cx, handle);
+        confirm(cx, handle);
+        close_dialog(cx, handle);
+
+        let (mut restarted, handle) = restart(cx, &environment);
+        begin_submission(&mut restarted, handle);
+        restarted
+            .update_window(handle, |_, window, _| {
+                assert_eq!(verdict_words(window), "Verdict: none chosen yet");
+                assert_eq!(summary_of(window), "");
+            })
+            .unwrap();
+    }
 }
