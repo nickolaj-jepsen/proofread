@@ -617,10 +617,10 @@ fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is
             assert_chrome_reachable(
                 window,
                 &[
-                    "proofread-files-view-continuous",
-                    "proofread-files-view-single",
-                    "proofread-diff-layout-unified",
-                    "proofread-diff-layout-split",
+                    "proofread-narrow-file-picker",
+                    "proofread-narrow-findings",
+                    "proofread-narrow-threads",
+                    "proofread-narrow-overflow",
                     "proofread-next-change",
                 ],
             );
@@ -906,14 +906,14 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
     })
     .expect("the laptop window");
 
-    // Zoomed in, the list keeps its column only while the diff keeps its width;
-    // past that the diff takes the window.
+    // Zoomed in, the list keeps its column only while it and a diff of useful
+    // width both fit after the sidebar; past that the diff takes the window.
     let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
     // The cut-off is measured with the sidebar beside the list, as a reviewer
     // who keeps it shown has it; a review collapses it by default.
     cx.update_window(handle, |_, window, cx| window.press("ctrl-b", cx))
         .expect("show the sidebar");
-    for (base_font, list_stays) in [(16., true), (20., false), (24., false)] {
+    for base_font in [16., 20., 24.] {
         cx.update(|cx| {
             gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(base_font))
         });
@@ -921,15 +921,24 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
             window.render_frame(cx);
             window.render_frame(cx);
             let diff = window.find("proofread-main-area").bounds();
+            let sidebar = window.find("proofread-sidebar").bounds().size.width;
+            let room = window.viewport_size().width - sidebar;
+            let fits = room.as_f32() >= base_font * (15. + 36.) + 1.;
+            let gives_way = room.as_f32() <= base_font * (15. + 36.) - 1.;
+            assert!(fits || gives_way, "the zooms are away from the cut-off");
             assert_eq!(
                 window.try_find("proofread-list-column").is_some(),
-                list_stays,
-                "at {base_font}px the list is {}",
-                if list_stays { "kept" } else { "given up" }
+                fits,
+                "at {base_font}px the list is {}: {room:?} of room",
+                if fits { "kept" } else { "given up" }
             );
             assert!(
-                diff.size.width >= px(36. * base_font),
-                "at {base_font}px the diff keeps 36rem: {diff:?}"
+                diff.size.width >= px(36. * base_font) || !fits,
+                "at {base_font}px the diff keeps 36rem beside the list: {diff:?}"
+            );
+            assert!(
+                diff.size.width >= room - px(2.) || fits,
+                "at {base_font}px the diff takes all the room the sidebar leaves: {diff:?}"
             );
         })
         .expect("the zoomed laptop window");
@@ -3022,10 +3031,21 @@ mod one_file_at_a_time {
             );
         }
         assert_eq!(
-            label_of(window, "proofread-selected-path").as_deref(),
+            shown_path(window).as_deref(),
             Some(own),
             "{when}: the header names the file whose lines are on screen"
         );
+    }
+
+    /// The path the bar names as the file on screen: its own path beside the
+    /// list, and in a narrow window the file picker button's accessible name
+    /// ("Go to file · docs/handbook.md · file 3/9").
+    fn shown_path(window: &Window) -> Option<String> {
+        label_of(window, "proofread-selected-path").or_else(|| {
+            let name = label_of(window, "proofread-narrow-file-picker")?;
+            let named = name.strip_prefix("Go to file · ")?;
+            Some(named.split(" · file ").next()?.to_owned())
+        })
     }
 
     /// Hand the keyboard to the diff, as Escape and Enter do from anywhere.
@@ -3703,5 +3723,733 @@ mod continuous_scroll {
             );
         })
         .expect("scrolled up");
+    }
+}
+
+/// The narrow window: a review whose list column has given its place to the
+/// diff, at the minimum size and zoomed.
+mod narrow_window {
+    use super::*;
+
+    /// The base fonts the tests zoom through. The minimum window is in rems, so
+    /// it grows with them.
+    const ZOOMS: [f32; 3] = [15., 18., 22.];
+
+    fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("render");
+        }
+    }
+
+    fn zoom(cx: &mut TestAppContext, base_font: f32) {
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(base_font))
+        });
+    }
+
+    fn at_minimum(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        let minimum = cx.update(|cx| proofread::min_window_size(cx));
+        cx.simulate_window_resize(handle, minimum);
+        settle_frames(cx, handle);
+    }
+
+    /// Draw frames while the Kit's sheet slides in; it is where it stays once it
+    /// has, and its controls are only on screen then.
+    fn slide_in(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        for _ in 0..4 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("render");
+        }
+    }
+
+    /// Press a control of the narrow bar by pointer and let the frame draw.
+    fn press_bar(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &'static str) {
+        cx.update_window(handle, |_, window, cx| {
+            window.click(id, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .expect("press a control of the bar");
+        slide_in(cx, handle);
+    }
+
+    /// Choose an entry of the bar's overflow menu by its words.
+    fn choose_overflow(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-narrow-overflow", cx);
+            window.render_frame(cx);
+            let entry = window
+                .find_all_by_label(words)
+                .into_iter()
+                .find(|entry| entry.visible())
+                .unwrap_or_else(|| panic!("an entry of the overflow menu named `{words}`"));
+            click_element(window, &entry, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .expect("choose from the overflow menu");
+        slide_in(cx, handle);
+    }
+
+    /// Every region and the bar lie inside the window: it never scrolls as a
+    /// whole and nothing is cut off at its edge.
+    fn assert_inside_the_window(window: &Window, when: &str) {
+        let viewport = window.viewport_size();
+        for id in [
+            "proofread-titlebar",
+            "proofread-workspace",
+            "proofread-main-area",
+            "proofread-detail-caption",
+        ] {
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.left() >= px(-1.)
+                    && bounds.right() <= viewport.width + px(1.)
+                    && bounds.bottom() <= viewport.height + px(1.),
+                "{when}: {id} lies inside the window: {bounds:?} in {viewport:?}"
+            );
+        }
+        if let Some(header) = window.try_find("proofread-review-header") {
+            assert!(
+                header.bounds().right() <= viewport.width + px(1.),
+                "{when}: the review header lies inside the window"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_column_gives_way_exactly_when_it_and_a_useful_diff_no_longer_fit(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
+        let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
+        // The sidebar, shown or hidden, takes its width off the room first.
+        for show_sidebar in [false, true] {
+            if show_sidebar {
+                cx.update_window(handle, |_, window, cx| window.press("ctrl-b", cx))
+                    .expect("show the sidebar");
+            }
+            for base_font in ZOOMS {
+                zoom(cx, base_font);
+                // The column's minimum and the diff's useful width, in rems.
+                let needed = base_font * (15. + 36.);
+                for beyond in [-24., -3., 3., 24., 200.] {
+                    let sidebar = if show_sidebar {
+                        cx.update_window(handle, |_, window, _| {
+                            window
+                                .try_find("proofread-sidebar")
+                                .map_or(0., |sidebar| sidebar.bounds().size.width.as_f32())
+                        })
+                        .expect("measure the sidebar")
+                    } else {
+                        0.
+                    };
+                    let width = (needed + sidebar + beyond).max(50. * base_font);
+                    cx.simulate_window_resize(handle, size(px(width), px(900.)));
+                    settle_frames(cx, handle);
+                    cx.update_window(handle, |_, window, _| {
+                        let rem = window.rem_size().as_f32();
+                        let sidebar = window
+                            .try_find("proofread-sidebar")
+                            .map_or(0., |sidebar| sidebar.bounds().size.width.as_f32());
+                        let room = window.viewport_size().width.as_f32() - sidebar;
+                        let when =
+                            format!("at {base_font}px, {width}px wide, sidebar {show_sidebar}");
+                        let diff = window.find("proofread-main-area").bounds();
+                        if room >= needed {
+                            let list = window
+                                .try_find("proofread-list-column")
+                                .unwrap_or_else(|| {
+                                    panic!("{when}: room {room} of {needed}: the column is kept")
+                                })
+                                .bounds();
+                            assert!(
+                                list.size.width.as_f32() >= rem * 15. - 1.
+                                    && diff.size.width.as_f32() >= rem * 36. - 1.
+                                    && list.right() <= diff.left() + px(1.),
+                                "{when}: both regions fit: {list:?} beside {diff:?}"
+                            );
+                            assert!(window.try_find("proofread-narrow-file-picker").is_none());
+                        } else {
+                            assert!(
+                                window.try_find("proofread-list-column").is_none(),
+                                "{when}: the column gives way"
+                            );
+                            assert!(
+                                diff.size.width.as_f32() >= room - 2.,
+                                "{when}: the diff has all the room the sidebar leaves: {diff:?}"
+                            );
+                            assert!(window.find("proofread-narrow-file-picker").visible());
+                        }
+                        assert_inside_the_window(window, &when);
+                    })
+                    .expect("measure the regions");
+                }
+            }
+            zoom(cx, 16.);
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("restore");
+        }
+        cx.update(|cx| gpui_kit::component::Theme::update(cx, |t| t.font_size = default_font));
+    }
+
+    /// "file 3/9" and what follows, as the picker button says it.
+    fn picker_words(window: &Window) -> String {
+        label_of(window, "proofread-narrow-file-picker").unwrap_or_default()
+    }
+
+    /// The file number the picker button names.
+    fn file_number(window: &Window) -> usize {
+        let words = picker_words(window);
+        let after = words
+            .split(" · file ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("a file position in `{words}`"));
+        after
+            .split('/')
+            .next()
+            .and_then(|number| number.parse().ok())
+            .unwrap_or_else(|| panic!("a number in `{words}`"))
+    }
+
+    fn overlap(
+        a: gpui_kit::Bounds<gpui_kit::Pixels>,
+        b: gpui_kit::Bounds<gpui_kit::Pixels>,
+    ) -> bool {
+        a.left() < b.right() - px(1.)
+            && b.left() < a.right() - px(1.)
+            && a.top() < b.bottom() - px(1.)
+            && b.top() < a.bottom() - px(1.)
+    }
+
+    #[gpui_kit::test]
+    fn the_narrow_review_header_has_two_rows_and_nothing_is_clipped_or_drawn_over_another(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-review-header-state").is_none(),
+                "beside the list the header is one row"
+            );
+        })
+        .expect("the wide header");
+        let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
+        for base_font in [16., 20.] {
+            zoom(cx, base_font);
+            at_minimum(cx, handle);
+            cx.update_window(handle, |_, window, _| {
+                let header = window.find("proofread-review-header").bounds();
+                let title = window.find("proofread-review-header-title").bounds();
+                let state = window.find("proofread-review-header-state").bounds();
+                assert!(
+                    state.top() >= title.bottom() - px(1.),
+                    "two rows: {title:?} above {state:?}"
+                );
+                let controls = [
+                    "proofread-branch-title",
+                    "proofread-finish-review",
+                    "proofread-branch-target",
+                    "proofread-branch-feature",
+                    "proofread-revision-update",
+                ];
+                for id in controls {
+                    let bounds = window.find(id).bounds();
+                    assert!(
+                        bounds.left() >= header.left()
+                            && bounds.right() <= header.right() + px(1.)
+                            && bounds.top() >= header.top()
+                            && bounds.bottom() <= header.bottom() + px(1.),
+                        "at {base_font}px {id} lies inside the header: {bounds:?} in {header:?}"
+                    );
+                    assert!(
+                        bounds.size.height >= px(10.) && bounds.size.width >= px(10.),
+                        "{id} keeps a size: {bounds:?}"
+                    );
+                }
+                for (i, a) in controls.iter().enumerate() {
+                    for b in &controls[i + 1..] {
+                        assert!(
+                            !overlap(window.find(*a).bounds(), window.find(*b).bounds()),
+                            "at {base_font}px {a} is not drawn over {b}"
+                        );
+                    }
+                }
+                assert_inside_the_window(window, "the narrow header");
+            })
+            .expect("measure the header");
+        }
+        cx.update(|cx| gpui_kit::component::Theme::update(cx, |t| t.font_size = default_font));
+    }
+
+    #[gpui_kit::test]
+    fn the_file_picker_button_names_the_file_and_its_position_and_opens_the_files(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
+        at_minimum(cx, handle);
+        let first = cx
+            .update_window(handle, |_, window, _| {
+                let words = picker_words(window);
+                assert!(
+                    words.starts_with("Go to file · ") && words.contains(" · file 1/"),
+                    "{words}"
+                );
+                assert!(
+                    window.find("proofread-narrow-file-key").visible(),
+                    "the key that opens it is on it"
+                );
+                words
+            })
+            .expect("the picker button");
+        // Ctrl+G and the button open the same files.
+        cx.update_window(handle, |_, window, cx| {
+            window.press("ctrl-g", cx);
+            window.render_frame(cx);
+            assert!(
+                support::picker_input(window).is_some(),
+                "Ctrl+G opens the files"
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .expect("Ctrl+G");
+        settle_until(cx, handle, |window, _| {
+            support::picker_input(window).is_none()
+        });
+        press_bar(cx, handle, "proofread-narrow-file-picker");
+        cx.update_window(handle, |_, window, cx| {
+            assert!(
+                support::picker_input(window).is_some(),
+                "the button opens the files"
+            );
+            window.input("guide", cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+        })
+        .expect("choose a file");
+        settle_until(cx, handle, |window, _| {
+            support::picker_input(window).is_none()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let words = picker_words(window);
+            assert_ne!(words, first, "the button names the file that was chosen");
+            assert!(words.contains("guide.txt"), "{words}");
+            // Marking it reviewed moves the count in the words.
+            let before = words.clone();
+            window.press("r", cx);
+            window.render_frame(cx);
+            assert_ne!(picker_words(window), before);
+            assert!(
+                picker_words(window).contains(" reviewed"),
+                "{}",
+                picker_words(window)
+            );
+        })
+        .expect("the button follows the reading");
+    }
+
+    #[gpui_kit::test]
+    fn the_overflow_menu_holds_the_switches_commits_plugin_runs_and_the_branch_details(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
+        at_minimum(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-narrow-overflow", cx);
+            window.render_frame(cx);
+            let seen: Vec<String> = window
+                .find_all_by_label("Continuous")
+                .iter()
+                .chain(window.find_all_by_label("Single file").iter())
+                .chain(window.find_all_by_label("Unified").iter())
+                .chain(window.find_all_by_label("Commits").iter())
+                .chain(window.find_all_by_label("Plugin runs").iter())
+                .filter(|entry| entry.visible())
+                .filter_map(|entry| entry.label().map(str::to_owned))
+                .collect();
+            for wanted in [
+                "Continuous",
+                "Single file",
+                "Unified",
+                "Commits",
+                "Plugin runs",
+            ] {
+                assert!(
+                    seen.iter().any(|label| label == wanted),
+                    "`{wanted}` in {seen:?}"
+                );
+            }
+            let labels: Vec<String> = window
+                .find_all_by_label("Target main: ")
+                .iter()
+                .map(|entry| entry.label().unwrap_or_default().to_owned())
+                .collect();
+            let _ = labels;
+            assert!(
+                window
+                    .find_all_by_role(Role::MenuItem)
+                    .iter()
+                    .filter_map(|entry| entry.label())
+                    .any(|label| label.starts_with("Target main: ")),
+                "the branch details are whole in the menu"
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .expect("the overflow menu");
+        // The reading choices work from the menu, and the keys flip them back.
+        choose_overflow(cx, handle, "Single file");
+        cx.update_window(handle, |_, window, cx| {
+            assert!(
+                window
+                    .find_all_by_label("Collapse docs/handbook.md")
+                    .is_empty()
+                    || file_number(window) >= 1
+            );
+            window.press("o", cx);
+            window.render_frame(cx);
+        })
+        .expect("the keys keep working");
+        // Commits opens over the diff, and Esc closes it again.
+        choose_overflow(cx, handle, "Commits");
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.find("proofread-branch-commits").visible());
+            assert!(window.find("proofread-list-column").visible());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("proofread-branch-commits").is_none(),
+                "Esc closes the list"
+            );
+            assert_eq!(
+                window.find("proofread-main-area").focused(),
+                Some(true),
+                "and the keyboard is with the diff"
+            );
+        })
+        .expect("Commits over the diff");
+    }
+
+    /// Write a finding on the file at the reading position, as a reviewer does:
+    /// Shift+C, the words, Ctrl+Enter.
+    fn write_file_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+        cx.update_window(handle, |_, window, cx| {
+            window.press("shift-c", cx);
+            window.render_frame(cx);
+            window.input(words, cx);
+            window.render_frame(cx);
+            window.press("ctrl-enter", cx);
+            window.render_frame(cx);
+        })
+        .expect("write a finding");
+        settle_frames(cx, handle);
+    }
+
+    #[gpui_kit::test]
+    fn the_findings_button_counts_opens_the_list_over_the_diff_and_choosing_closes_and_scrolls(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
+        at_minimum(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-narrow-findings").as_deref(),
+                Some("Findings · 0")
+            );
+        })
+        .expect("no findings yet");
+        // A finding on the first file, then the reading moves on to the fourth.
+        write_file_finding(cx, handle, "Rename this module.");
+        cx.update_window(handle, |_, window, cx| {
+            for _ in 0..3 {
+                window.press("]", cx);
+                window.render_frame(cx);
+            }
+        })
+        .expect("move on");
+        let before = cx
+            .update_window(handle, |_, window, _| {
+                assert_eq!(
+                    label_of(window, "proofread-narrow-findings").as_deref(),
+                    Some("Findings · 1"),
+                    "the count is on the button"
+                );
+                file_number(window)
+            })
+            .expect("the count");
+        press_bar(cx, handle, "proofread-narrow-findings");
+        cx.update_window(handle, |_, window, _| {
+            let rows = support::finding_rows(window);
+            assert_eq!(
+                rows.len(),
+                1,
+                "the list over the diff holds the finding: {rows:?}"
+            );
+            assert!(rows[0].1.contains("Rename this module."), "{rows:?}");
+            let list = window.find("proofread-list-column").bounds();
+            assert!(
+                list.right() <= window.viewport_size().width && list.size.width > px(100.),
+                "the list is on screen: {list:?}"
+            );
+        })
+        .expect("the list is open");
+        cx.update_window(handle, |_, window, cx| {
+            let row = window
+                .find_all_by_role(Role::ListItem)
+                .into_iter()
+                .find(|row| row.visible() && row.label().is_some_and(|l| l.contains("Rename this")))
+                .expect("the finding's row");
+            click_element(window, &row, cx);
+            window.render_frame(cx);
+        })
+        .expect("choose the finding");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                support::finding_rows(window).is_empty(),
+                "choosing closed the list"
+            );
+            assert_eq!(window.find("proofread-main-area").focused(), Some(true));
+            assert_ne!(
+                file_number(window),
+                before,
+                "the diff went to the finding's file"
+            );
+            assert_eq!(file_number(window), 1);
+        })
+        .expect("scrolled to the finding");
+    }
+
+    #[gpui_kit::test]
+    fn a_list_over_the_diff_takes_the_keyboard_and_escape_gives_it_back(cx: &mut TestAppContext) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
+        at_minimum(cx, handle);
+        press_bar(cx, handle, "proofread-narrow-findings");
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(
+                window.find("proofread-list-column").focused(),
+                Some(true),
+                "the list has the keyboard"
+            );
+            // The same list column: its tabs reach the files, which step by Down.
+            window.within("proofread-list-tabs").click(0, cx);
+            window.render_frame(cx);
+        })
+        .expect("the list has the keyboard");
+        settle_frames(cx, handle);
+        let first = cx
+            .update_window(handle, |_, window, cx| {
+                let first = file_number(window);
+                window.press("down", cx);
+                window.render_frame(cx);
+                assert_eq!(
+                    file_number(window),
+                    first + 1,
+                    "Down steps the files in the list"
+                );
+                first
+            })
+            .expect("step in the list");
+        // n and ] keep their meaning there, and Enter goes into the diff, closing it.
+        cx.update_window(handle, |_, window, cx| {
+            window.press("]", cx);
+            window.render_frame(cx);
+            assert_eq!(file_number(window), first + 2);
+            window.press("enter", cx);
+            window.render_frame(cx);
+        })
+        .expect("Enter");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-list-column").is_none(),
+                "Enter closes the list"
+            );
+            assert_eq!(window.find("proofread-main-area").focused(), Some(true));
+        })
+        .expect("in the diff");
+        press_bar(cx, handle, "proofread-narrow-threads");
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.find("proofread-list-column").visible());
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .expect("Escape");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-list-column").is_none(),
+                "Esc closes the list"
+            );
+            assert_eq!(window.find("proofread-main-area").focused(), Some(true));
+        })
+        .expect("back in the diff");
+    }
+
+    #[gpui_kit::test]
+    fn every_single_key_does_the_same_in_a_narrow_window(cx: &mut TestAppContext) {
+        let fixture = reader_repo();
+        let handle = review_reader_repo(cx, &fixture);
+        at_minimum(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            // The diff has the keyboard in a window with no list beside it.
+            window.click("proofread-main-area-header", cx);
+            let total = change_position(window);
+            assert!(total.starts_with("Change 1 of"), "{total}");
+            window.press("n", cx);
+            window.render_frame(cx);
+            let second = change_position(window);
+            window.press("p", cx);
+            window.render_frame(cx);
+            assert_ne!(second, change_position(window), "n and p step the changes");
+            let file = file_number(window);
+            window.press("]", cx);
+            window.render_frame(cx);
+            assert_eq!(file_number(window), file + 1, "] steps to the next file");
+            window.press("[", cx);
+            window.render_frame(cx);
+            assert_eq!(file_number(window), file, "[ steps back");
+            // r marks Reviewed and goes on; u takes the mark away.
+            window.press("r", cx);
+            window.render_frame(cx);
+            assert_eq!(file_number(window), file + 1, "r goes to the next file");
+            assert!(
+                picker_words(window).contains("1 reviewed"),
+                "{}",
+                picker_words(window)
+            );
+            window.press("[", cx);
+            window.press("u", cx);
+            window.render_frame(cx);
+            assert!(
+                picker_words(window).contains("0 reviewed"),
+                "{}",
+                picker_words(window)
+            );
+        })
+        .expect("n p [ ] r u");
+        // c and Shift+C write on the line and on the file; Esc keeps the words.
+        cx.update_window(handle, |_, window, cx| {
+            // Choose a changed line by its line number, as a reviewer does.
+            let number = window
+                .find_all_by_label("Select Modified line 3")
+                .into_iter()
+                .find(|element| element.visible())
+                .expect("the line number of a changed line");
+            let center = number.bounds().center();
+            window.pointer_down(center, MouseButton::Left, cx);
+            window.pointer_up(center, MouseButton::Left, cx);
+            window.render_frame(cx);
+            window.press("c", cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find_all_by_role(Role::MultilineTextInput)
+                    .iter()
+                    .any(|input| input.label() == Some("Finding text")),
+                "c opens the composer"
+            );
+            window.input("A note on the line.", cx);
+            window.press("ctrl-enter", cx);
+            window.render_frame(cx);
+        })
+        .expect("c");
+        let written_on = cx
+            .update_window(handle, |_, window, _| file_number(window))
+            .expect("the file");
+        write_file_finding(cx, handle, "A note on the file.");
+        cx.update_window(handle, |_, window, cx| {
+            // f goes to the finding without the list open; e edits the one on
+            // the selected line.
+            window.press("]", cx);
+            window.press("f", cx);
+            window.render_frame(cx);
+            // The file's own finding comes first, then the one on its line.
+            window.press("f", cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("proofread-list-column").is_none(),
+                "f needs no list"
+            );
+            assert_eq!(file_number(window), written_on, "f goes to the finding");
+            let number = window
+                .find_all_by_label("Select Modified line 3")
+                .into_iter()
+                .find(|element| element.visible())
+                .expect("the changed line's number");
+            let center = number.bounds().center();
+            window.pointer_down(center, MouseButton::Left, cx);
+            window.pointer_up(center, MouseButton::Left, cx);
+            window.render_frame(cx);
+            window.press("e", cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find_all_by_role(Role::MultilineTextInput)
+                    .iter()
+                    .any(|input| input.value() == Some("A note on the line.")),
+                "e edits the finding on the selected line"
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+            // v and o flip the choices the overflow menu shows.
+            window.press("o", cx);
+            window.render_frame(cx);
+            window.press("v", cx);
+            window.render_frame(cx);
+        })
+        .expect("f e o v");
+        // s opens Finish review over the window; Esc closes it.
+        cx.update_window(handle, |_, window, cx| {
+            window.press("s", cx);
+            window.render_frame(cx);
+        })
+        .expect("s");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            assert!(
+                window.find("proofread-finish").visible(),
+                "s opens Finish review"
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .expect("Esc");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.try_find("proofread-finish").is_none());
+            // Ctrl+G, Ctrl+K and Ctrl+B.
+            window.press("ctrl-k", cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("proofread-picker").is_some(),
+                "Ctrl+K opens the palette"
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+            window.press("ctrl-b", cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("proofread-sidebar").is_some(),
+                "Ctrl+B shows the sidebar"
+            );
+            window.press("ctrl-b", cx);
+            window.render_frame(cx);
+        })
+        .expect("chords");
     }
 }

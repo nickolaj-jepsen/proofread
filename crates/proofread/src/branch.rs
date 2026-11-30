@@ -247,6 +247,16 @@ pub(crate) fn header_identity(
     (title, facts)
 }
 
+/// The facts the review header's second row may cut short, whole: both
+/// branches with their full revisions.
+pub(crate) fn header_details(review: &BranchReview) -> Vec<String> {
+    let request = review.request();
+    vec![
+        format!("Target {}: {}", request.base().name(), request.base().id()),
+        format!("Feature {}: {}", request.head().name(), request.head().id()),
+    ]
+}
+
 /// The band above a branch comparison.
 ///
 /// It names what is being read — both resolved revisions, the merge base and

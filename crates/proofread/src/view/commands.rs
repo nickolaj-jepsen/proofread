@@ -387,7 +387,7 @@ commands! {
     "switch-branch-comparison", "Switch the branch comparison between merge base and tip to tip", [ToggleBranchMode], needs_a_branch_review,
         |this, _, cx| this.toggle_branch_mode(cx);
     "show-review-context", "Show or hide the review's commits and description", [ToggleReviewContext], needs_a_comparison,
-        |this, _, cx| this.toggle_review_context(cx);
+        |this, window, cx| this.toggle_review_context(window, cx);
     "select-previous-line", "Select the previous line", [SelectPreviousLine], needs_a_comparison,
         |this, window, cx| this.detail.update(cx, |detail, cx| detail.move_selected_line(-1, false, window, cx));
     "select-next-line", "Select the next line", [SelectNextLine], needs_a_comparison,

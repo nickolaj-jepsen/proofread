@@ -1,0 +1,232 @@
+//! The diff bar of a narrow window: the controls that stand in for the list
+//! column and for what no longer fits in the bar.
+//!
+//! The workspace says what the bar holds ([`NarrowBar`], set while it renders,
+//! the way it says whether the list is beside the diff); the region draws it and
+//! asks for what it cannot open itself ([`NarrowAsk`]).
+
+use gpui_kit::component::kbd::Kbd;
+
+use super::*;
+
+/// What a view the bar cannot open itself is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NarrowAsk {
+    /// The Findings list, over the diff.
+    Findings,
+    /// The Threads list, over the diff.
+    Threads,
+    /// The review's description and commits, over the diff.
+    Commits,
+    /// The analyzers and the runs kept with the review, over the diff.
+    PluginRuns,
+    /// The chooser of the file filter.
+    FileFilter,
+}
+
+/// What the workspace gives the bar of a window with no list column.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NarrowBar {
+    /// How many findings the draft holds.
+    pub(crate) findings: usize,
+    /// How many threads the forge has on the review, once they are known.
+    pub(crate) threads: Option<usize>,
+    /// The file filter's control as the list's header words it ("Show: all"),
+    /// while a plugin offers filters or one is on.
+    pub(crate) filter: Option<String>,
+    /// The Plugin runs entry's name, with what the runs are doing.
+    pub(crate) plugin_runs: String,
+    /// The review's own facts, whole: the branches and revisions it is pinned
+    /// to, which the header's second row may cut short.
+    pub(crate) details: Vec<String>,
+}
+
+/// The name of the file at the end of a path.
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+impl ReviewDetail {
+    /// What the file picker button says: the file, where it is among the review's
+    /// files, and how many are reviewed ("drafts.rs · file 3/9 · 5 reviewed").
+    /// The second is the same with the file's whole path, which is what its
+    /// accessible name and its tooltip say.
+    fn picker_label(&self, nav: &NavState) -> (String, String) {
+        let path = self
+            .selected()
+            .map_or_else(String::new, |file| file.path.clone());
+        let mut position = format!("file {}/{}", nav.file, nav.file_count);
+        if let Some(progress) = self.coverage_progress() {
+            position.push_str(&format!(" · {} reviewed", progress.reviewed));
+        }
+        (
+            format!("{} · {position}", base_name(&path)),
+            format!("{path} · {position}"),
+        )
+    }
+
+    /// The controls the bar carries in place of the list column: the file
+    /// picker, the Findings and Threads buttons and the overflow menu.
+    pub(super) fn render_narrow_controls(
+        &self,
+        bar: &NarrowBar,
+        nav: &NavState,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui_kit::AnyElement> {
+        let (picker_label, picker_name) = self.picker_label(nav);
+        let key = gpui_kit::Keystroke::parse("ctrl-g").ok();
+        let picker = div()
+            .id("proofread-narrow-file")
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .flex_shrink_1()
+            .child(
+                Button::new("proofread-narrow-file-picker")
+                    .xsmall()
+                    .outline()
+                    .min_w_0()
+                    .label(picker_label)
+                    .accessibility_label(format!("Go to file · {picker_name}"))
+                    .tooltip(format!(
+                        "{picker_name} · go to a changed file by name · Ctrl+G"
+                    ))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(GoToFile.boxed_clone(), cx);
+                    }),
+            )
+            .children(key.map(|key| {
+                div()
+                    .id("proofread-narrow-file-key")
+                    .role(Role::Label)
+                    .test_support()
+                    .aria_label("Key: Ctrl+G")
+                    .child(Kbd::new(key))
+            }))
+            .into_any_element();
+        let counted = |id: &'static str, name: &'static str, count: Option<usize>, ask| {
+            let aria = match count {
+                Some(count) => format!("{name} · {count}"),
+                None => name.to_owned(),
+            };
+            let label = match count {
+                Some(count) => format!("{name} {count}"),
+                None => name.to_owned(),
+            };
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .flex_shrink_0()
+                .label(label)
+                .accessibility_label(aria)
+                .tooltip(format!("Show the review's {}", name.to_lowercase()))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(DetailEvent::Narrow(ask))))
+                .into_any_element()
+        };
+        vec![
+            picker,
+            counted(
+                "proofread-narrow-findings",
+                "Findings",
+                Some(bar.findings),
+                NarrowAsk::Findings,
+            ),
+            counted(
+                "proofread-narrow-threads",
+                "Threads",
+                bar.threads,
+                NarrowAsk::Threads,
+            ),
+            self.render_overflow(bar, cx),
+        ]
+    }
+
+    /// The overflow menu: every control the narrow bar has no room for.
+    fn render_overflow(&self, bar: &NarrowBar, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let detail = cx.entity();
+        let single = self.choices.single_file;
+        let split = self.choices.split;
+        let room = self.room_for_split;
+        let continuous_scroll = self.follows_scroll();
+        let filter = bar.filter.clone();
+        let plugin_runs = bar.plugin_runs.clone();
+        let details = bar.details.clone();
+        let name = "More: diff switches, commits, plugin runs, file filter, branch details";
+        Button::new("proofread-narrow-overflow")
+            .xsmall()
+            .ghost()
+            .flex_shrink_0()
+            .icon(Icon::new(IconName::Ellipsis))
+            .accessibility_label(name)
+            .tooltip(name)
+            .dropdown_menu(move |menu, _, _| {
+                let choose_files = |single_file: bool| {
+                    let detail = detail.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        detail.update(cx, |detail, cx| detail.choose_files_view(single_file, cx));
+                    }
+                };
+                let choose_layout = |split: bool| {
+                    let detail = detail.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        detail.update(cx, |detail, cx| detail.choose_diff_layout(split, cx));
+                    }
+                };
+                let ask = |ask: NarrowAsk| {
+                    let detail = detail.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        detail.update(cx, |_, cx| cx.emit(DetailEvent::Narrow(ask)));
+                    }
+                };
+                let mut menu = menu;
+                if continuous_scroll {
+                    menu = menu
+                        .item(
+                            PopupMenuItem::new("Continuous")
+                                .checked(!single)
+                                .on_click(choose_files(false)),
+                        )
+                        .item(
+                            PopupMenuItem::new("Single file")
+                                .checked(single)
+                                .on_click(choose_files(true)),
+                        );
+                }
+                menu = menu
+                    .item(
+                        PopupMenuItem::new("Unified")
+                            .checked(!split)
+                            .on_click(choose_layout(false)),
+                    )
+                    .item(
+                        PopupMenuItem::new(if room {
+                            "Split"
+                        } else {
+                            "Split, when the window is wider"
+                        })
+                        .checked(split)
+                        .on_click(choose_layout(true)),
+                    )
+                    .separator()
+                    .item(PopupMenuItem::new("Commits").on_click(ask(NarrowAsk::Commits)))
+                    .item(
+                        PopupMenuItem::new(plugin_runs.clone())
+                            .on_click(ask(NarrowAsk::PluginRuns)),
+                    );
+                if let Some(filter) = &filter {
+                    menu = menu.item(
+                        PopupMenuItem::new(filter.clone()).on_click(ask(NarrowAsk::FileFilter)),
+                    );
+                }
+                if !details.is_empty() {
+                    menu = menu.separator();
+                    for line in &details {
+                        menu = menu.item(PopupMenuItem::label(line.clone()));
+                    }
+                }
+                menu
+            })
+            .into_any_element()
+    }
+}

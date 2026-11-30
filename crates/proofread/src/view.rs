@@ -76,6 +76,7 @@ mod findings_tab;
 mod finish;
 mod finish_handoff;
 mod finish_history;
+mod narrow;
 mod open_review;
 mod plugin_runs;
 mod pull_request;
@@ -89,11 +90,11 @@ mod switcher;
 mod waiting;
 use crate::{
     APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE, DETAIL_KEY_CONTEXT,
-    DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT, FILES_PANE_MIN_VIEWPORT, HISTORY_INITIAL_WIDTH,
-    HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH, SelectFirstCommit, SelectFirstGroup, SelectLastCommit,
-    SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextRefTip, SelectPreviousCommit,
-    SelectPreviousGroup, SelectPreviousRefTip, ShowNextGroupMember, ShowPreviousGroupMember,
-    ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
+    DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
+    HISTORY_MIN_WIDTH, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
+    SelectNextCommit, SelectNextGroup, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
+    SelectPreviousRefTip, ShowNextGroupMember, ShowPreviousGroupMember, ToggleReviewContext,
+    WORKSPACE_KEY_CONTEXT,
 };
 use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
 use column::{ColumnTab, NameFilter};
@@ -845,7 +846,7 @@ impl Proofread {
     // effective width is derived from what this frame's window allows and used
     // only as the panel's starting basis; the reviewer's own choice in rems stays
     // untouched, so a clamped window cannot overwrite it.
-    fn effective_history_width(&self, window: &Window) -> Rems {
+    fn effective_history_width(&self, window: &Window, floor: Rems) -> Rems {
         let rem = window.rem_size().as_f32();
         let available = window.viewport_size().width.as_f32();
         if rem <= 0. || available <= 0. {
@@ -857,7 +858,7 @@ impl Proofread {
         } else {
             0.
         };
-        let max = (available - sidebar - DETAIL_MIN_WIDTH.0 * rem).max(min);
+        let max = (available - sidebar - floor.0 * rem).max(min);
         let wanted = self.history_width_rem * rem;
         rems(wanted.clamp(min, max) / rem)
     }
@@ -1877,7 +1878,16 @@ impl Proofread {
     /// Show or hide what stands behind the review on screen: its description
     /// and commits, in the list column, or, where the column has no tabs, in the
     /// band of a pull request.
-    pub(crate) fn toggle_review_context(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_review_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.narrow_review(window, cx) {
+            // The column is not beside the diff: the view is a list over it.
+            if self.review.narrow_list && self.review.column.tab == ColumnTab::Commits {
+                self.close_narrow_list(window, cx);
+            } else {
+                self.open_narrow_list(ColumnTab::Commits, window, cx);
+            }
+            return;
+        }
         if self.files_navigator(cx) {
             let next = if self.review.column.tab == ColumnTab::Commits {
                 ColumnTab::Files
@@ -4461,6 +4471,8 @@ impl Proofread {
                 .update(cx, |detail, cx| detail.show_last_file(cx))
         }))
         .on_action(cx.listener(|this, _: &FocusDiff, window, cx| {
+            // Where the list is open over the diff, going into the diff closes it.
+            this.close_narrow_list(window, cx);
             // The diff's own body, not the pane around it: the arrow, page and
             // Home/End keys scroll the body only while it holds the focus.
             this.detail
@@ -4952,7 +4964,7 @@ impl Proofread {
         let finish_open = self.finish_is_open();
         // The Finish review panel is the last region while it is open. When
         // the window cannot hold it beside the list column and a diff of useful
-        // width, it takes the window's width (board E5; ticket 23 refines it).
+        // width, it takes the window's width (board E5).
         if finish_open && !self.finish_fits(window) {
             return div()
                 .id("proofread-workspace")
@@ -4979,14 +4991,15 @@ impl Proofread {
         } else {
             px(0.)
         };
+        let floor = Self::main_area_floor(self.files_navigator(cx));
         let history_max =
-            (window.viewport_size().width - taken - finish_taken - DETAIL_MIN_WIDTH.to_pixels(rem))
+            (window.viewport_size().width - taken - finish_taken - floor.to_pixels(rem))
                 .max(HISTORY_MIN_WIDTH.to_pixels(rem));
         // In a branch review the diff is the work: a window too narrow to keep
         // the file list beside a diff of useful width gives the list's column to
         // the diff. The files are not lost — the picker and its command list the
         // same ones — so this is a different presentation, not a missing one.
-        if self.files_navigator(cx) && !self.files_pane_fits(window) {
+        if self.files_navigator(cx) && !self.list_column_fits(window) {
             return div()
                 .id("proofread-workspace")
                 .test_support()
@@ -5023,8 +5036,8 @@ impl Proofread {
                     // A finished pointer drag is the reviewer's layout decision,
                     // and the only moment a width is replaced and written: a
                     // width this window had to clamp is not the reviewer's.
-                    .on_resize(
-                        cx.listener(|this, state: &Entity<ResizableState>, window, cx| {
+                    .on_resize(cx.listener(
+                        move |this, state: &Entity<ResizableState>, window, cx| {
                             let sizes = state.read(cx).sizes().clone();
                             let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.);
                             if this.sidebar_shown()
@@ -5036,14 +5049,14 @@ impl Proofread {
                             if let Some(width) = sizes.get(1).copied()
                                 && !near(
                                     width,
-                                    this.effective_history_width(window)
+                                    this.effective_history_width(window, floor)
                                         .to_pixels(window.rem_size()),
                                 )
                             {
                                 this.commit_pane_width(width, window, cx);
                             }
-                        }),
-                    )
+                        },
+                    ))
                     .child(
                         resizable_panel()
                             .visible(sidebar_shown)
@@ -5060,7 +5073,7 @@ impl Proofread {
                     )
                     .child(
                         resizable_panel()
-                            .size(self.effective_history_width(window).to_pixels(rem))
+                            .size(self.effective_history_width(window, floor).to_pixels(rem))
                             // Keep the reviewer's width when the compositor
                             // configures the window after its first frame. Kit
                             // still allows dragging this fixed panel's handle.
@@ -5070,7 +5083,7 @@ impl Proofread {
                     )
                     .child(
                         resizable_panel()
-                            .size_range(DETAIL_MIN_WIDTH.to_pixels(rem)..Pixels::MAX)
+                            .size_range(floor.to_pixels(rem)..Pixels::MAX)
                             .child(self.render_detail_pane(window, cx)),
                     )
                     .child(
@@ -5083,7 +5096,7 @@ impl Proofread {
                                     ..(window.viewport_size().width
                                         - taken
                                         - HISTORY_MIN_WIDTH.to_pixels(rem)
-                                        - DETAIL_MIN_WIDTH.to_pixels(rem))
+                                        - floor.to_pixels(rem))
                                     .max(crate::FINISH_MIN_WIDTH.to_pixels(rem)),
                             )
                             .child(
@@ -5109,7 +5122,7 @@ impl Proofread {
             && !self.root_focus.contains_focused(window, cx);
         if outside && self.focus_outside_seen {
             self.focus_outside_seen = false;
-            if self.files_navigator(cx) && !self.files_pane_fits(window) {
+            if self.files_navigator(cx) && !self.list_column_fits(window) {
                 self.detail_focus.focus(window, cx);
             } else {
                 self.history_focus.focus(window, cx);
@@ -5128,19 +5141,22 @@ impl Render for Proofread {
         // The file list gives its column to the diff in a narrow window. The
         // keyboard must not stay with a pane that is no longer drawn: with no
         // focused element in the window, no workspace command could be reached.
-        if self.files_navigator(cx)
-            && !self.files_pane_fits(window)
+        if self.narrow_review(window, cx)
+            && !self.review.narrow_list
             && self.history_focus.is_focused(window)
         {
             self.detail_focus.focus(window, cx);
         }
+        self.sync_narrow_list(window, cx);
         self.take_back_stray_keyboard(window, cx);
         // Where the file list or the picker is the navigator, each file says
         // for itself that it has no text diff.
         let listed = self.files_navigator(cx);
         let history = self.reading_a_commit();
         let room = self.main_area_fits_split(window, listed);
+        let narrow = self.narrow_bar(window, cx);
         self.detail.update(cx, |detail, _| {
+            detail.set_narrow(narrow);
             detail.set_files_listed(listed);
             detail.set_history(history);
             detail.set_room_for_split(room);
@@ -5310,6 +5326,21 @@ fn forge_header_identity(
     (review.title().to_owned(), facts)
 }
 
+/// What the header says of a pull request, whole: its number and context and
+/// each revision it is pinned to.
+fn forge_header_details(review: &ReviewMetadata) -> Vec<String> {
+    let mut details = vec![format!("{} · {}", review.id().as_str(), review.context())];
+    details.extend(review.revisions().iter().map(|revision| {
+        format!(
+            "{} {} · {}",
+            revision.role(),
+            revision.revision().name(),
+            revision.revision().id()
+        )
+    }));
+    details
+}
+
 /// What the bar of a pull request says beyond the review and its comparison.
 struct ForgeBandState<'a> {
     /// The review's identity, when the band carries it: a source that lists
@@ -5427,8 +5458,8 @@ fn render_forge_metadata(
                                 &ToggleReviewContext,
                                 Some(WORKSPACE_KEY_CONTEXT),
                             )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.toggle_review_context(cx)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_review_context(window, cx)
                             })),
                     )
                 }),

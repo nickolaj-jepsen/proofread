@@ -676,7 +676,7 @@ impl Proofread {
         };
         window.viewport_size().width - taken
             >= HISTORY_MIN_WIDTH.to_pixels(rem)
-                + DETAIL_MIN_WIDTH.to_pixels(rem)
+                + crate::DIFF_USEFUL_WIDTH.to_pixels(rem)
                 + crate::FINISH_MIN_WIDTH.to_pixels(rem)
     }
 

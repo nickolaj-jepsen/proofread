@@ -3947,3 +3947,161 @@ mod verdict_kept {
             .unwrap();
     }
 }
+
+/// The Finish review panel in a narrow window.
+mod narrow_panel {
+    use super::*;
+
+    /// Scroll the panel's body, as a reviewer does with the wheel, until the
+    /// finding's tick is on screen.
+    fn scroll_to_tick(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        for _ in 0..12 {
+            let seen = cx
+                .update_window(handle, |_, window, _| {
+                    window
+                        .try_find("proofread-finish-tick/finding-1")
+                        .is_some_and(|tick| tick.visible())
+                })
+                .expect("look for the tick");
+            if seen {
+                return;
+            }
+            cx.update_window(handle, |_, window, cx| {
+                window.scroll(
+                    "proofread-finish",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(-120.),
+                    )),
+                    cx,
+                );
+                window.render_frame(cx);
+            })
+            .expect("scroll the panel");
+        }
+        panic!("the tick can be reached by scrolling the panel");
+    }
+
+    /// Draw frames until the finish panel (or the way back from it) has settled.
+    fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("render");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn at_the_minimum_window_and_zoomed_the_panel_takes_the_window_and_the_way_back_keeps_everything(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([pull_request()]);
+        let Reviewer {
+            handle,
+            environment: _environment,
+            ..
+        } = reviewer(cx, github, None);
+        write_with(cx, handle, "shift-c", FIRST);
+        let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
+        for base_font in [16., 20., 24.] {
+            cx.update(|cx| {
+                gpui_kit::component::Theme::update(cx, |theme| {
+                    theme.font_size = gpui_kit::px(base_font)
+                })
+            });
+            let minimum = cx.update(|cx| proofread::min_window_size(cx));
+            cx.simulate_window_resize(handle, minimum);
+            settle_frames(cx, handle);
+            begin_submission(cx, handle);
+            if base_font == 16. {
+                choose(cx, handle, "request-changes");
+                // The pointer goes to the field's corner: the tooltip of the
+                // verdict would otherwise sit over its middle.
+                cx.update_window(handle, |_, window, cx| {
+                    let field = window
+                        .find_all_by_role(Role::MultilineTextInput)
+                        .into_iter()
+                        .find(|input| input.label() == Some("Summary of the review"))
+                        .expect("the summary field")
+                        .bounds();
+                    let at = gpui_kit::point(
+                        field.left() + gpui_kit::px(20.),
+                        field.top() + gpui_kit::px(15.),
+                    );
+                    window.pointer_down(at, MouseButton::Left, cx);
+                    window.pointer_up(at, MouseButton::Left, cx);
+                    window.render_frame(cx);
+                })
+                .expect("click the summary");
+                type_text(cx, handle, "Needs a second look");
+                scroll_to_tick(cx, handle);
+                click(cx, handle, "proofread-finish-tick/finding-1");
+                settle_frames(cx, handle);
+            }
+            cx.update_window(handle, |_, window, _| {
+                let viewport = window.viewport_size();
+                let panel = window.find("proofread-finish").bounds();
+                assert!(
+                    panel.left() <= gpui_kit::px(1.)
+                        && panel.right() >= viewport.width - gpui_kit::px(1.)
+                        && panel.right() <= viewport.width + gpui_kit::px(1.),
+                    "at {base_font}px the panel takes the window's width: {panel:?} in {viewport:?}"
+                );
+                for id in [
+                    "proofread-finish-close",
+                    "proofread-finish-verdict/comment",
+                    "proofread-finish-verdict/approve",
+                    "proofread-finish-verdict/request-changes",
+                    "proofread-finish-send",
+                    "proofread-finish-cancel",
+                ] {
+                    let bounds = window.find(id).bounds();
+                    assert!(
+                        bounds.left() >= gpui_kit::px(-1.)
+                            && bounds.right() <= viewport.width + gpui_kit::px(1.),
+                        "at {base_font}px {id} lies inside the window: {bounds:?} in {viewport:?}"
+                    );
+                }
+                assert_eq!(summary_of(window), "Needs a second look");
+            })
+            .expect("the panel at the minimum window");
+            // The way back is the close button, and it keeps everything.
+            click(cx, handle, "proofread-finish-close");
+            settle_until(cx, handle, |window| {
+                window.try_find("proofread-finish").is_none()
+            });
+            cx.update_window(handle, |_, window, _| {
+                let diff = window.find("proofread-main-area").bounds();
+                assert!(
+                    diff.size.width >= window.viewport_size().width - gpui_kit::px(2.),
+                    "the diff has the window again: {diff:?}"
+                );
+            })
+            .expect("back at the diff");
+            begin_submission(cx, handle);
+            cx.update_window(handle, |_, window, _| {
+                assert_eq!(
+                    label_of(window, "proofread-finish-verdict-label").as_deref(),
+                    Some("Verdict: Request changes"),
+                    "the verdict is kept"
+                );
+                assert_eq!(
+                    summary_of(window),
+                    "Needs a second look",
+                    "the summary is kept"
+                );
+                assert_eq!(
+                    window.find("proofread-finish-tick/finding-1").checked(),
+                    Some(false),
+                    "the tick that was taken off stays off"
+                );
+            })
+            .expect("everything is kept");
+            // Esc is the other way back; what was chosen stays for the next size.
+            close_dialog(cx, handle);
+        }
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = default_font)
+        });
+    }
+}

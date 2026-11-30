@@ -45,75 +45,110 @@ impl Proofread {
             .clone();
         let focused = focus.is_focused(window);
         let composing = self.composer_open();
+        let narrow = self.narrow_review(window, cx);
         let theme = cx.theme();
+        let title = div()
+            .id(title_id)
+            .role(Role::Heading)
+            .test_support()
+            .aria_label(title.clone())
+            .min_w_0()
+            .flex_shrink_1()
+            .truncate()
+            .text_base()
+            .font_semibold()
+            .text_color(theme.foreground)
+            .child(title);
+        let finish = div()
+            .flex_shrink_0()
+            .rounded(theme.radius)
+            .border_2()
+            .border_color(if focused {
+                theme.ring
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .child(
+                // While a composer is open its save button is the screen's one
+                // primary.
+                Button::new("proofread-finish-review")
+                    .small()
+                    .map(|button| {
+                        if composing {
+                            button.outline()
+                        } else {
+                            button.primary()
+                        }
+                    })
+                    .focus_ring(false)
+                    .track_focus(&focus)
+                    .label("Finish review…")
+                    .tooltip_with_action(
+                        "Choose the findings to send and send them",
+                        &crate::SubmitReview,
+                        Some(WORKSPACE_KEY_CONTEXT),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.run_command("submit-review", window, cx);
+                    })),
+            );
+        let header = div()
+            .id("proofread-review-header")
+            .role(Role::Group)
+            .test_support()
+            .aria_label("Review header")
+            .flex_shrink_0()
+            .flex()
+            .px_3()
+            .py_1()
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(theme.border);
+        if narrow {
+            // Two rows, so that nothing is cut off or drawn over another control:
+            // what the review is and the one primary button, then where it stands.
+            return Some(
+                header
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("proofread-review-header-title")
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .min_w_0()
+                            .child(title)
+                            .child(div().flex_1().min_w_0())
+                            .child(finish),
+                    )
+                    .child(
+                        div()
+                            .id("proofread-review-header-state")
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .children(facts)
+                            .children(status)
+                            .child(update),
+                    )
+                    .into_any_element(),
+            );
+        }
         Some(
-            div()
-                .id("proofread-review-header")
-                .role(Role::Group)
-                .test_support()
-                .aria_label("Review header")
-                .flex_shrink_0()
-                .flex()
+            header
                 .items_center()
                 .gap_3()
-                .px_3()
-                .py_1()
-                .overflow_hidden()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .id(title_id)
-                        .role(Role::Heading)
-                        .test_support()
-                        .aria_label(title.clone())
-                        .min_w_0()
-                        .flex_shrink_1()
-                        .truncate()
-                        .text_base()
-                        .font_semibold()
-                        .text_color(theme.foreground)
-                        .child(title),
-                )
+                .child(title)
                 .children(facts)
                 .children(status)
                 .child(update)
                 .child(div().flex_1().min_w_0())
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .rounded(theme.radius)
-                        .border_2()
-                        .border_color(if focused {
-                            theme.ring
-                        } else {
-                            gpui_kit::transparent_black()
-                        })
-                        .child(
-                            // While a composer is open its save button is the
-                            // screen's one primary.
-                            Button::new("proofread-finish-review")
-                                .small()
-                                .map(|button| {
-                                    if composing {
-                                        button.outline()
-                                    } else {
-                                        button.primary()
-                                    }
-                                })
-                                .focus_ring(false)
-                                .track_focus(&focus)
-                                .label("Finish review…")
-                                .tooltip_with_action(
-                                    "Choose the findings to send and send them",
-                                    &crate::SubmitReview,
-                                    Some(WORKSPACE_KEY_CONTEXT),
-                                )
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.run_command("submit-review", window, cx);
-                                })),
-                        ),
-                )
+                .child(finish)
                 .into_any_element(),
         )
     }

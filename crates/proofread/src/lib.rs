@@ -291,13 +291,16 @@ const FILES_KEY_CONTEXT: &str = "ProofreadFiles";
 /// component's own key context.
 const FILES_SINGLE_KEYS: &str = "ProofreadFiles && !Input";
 
-/// The narrowest window, after the sidebar's width, that keeps the changed-file
-/// list beside the diff.
+/// The narrowest diff that stays useful beside the list column of a review:
+/// the line-number gutters and a line of about fifty columns of code at the
+/// code font.
 ///
-/// The list takes its comfortable width and the diff keeps at least the width a
-/// side-by-side comparison needs; below it the list gives up its column, the
-/// diff keeps the whole window, and the same files stay one command away.
-pub const FILES_PANE_MIN_VIEWPORT: Rems = rems(54.);
+/// A review's list column keeps its place only while it can have its own
+/// minimum, [`HISTORY_MIN_WIDTH`], and the diff this much beside it. Both are
+/// rems, so the window width at which the column gives way, the sum of the two
+/// plus what the sidebar takes, grows with the interface's zoom like every
+/// other region.
+pub const DIFF_USEFUL_WIDTH: Rems = rems(36.);
 
 /// The key context in which review-outline navigation is bound.
 const GROUPS_KEY_CONTEXT: &str = "ProofreadGroups";

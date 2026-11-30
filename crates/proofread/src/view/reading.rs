@@ -56,38 +56,25 @@ impl Proofread {
         }
     }
 
-    /// Whether the main area is wide enough for a split diff: each side keeps
-    /// the width of a readable column. Where it is not, the diff is drawn
-    /// unified and the reviewer's choice is left as it was.
+    /// Whether the diff can be drawn split: the window keeps the list column
+    /// beside it, and the main area is wide enough for each side to keep the
+    /// width of a readable column. Where it is not, in particular in a narrow
+    /// window, the diff is drawn unified and the reviewer's choice is left as it
+    /// was.
     pub(super) fn main_area_fits_split(&self, window: &Window, files_navigator: bool) -> bool {
+        if files_navigator && !self.list_column_fits(window) {
+            return false;
+        }
         let sidebar = if self.sidebar_shown() {
             self.effective_sidebar_width(window)
         } else {
             gpui_kit::px(0.)
         };
-        let column = if files_navigator && !self.files_pane_fits(window) {
-            gpui_kit::px(0.)
-        } else {
-            self.effective_history_width(window)
-                .to_pixels(window.rem_size())
-        };
+        let column = self
+            .effective_history_width(window, Self::main_area_floor(files_navigator))
+            .to_pixels(window.rem_size());
         window.viewport_size().width - sidebar - column
             >= SPLIT_MIN_WIDTH.to_pixels(window.rem_size())
-    }
-
-    /// Whether the window is wide enough to keep the file list beside the diff.
-    ///
-    /// The width the sidebar takes does not count: below this width the list
-    /// does not take a column, the diff keeps all the room the sidebar leaves,
-    /// and the same files are one command away in the picker.
-    pub(super) fn files_pane_fits(&self, window: &Window) -> bool {
-        let sidebar = if self.sidebar_shown() {
-            self.effective_sidebar_width(window)
-        } else {
-            gpui_kit::px(0.)
-        };
-        window.viewport_size().width - sidebar
-            >= FILES_PANE_MIN_VIEWPORT.to_pixels(window.rem_size()) - gpui_kit::px(1.)
     }
 
     /// Scrolls the file list to the selected file once per change of selection.
@@ -359,7 +346,7 @@ impl Proofread {
         if !self.files_navigator(cx) {
             return;
         }
-        if self.files_pane_fits(window) {
+        if self.list_column_fits(window) {
             self.history_focus.focus(window, cx);
         } else {
             self.open_file_picker(window, cx);
@@ -415,7 +402,8 @@ impl Proofread {
     /// when no list is beside it.
     pub(super) fn choose_file(&mut self, id: &FileId, window: &mut Window, cx: &mut Context<Self>) {
         self.select_file_row(id, cx);
-        if !self.files_navigator(cx) || !self.files_pane_fits(window) {
+        self.close_narrow_list(window, cx);
+        if !self.files_navigator(cx) || !self.list_column_fits(window) {
             self.detail_focus.focus(window, cx);
         }
     }

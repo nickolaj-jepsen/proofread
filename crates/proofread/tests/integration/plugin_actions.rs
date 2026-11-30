@@ -521,7 +521,8 @@ fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, featu
         click(cx, handle, &row);
     }
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-file-indicator").is_some()
+        (label_of(window, "proofread-file-indicator").is_some()
+            || window.try_find("proofread-narrow-file-picker").is_some())
             && window.try_find("proofread-branch-review").is_some()
     });
 }
@@ -542,7 +543,10 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     })
     .unwrap();
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-file-indicator").is_some()
+        // Beside the list the bar says "File N of M"; in a narrow window the file
+        // picker button says it.
+        (window.try_find("proofread-file-indicator").is_some()
+            || window.try_find("proofread-narrow-file-picker").is_some())
             && window.try_find("proofread-finding-menu").is_some()
     });
 }
@@ -557,15 +561,6 @@ fn connect_account(cx: &mut TestAppContext, view: &gpui_kit::Entity<proofread::P
 
 /// Show the findings: open the Findings tab, as a reviewer does.
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    // A window too narrow for the list column has no tab to open.
-    let tabs = cx
-        .update_window(handle, |_, window, _| {
-            !window.find_all_by_role(Role::Tab).is_empty()
-        })
-        .unwrap();
-    if !tabs {
-        return;
-    }
     cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
         .unwrap();
     settle_until(cx, handle, |window| {

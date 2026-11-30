@@ -275,7 +275,7 @@ impl Proofread {
         id: &FindingId,
         _window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(finding) = self
             .review
             .findings
@@ -283,7 +283,7 @@ impl Proofread {
             .and_then(|draft| draft.finding(id))
             .cloned()
         else {
-            return;
+            return false;
         };
         self.review.column.findings.chosen = Some(id.clone());
         self.review.column.findings.reveal(id);
@@ -300,6 +300,7 @@ impl Proofread {
             );
         }
         cx.notify();
+        shown
     }
 
     /// `f`: the next finding after the chosen one, in the order the tab lists
@@ -673,8 +674,13 @@ impl Proofread {
             let id = id.clone();
             cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(id) = &id {
-                    this.choose_finding(id, window, cx);
+                    // In a narrow window the list is over the diff: choosing a
+                    // finding that has a place closes it on that place.
+                    if this.choose_finding(id, window, cx) {
+                        this.close_narrow_list(window, cx);
+                    }
                 } else if let Some(place) = &writing_place_value {
+                    this.close_narrow_list(window, cx);
                     this.continue_writing(place, window, cx);
                 }
             })

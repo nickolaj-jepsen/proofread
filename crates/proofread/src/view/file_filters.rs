@@ -317,6 +317,19 @@ impl Proofread {
     /// The head of the Files view: the name filter and, while a plugin offers
     /// file filters or one is on, its control, then the words that say what a
     /// filter hides.
+    /// What the filter's control says it is showing: "Show: all", or the filter's
+    /// title.
+    pub(super) fn file_filter_label(&self) -> String {
+        format!(
+            "Show: {}",
+            self.review
+                .file_filter
+                .active
+                .as_ref()
+                .map_or_else(|| "all".to_owned(), |a| filters::short(&a.title, 24))
+        )
+    }
+
     pub(super) fn render_file_filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let offered = self.file_filters_offered(cx);
         let active = self.review.file_filter.active.as_ref();
@@ -351,10 +364,7 @@ impl Proofread {
         if !offered.is_empty() || active.is_some() {
             // The label says what the list shows now. "Show:" is not the diff's
             // Continuous switch, which is about how files are laid out.
-            let label = format!(
-                "Show: {}",
-                active.map_or_else(|| "all".to_owned(), |a| filters::short(&a.title, 24))
-            );
+            let label = self.file_filter_label();
             controls = controls.child(
                 Button::new("proofread-file-filter-open")
                     .xsmall()

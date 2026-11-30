@@ -138,13 +138,13 @@ impl Proofread {
             .into_iter()
             .map(|tab| TabEntry {
                 tab,
-                count: self.tab_count(tab, cx),
+                count: self.tab_count_of(tab, cx),
             })
             .collect()
     }
 
     /// The count a tab shows: what it lists.
-    fn tab_count(&self, tab: ColumnTab, cx: &App) -> Option<usize> {
+    pub(super) fn tab_count_of(&self, tab: ColumnTab, cx: &App) -> Option<usize> {
         match tab {
             ColumnTab::Files => Some(self.detail.read(cx).file_entries().len()),
             ColumnTab::Findings => Some(

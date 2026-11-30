@@ -31,6 +31,9 @@ pub(super) struct OpenReview {
     /// The reviewer's private draft of the review on screen, and what its last
     /// change said. It is local to this device and never sent.
     pub(super) findings: Findings,
+    /// Whether the list column's views are open over the diff, in a window too
+    /// narrow to keep the column beside it.
+    pub(super) narrow_list: bool,
     /// The reviewer's private coverage marks of the review on screen and the
     /// coverage mode. Local to this device and never sent.
     pub(super) coverage: Coverage,
@@ -101,6 +104,7 @@ impl OpenReview {
     pub(super) fn new(findings: Findings, cx: &mut Context<Proofread>) -> Self {
         Self {
             findings,
+            narrow_list: false,
             coverage: Coverage::default(),
             composer: None,
             discussion: DiscussionState::default(),

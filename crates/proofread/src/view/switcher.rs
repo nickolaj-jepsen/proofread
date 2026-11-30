@@ -285,6 +285,7 @@ impl Proofread {
         self.keep_composer_words(cx);
         self.picker = None;
         self.account = None;
+        self.close_narrow_list(window, cx);
         window.close_all_dialogs(cx);
         self.cancel_update();
         self.local.update(cx, |local, _| {

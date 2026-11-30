@@ -30,8 +30,11 @@ use proofread_review::{
 };
 
 mod cards;
+mod narrow;
 mod selection;
 pub(crate) mod threads;
+
+pub(crate) use narrow::{NarrowAsk, NarrowBar};
 
 use crate::DETAIL_KEY_CONTEXT;
 use crate::composer::{self, ComposerView, Scope, Site};
@@ -117,6 +120,8 @@ pub(crate) enum DetailEvent {
     /// in one scroll, and unified or split. The choice is the reviewer's, not a
     /// review's, so the workspace remembers it.
     ReadingChoicesChanged,
+    /// The reviewer asked, from the narrow bar, for a view the workspace opens.
+    Narrow(NarrowAsk),
     /// The reviewer used the Reviewed control in the header of the file at this
     /// path: mark it Reviewed (`true`) or remove the mark.
     ChooseReviewed { path: String, reviewed: bool },
@@ -320,6 +325,8 @@ pub struct ReviewDetail {
     choices: ReadingChoices,
     /// Whether the main area is wide enough for a split diff.
     room_for_split: bool,
+    /// What the bar holds in place of the list column, while the window has none.
+    narrow: Option<NarrowBar>,
     /// The files near the view whose content is read when it comes near.
     near_view: Vec<FileId>,
     /// The tools a comparison is presented through, shared with the background
@@ -509,6 +516,7 @@ impl ReviewDetail {
             diff,
             choices: ReadingChoices::default(),
             room_for_split: true,
+            narrow: None,
             near_view: Vec::new(),
             tools,
             extensions,
@@ -1014,6 +1022,12 @@ impl ReviewDetail {
     /// narrow shows unified and leaves the reviewer's choice as it was.
     pub(crate) fn set_room_for_split(&mut self, room: bool) {
         self.room_for_split = room;
+    }
+
+    /// Say what the bar holds while the window has no list column, or `None`
+    /// while it has one.
+    pub(crate) fn set_narrow(&mut self, narrow: Option<NarrowBar>) {
+        self.narrow = narrow;
     }
 
     /// Whether the diff is drawn side by side now.
@@ -1748,6 +1762,11 @@ impl ReviewDetail {
             .findings
             .is_some()
             .then(|| Self::render_finding_menu(cx.entity()));
+        let narrow_controls = self
+            .narrow
+            .as_ref()
+            .map(|bar| self.render_narrow_controls(bar, &nav, cx))
+            .unwrap_or_default();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let has_previous_file = nav.file > 1;
@@ -1800,155 +1819,158 @@ impl ReviewDetail {
             }
         };
         let listed = self.files_listed;
-        let totals = self.change_totals().filter(|_| listed);
-        let row = div()
-            .id("proofread-detail-caption-row")
-            .flex_shrink_0()
-            .min_h_9()
-            .px_2()
-            .py_1()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_2()
-            .gap_y_1()
-            .text_xs()
-            .text_color(muted)
-            .children((!listed).then(|| {
-                // The file picker is the way to any file by name where no list
-                // is beside the diff.
-                Button::new("proofread-files-open")
-                    .xsmall()
-                    .ghost()
-                    .flex_shrink_0()
-                    .label("Files…")
-                    .accessibility_label("Go to file")
-                    .tooltip("Go to a changed file by name · press Ctrl+G")
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(GoToFile.boxed_clone(), cx);
-                    })
-            }))
-            .children((!listed).then(|| {
-                nav_button(
-                    "proofread-previous-file",
-                    IconName::ChevronLeft,
-                    "Previous file",
-                    "[",
-                    has_previous_file,
-                    cx.listener(|this, _, _, cx| this.show_previous_file(cx)),
-                )
-            }))
-            .children((!listed).then(|| {
-                nav_button(
-                    "proofread-next-file",
-                    IconName::ChevronRight,
-                    "Next file",
-                    "]",
-                    has_next_file,
-                    cx.listener(|this, _, _, cx| this.show_next_file(cx)),
-                )
-            }))
-            .children(totals.map(|totals| {
-                div()
-                    .id("proofread-diff-totals")
-                    .role(Role::Group)
-                    .test_support()
-                    .aria_label(totals.sentence())
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_color(theme.success)
-                            .child(format!("+{}", totals.added)),
+        let narrow = self.narrow.as_ref();
+        let totals = self.change_totals().filter(|_| listed && narrow.is_none());
+        let row =
+            div()
+                .id("proofread-detail-caption-row")
+                .flex_shrink_0()
+                .min_h_9()
+                .px_2()
+                .py_1()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_2()
+                .gap_y_1()
+                .text_xs()
+                .text_color(muted)
+                .children((!listed).then(|| {
+                    // The file picker is the way to any file by name where no list
+                    // is beside the diff.
+                    Button::new("proofread-files-open")
+                        .xsmall()
+                        .ghost()
+                        .flex_shrink_0()
+                        .label("Files…")
+                        .accessibility_label("Go to file")
+                        .tooltip("Go to a changed file by name · press Ctrl+G")
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(GoToFile.boxed_clone(), cx);
+                        })
+                }))
+                .children((!listed).then(|| {
+                    nav_button(
+                        "proofread-previous-file",
+                        IconName::ChevronLeft,
+                        "Previous file",
+                        "[",
+                        has_previous_file,
+                        cx.listener(|this, _, _, cx| this.show_previous_file(cx)),
                     )
-                    .child(
-                        div()
-                            .text_color(theme.danger)
-                            .child(format!("\u{2212}{}", totals.removed)),
+                }))
+                .children((!listed).then(|| {
+                    nav_button(
+                        "proofread-next-file",
+                        IconName::ChevronRight,
+                        "Next file",
+                        "]",
+                        has_next_file,
+                        cx.listener(|this, _, _, cx| this.show_next_file(cx)),
                     )
-                    .child(format!(
-                        "{} file{}",
-                        totals.files,
-                        if totals.files == 1 { "" } else { "s" }
-                    ))
-            }))
-            .child(
-                div()
-                    .id("proofread-file-indicator")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(file_label.clone())
-                    .child(file_label),
-            )
-            // Which file the reading position is at, where a header that has
-            // scrolled away cannot say it.
-            .children(
-                selected.map(|file| {
+                }))
+                .children(narrow_controls)
+                .children(totals.map(|totals| {
+                    div()
+                        .id("proofread-diff-totals")
+                        .role(Role::Group)
+                        .test_support()
+                        .aria_label(totals.sentence())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_color(theme.success)
+                                .child(format!("+{}", totals.added)),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme.danger)
+                                .child(format!("\u{2212}{}", totals.removed)),
+                        )
+                        .child(format!(
+                            "{} file{}",
+                            totals.files,
+                            if totals.files == 1 { "" } else { "s" }
+                        ))
+                }))
+                .children(narrow.is_none().then(|| {
+                    div()
+                        .id("proofread-file-indicator")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(file_label.clone())
+                        .child(file_label)
+                }))
+                // Which file the reading position is at, where a header that has
+                // scrolled away cannot say it.
+                .children(selected.filter(|_| narrow.is_none()).map(|file| {
                     Self::render_selected_path(&file.path, "proofread-selected-path", cx)
-                }),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("proofread-change-indicator")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(change_label.clone())
-                    .min_w_0()
-                    .truncate()
-                    .tooltip(tooltip_of(change_label.clone()))
-                    .child(change_label),
-            )
-            .child(nav_button(
-                "proofread-previous-change",
-                IconName::ChevronUp,
-                "Previous change",
-                "p",
-                has_previous_change,
-                cx.listener(|this, _, _, cx| this.show_previous_change(cx)),
-            ))
-            .child(nav_button(
-                "proofread-next-change",
-                IconName::ChevronDown,
-                "Next change",
-                "n",
-                has_next_change,
-                cx.listener(|this, _, _, cx| this.show_next_change(cx)),
-            ))
-            .children(finding_menu)
-            .children(self.follows_scroll().then(|| {
-                self.render_switch(
-                    SwitchSpec {
-                        id: "proofread-files-view",
-                        name: "How files are shown",
-                        key: "o",
-                        action: &SwitchFilesView,
-                        first: ("proofread-files-view-continuous", "Continuous"),
-                        second: ("proofread-files-view-single", "Single file"),
-                        second_chosen: self.choices.single_file,
-                        tooltip: "Every file in one scroll, or one file at a time",
-                    },
-                    std::rc::Rc::new(cx.listener(|this, single: &bool, _, cx| {
-                        this.choose_files_view(*single, cx)
-                    })),
+                }))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("proofread-change-indicator")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(change_label.clone())
+                        .min_w_0()
+                        .truncate()
+                        .tooltip(tooltip_of(change_label.clone()))
+                        .child(change_label),
                 )
-            }))
-            .child(self.render_switch(
-                SwitchSpec {
-                    id: "proofread-diff-layout",
-                    name: "Diff layout",
-                    key: "v",
-                    action: &SwitchDiffLayout,
-                    first: ("proofread-diff-layout-unified", "Unified"),
-                    second: ("proofread-diff-layout-split", "Split"),
-                    second_chosen: self.choices.split,
-                    tooltip: "One column, or the two sides side by side",
-                },
-                std::rc::Rc::new(
-                    cx.listener(|this, split: &bool, _, cx| this.choose_diff_layout(*split, cx)),
-                ),
-            ));
+                .child(nav_button(
+                    "proofread-previous-change",
+                    IconName::ChevronUp,
+                    "Previous change",
+                    "p",
+                    has_previous_change,
+                    cx.listener(|this, _, _, cx| this.show_previous_change(cx)),
+                ))
+                .child(nav_button(
+                    "proofread-next-change",
+                    IconName::ChevronDown,
+                    "Next change",
+                    "n",
+                    has_next_change,
+                    cx.listener(|this, _, _, cx| this.show_next_change(cx)),
+                ))
+                .children(finding_menu)
+                .children((self.follows_scroll() && narrow.is_none()).then(|| {
+                    self.render_switch(
+                        SwitchSpec {
+                            id: "proofread-files-view",
+                            name: "How files are shown",
+                            key: "o",
+                            action: &SwitchFilesView,
+                            first: ("proofread-files-view-continuous", "Continuous"),
+                            second: ("proofread-files-view-single", "Single file"),
+                            second_chosen: self.choices.single_file,
+                            tooltip: "Every file in one scroll, or one file at a time",
+                        },
+                        std::rc::Rc::new(cx.listener(|this, single: &bool, _, cx| {
+                            this.choose_files_view(*single, cx)
+                        })),
+                    )
+                }))
+                .children(narrow.is_none().then(|| {
+                    self.render_switch(
+                        SwitchSpec {
+                            id: "proofread-diff-layout",
+                            name: "Diff layout",
+                            key: "v",
+                            action: &SwitchDiffLayout,
+                            first: ("proofread-diff-layout-unified", "Unified"),
+                            second: ("proofread-diff-layout-split", "Split"),
+                            second_chosen: self.choices.split,
+                            tooltip: "One column, or the two sides side by side",
+                        },
+                        std::rc::Rc::new(cx.listener(|this, split: &bool, _, cx| {
+                            this.choose_diff_layout(*split, cx)
+                        })),
+                    )
+                }));
         div()
             .id("proofread-detail-caption")
             .test_support()

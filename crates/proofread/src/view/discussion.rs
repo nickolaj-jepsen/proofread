@@ -381,8 +381,7 @@ impl Proofread {
         } else {
             // It has no place in the review as pinned: the tab is where it is.
             note.push_str(". It has no place in this review's diff; it is in the Threads tab.");
-            self.set_column_tab(ColumnTab::Threads, cx);
-            self.history_focus.focus(window, cx);
+            self.show_list(ColumnTab::Threads, window, cx);
         }
         if wrapped {
             note.push_str(" Back at the first thread.");
@@ -530,7 +529,7 @@ impl Proofread {
             .detail
             .update(cx, |detail, cx| detail.make_room_for_thread(&placement, cx));
         if !placed {
-            self.set_column_tab(ColumnTab::Threads, cx);
+            self.show_list(ColumnTab::Threads, window, cx);
         }
         self.open_reply_editor(id, window, cx);
         self.touch_discussion(cx);
@@ -934,6 +933,7 @@ impl Proofread {
             .detail
             .update(cx, |detail, cx| detail.make_room_for_thread(&placement, cx))
         {
+            self.close_narrow_list(window, cx);
             self.detail_focus.focus(window, cx);
         }
         self.sync_discussion(cx);

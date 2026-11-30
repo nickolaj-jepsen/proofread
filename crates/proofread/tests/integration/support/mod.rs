@@ -195,10 +195,30 @@ pub fn open_list_tab(window: &mut Window, cx: &mut App, index: usize) {
     window.render_frame(cx);
 }
 
-/// The Findings tab, opened.
+/// The Findings list, opened as a reviewer opens it: its tab beside the diff, or
+/// the Findings button of the diff bar where the window has no list column (the
+/// list then opens over the diff).
 #[allow(dead_code)]
 pub fn show_findings(window: &mut Window, cx: &mut App) {
-    open_list_tab(window, cx, 1);
+    window.render_frame(cx);
+    if window.try_find("proofread-narrow-findings").is_some() {
+        window.click("proofread-narrow-findings", cx);
+        window.render_frame(cx);
+    } else {
+        open_list_tab(window, cx, 1);
+    }
+}
+
+/// The Threads list, opened the same way.
+#[allow(dead_code)]
+pub fn show_threads(window: &mut Window, cx: &mut App) {
+    window.render_frame(cx);
+    if window.try_find("proofread-narrow-threads").is_some() {
+        window.click("proofread-narrow-threads", cx);
+        window.render_frame(cx);
+    } else {
+        open_list_tab(window, cx, 2);
+    }
 }
 
 /// The Files tab, opened.

@@ -142,6 +142,7 @@ impl Proofread {
                 }
             }
             DetailEvent::AllowAnalyzers(file) => self.allow_analyzers(file, cx),
+            DetailEvent::Narrow(ask) => self.on_narrow_ask(*ask, window, cx),
             DetailEvent::LeftAfterItsEnd {
                 review,
                 file,
