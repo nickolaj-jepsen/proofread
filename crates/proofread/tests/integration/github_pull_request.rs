@@ -926,7 +926,7 @@ fn a_line_thread_is_shown_at_its_line_as_a_github_thread_not_a_private_finding(
         assert!(label.contains("ada") && label.contains("Because the second reads the cache."));
         assert!(
             window.try_find("proofread-finding/github/1001").is_none()
-                && !label.contains("Private finding"),
+                && !label.contains("Your finding"),
             "a thread is not a private finding"
         );
     })
@@ -1887,13 +1887,13 @@ fn a_finding_written_on_a_threads_line_is_not_a_reply_and_sends_nothing(cx: &mut
         assert!(window.try_find("proofread-thread/github/1001").is_some());
         let finding = label_of(window, "proofread-finding/finding-1").unwrap();
         assert!(
-            finding.starts_with("Private finding on line 2 of src/lib.rs")
+            finding.starts_with("Your finding on line 2 of src/lib.rs")
                 && finding.contains("My own note on this line."),
             "{finding}"
         );
         let thread = label_of(window, "proofread-thread/github/1001").unwrap();
         assert!(
-            !thread.contains("My own note") && !thread.contains("Private finding"),
+            !thread.contains("My own note") && !thread.contains("Your finding"),
             "the finding is not in the thread: {thread}"
         );
         assert_eq!(

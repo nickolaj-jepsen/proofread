@@ -2123,10 +2123,11 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
     app.update_window(handle, |_, window, _| {
         let card = label_of(window, "proofread-finding/finding-1").unwrap();
         assert!(card.contains("reworded after sending"), "{card}");
-        assert!(card.contains("Edited since it was sent"), "{card}");
+        let notes = card_text(window, "finding-1");
+        assert!(notes.contains("Edited since it was sent"), "{notes}");
         assert!(
-            card.contains(&format!("says: {FIRST}")),
-            "the copy as sent: {card}"
+            notes.contains(&format!("still says: {FIRST}")),
+            "the copy as sent: {notes}"
         );
     })
     .unwrap();
@@ -2351,6 +2352,18 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
             label_of(window, "proofread-draft-heading")
                 .unwrap()
                 .contains("0 sent to GitHub")
+        );
+        // The card says the same in its own words.
+        assert_eq!(
+            label_of(window, "proofread-finding-stands/finding-1").as_deref(),
+            Some("Not confirmed"),
+            "{}",
+            card_text(window, "finding-1")
+        );
+        assert!(
+            card_text(window, "finding-1").contains("may be on GitHub"),
+            "{}",
+            card_text(window, "finding-1")
         );
     })
     .unwrap();
@@ -3066,9 +3079,7 @@ fn quitting_with_a_finding_still_being_typed_does_not_wait_for_it(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn a_sent_finding_is_called_the_private_original_beside_the_copy_that_was_sent(
-    cx: &mut TestAppContext,
-) {
+fn a_sent_finding_says_on_github_since_a_date_and_carries_the_link(cx: &mut TestAppContext) {
     let Reviewer {
         handle,
         environment: _environment,
@@ -3082,13 +3093,24 @@ fn a_sent_finding_is_called_the_private_original_beside_the_copy_that_was_sent(
     cx.update_window(handle, |_, window, _| {
         let card = label_of(window, "proofread-finding/finding-1").unwrap();
         assert!(
-            card.starts_with("Private original on line 2 of src/lib.rs"),
+            card.starts_with("Your finding on line 2 of src/lib.rs"),
             "{card}"
         );
-        assert!(card.contains("Sent to GitHub on 20"), "{card}");
+        let stands = label_of(window, "proofread-finding-stands/finding-1").unwrap();
+        assert!(stands.starts_with("On GitHub since "), "{stands}");
         assert!(
-            !card.contains("Private finding on"),
-            "a finding is not called private beside a note that it was sent: {card}"
+            stands.contains("http"),
+            "the card carries the link to the review: {stands}"
+        );
+        assert!(
+            window
+                .try_find("proofread-finding-link/finding-1")
+                .is_some(),
+            "and a control that opens it"
+        );
+        assert!(
+            !card.contains("rivate") && !stands.contains("this device"),
+            "no privacy wording: {card} {stands}"
         );
     })
     .unwrap();
@@ -3716,4 +3738,16 @@ mod history {
         })
         .unwrap();
     }
+}
+
+/// Everything a finding's card says under its words, in one string.
+fn card_text(window: &gpui_kit::Window, id: &str) -> String {
+    let mut text = label_of(window, &format!("proofread-finding-stands/{id}")).unwrap_or_default();
+    for index in 0..8 {
+        if let Some(note) = label_of(window, &format!("proofread-finding-note{index}/{id}")) {
+            text.push(' ');
+            text.push_str(&note);
+        }
+    }
+    text
 }

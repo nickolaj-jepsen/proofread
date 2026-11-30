@@ -1687,6 +1687,27 @@ fn editing_an_analyzers_finding_keeps_its_attribution_and_says_the_reviewer_edit
         );
     })
     .unwrap();
+    // The card says whose it is, and that the reviewer has edited it since.
+    cx.update_window(handle, |_, window, _| {
+        let whose = window
+            .try_find(format!("proofread-finding-whose/{id}"))
+            .and_then(|element| element.label().map(str::to_owned));
+        assert_eq!(
+            whose.as_deref(),
+            Some("From the plugin Example analyzer, run 1 on the file"),
+            "{:#?}",
+            visible_labels(window)
+        );
+        let note = window
+            .try_find(format!("proofread-finding-note0/{id}"))
+            .and_then(|element| element.label().map(str::to_owned))
+            .unwrap_or_default();
+        assert!(
+            note.starts_with("Edited by you since Example analyzer's run 1"),
+            "{note}"
+        );
+    })
+    .unwrap();
     // An analyzer finding the reviewer did not touch says nothing of the kind.
     cx.update_window(handle, |_, window, _| {
         let untouched = draft_rows(window)

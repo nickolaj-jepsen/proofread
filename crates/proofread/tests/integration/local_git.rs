@@ -4411,7 +4411,7 @@ mod stacked {
             let inputs = window.find_all_by_role(Role::TextInput).len();
             let reviewed = window.find_all_by_label("Reviewed by you").len();
             window.click("proofread-main-area", cx);
-            for key in ["r", "u", "c", "shift-c", "up", "down", "ctrl-alt-d"] {
+            for key in ["r", "u", "c", "shift-c", "e", "up", "down", "ctrl-alt-d"] {
                 window.press(key, cx);
                 window.render_frame(cx);
             }
@@ -4445,6 +4445,7 @@ mod stacked {
                 ("reviewed", "unreview"),
                 ("finding on the selected", "write-line-finding"),
                 ("finding on the file", "write-file-finding"),
+                ("edit the finding", "edit-finding"),
             ] {
                 let label = support::command_label(window, cx, query, id)
                     .unwrap_or_else(|| panic!("{id} is listed, unavailable"));

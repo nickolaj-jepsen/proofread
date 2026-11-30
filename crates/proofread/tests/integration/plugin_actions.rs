@@ -16,7 +16,7 @@ use crate::support;
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, Window};
 use proofread::{ExtensionSources, StateStore};
 use support::github::{GitHub, PrFile, PullRequest};
@@ -1677,12 +1677,38 @@ fn finding_with(window: &Window, words: &str) -> String {
         .expect("a draft row's identity")
 }
 
-/// The button of an action on a finding's card, in the diff.
-fn card_action(id: &str, plugin: &str, action: &str) -> String {
-    format!(
-        "proofread-file-finding-action/{id}/{}",
-        action_key(plugin, action)
-    )
+/// What a finding action is called in the menu of a card: its name and where it
+/// comes from.
+fn menu_entry(title: &str) -> String {
+    format!("{title} \u{b7} from {TOOLS_NAME} (plugin)")
+}
+
+/// Open the menu on a finding's card, as a reviewer does with the pointer.
+fn open_card_menu(window: &mut Window, cx: &mut gpui_kit::App, id: &str) {
+    window.render_frame(cx);
+    window.click(format!("proofread-finding-more/{id}"), cx);
+    window.render_frame(cx);
+}
+
+/// Whether the open card menu offers an entry named `label`.
+fn menu_offers(window: &Window, label: &str) -> bool {
+    window
+        .find_all_by_label(label)
+        .iter()
+        .any(|entry| entry.visible())
+}
+
+/// Choose the entry `label` of the open card menu with the pointer.
+fn choose_menu_entry(window: &mut Window, cx: &mut gpui_kit::App, label: &str) {
+    let entry = window
+        .find_all_by_label(label)
+        .into_iter()
+        .find(|entry| entry.visible())
+        .unwrap_or_else(|| panic!("a menu entry named {label}: {:#?}", visible_labels(window)));
+    let center = entry.bounds().center();
+    window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+    window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+    window.render_frame(cx);
 }
 
 /// The button of an action on a finding's row in the draft.
@@ -1728,28 +1754,44 @@ fn a_finding_action_is_listed_by_name_and_provider_on_the_card_the_draft_row_and
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
     let id = write_file_finding(cx, handle, "Rename this module.");
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
+        // On the card, the actions are in its menu, each named with its provider.
+        open_card_menu(window, cx, &id);
+        assert!(
+            menu_offers(window, "Remove"),
+            "{:#?}",
+            visible_labels(window)
+        );
+        for title in ["Mark as nit", "Copy as TODO"] {
+            assert!(
+                menu_offers(window, &menu_entry(title)),
+                "{title}: {:#?}",
+                visible_labels(window)
+            );
+        }
+        window.press("escape", cx);
+        window.render_frame(cx);
+        // On the draft row they are still buttons.
         for (action, title) in [(NIT, "Mark as nit"), (TODO, "Copy as TODO")] {
             let wanted = format!(
                 "{title}: a finding action from {TOOLS_NAME} (plugin), on this private finding"
             );
-            for button in [
-                card_action(&id, TOOLS_PLUGIN, action),
-                draft_action(&id, TOOLS_PLUGIN, action),
-            ] {
-                assert_eq!(
-                    label_of(window, &button).as_deref(),
-                    Some(wanted.as_str()),
-                    "{button}: {:#?}",
-                    visible_labels(window)
-                );
-            }
+            let button = draft_action(&id, TOOLS_PLUGIN, action);
+            assert_eq!(
+                label_of(window, &button).as_deref(),
+                Some(wanted.as_str()),
+                "{button}: {:#?}",
+                visible_labels(window)
+            );
         }
     })
     .unwrap();
 
-    // Where the other review commands are: a chooser opened from the keyboard.
-    press(cx, handle, "ctrl-alt-k");
+    // Where the other review commands are: a chooser opened from the palette.
+    cx.update_window(handle, |_, window, cx| {
+        support::run_command(window, cx, "Run a plugin's action on a finding");
+    })
+    .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-picker").is_some()
     });
@@ -1784,20 +1826,19 @@ fn an_unapproved_manual_plugin_offers_no_finding_action_until_it_is_approved(
                 .try_find(draft_action(&id, TOOLS_PLUGIN, NIT))
                 .is_none()
         );
-        assert!(
-            window
-                .try_find(card_action(&id, TOOLS_PLUGIN, NIT))
-                .is_none()
-        );
     })
     .unwrap();
-    press(cx, handle, "ctrl-alt-k");
-    cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-picker").is_none());
+    cx.update_window(handle, |_, window, cx| {
+        open_card_menu(window, cx, &id);
+        assert!(menu_offers(window, "Remove"));
+        assert!(!menu_offers(window, &menu_entry("Mark as nit")));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let row = support::command_label(window, cx, "action on a finding", "finding-action")
+            .expect("the palette lists the command");
         assert!(
-            notice_of(window).is_some_and(|text| text.contains("No loaded plugin provides")),
-            "{:?}",
-            notice_of(window)
+            row.contains("No loaded plugin provides a finding action."),
+            "the palette says why it cannot run: {row}"
         );
     })
     .unwrap();
@@ -1828,12 +1869,14 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
     let id = write_file_finding(cx, handle, "Rename this module.");
     let before = world.draft_text();
 
-    // Tab reaches the card's button, and Enter presses it.
-    let button = card_action(&id, TOOLS_PLUGIN, NIT);
+    // Tab reaches the card's menu button, Enter opens it, and its entry runs
+    // the action.
+    let button = format!("proofread-finding-more/{id}");
     cx.update_window(handle, |_, window, cx| {
         tab_to(window, cx, &button);
         window.press("enter", cx);
         window.render_frame(cx);
+        choose_menu_entry(window, cx, &menu_entry("Mark as nit"));
     })
     .unwrap();
     settle_until(cx, handle, |window| {
@@ -1964,7 +2007,12 @@ fn copying_text_reaches_the_clipboard_names_the_action_and_changes_nothing_else(
     let before = world.draft_text();
     cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("untouched".into())));
 
-    click(cx, handle, &card_action(&id, TOOLS_PLUGIN, TODO));
+    cx.update_window(handle, |_, window, cx| {
+        open_card_menu(window, cx, &id);
+        choose_menu_entry(window, cx, &menu_entry("Copy as TODO"));
+    })
+    .unwrap();
+    cx.run_until_parked();
     settle_until(cx, handle, |window| {
         notice_of(window).is_some_and(|text| text.starts_with("Copied the text from"))
     });

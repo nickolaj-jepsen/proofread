@@ -381,7 +381,7 @@ fn a_finding_on_a_line_is_written_from_the_keyboard_and_shown_at_that_line(
     settle_until(cx, handle, |window, _| {
         sees(
             window,
-            "Private finding on line 4 of src/lib.rs (modified side): Why does this return a number?",
+            "Your finding on line 4 of src/lib.rs (modified side): Why does this return a number?",
         )
     });
 }
@@ -439,7 +439,7 @@ fn ctrl_k_opens_the_palette_from_inside_the_finding_editor_and_escape_returns_to
     settle_until(cx, handle, |window, _| {
         sees(
             window,
-            "Private finding on line 3 of src/lib.rs (modified side): Half a thought and more",
+            "Your finding on line 3 of src/lib.rs (modified side): Half a thought and more",
         )
     });
 }
@@ -525,7 +525,7 @@ fn a_saved_finding_is_there_when_a_fresh_workspace_opens_the_same_review(cx: &mu
     settle_until(&mut restarted, reopened, |window, _| {
         sees(
             window,
-            "Private finding on line 3 of src/lib.rs (modified side): Remember to ask about the return type",
+            "Your finding on line 3 of src/lib.rs (modified side): Remember to ask about the return type",
         )
     });
     assert!(
@@ -556,7 +556,7 @@ fn a_finding_can_be_written_on_a_file_with_no_text_diff(cx: &mut TestAppContext)
     ] {
         open_file(cx, handle, row);
         write_with_keys(cx, handle, "shift-c", words);
-        let card = format!("Private finding on file {path}: {words}");
+        let card = format!("Your finding on file {path}: {words}");
         settle_until(cx, handle, |window, _| sees(window, &card));
     }
 
@@ -788,7 +788,7 @@ fn each_kind_of_finding_is_edited_and_removed_from_the_keyboard(cx: &mut TestApp
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-draft-empty").is_some());
         assert!(
-            !sees_part(window, "Private finding on "),
+            !sees_part(window, "Your finding on "),
             "no card is left in the diff or above it"
         );
         assert!(sees(window, "Private draft, 0 private findings"));
@@ -800,6 +800,31 @@ fn each_kind_of_finding_is_edited_and_removed_from_the_keyboard(cx: &mut TestApp
 fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     cx.update_window(handle, |_, window, cx| window.click(id.to_owned(), cx))
         .expect("click");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+/// The lines a card says under its words, in order.
+fn card_notes(window: &Window, id: &str) -> Vec<String> {
+    (0..8)
+        .filter_map(|index| {
+            window
+                .try_find(format!("proofread-finding-note{index}/{id}"))
+                .and_then(|note| note.label().map(str::to_owned))
+        })
+        .collect()
+}
+
+/// Remove a finding as a reviewer does: through the menu on its card.
+fn remove_from_card(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("proofread-finding-more/{id}"), cx);
+        window.render_frame(cx);
+        window.within("popup-menu").click(0usize, cx);
+    })
+    .expect("remove from the card's menu");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("render");
@@ -856,7 +881,8 @@ fn a_finding_on_a_line_is_written_edited_and_removed_with_the_pointer(cx: &mut T
     })
     .expect("the editor names the line");
     type_and_save(cx, handle, "Please justify the new signature.", false);
-    let card = "Private finding on line 3 of src/lib.rs (modified side): Please justify the new signature.";
+    let card =
+        "Your finding on line 3 of src/lib.rs (modified side): Please justify the new signature.";
     settle_until(cx, handle, |window, _| sees(window, card));
 
     click(cx, handle, "proofread-finding-edit/finding-1");
@@ -864,13 +890,13 @@ fn a_finding_on_a_line_is_written_edited_and_removed_with_the_pointer(cx: &mut T
     settle_until(cx, handle, |window, _| {
         sees(
             window,
-            "Private finding on line 3 of src/lib.rs (modified side): Signature justified.",
+            "Your finding on line 3 of src/lib.rs (modified side): Signature justified.",
         ) && !sees(window, card)
     });
 
-    click(cx, handle, "proofread-finding-remove/finding-1");
+    remove_from_card(cx, handle, "finding-1");
     settle_until(cx, handle, |window, _| {
-        !sees_part(window, "Private finding on ")
+        !sees_part(window, "Your finding on ")
     });
 }
 
@@ -917,7 +943,7 @@ fn a_finding_can_be_written_on_the_original_side_of_a_line(cx: &mut TestAppConte
     settle_until(cx, handle, |window, _| {
         sees(
             window,
-            "Private finding on line 3 of src/lib.rs (original side): What was wrong with the old one?",
+            "Your finding on line 3 of src/lib.rs (original side): What was wrong with the old one?",
         )
     });
 }
@@ -935,12 +961,12 @@ fn findings_on_a_file_and_the_comparison_are_written_edited_and_removed_with_the
     finding_menu(cx, handle, 1);
     type_and_save(cx, handle, "File words", false);
     settle_until(cx, handle, |window, _| {
-        sees(window, "Private finding on file src/lib.rs: File words")
+        sees(window, "Your finding on file src/lib.rs: File words")
     });
-    click(cx, handle, "proofread-file-finding-edit/finding-1");
+    click(cx, handle, "proofread-finding-edit/finding-1");
     type_and_save(cx, handle, "File reworded", true);
     settle_until(cx, handle, |window, _| {
-        sees(window, "Private finding on file src/lib.rs: File reworded")
+        sees(window, "Your finding on file src/lib.rs: File reworded")
     });
 
     finding_menu(cx, handle, 2);
@@ -956,10 +982,9 @@ fn findings_on_a_file_and_the_comparison_are_written_edited_and_removed_with_the
     });
 
     click(cx, handle, "proofread-draft-remove/finding-2");
-    click(cx, handle, "proofread-file-finding-remove/finding-1");
+    remove_from_card(cx, handle, "finding-1");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-draft-empty").is_some()
-            && !sees_part(window, "Private finding on ")
+        window.try_find("proofread-draft-empty").is_some() && !sees_part(window, "Your finding on ")
     });
 }
 
@@ -1167,14 +1192,18 @@ fn private_findings_on_a_pull_request_never_reach_the_forge(cx: &mut TestAppCont
 
     write_with_keys(cx, handle, "whole change", "Overall: reads well.");
     write_with_keys(cx, handle, "shift-c", "About the file as a whole.");
-    write_with_keys(cx, handle, "c", "About a line.");
-    click(cx, handle, "proofread-file-finding-edit/finding-2");
+    // The file's card sits under its header: edit it while the header is on
+    // screen, before a line further down is written on.
+    click(cx, handle, "proofread-finding-edit/finding-2");
     type_and_save(cx, handle, "About the file, reworded.", true);
-    click(cx, handle, "proofread-finding-remove/finding-3");
+    write_with_keys(cx, handle, "c", "About a line.");
+    remove_from_card(cx, handle, "finding-3");
+    // The file's card is under its header: the file's row brings the header up.
+    open_file(cx, handle, "Modified: src/lib.rs, 1 private finding");
     settle_until(cx, handle, |window, _| {
         sees(
             window,
-            "Private finding on file src/lib.rs: About the file, reworded.",
+            "Your finding on file src/lib.rs: About the file, reworded.",
         ) && !sees_part(window, "About a line.")
     });
     assert_eq!(
@@ -1238,7 +1267,7 @@ fn the_draft_leads_to_each_finding_where_it_was_written(cx: &mut TestAppContext)
             .any(|row| row.selected() == Some(true))
             && sees(
                 window,
-                "Private finding on line 3 of src/lib.rs (modified side): A line of the library",
+                "Your finding on line 3 of src/lib.rs (modified side): A line of the library",
             )
     });
 
@@ -1251,10 +1280,7 @@ fn the_draft_leads_to_each_finding_where_it_was_written(cx: &mut TestAppContext)
             )
             .iter()
             .any(|row| row.selected() == Some(true))
-            && sees(
-                window,
-                "Private finding on file moved.txt: About the rename",
-            )
+            && sees(window, "Your finding on file moved.txt: About the rename")
     });
 }
 
@@ -1519,6 +1545,13 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
             && window.try_find("proofread-revision-notice").is_none()
     });
 
+    // The unmatched finding sits under its file's header: the file's row brings
+    // the header to the top.
+    open_file(
+        cx,
+        handle,
+        "Modified: src/lib.rs, 2 private findings, changed since your last read",
+    );
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let expected = format!(
@@ -1546,6 +1579,37 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
             sees_part(window, "fn three() -> u16 { 3 }"),
             "the diff shows the pushed text"
         );
+        // The finding whose line was not found is at its file's header,
+        // labelled, with what it was written on.
+        assert_eq!(
+            window
+                .try_find("proofread-finding-whose/finding-3")
+                .and_then(|whose| whose.label().map(str::to_owned))
+                .as_deref(),
+            Some("Your finding · not found in the updated review"),
+            "{:#?}",
+            visible_labels(window)
+        );
+        let notes = card_notes(window, "finding-3");
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("It said: fn three() -> u8 { 3 }")),
+            "what it was written on: {notes:#?}"
+        );
+        assert!(
+            notes.iter().any(|note| note.starts_with("Written on ")),
+            "the revisions it was written on: {notes:#?}"
+        );
+        assert!(
+            window.try_find("proofread-finding-place/finding-3").is_some()
+                && window.try_find("proofread-finding-keep/finding-3").is_some(),
+            "the card offers to place or keep it"
+        );
+        // The whole-change finding is pinned above the first file, and the
+        // finding of the file that left the review has no header to sit under.
+        assert!(window.try_find("proofread-finding/finding-1").is_some());
+        assert!(window.try_find("proofread-finding/finding-2").is_none());
     })
     .expect("after the update");
 
@@ -1556,7 +1620,7 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
         let rows = visible_labels(window);
         let row = |part: &str| {
             rows.iter()
-                .find(|row| row.contains(part) && !row.starts_with("Private "))
+                .find(|row| row.contains(part) && !row.starts_with("Your finding"))
                 .unwrap_or_else(|| panic!("a draft row with {part}: {rows:#?}"))
                 .clone()
         };
@@ -1592,12 +1656,19 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
     cx.update_window(handle, |_, window, _| {
         assert!(sees_part(
             window,
-            "Private finding on line 8 of src/lib.rs (modified side), moved from line 6: Is six needed?"
+            "Your finding on line 8 of src/lib.rs (modified side), moved from line 6: Is six needed?"
         ));
         assert!(!sees_part(
             window,
-            "Private finding on line 3 of src/lib.rs (modified side): Why this return type?"
+            "Your finding on line 3 of src/lib.rs (modified side): Why this return type?"
         ));
+        assert!(
+            card_notes(window, "finding-4")
+                .iter()
+                .any(|note| note == "Moved from line 6 by the update."),
+            "the moved finding says where it was: {:#?}",
+            card_notes(window, "finding-4")
+        );
     })
     .expect("cards");
 
@@ -1765,7 +1836,7 @@ fn a_file_the_new_comparison_records_as_renamed_keeps_its_findings(cx: &mut Test
         ] {
             let row = rows
                 .iter()
-                .find(|row| row.contains(words))
+                .find(|row| row.contains(words) && !row.starts_with("Your finding on"))
                 .unwrap_or_else(|| panic!("a row for {words}: {rows:#?}"));
             assert!(row.starts_with(place), "{row}");
             assert!(!row.contains("not found"), "{row}");
@@ -1962,7 +2033,7 @@ fn finding_menu(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) 
 mod composer {
     use super::*;
 
-    const MORE: &str = "fn alpha() {}\nfn beta() {}\n";
+    pub(super) const MORE: &str = "fn alpha() {}\nfn beta() {}\n";
 
     /// What the diff says is selected, in words, or `None` when nothing is.
     fn selected(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
@@ -1974,7 +2045,7 @@ mod composer {
 
     /// Open the review of `main` and `topic` with a second text file in it, and
     /// put the keyboard in the diff on the first file.
-    fn reading(cx: &mut TestAppContext, data: &Data) -> (AnyWindowHandle, Fixture) {
+    pub(super) fn reading(cx: &mut TestAppContext, data: &Data) -> (AnyWindowHandle, Fixture) {
         let (handle, fixture) = reading_with(cx, data, ("src/more.rs", MORE.as_bytes()));
         open_file(cx, handle, "Modified: src/lib.rs");
         press(cx, handle, "enter");
@@ -1982,7 +2053,7 @@ mod composer {
     }
 
     /// Open the review of `main` and `topic` with one more added file in it.
-    fn reading_with(
+    pub(super) fn reading_with(
         cx: &mut TestAppContext,
         data: &Data,
         extra: (&str, &[u8]),
@@ -2005,7 +2076,7 @@ mod composer {
 
     /// A file of 300 lines, all added, in the review: a diff longer than the
     /// window, whose rows are drawn only while they are on screen.
-    fn long_file() -> String {
+    pub(super) fn long_file() -> String {
         (1..=300).map(|n| format!("fn line_{n}() {{}}\n")).collect()
     }
 
@@ -2131,7 +2202,7 @@ mod composer {
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
-                "Private finding on line 3 of src/lib.rs (modified side): Why does this return a number?",
+                "Your finding on line 3 of src/lib.rs (modified side): Why does this return a number?",
             ) && window.try_find("proofread-composer").is_none()
         });
     }
@@ -2194,7 +2265,7 @@ mod composer {
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
-                "Private finding on line 5 of src/lib.rs (modified side): About the run",
+                "Your finding on line 5 of src/lib.rs (modified side): About the run",
             )
         });
     }
@@ -2230,7 +2301,7 @@ mod composer {
         write(cx, handle, "About the file");
         press(cx, handle, "ctrl-enter");
         settle_until(cx, handle, |window, _| {
-            sees(window, "Private finding on file src/lib.rs: About the file")
+            sees(window, "Your finding on file src/lib.rs: About the file")
         });
 
         // The whole change has no key: the Finding menu offers all three.
@@ -2264,7 +2335,7 @@ mod composer {
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
-                "Private finding on the whole comparison: About everything",
+                "Your finding on the whole comparison: About everything",
             ) && window.try_find("proofread-composer").is_none()
         });
     }
@@ -2303,12 +2374,12 @@ mod composer {
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
-                "Private finding on line 3 of src/lib.rs (modified side): A thought that grew",
+                "Your finding on line 3 of src/lib.rs (modified side): A thought that grew",
             )
         });
         cx.update_window(handle, |_, window, _| {
             assert!(
-                !sees_part(window, "Private finding on file"),
+                !sees_part(window, "Your finding on file"),
                 "only one finding was written"
             );
         })
@@ -2363,7 +2434,7 @@ mod composer {
         settle_until(cx, handle, |window, _| {
             sees(
                 window,
-                "Private finding on line 3 of src/lib.rs (modified side): Half a thought, finished",
+                "Your finding on line 3 of src/lib.rs (modified side): Half a thought, finished",
             ) && !sees_part(window, "A draft finding is waiting")
         });
     }
@@ -2659,5 +2730,475 @@ mod composer {
         assert_eq!(drafts.len(), 1, "the words reached the review's draft");
         let text = std::fs::read_to_string(&drafts[0]).expect("the draft");
         assert!(text.contains("Half a thought"), "{text}");
+    }
+}
+
+/// Finding cards: where each one hangs, what it says and how it is reached.
+mod cards {
+    use super::composer::{MORE, reading, reading_with};
+    use super::*;
+
+    /// The accessible name of the element `id`, when it is on screen.
+    fn name_of(window: &Window, id: &str) -> Option<String> {
+        window
+            .try_find(id.to_owned())
+            .filter(|element| element.visible())
+            .and_then(|element| element.label().map(str::to_owned))
+    }
+
+    /// The id of the element that has the keyboard, among the controls a
+    /// reviewer tabs through.
+    fn focused_id(window: &Window) -> Option<String> {
+        [
+            Role::Button,
+            Role::CheckBox,
+            Role::TextInput,
+            Role::MultilineTextInput,
+            Role::ListItem,
+            Role::Group,
+        ]
+        .into_iter()
+        .flat_map(|role| window.find_all_by_role(role))
+        .find(|element| element.focused() == Some(true))
+        .and_then(|element| element.path().last().map(ToString::to_string))
+    }
+
+    /// Write a finding with the composer's own keys on whatever is selected.
+    fn write_on(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words: &str) {
+        press(cx, handle, key);
+        settle_until(cx, handle, |window, _| finding_input(window).is_some());
+        write(cx, handle, words);
+        press(cx, handle, "ctrl-enter");
+    }
+
+    /// A review of `topic` with the library selected and the keyboard in the
+    /// diff, in a window tall enough for cards between the lines.
+    fn tall(cx: &mut TestAppContext, data: &Data) -> AnyWindowHandle {
+        let (handle, _fixture) = reading(cx, data);
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(1400.)),
+        );
+        settle_until(cx, handle, |_, _| true);
+        handle
+    }
+
+    #[gpui_kit::test]
+    fn a_line_findings_card_hangs_under_its_line_and_says_whose_and_where_it_stands(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let handle = tall(cx, &data);
+        press(cx, handle, "down");
+        write_on(cx, handle, "c", "Why does this return a number?");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let card = window.find("proofread-finding/finding-1").bounds();
+            let at = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(|element| element.visible())
+                    .unwrap_or_else(|| panic!("a visible {label}"))
+                    .bounds()
+            };
+            let (line, next) = (at("Select Modified line 3"), at("Select Modified line 4"));
+            assert!(
+                card.top() >= line.bottom() - gpui_kit::px(2.)
+                    && card.bottom() <= next.top() + gpui_kit::px(2.),
+                "the card is between its line and the next: {line:?} {card:?} {next:?}"
+            );
+            assert_eq!(
+                name_of(window, "proofread-finding-whose/finding-1").as_deref(),
+                Some("Your finding")
+            );
+            assert_eq!(
+                name_of(window, "proofread-finding-stands/finding-1").as_deref(),
+                Some("Not sent")
+            );
+            assert_eq!(
+                name_of(window, "proofread-finding-words/finding-1").as_deref(),
+                Some("Why does this return a number?")
+            );
+            // Nothing on the card but its two controls: no destination, no
+            // privacy notice.
+            let mut controls: Vec<String> = window
+                .find_all_by_role(Role::Button)
+                .into_iter()
+                .filter(|button| {
+                    let at = button.bounds();
+                    button.visible()
+                        && at.top() >= card.top()
+                        && at.bottom() <= card.bottom()
+                        && at.left() >= card.left()
+                })
+                .filter_map(|button| button.label().map(str::to_owned))
+                .collect();
+            controls.sort();
+            assert_eq!(
+                controls,
+                ["Edit this finding", "More about this finding"],
+                "{controls:?}"
+            );
+            let words: Vec<String> = ["whose", "stands", "words"]
+                .iter()
+                .filter_map(|part| name_of(window, &format!("proofread-finding-{part}/finding-1")))
+                .chain(name_of(window, "proofread-finding/finding-1"))
+                .collect();
+            for text in &words {
+                let lower = text.to_lowercase();
+                assert!(
+                    !lower.contains("private") && !lower.contains("on this device"),
+                    "{text}"
+                );
+            }
+        })
+        .expect("the card");
+    }
+
+    #[gpui_kit::test]
+    fn a_file_findings_card_hangs_under_the_files_header_in_both_scrolls(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let handle = tall(cx, &data);
+        write_on(cx, handle, "shift-c", "About the library as a whole");
+        for single in [false, true] {
+            cx.update_window(handle, |_, window, cx| {
+                if single {
+                    support::read_single_file(window, cx);
+                }
+                window.render_frame(cx);
+            })
+            .expect("choose the scroll");
+            settle_until(cx, handle, |window, _| {
+                window.try_find("proofread-finding/finding-1").is_some()
+            });
+            cx.update_window(handle, |_, window, _| {
+                let header = window.find("proofread-file-path/src/lib.rs").bounds();
+                let card = window.find("proofread-finding/finding-1").bounds();
+                assert!(
+                    card.top() >= header.bottom() - gpui_kit::px(2.),
+                    "single: {single}: {header:?} {card:?}"
+                );
+                if let Some(first) = window.try_find("Select Modified line 1".to_owned()) {
+                    assert!(card.bottom() <= first.bounds().top() + gpui_kit::px(2.));
+                }
+                assert_eq!(
+                    name_of(window, "proofread-finding-whose/finding-1").as_deref(),
+                    Some("Your finding on the file")
+                );
+                assert!(
+                    window.try_find("proofread-file-findings").is_none(),
+                    "the strip above the diff is gone"
+                );
+            })
+            .expect("the file's card");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_whole_change_card_is_pinned_above_the_first_file_in_both_scrolls(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let handle = tall(cx, &data);
+        finding_menu(cx, handle, 2);
+        settle_until(cx, handle, |window, _| finding_input(window).is_some());
+        write(cx, handle, "Overall: a clear change.");
+        press(cx, handle, "ctrl-enter");
+        for single in [false, true] {
+            cx.update_window(handle, |_, window, cx| {
+                if single {
+                    support::read_single_file(window, cx);
+                } else {
+                    support::read_continuously(window, cx);
+                }
+                window.render_frame(cx);
+            })
+            .expect("choose the scroll");
+            settle_until(cx, handle, |window, _| {
+                window.try_find("proofread-finding/finding-1").is_some()
+            });
+            cx.update_window(handle, |_, window, _| {
+                let card = window.find("proofread-finding/finding-1").bounds();
+                let first_header = window
+                    .find_all_by_role(Role::Label)
+                    .into_iter()
+                    .filter(|label| {
+                        label.visible()
+                            && label.path().last().is_some_and(|id| {
+                                id.to_string().starts_with("proofread-file-path/")
+                            })
+                    })
+                    .map(|label| label.bounds().top())
+                    .min()
+                    .expect("a file header");
+                assert!(
+                    card.bottom() <= first_header + gpui_kit::px(2.),
+                    "single: {single}: {card:?} above {first_header:?}"
+                );
+                assert_eq!(
+                    name_of(window, "proofread-finding-whose/finding-1").as_deref(),
+                    Some("Your finding on the whole change")
+                );
+            })
+            .expect("the pinned card");
+        }
+    }
+
+    /// Several paragraphs, each long enough to wrap more than once.
+    fn long_words() -> String {
+        let paragraph = |n: usize| {
+            format!(
+                "Paragraph {n} says that the return type of this function should be a named \
+                 type, because a bare number tells the caller nothing about its unit or its \
+                 range, and every caller will have to read the body to find out."
+            )
+        };
+        let mut words: Vec<String> = (1..=3).map(paragraph).collect();
+        words.push("The very last words of the finding.".to_owned());
+        words.join("\n\n")
+    }
+
+    fn words_are_in_full(cx: &mut TestAppContext, size: (f32, f32)) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(size.0), gpui_kit::px(size.1)),
+        );
+        press(cx, handle, "down");
+        press(cx, handle, "c");
+        settle_until(cx, handle, |window, _| finding_input(window).is_some());
+        write(cx, handle, &long_words());
+        press(cx, handle, "ctrl-enter");
+        // Look at the next file, then come back to the library and reach the
+        // card with the keyboard, which scrolls to it.
+        press(cx, handle, "]");
+        press(cx, handle, "[");
+        cx.update_window(handle, |_, window, cx| {
+            tab_to(window, cx, "proofread-finding-edit/finding-1");
+        })
+        .expect("reach the card");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let words = window.find("proofread-finding-words/finding-1");
+            let card = window.find("proofread-finding/finding-1").bounds();
+            let screen = window.viewport_size();
+            assert!(words.visible(), "the words are on screen");
+            assert!(
+                words.bounds().bottom() <= card.bottom() && card.bottom() <= screen.height,
+                "nothing is cut off: {:?} in {card:?} in {screen:?}",
+                words.bounds()
+            );
+            assert!(
+                words.bounds().size.height > gpui_kit::px(150.),
+                "the words wrap over many lines: {:?}",
+                words.bounds()
+            );
+            assert!(
+                words
+                    .label()
+                    .is_some_and(|text| text.ends_with("The very last words of the finding.")),
+                "the words are whole"
+            );
+        })
+        .expect("the card holds every word");
+    }
+
+    #[gpui_kit::test]
+    fn a_long_findings_words_are_shown_in_full_and_wrapped(cx: &mut TestAppContext) {
+        words_are_in_full(cx, (1366., 1400.));
+    }
+
+    #[gpui_kit::test]
+    fn a_long_findings_words_are_shown_in_full_in_a_narrow_main_area(cx: &mut TestAppContext) {
+        words_are_in_full(cx, (760., 1000.));
+    }
+
+    #[gpui_kit::test]
+    fn e_edits_the_finding_under_the_cursor_as_the_cards_edit_control_does(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let handle = tall(cx, &data);
+        press(cx, handle, "down");
+        write_on(cx, handle, "c", "First words");
+        press(cx, handle, "e");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                finding_input(window).and_then(|input| input.value().map(str::to_owned)),
+                Some("First words".to_owned()),
+                "e opens the finding under the cursor with its words"
+            );
+        })
+        .expect("e edits");
+        // A single key is a letter in the text field.
+        write(cx, handle, "e");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                finding_input(window)
+                    .and_then(|input| input.value().map(str::to_owned))
+                    .is_some_and(|text| text.contains('e') && text.starts_with("First words")),
+            );
+        })
+        .expect("typed");
+        press(cx, handle, "escape");
+        // The card's own control does the same.
+        click(cx, handle, "proofread-finding-edit/finding-1");
+        cx.update_window(handle, |_, window, _| {
+            assert!(finding_input(window).is_some(), "Edit opens the composer");
+        })
+        .expect("edit");
+    }
+
+    #[gpui_kit::test]
+    fn e_says_why_when_the_selected_line_has_no_finding_or_more_than_one(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let handle = tall(cx, &data);
+        press(cx, handle, "e");
+        cx.update_window(handle, |_, window, _| {
+            assert!(finding_input(window).is_none());
+            assert!(
+                label_of(window, "proofread-finding-notice")
+                    .is_some_and(|text| text.starts_with("No line is selected")),
+                "{:?}",
+                label_of(window, "proofread-finding-notice")
+            );
+        })
+        .expect("no line");
+        press(cx, handle, "down");
+        press(cx, handle, "e");
+        cx.update_window(handle, |_, window, _| {
+            assert!(finding_input(window).is_none());
+            assert!(
+                label_of(window, "proofread-finding-notice").is_some_and(
+                    |text| text.starts_with("There is no finding on the selected line")
+                ),
+                "{:?}",
+                label_of(window, "proofread-finding-notice")
+            );
+        })
+        .expect("no finding on the line");
+        write_on(cx, handle, "c", "One");
+        write_on(cx, handle, "c", "Two");
+        press(cx, handle, "e");
+        cx.update_window(handle, |_, window, _| {
+            assert!(finding_input(window).is_none(), "nothing is guessed");
+            assert!(
+                label_of(window, "proofread-finding-notice")
+                    .is_some_and(|text| text.starts_with("2 findings are on the selected line")),
+                "{:?}",
+                label_of(window, "proofread-finding-notice")
+            );
+        })
+        .expect("two findings on the line");
+    }
+
+    #[gpui_kit::test]
+    fn a_reviewed_file_counts_its_findings_on_its_collapsed_header(cx: &mut TestAppContext) {
+        let data = Data::new();
+        let (handle, _fixture) = reading_with(cx, &data, ("src/more.rs", MORE.as_bytes()));
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(1400.)),
+        );
+        open_file(cx, handle, "Added: src/more.rs");
+        press(cx, handle, "enter");
+        write_on(cx, handle, "shift-c", "About the file");
+        press(cx, handle, "down");
+        write_on(cx, handle, "c", "About a line");
+        settle_until(cx, handle, |window, _| {
+            window.try_find("proofread-finding/finding-2").is_some()
+        });
+        press(cx, handle, "r");
+        settle_until(cx, handle, |window, _| {
+            name_of(window, "proofread-file-findings/src/more.rs").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                name_of(window, "proofread-file-findings/src/more.rs").as_deref(),
+                Some("2 findings in this file, folded away with it")
+            );
+            assert!(window.try_find("proofread-finding/finding-1").is_none());
+            assert!(window.try_find("proofread-finding/finding-2").is_none());
+        })
+        .expect("collapsed");
+        press(cx, handle, "u");
+        settle_until(cx, handle, |window, _| {
+            window.try_find("proofread-finding/finding-1").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                name_of(window, "proofread-file-findings/src/more.rs").is_none(),
+                "an open file has its cards, not a count"
+            );
+        })
+        .expect("open again");
+    }
+
+    #[gpui_kit::test]
+    fn tab_goes_from_the_diff_into_a_card_and_out_again_without_being_trapped(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let handle = tall(cx, &data);
+        press(cx, handle, "down");
+        write_on(cx, handle, "c", "A card to tab through");
+        cx.update_window(handle, |_, window, cx| {
+            tab_to(window, cx, "proofread-finding-edit/finding-1");
+            assert_eq!(
+                window
+                    .find("proofread-finding-edit/finding-1")
+                    .label()
+                    .map(str::to_owned),
+                Some("Edit this finding".to_owned())
+            );
+            window.press("tab", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                focused_id(window).as_deref(),
+                Some("proofread-finding-more/finding-1"),
+                "the menu is next"
+            );
+            assert_eq!(
+                window
+                    .find("proofread-finding-more/finding-1")
+                    .label()
+                    .map(str::to_owned),
+                Some("More about this finding".to_owned())
+            );
+            // Out of the card: each press moves on, and none lands back in it.
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                seen.push(focused_id(window));
+            }
+            assert!(
+                seen.iter().all(
+                    |id| id.as_deref() != Some("proofread-finding-edit/finding-1")
+                        && id.as_deref() != Some("proofread-finding-more/finding-1")
+                ),
+                "Tab left the card: {seen:?}"
+            );
+            assert!(
+                seen.windows(2).any(|pair| pair[0] != pair[1]),
+                "focus keeps moving: {seen:?}"
+            );
+            // And back with Shift+Tab.
+            for _ in 0..8 {
+                if focused_id(window).as_deref() == Some("proofread-finding-more/finding-1") {
+                    break;
+                }
+                window.press("shift-tab", cx);
+                window.render_frame(cx);
+            }
+            assert_eq!(
+                focused_id(window).as_deref(),
+                Some("proofread-finding-more/finding-1"),
+                "Shift+Tab comes back into the card"
+            );
+        })
+        .expect("tab through the card");
     }
 }
