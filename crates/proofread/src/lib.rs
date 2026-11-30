@@ -258,6 +258,11 @@ const REPLY_CONFIRM_KEY_CONTEXT: &str = "ProofreadReplyConfirm";
 /// wherever the keyboard is in it, the summary field included.
 const FINISH_KEY_CONTEXT: &str = "ProofreadFinish";
 
+/// Where the diff's finding keys stand while the Finish review panel has the
+/// keyboard: the panel is beside the diff, not inside it, so they are bound
+/// here too, and are letters in the summary field.
+const FINISH_SINGLE_KEYS: &str = "ProofreadFinish && !Input";
+
 /// Where the workspace's single keys stand: anywhere in the window, but not
 /// while a text field has the keyboard, so `s`, `1`, `2` and `3` typed in the
 /// summary are letters and nothing else.
@@ -454,6 +459,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-c", WriteFileFinding, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("e", EditFinding, Some(DETAIL_SINGLE_KEYS)),
         KeyBinding::new("e", EditFinding, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("c", WriteLineFinding, Some(FINISH_SINGLE_KEYS)),
+        KeyBinding::new("shift-c", WriteFileFinding, Some(FINISH_SINGLE_KEYS)),
+        KeyBinding::new("e", EditFinding, Some(FINISH_SINGLE_KEYS)),
         // The next finding is a single key too: it reads the draft through.
         KeyBinding::new("f", ShowNextFinding, Some(DETAIL_SINGLE_KEYS)),
         KeyBinding::new("f", ShowNextFinding, Some(FILES_SINGLE_KEYS)),

@@ -91,7 +91,7 @@ Choosing a file in the Files tab, or `[` and `]`, brings it to the top of the sc
 | Enter / Esc | List to diff / diff back to the list (the file picker when the list has no column) |
 | Up, Down / Shift-Up, Shift-Down | Move the selected line through the diff once Enter has handed it the keyboard, and extend it to a run of lines (see "Write private findings"). Long lines wrap, so nothing is cut off sideways |
 | PgUp, PgDn, Home, End | Scroll the diff once Enter has handed it the keyboard |
-| `c` / Shift-`C` | Write a finding on the selected line / on the file (see "Write private findings"). Letters in a text field |
+| `c` / Shift-`C` | Write a finding on the selected line / on the file (see "Write private findings"). Letters in a text field; they also work while the Finish review panel has the keyboard, except in its summary |
 | Ctrl-G | Go to a changed file by name |
 | Ctrl-Alt-J | Choose a plugin's file filter (see below), when a loaded plugin provides one |
 | `e` | Edit the finding under the selected line (see "Findings in the diff"). A letter in a text field; it does nothing on a commit |

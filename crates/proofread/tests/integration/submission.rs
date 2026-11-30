@@ -3358,6 +3358,81 @@ mod panel {
         })
         .unwrap();
     }
+    #[gpui_kit::test]
+    fn c_shift_c_and_e_work_from_the_diff_while_the_panel_has_the_keyboard(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([pull_request()]);
+        let Reviewer {
+            github,
+            handle,
+            environment: _environment,
+            ..
+        } = reviewer(cx, github, None);
+        write_line(cx, handle, FIRST);
+        prepare(cx, handle, "approve", None);
+        preview(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            tab_to(window, cx, "proofread-finish-verdict/comment");
+            assert!(window.try_find("proofread-finish").is_some());
+        })
+        .unwrap();
+
+        // In the summary the same keys are letters.
+        write_summary(cx, handle, "cCe");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(summary_of(window), "cCe");
+            assert!(window.try_find("proofread-composer").is_none());
+        })
+        .unwrap();
+        press(cx, handle, "tab");
+        cx.update_window(handle, |_, window, cx| {
+            tab_to(window, cx, "proofread-finish-verdict/comment");
+        })
+        .unwrap();
+
+        // Out of the field, `c` writes on the selected line, the panel stays,
+        // and sending waits for the composer.
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-composer").is_some(), "c");
+            assert!(window.try_find("proofread-finish").is_some());
+        })
+        .unwrap();
+        press(cx, handle, "escape");
+        cx.update_window(handle, |_, window, cx| {
+            if window.try_find("proofread-composer").is_some() {
+                panic!("escape closes the composer first");
+            }
+            tab_to(window, cx, "proofread-finish-verdict/comment");
+        })
+        .unwrap();
+        press(cx, handle, "shift-c");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window
+                    .try_find("proofread-composer-scope-file")
+                    .and_then(|segment| segment.checked()),
+                Some(true),
+                "shift-c writes on the file"
+            );
+        })
+        .unwrap();
+        press(cx, handle, "escape");
+        cx.update_window(handle, |_, window, cx| {
+            tab_to(window, cx, "proofread-finish-verdict/comment");
+        })
+        .unwrap();
+        press(cx, handle, "e");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-composer").is_some(),
+                "e edits the finding under the selected line"
+            );
+        })
+        .unwrap();
+        assert!(github.writes().is_empty());
+    }
 }
 
 /// The publication history and what was sent before, in the Finish review panel.
