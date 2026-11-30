@@ -487,7 +487,17 @@ fn tab_to(window: &mut Window, cx: &mut gpui_kit::App, id: &str) {
         }
         window.press("tab", cx);
     }
-    panic!("{id} is not reachable with Tab");
+    let focused: Vec<String> = window
+        .elements()
+        .into_iter()
+        .filter(|element| element.focused() == Some(true))
+        .filter_map(|element| element.path().last().map(ToString::to_string))
+        .collect();
+    panic!(
+        "{id} is not reachable with Tab; the keyboard is at {focused:?}, and the element is \
+         {:?}",
+        window.try_find(id.to_owned()).map(|e| e.bounds())
+    );
 }
 
 /// Open the Findings tab as a reviewer does: click its tab.
@@ -786,6 +796,19 @@ fn each_kind_of_finding_is_edited_and_removed_from_its_card_with_the_keyboard(
     }
 
     for id in ["finding-3", "finding-2", "finding-1"] {
+        show_findings(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            // The Findings tab leads to the card, whatever the diff shows now.
+            tab_to(window, cx, &format!("proofread-finding-row/{id}"));
+            window.press("enter", cx);
+        })
+        .expect("choose the finding");
+        cx.run_until_parked();
+        settle_until(cx, handle, |window, _| {
+            window
+                .try_find(format!("proofread-finding-more/{id}"))
+                .is_some()
+        });
         cx.update_window(handle, |_, window, cx| {
             // The card's menu, reached with Tab and opened and chosen with
             // the keys: Remove is its first entry.

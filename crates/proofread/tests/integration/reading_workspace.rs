@@ -2397,12 +2397,8 @@ fn a_finding_row_that_has_the_keyboard_is_outlined_and_the_list_gives_it_back(
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     // A finding, written as a reviewer does: the list, the diff, `c`, the words.
-    cx.update_window(handle, |_, window, cx| {
-        click_selected_row(window, cx);
-        window.press("enter", cx);
-        window.press("c", cx);
-    })
-    .expect("open the composer");
+    cx.update_window(handle, |_, window, cx| support::finding_menu(window, cx, 2))
+        .expect("open the composer on the whole change");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2426,7 +2422,11 @@ fn a_finding_row_that_has_the_keyboard_is_outlined_and_the_list_gives_it_back(
             }
             window.press("tab", cx);
         }
-        assert!(reached, "Tab reaches the finding's row");
+        assert!(
+            reached,
+            "Tab reaches the finding's row: {:?}",
+            support::finding_rows(window)
+        );
         let row = window.find("proofread-finding-row/finding-1").bounds();
         assert!(
             visible_outline_around(window, row),
