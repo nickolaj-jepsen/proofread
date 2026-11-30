@@ -1,6 +1,6 @@
 # Handoff formats
 
-**Purpose.** A handoff is a self-contained document for someone (or something) else to act on: the reviewer's **selected** findings with their place, the review's identity and exact revisions, and the outcome they ask for. The format decides how that is written. The bundled Markdown formatter is a handoff format like any other, and several formats may be loaded at once (the dialog offers **Change format** when there are several).
+**Purpose.** A handoff is a self-contained document for someone (or something) else to act on: the reviewer's **selected** findings with their place, the review's identity and exact revisions, and the outcome they ask for. The format decides how that is written. The bundled Markdown formatter is a handoff format like any other, and several formats may be loaded at once (the Finish review panel offers **Change format** when there are several).
 
 **Registration and element.**
 
@@ -53,7 +53,7 @@ new HandoffFormatter("markdown", this.token, this.format);
 
 ## What the host refuses, and what the reviewer sees
 
-An answer that breaks the contract is refused, and the dialog shows why instead of a document: nothing is previewed, copied or saved. An answer for an older request is dropped. The host previews, copies and saves **exactly** the text it accepted, so the preview is what leaves. If no formatter is loaded (the plugin was disabled or failed to load) the dialog says "No handoff format is available: the plugin that provides one is turned off or failed to load. Your draft and selection are untouched."
+An answer that breaks the contract is refused, and the panel shows why instead of a document: nothing is previewed, copied or saved. An answer for an older request is dropped. The host previews, copies and saves **exactly** the text it accepted, so the preview is what leaves. If no formatter is loaded (the plugin was disabled or failed to load) the panel says "No handoff format is available: the plugin that provides one is turned off or failed to load. Your draft and selection are untouched."
 
 ## What the host owns
 
