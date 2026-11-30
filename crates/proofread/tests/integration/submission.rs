@@ -1542,14 +1542,24 @@ fn a_provider_that_does_not_submit_reviews_says_so_instead_of_offering_to(cx: &m
         ..
     } = reviewer(cx, github, Some(environment));
     write_line(cx, handle, FIRST);
+    // The panel opens on the handoff side; the GitHub side is shown disabled
+    // with the provider's reason, and nothing offers to send.
     press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-finish").is_none());
-        let notice = label_of(window, "proofread-finding-notice").unwrap();
-        assert!(
-            notice.contains("GitHub does not take reviews from Proofread"),
-            "{notice}"
+        assert!(window.try_find("proofread-finish").is_some());
+        assert!(window.try_find("proofread-finish-send").is_none());
+        assert_eq!(
+            window
+                .find("proofread-finish-destination/github")
+                .disabled(),
+            Some(true)
         );
+        let why = label_of(window, "proofread-finish-destination-reason").unwrap();
+        assert!(
+            why.contains("GitHub does not take reviews from Proofread"),
+            "{why}"
+        );
+        assert!(window.try_find("proofread-finish-handoff-copy").is_some());
     })
     .unwrap();
     assert!(github.writes().is_empty());
