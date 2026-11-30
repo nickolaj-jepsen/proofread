@@ -82,6 +82,15 @@ pub struct PullRequest {
     pub files: Vec<PrFile>,
 }
 
+/// A pull request whose review is requested from the account, as the search
+/// lists it.
+#[derive(Clone)]
+pub struct Waiting {
+    pub number: u64,
+    pub title: &'static str,
+    pub author: &'static str,
+}
+
 /// One commit of a pull request, oldest first in a list.
 #[derive(Clone)]
 pub struct PrCommit {
@@ -241,6 +250,12 @@ struct Inner {
     commits: BTreeMap<(String, String, String), Vec<PrCommit>>,
     /// Every comparison answers with this status when set.
     compare_failure: Option<u16>,
+    /// The pull requests waiting for the account's review, by repository.
+    waiting: BTreeMap<(String, String), Vec<Waiting>>,
+    /// Every search answers with this status when set.
+    waiting_failure: Option<u16>,
+    /// How long a repository's search takes to answer.
+    waiting_delays: BTreeMap<(String, String), Duration>,
 }
 
 /// The running endpoint. Dropping it stops the server.
@@ -283,6 +298,9 @@ impl GitHub {
             compare_cap: 300,
             commits: BTreeMap::new(),
             compare_failure: None,
+            waiting: BTreeMap::new(),
+            waiting_failure: None,
+            waiting_delays: BTreeMap::new(),
         }));
         let listener = TcpListener::bind(address).expect("bind the local endpoint");
         let address = listener.local_addr().expect("endpoint address");
@@ -351,6 +369,35 @@ impl GitHub {
     pub fn paginating(self, size: usize) -> Self {
         self.inner.lock().unwrap().page_size = size;
         self
+    }
+
+    /// Serve the pull requests waiting for the account's review in `owner/repo`.
+    pub fn with_waiting(self, owner: &str, repo: &str, waiting: Vec<Waiting>) -> Self {
+        self.set_waiting(owner, repo, waiting);
+        self
+    }
+
+    /// Change what is waiting in `owner/repo`.
+    pub fn set_waiting(&self, owner: &str, repo: &str, waiting: Vec<Waiting>) {
+        self.inner
+            .lock()
+            .unwrap()
+            .waiting
+            .insert((owner.to_owned(), repo.to_owned()), waiting);
+    }
+
+    /// Make every search answer with `status` (or normally again with `None`).
+    pub fn fail_waiting(&self, status: Option<u16>) {
+        self.inner.lock().unwrap().waiting_failure = status;
+    }
+
+    /// Make the search of `owner/repo` slow to answer.
+    pub fn delay_waiting(&self, owner: &str, repo: &str, delay: Duration) {
+        self.inner
+            .lock()
+            .unwrap()
+            .waiting_delays
+            .insert((owner.to_owned(), repo.to_owned()), delay);
     }
 
     /// Make every list of the discussion answer with `status` (or answer
@@ -1130,6 +1177,9 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
             )
         };
     }
+    if request.method == "GET" && segments == ["search", "issues"] {
+        return route_search(inner, request, authorized);
+    }
     if let ["repos", owner, repo, kind, number, rest @ ..] = segments.as_slice()
         && let Ok(number) = number.parse::<u64>()
         && inner
@@ -1186,6 +1236,82 @@ fn route(inner: &mut Inner, request: &Received, host: &str) -> Answer {
         return page(inner, request, host, items);
     }
     answer
+}
+
+/// The search for the pull requests whose review is requested from the account.
+/// `@me` is nobody without credentials, so an anonymous search is refused.
+fn route_search(inner: &Inner, request: &Received, authorized: bool) -> Answer {
+    if !authorized {
+        return json_answer(
+            401,
+            serde_json::json!({"message": "Requires authentication"}),
+        );
+    }
+    if let Some(status) = inner.waiting_failure {
+        return json_answer(status, serde_json::json!({"message": "Server Error"}));
+    }
+    let query = request
+        .target
+        .split_once("?q=")
+        .map(|(_, rest)| rest.split('&').next().unwrap_or_default())
+        .unwrap_or_default();
+    let query = percent_decode(query);
+    let repository = query
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("repo:"))
+        .and_then(|name| name.split_once('/'))
+        .map(|(owner, repo)| (owner.to_owned(), repo.to_owned()))
+        .unwrap_or_default();
+    let items: Vec<serde_json::Value> = inner
+        .waiting
+        .get(&repository)
+        .map(|waiting| {
+            waiting
+                .iter()
+                .map(|pull| {
+                    serde_json::json!({
+                        "number": pull.number,
+                        "title": pull.title,
+                        "user": {"login": pull.author},
+                        "html_url": format!(
+                            "https://github.com/{}/{}/pull/{}",
+                            repository.0, repository.1, pull.number
+                        ),
+                        "pull_request": {},
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut answer = json_answer(
+        200,
+        serde_json::json!({"total_count": items.len(), "items": items}),
+    );
+    answer.delay = inner
+        .waiting_delays
+        .get(&repository)
+        .copied()
+        .unwrap_or_default();
+    answer
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let Ok(byte) = u8::from_str_radix(&text[index + 1..index + 3], 16)
+        {
+            out.push(byte);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn route_discussion(

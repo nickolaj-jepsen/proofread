@@ -20,6 +20,9 @@ pub(super) struct AccountDialog {
     provider: String,
     input: Entity<InputState>,
     problem: Option<String>,
+    /// The dialog was opened from the sidebar's waiting list, which is read
+    /// again once the account is kept; no pull request is opened again.
+    pub(super) for_waiting: bool,
     _subscription: Subscription,
 }
 
@@ -100,6 +103,7 @@ impl Proofread {
             provider,
             input: input.clone(),
             problem: None,
+            for_waiting: false,
             _subscription: subscription,
         });
         let this = cx.entity();
@@ -236,6 +240,7 @@ impl Proofread {
             return;
         };
         let provider = state.provider.clone();
+        let for_waiting = state.for_waiting;
         let token = state.input.read(cx).value().to_string();
         let kept = self
             .extensions
@@ -247,6 +252,11 @@ impl Proofread {
                 // An account connected for a reply leads back to that reply,
                 // with the words the reviewer had written; the pull request
                 // itself is not opened again.
+                if for_waiting {
+                    self.refresh_waiting(cx);
+                    cx.notify();
+                    return;
+                }
                 match self.review.discussion.after_account.take() {
                     Some(thread) => self.reply_to_thread(Some(thread), window, cx),
                     // An account connected from the submission dialog leads

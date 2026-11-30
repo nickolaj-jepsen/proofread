@@ -275,6 +275,10 @@ fn coverage_review(this: &Proofread, _: &App) -> Option<String> {
         .then(|| "Open a branch review or a pull request first.".to_owned())
 }
 
+fn needs_a_waiting_list(this: &Proofread, cx: &App) -> Option<String> {
+    this.waiting_unavailable(cx)
+}
+
 fn needs_reviews_in_progress(this: &Proofread, cx: &App) -> Option<String> {
     this.review_entries(cx)
         .is_empty()
@@ -323,6 +327,8 @@ commands! {
         |this, window, cx| this.open_sample(window, cx);
     "plugins", "Plugins…", [], ready,
         |this, window, cx| this.extensions.update(cx, |host, cx| host.open_catalog(window, cx));
+    "refresh-waiting", "Refresh the pull requests waiting for your review", [], needs_a_waiting_list,
+        |this, _, cx| this.refresh_waiting(cx);
     "switch-review", "Switch review…", [], needs_reviews_in_progress,
         |this, window, cx| this.open_picker(PickerKind::Reviews, window, cx);
     "back-to-repository", "Back to the repository", [], in_a_review_beside_a_repository,

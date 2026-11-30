@@ -17,7 +17,7 @@ use crate::support;
 
 use support::github::{
     ConversationComment, Discussion, GitHub, Hidden, PrFile, PullRequest, ReplyBehavior,
-    ReviewComment, ReviewSummary, many_commits, many_files,
+    ReviewComment, ReviewSummary, Waiting, many_commits, many_files,
 };
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
@@ -4059,4 +4059,569 @@ fn a_check_that_could_not_be_made_is_said_in_the_header_row(cx: &mut TestAppCont
         assert!(window.try_find("proofread-revision-retry").is_some());
     })
     .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Waiting for your review: the sidebar's first section
+// ---------------------------------------------------------------------------
+
+const WAITING_HEADING: &str = "proofread-sidebar-waiting-heading";
+const WAITING_NOTE: &str = "proofread-sidebar-waiting-note";
+
+/// A temporary repository with one commit and, when given, an `origin` remote.
+fn repository_with_remote(remote: Option<&str>) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().expect("a temporary repository");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository =
+        git2::Repository::init_opts(directory.path(), &options).expect("a new repository");
+    std::fs::write(directory.path().join("notes.txt"), "alpha\n").expect("a file");
+    let mut index = repository.index().expect("an index");
+    index
+        .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+        .expect("stage the file");
+    let tree = repository
+        .find_tree(index.write_tree().expect("a tree"))
+        .expect("the tree");
+    let signature = git2::Signature::new(
+        "Ada Lovelace",
+        "ada@example.com",
+        &git2::Time::new(1_709_543_520, 60),
+    )
+    .expect("a signature");
+    repository
+        .commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "Add notes",
+            &tree,
+            &[],
+        )
+        .expect("a commit");
+    if let Some(remote) = remote {
+        repository.remote("origin", remote).expect("a remote");
+    }
+    directory
+}
+
+/// Open `path` through the production command, its path field and its Open button.
+fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
+    window.render_frame(cx);
+    window.click("proofread-open-repository", cx);
+    window.render_frame(cx);
+    support::click_picker_input(window, cx);
+    window.input(path.to_string_lossy().as_ref(), cx);
+    window.click("proofread-repository-open", cx);
+}
+
+fn open_repository_in(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    repository: &tempfile::TempDir,
+) {
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, repository.path())
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-all-commits").is_some()
+    });
+}
+
+fn waiting_note(window: &gpui_kit::Window) -> Option<String> {
+    label_of(window, WAITING_NOTE)
+}
+
+fn wait_for_note(cx: &mut TestAppContext, handle: AnyWindowHandle, said: &str) {
+    settle_until(cx, handle, |window| {
+        waiting_note(window).is_some_and(|note| note.contains(said))
+    });
+}
+
+fn two_waiting() -> Vec<Waiting> {
+    vec![
+        Waiting {
+            number: 12,
+            title: "Add the pull request reader",
+            author: "ada",
+        },
+        Waiting {
+            number: 13,
+            title: "Carry a mark across a rename",
+            author: "grace",
+        },
+    ]
+}
+
+fn waiting_environment() -> (GitHub, Environment) {
+    let github = GitHub::serving([pull_request()]).with_waiting("octo", "proofread", two_waiting());
+    let environment = Environment::new(github.url());
+    (github, environment)
+}
+
+const GITHUB_REMOTE: &str = "https://github.com/octo/proofread.git";
+
+#[gpui_kit::test]
+fn the_pull_requests_waiting_for_the_reviewer_are_listed_and_one_opens_as_a_review(
+    cx: &mut TestAppContext,
+) {
+    let (github, environment) = waiting_environment();
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    // The remote carries a credential, which is never shown or sent.
+    let repository =
+        repository_with_remote(Some("https://user:secret@github.com/octo/proofread.git"));
+    open_repository_in(cx, handle, &repository);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/13").is_some()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find(WAITING_HEADING).label(),
+            Some("Waiting for your review")
+        );
+        assert_eq!(
+            window.find("proofread-sidebar-waiting/12").label(),
+            Some("#12 Add the pull request reader · ada")
+        );
+        assert_eq!(
+            window.find("proofread-sidebar-waiting/13").label(),
+            Some("#13 Carry a mark across a rename · grace")
+        );
+        // Above the starting buttons, the first section of the sidebar.
+        let heading = window.find(WAITING_HEADING).bounds();
+        let starters = window
+            .find("proofread-sidebar-review-pull-request")
+            .bounds();
+        assert!(heading.bottom() <= starters.origin.y);
+        window.click("proofread-sidebar-waiting/12", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-review-title").label(),
+            Some("Add the pull request reader")
+        );
+    })
+    .unwrap();
+
+    let received = github.received();
+    assert!(
+        received
+            .iter()
+            .any(|request| request.target == "/repos/octo/proofread/pulls/12"),
+        "the pull request was read over the API, with no clone: {received:?}"
+    );
+    let search: Vec<_> = received
+        .iter()
+        .filter(|request| request.target.starts_with("/search/issues"))
+        .collect();
+    assert!(!search.is_empty(), "the host asked GitHub: {received:?}");
+    for request in &search {
+        assert_eq!(
+            request.authorization.as_deref(),
+            Some(format!("Bearer {TOKEN}").as_str()),
+            "the host made the request with the account's credential"
+        );
+        assert!(
+            request.target.contains("repo%3Aocto%2Fproofread"),
+            "the repository, as a web address would name it: {}",
+            request.target
+        );
+    }
+    assert!(
+        received.iter().all(|request| {
+            let sent = format!(
+                "{} {}",
+                request.target,
+                request.body.clone().unwrap_or_default()
+            );
+            !sent.contains("secret") && !sent.contains("user:")
+        }),
+        "a credential in a remote is never sent: {received:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_section_says_each_state_in_words(cx: &mut TestAppContext) {
+    // None waiting.
+    let github = GitHub::serving([pull_request()]).with_waiting("octo", "proofread", vec![]);
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    let repository = repository_with_remote(Some(GITHUB_REMOTE));
+    open_repository_in(cx, handle, &repository);
+    wait_for_note(cx, handle, "No pull requests are waiting for your review.");
+
+    // The repository has no forge remote: none, and one nobody lists.
+    for remote in [None, Some("https://example.org/octo/proofread.git")] {
+        let repository = repository_with_remote(remote);
+        open_repository_in(cx, handle, &repository);
+        wait_for_note(
+            cx,
+            handle,
+            "This repository has no remote on a forge, so there is nothing to list here.",
+        );
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find(WAITING_HEADING).label(),
+                Some("Waiting for your review")
+            );
+        })
+        .unwrap();
+    }
+    assert!(
+        github
+            .received()
+            .iter()
+            .all(|request| request.target.starts_with("/search/issues")),
+        "a repository with no forge remote asks nobody: {:?}",
+        github.received()
+    );
+}
+
+#[gpui_kit::test]
+fn without_an_account_the_section_says_so_and_connecting_one_lists_what_waits(
+    cx: &mut TestAppContext,
+) {
+    let (github, environment) = waiting_environment();
+    let (handle, _view) = open(cx, &environment);
+    let repository = repository_with_remote(Some(GITHUB_REMOTE));
+    open_repository_in(cx, handle, &repository);
+    wait_for_note(
+        cx,
+        handle,
+        "Connect a GitHub account to see the pull requests waiting for your review.",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            window
+                .find_all_by_label("No pull requests are waiting for your review.")
+                .is_empty(),
+            "an empty list is not mistaken for nothing waiting"
+        );
+        window.click("proofread-sidebar-waiting-connect", cx);
+        window.render_frame(cx);
+        // The same dialog the palette's "Connect GitHub account…" opens.
+        assert!(window.try_find("proofread-account-token").is_some());
+        window.input(TOKEN, cx);
+        window.render_frame(cx);
+        window.click("proofread-account-connect", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/12").is_some()
+    });
+    assert!(
+        github
+            .received()
+            .iter()
+            .all(|request| !request.target.contains("/pulls/")),
+        "connecting an account does not open a pull request: {:?}",
+        github.received()
+    );
+}
+
+#[gpui_kit::test]
+fn a_list_that_could_not_be_read_says_why_and_can_be_read_again(cx: &mut TestAppContext) {
+    let (github, environment) = waiting_environment();
+    github.fail_waiting(Some(500));
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    let repository = repository_with_remote(Some(GITHUB_REMOTE));
+    open_repository_in(cx, handle, &repository);
+    wait_for_note(
+        cx,
+        handle,
+        "Could not read the pull requests waiting for your review: GitHub answered with an error (HTTP 500).",
+    );
+    github.fail_waiting(None);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-sidebar-waiting-retry", cx)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/12").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn an_answer_that_breaks_the_contract_is_refused_with_a_reason_the_reviewer_sees(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]).with_waiting(
+        "octo",
+        "proofread",
+        vec![Waiting {
+            number: 0,
+            title: "Not a pull request number",
+            author: "ada",
+        }],
+    );
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    let repository = repository_with_remote(Some(GITHUB_REMOTE));
+    open_repository_in(cx, handle, &repository);
+    wait_for_note(
+        cx,
+        handle,
+        "The forge answer was refused: waiting review 0 number must be a whole number of at least 1",
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-sidebar-waiting-retry").is_some());
+        assert!(window.try_find("proofread-sidebar-waiting/0").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_provider_that_does_not_declare_list_gives_a_section_that_says_so(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url())
+        .with_github_operations("[\"open\", \"threads\", \"reply\", \"revisions\"]");
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    let repository = repository_with_remote(Some(GITHUB_REMOTE));
+    open_repository_in(cx, handle, &repository);
+    wait_for_note(
+        cx,
+        handle,
+        "GitHub does not list the pull requests waiting for your review.",
+    );
+    cx.update_window(handle, |_, window, _| {
+        for id in [
+            "proofread-sidebar-review-pull-request",
+            "proofread-sidebar-compare-branches",
+            "proofread-sidebar-all-commits",
+            "proofread-sidebar-ref/refs/heads/main",
+        ] {
+            assert!(
+                window.try_find(id).is_some(),
+                "{id} is still in the sidebar"
+            );
+        }
+    })
+    .unwrap();
+    assert!(
+        github.received().is_empty(),
+        "a provider that did not declare `list` is never asked: {:?}",
+        github.received()
+    );
+}
+
+#[gpui_kit::test]
+fn the_list_is_read_on_request_from_the_section_and_from_the_palette(cx: &mut TestAppContext) {
+    let (github, environment) = waiting_environment();
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    let repository = repository_with_remote(Some(GITHUB_REMOTE));
+    open_repository_in(cx, handle, &repository);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/13").is_some()
+    });
+
+    let mut waiting = two_waiting();
+    waiting.push(Waiting {
+        number: 14,
+        title: "Name the new control",
+        author: "mira",
+    });
+    github.set_waiting("octo", "proofread", waiting);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-sidebar-waiting-refresh", cx)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/14").is_some()
+    });
+
+    github.set_waiting("octo", "proofread", two_waiting());
+    support::run_command_via(cx, handle, "Refresh the pull requests waiting");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/14").is_none()
+            && window.try_find("proofread-sidebar-waiting/13").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn the_list_is_read_again_when_the_window_is_activated(cx: &mut TestAppContext) {
+    let (github, environment) = waiting_environment();
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    let repository = repository_with_remote(Some(GITHUB_REMOTE));
+    open_repository_in(cx, handle, &repository);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/13").is_some()
+    });
+    github.set_waiting("octo", "proofread", vec![]);
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .unwrap();
+    wait_for_note(cx, handle, "No pull requests are waiting for your review.");
+}
+
+#[gpui_kit::test]
+fn a_slow_list_never_blocks_the_window_and_is_dropped_when_the_repository_changed(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()])
+        .with_waiting("octo", "proofread", two_waiting())
+        .with_waiting(
+            "octo",
+            "other",
+            vec![Waiting {
+                number: 77,
+                title: "Something in the other repository",
+                author: "ada",
+            }],
+        );
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    let repository = repository_with_remote(Some(GITHUB_REMOTE));
+    open_repository_in(cx, handle, &repository);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/13").is_some()
+    });
+
+    // The next read is slow. Nothing here waits for it: the window answers a
+    // click while it is being read, and another repository is opened before
+    // the answer comes.
+    github.delay_waiting("octo", "proofread", std::time::Duration::from_millis(1500));
+    let other = repository_with_remote(Some("https://github.com/octo/other.git"));
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-sidebar-waiting-refresh", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            waiting_note(window).as_deref(),
+            Some("Reading the pull requests waiting for your review…")
+        );
+        window.click("proofread-sidebar-ref/refs/heads/main", cx);
+        window.render_frame(cx);
+        assert!(support::is_inspecting(window, "refs/heads/main"));
+        window.click("proofread-sidebar-all-commits", cx);
+        window.render_frame(cx);
+        assert!(support::all_commits_selected(window));
+        open_repository(window, cx, other.path());
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/77").is_some()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1800));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-sidebar-waiting/12").is_none(),
+            "the answer for the repository that was left is dropped"
+        );
+        assert!(window.try_find("proofread-sidebar-waiting/77").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_pull_request_with_a_review_in_progress_is_listed_once(cx: &mut TestAppContext) {
+    let (_github, environment) = waiting_environment();
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    let repository = repository_with_remote(Some(GITHUB_REMOTE));
+    open_repository_in(cx, handle, &repository);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/12").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-sidebar-waiting/12", cx)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-indicator").is_some()
+            && label_of(window, "proofread-coverage-total").is_some()
+    });
+    // Reading it makes it a review in progress.
+    press(cx, handle, "r");
+    support::run_command_via(cx, handle, "Back to the repository");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-all-commits").is_some()
+            && window.try_find("proofread-sidebar-waiting/13").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-sidebar-waiting/12").is_none(),
+            "#12 is under Reviews in progress, not listed twice"
+        );
+        let in_progress = labels_of(window, Role::TreeItem)
+            .into_iter()
+            .filter(|label| label.contains("Add the pull request reader"))
+            .count();
+        assert_eq!(in_progress, 1, "one row says #12");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_pull_request_picker_offers_what_waits_and_still_takes_a_typed_address(
+    cx: &mut TestAppContext,
+) {
+    let unlisted = PullRequest {
+        number: 20,
+        title: "Not waiting for the reviewer",
+        ..pull_request()
+    };
+    let github = GitHub::serving([pull_request(), unlisted]).with_waiting(
+        "octo",
+        "proofread",
+        two_waiting(),
+    );
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    let repository = repository_with_remote(Some(GITHUB_REMOTE));
+    open_repository_in(cx, handle, &repository);
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-sidebar-waiting/13").is_some()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        support::run_command(window, cx, "Review pull request");
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-waiting-choice/12").label(),
+            Some("#12 Add the pull request reader · ada")
+        );
+        assert!(window.try_find("proofread-waiting-choice/13").is_some());
+        // Choosing one opens it.
+        window.click("proofread-waiting-choice/12", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-review-title").label(),
+            Some("Add the pull request reader")
+        );
+    })
+    .unwrap();
+
+    // A typed address that is not in the list is opened as before.
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, "https://github.com/octo/proofread/pull/20")
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-review-title")
+            .is_some_and(|title| title.label() == Some("Not waiting for the reviewer"))
+    });
 }

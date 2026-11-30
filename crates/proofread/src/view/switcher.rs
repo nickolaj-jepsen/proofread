@@ -88,6 +88,14 @@ impl ReviewEntry {
         }
     }
 
+    /// The address of the pull request this review is of, when it is one.
+    pub(super) fn pull_request_address(&self) -> Option<String> {
+        match self.known.review.subject() {
+            SavedSubject::PullRequest(pull) => Some(pull.address.clone()),
+            SavedSubject::Branch(_) => None,
+        }
+    }
+
     /// The row's accessible name.
     pub(super) fn words(&self, now: i64) -> String {
         format!("{} · {}", self.known.name(), self.detail(now))

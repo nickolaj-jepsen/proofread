@@ -67,7 +67,7 @@ impl SidebarState {
 
 /// What choosing a row does.
 #[derive(Clone)]
-enum RowAction {
+pub(super) enum RowAction {
     /// The repository's own history: no ref is inspected.
     AllCommits,
     /// One branch's history, local or cached remote.
@@ -78,25 +78,44 @@ enum RowAction {
     Remote(String),
     /// Replace the window's review with this one, by its identity.
     Review(String),
+    /// Open the pull request at this address, as a typed address would.
+    WaitingPullRequest(String),
+}
+
+/// What a sentence in the sidebar offers to do.
+#[derive(Clone)]
+pub(super) enum NoticeAction {
+    /// Ask for the provider's account.
+    ConnectAccount(String),
+    /// Read the waiting list again.
+    RefreshWaiting,
 }
 
 #[derive(Clone)]
-struct Row {
-    id: String,
-    label: String,
-    detail: Option<String>,
-    selected: bool,
-    indent: bool,
-    expanded: Option<bool>,
-    action: RowAction,
+pub(super) struct Row {
+    pub(super) id: String,
+    pub(super) label: String,
+    pub(super) detail: Option<String>,
+    pub(super) selected: bool,
+    pub(super) indent: bool,
+    pub(super) expanded: Option<bool>,
+    pub(super) action: RowAction,
     /// A second line, for a row that says more than a name.
-    second_line: Option<String>,
+    pub(super) second_line: Option<String>,
     /// Whether the row offers to try again, as a review that could not be
     /// reopened does.
-    retry: bool,
+    pub(super) retry: bool,
 }
 
-enum Entry {
+pub(super) enum Entry {
+    /// "Waiting for your review": its heading and refresh control.
+    Waiting,
+    /// A sentence with, when it has one, the button that acts on it.
+    Notice {
+        id: &'static str,
+        text: String,
+        action: Option<(&'static str, String, NoticeAction)>,
+    },
     /// The two buttons that start a review, above the repository.
     Starters,
     Heading(&'static str),
@@ -225,8 +244,8 @@ impl Proofread {
             HeadState::Branch { name } => Some(format!("refs/heads/{name}")),
             _ => None,
         };
-        // "Waiting for your review" goes here, above the reviews in progress.
-        let mut entries = self.sidebar_review_entries(cx);
+        let mut entries = self.sidebar_waiting_entries(cx);
+        entries.extend(self.sidebar_review_entries(cx));
         entries.extend([
             Entry::Starters,
             Entry::Heading("Repository"),
@@ -404,6 +423,10 @@ impl Proofread {
         for entry in entries {
             list = match entry {
                 Entry::Starters => list.child(self.render_sidebar_starters(cx)),
+                Entry::Waiting => list.child(self.render_waiting_heading(cx)),
+                Entry::Notice { id, text, action } => {
+                    list.child(self.render_sidebar_notice(id, text, action, cx))
+                }
                 Entry::Heading(title) => {
                     let is_repository = title == "Repository";
                     list.child(
@@ -547,6 +570,54 @@ impl Proofread {
                         this.run_command("compare-branches", window, cx);
                     })),
             )
+            .into_any_element()
+    }
+
+    /// A sentence of the sidebar with the button that acts on it.
+    fn render_sidebar_notice(
+        &self,
+        id: &'static str,
+        text: String,
+        action: Option<(&'static str, String, NoticeAction)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .px_3()
+            .py_1()
+            .child(
+                div()
+                    .id(id)
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(text.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(text),
+            )
+            .when_some(action, |this, (button, label, action)| {
+                this.child(
+                    Button::new(button)
+                        .xsmall()
+                        .outline()
+                        .tab_stop(false)
+                        .label(label)
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| match &action {
+                                NoticeAction::ConnectAccount(provider) => {
+                                    this.connect_account_for_waiting(provider.clone(), window, cx)
+                                }
+                                NoticeAction::RefreshWaiting => {
+                                    this.run_command("refresh-waiting", window, cx)
+                                }
+                            },
+                        )),
+                )
+            })
             .into_any_element()
     }
 
@@ -777,6 +848,9 @@ impl Proofread {
                 }
             }
             RowAction::Review(id) => self.switch_review(id, window, cx),
+            RowAction::WaitingPullRequest(address) => {
+                self.open_waiting_pull_request(address.clone(), window, cx)
+            }
         }
         cx.notify();
     }

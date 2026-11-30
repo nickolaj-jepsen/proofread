@@ -82,6 +82,7 @@ mod runs;
 mod sidebar;
 mod submission;
 mod switcher;
+mod waiting;
 use crate::{
     APP_NAME, CloseDraft, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE,
     DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT, FILES_PANE_MIN_VIEWPORT,
@@ -277,6 +278,8 @@ enum PickerChoice {
     Command(commands::CommandChoice),
     /// Replace the window's review with this one, by its identity.
     Review(String),
+    /// Open the pull request at this address, which was waiting for a review.
+    WaitingPullRequest(String),
     /// Ask a plugin's action about one finding.
     FindingAction {
         finding: proofread_review::FindingId,
@@ -341,6 +344,7 @@ pub struct Proofread {
     /// The repository sidebar: its width, whether it is collapsed, and where
     /// its keyboard cursor is.
     sidebar: SidebarState,
+    waiting: waiting::WaitingState,
     /// Keyboard ownership of the list column.
     history_focus: FocusHandle,
     /// Keyboard ownership of the detail pane.
@@ -605,6 +609,7 @@ impl Proofread {
             this.show_forge_file_content(cx);
             this.advance_forge_revisions(cx);
             this.advance_forge_update(cx);
+            this.sync_waiting(cx);
             this.note_review(cx);
             this.sync_review_groups(cx);
             cx.notify();
@@ -667,6 +672,7 @@ impl Proofread {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.check_for_revisions(false, cx);
+                this.refresh_waiting(cx);
             }
         });
         // A confirmed review is written down before its request leaves, so an
@@ -706,6 +712,7 @@ impl Proofread {
             picker: None,
             account: None,
             sidebar: SidebarState::new(sidebar_focus),
+            waiting: waiting::WaitingState::default(),
             history_scroll: VirtualListScrollHandle::new(),
             files_scroll: VirtualListScrollHandle::new(),
             files_revealed: std::cell::Cell::new(None),
@@ -1307,6 +1314,7 @@ impl Proofread {
                 self.on_tips_checked(&base, &head, result, cx);
             }
             LocalGitEvent::RepositoryChanged => {
+                self.note_repository_for_waiting(cx);
                 self.advance_pending_ref_tip(cx);
                 self.advance_pending_follow(cx);
                 // The displayed context is the repository, the checkout, and the
@@ -3057,7 +3065,7 @@ impl Proofread {
             PickerKind::Filter => self.filter_rows(cx),
             PickerKind::Commands => self.command_rows(cx),
             PickerKind::FindingAction => self.finding_action_rows(cx),
-            PickerKind::PullRequest => Vec::new(),
+            PickerKind::PullRequest => self.waiting_rows(cx),
             PickerKind::Reviews => self.review_rows(cx),
             PickerKind::Repository => local
                 .repositories()
@@ -3279,6 +3287,9 @@ impl Proofread {
             PickerChoice::Filter(key) => self.choose_file_filter(key, cx),
             PickerChoice::Command(command) => self.run_command_choice(command.target, window, cx),
             PickerChoice::Review(id) => self.switch_review(&id, window, cx),
+            PickerChoice::WaitingPullRequest(address) => {
+                self.submit_pull_request(address, window, cx)
+            }
             PickerChoice::FindingAction { finding, key } => {
                 self.run_finding_action(&finding, &key, cx)
             }
@@ -3378,6 +3389,7 @@ impl Proofread {
                         format!("{} {}", tip.name(), tip.short_oid())
                     }
                     PickerChoice::File { search, .. } => search.clone(),
+                    PickerChoice::WaitingPullRequest(address) => format!("{label} {address}"),
                     PickerChoice::Filter(_)
                     | PickerChoice::Command(_)
                     | PickerChoice::Review(_)
@@ -4702,8 +4714,7 @@ impl Proofread {
             .forge_providers()
             .into_iter()
             .filter(|provider| {
-                provider.supports(proofread_extensions::ForgeCapability::List)
-                    || active_provider.as_deref() == Some(provider.id())
+                provider.is_source() || active_provider.as_deref() == Some(provider.id())
             })
             .collect();
         let repository = self
