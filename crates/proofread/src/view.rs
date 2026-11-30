@@ -4515,7 +4515,6 @@ impl Proofread {
                 .children(self.render_resume_notice(cx))
                 .child(self.render_metadata(&entry, cx))
                 .children(self.render_draft_panel(window, cx))
-                .children(self.render_discussion_notice(cx))
                 .child(self.comparison_region(window))
                 // The plugin is an independent bounded region: approving one
                 // adds it below the comparison rather than replacing it.
@@ -4629,7 +4628,6 @@ impl Proofread {
             .gap_2()
             .child(scope)
             .children(self.draft_button(cx))
-            .children(self.discussion_button(cx))
             .when(showing, |this| this.child(self.render_comparison_tools(cx)))
             .into_any_element()
     }

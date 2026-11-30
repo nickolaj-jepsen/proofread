@@ -31,6 +31,7 @@ use proofread_review::{
 
 mod cards;
 mod selection;
+pub(crate) mod threads;
 
 use crate::DETAIL_KEY_CONTEXT;
 use crate::composer::{self, ComposerView, Scope, Site};
@@ -41,6 +42,7 @@ use crate::finding_card::{self, CardHandlers, Frame};
 use crate::findings::{self, FindingHandler};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
+use crate::thread_card::ReplyView;
 use crate::{GoToFile, SwitchDiffLayout, SwitchFilesView};
 use gpui_kit::Action as _;
 use gpui_kit::base::Selectable as _;
@@ -99,6 +101,16 @@ pub(crate) enum DetailEvent {
     SelectThread(ThreadId),
     /// The reviewer settled a reply whose send was never confirmed.
     SettleReply(ThreadId, discussion::ReplySettle),
+    /// The reviewer asked to see exactly what the open reply will post.
+    ReplyReview,
+    /// The reviewer confirmed the reply: post it, once.
+    ReplyPost,
+    /// The reviewer went back from the confirmation to the field.
+    ReplyBack,
+    /// The reviewer closed the reply field, keeping its text.
+    ReplyClose,
+    /// The reviewer asked to connect an account for the reply.
+    ReplyConnect(ThreadId),
     /// The reviewer allows analyzers to mark this file again.
     AllowAnalyzers(FileId),
     /// The reviewer chose how the diff is read: one file at a time or every file
@@ -355,6 +367,21 @@ pub struct ReviewDetail {
     card_focus: std::collections::HashMap<String, (gpui_kit::FocusHandle, Subscription)>,
     /// The title of the provider those threads come from.
     thread_provider: String,
+    /// The reply that is open under a thread.
+    reply: Option<ReplyView>,
+    /// Whether the reply was drawn in the last frame, and whether the keyboard
+    /// was in it then.
+    reply_drawn: (bool, bool),
+    /// What the reply showed in the last frame it was drawn: the field, the
+    /// wait or what will be posted.
+    reply_stage: Option<u8>,
+    /// Whether the reply must be on screen once it is drawn: it just opened or
+    /// just changed what it shows.
+    reply_reveal: bool,
+    /// The long threads the reviewer opened in full.
+    unfolded: std::collections::HashSet<String>,
+    /// What the last thread command said, shown in the bar until replaced.
+    thread_note: Option<String>,
     /// The line the reviewer last chose in the diff.
     ///
     /// Pressing a button elsewhere clears the diff's own selection, so a
@@ -497,6 +524,12 @@ impl ReviewDetail {
             threads: None,
             card_focus: std::collections::HashMap::new(),
             thread_provider: String::new(),
+            reply: None,
+            reply_drawn: (false, false),
+            reply_stage: None,
+            reply_reveal: false,
+            unfolded: std::collections::HashSet::new(),
+            thread_note: None,
             picked: None,
             reveal: None,
             composer: None,
@@ -649,21 +682,6 @@ impl ReviewDetail {
             self.scroll.bring_line_to_top(position, cx);
         }
         true
-    }
-
-    /// Scroll the diff so the card of thread `id` is where it can be read.
-    fn bring_thread_into_view(&mut self, id: &ThreadId, cx: &mut Context<Self>) {
-        let Some(Placement::Line { path, side, line }) = self
-            .threads
-            .iter()
-            .flatten()
-            .find(|shown| shown.thread.id() == id)
-            .map(|shown| shown.placement.clone())
-        else {
-            return;
-        };
-        let position = DiffLinePosition::new(path, diff_side(side), line);
-        self.scroll.bring_line_to_top(position, cx);
     }
 
     /// Show the reviewer's coverage, or none where there is no review to cover.
@@ -1922,6 +1940,19 @@ impl ReviewDetail {
                     .text_color(theme.muted_foreground)
                     .child(notice)
             }))
+            // What the last thread command said, the same way.
+            .children(self.thread_note.clone().map(|note| {
+                div()
+                    .id("proofread-thread-notice")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(note.clone())
+                    .px_3()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(note)
+            }))
             // What the last step did, on a line of its own that wraps: a status
             // is said in full, never cut to fit beside the controls.
             .children(note.map(|note| {
@@ -2175,8 +2206,6 @@ impl Render for ReviewDetail {
                 None => root,
             };
         }
-        let file_threads = self.render_file_threads(cx);
-        root = root.children(file_threads);
         // The diff stays in the tree, so its scrolling and focus survive; a file
         // with no text diff is covered by its own notice, so no neighbouring
         // file's diff is on screen as though it were this one's.
@@ -2373,6 +2402,8 @@ struct HeaderInfo {
     /// How many findings the file holds, said on its header while the file is
     /// collapsed: its cards are folded away with it.
     findings: usize,
+    /// How many forge threads the file holds, said the same way.
+    threads: usize,
     collapsed: bool,
 }
 
@@ -2466,6 +2497,23 @@ fn file_header(
                             };
                             div()
                                 .id(format!("proofread-file-findings/{path}"))
+                                .role(Role::Status)
+                                .test_support()
+                                .aria_label(format!("{words} in this file, folded away with it"))
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(words)
+                        }),
+                )
+                .children(
+                    info.filter(|info| info.collapsed && info.threads > 0)
+                        .map(|info| {
+                            let words = match info.threads {
+                                1 => "1 thread".to_owned(),
+                                count => format!("{count} threads"),
+                            };
+                            div()
+                                .id(format!("proofread-file-threads/{path}"))
                                 .role(Role::Status)
                                 .test_support()
                                 .aria_label(format!("{words} in this file, folded away with it"))
@@ -2737,59 +2785,6 @@ fn change_controls(
         ))
 }
 
-/// The identity of the card a line thread is drawn in beneath its line.
-/// The focus handle of a thread's card in the diff, made on first use. When the
-/// keyboard moves into the card, the diff scrolls to the card's line, so a
-/// control on the card is never left below the fold.
-fn card_focus(
-    detail: &Entity<ReviewDetail>,
-    id: &ThreadId,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui_kit::FocusHandle {
-    detail.update(cx, |this, cx| {
-        if let Some((handle, _)) = this.card_focus.get(id.as_str()) {
-            return handle.clone();
-        }
-        let handle = cx.focus_handle();
-        let thread = id.clone();
-        let subscription = cx.on_focus_in(&handle, window, move |this, _, cx| {
-            this.bring_thread_into_view(&thread, cx);
-        });
-        this.card_focus
-            .insert(id.as_str().to_owned(), (handle.clone(), subscription));
-        handle
-    })
-}
-
-fn thread_card_id(id: &ThreadId) -> ElementId {
-    ElementId::Name(format!("proofread-thread/{}", id.as_str()).into())
-}
-
-fn reply_handler(detail: &Entity<ReviewDetail>) -> ThreadHandler {
-    let detail = detail.clone();
-    std::rc::Rc::new(move |id, _, cx| {
-        let id = id.clone();
-        detail.update(cx, |_, cx| cx.emit(DetailEvent::ReplyTo(id)));
-    })
-}
-
-fn settle_handler(detail: &Entity<ReviewDetail>) -> discussion::SettleHandler {
-    let detail = detail.clone();
-    std::rc::Rc::new(move |id, how, _, cx| {
-        let id = id.clone();
-        detail.update(cx, |_, cx| cx.emit(DetailEvent::SettleReply(id, how)));
-    })
-}
-
-fn select_handler(detail: &Entity<ReviewDetail>) -> ThreadHandler {
-    let detail = detail.clone();
-    std::rc::Rc::new(move |id, _, cx| {
-        let id = id.clone();
-        detail.update(cx, |_, cx| cx.emit(DetailEvent::SelectThread(id)));
-    })
-}
-
 impl ReviewDetail {
     /// The diff, with the private findings drawn at their lines.
     ///
@@ -2879,24 +2874,8 @@ impl ReviewDetail {
             .cloned()
             .collect();
         let mut annotations: Vec<DiffAnnotation> = self.finding_annotations();
-        let shown_threads: Vec<ShownThread> = self
-            .threads
-            .iter()
-            .flatten()
-            .filter(|shown| matches!(shown.placement, Placement::Line { .. }))
-            .cloned()
-            .collect();
-        annotations.extend(
-            shown_threads
-                .iter()
-                .filter_map(|shown| match &shown.placement {
-                    Placement::Line { path, side, line } => Some(DiffAnnotation::line(
-                        thread_card_id(shown.thread.id()),
-                        DiffLinePosition::new(path.clone(), diff_side(*side), *line),
-                    )),
-                    _ => None,
-                }),
-        );
+        let shown_threads = self.threads_in_the_diff();
+        annotations.extend(self.thread_annotations(&shown_threads));
         // Where the one file on screen ends, said under its last line: the
         // end of its diff is a thing a reviewer can see and, by its label, a
         // check can find.
@@ -2949,9 +2928,13 @@ impl ReviewDetail {
         let focusing = detail.clone();
         let cards = std::rc::Rc::new(cards_here);
         let thread_cards = std::rc::Rc::new(shown_threads);
-        let reply = reply_handler(&detail);
-        let choose = select_handler(&detail);
-        let settle = settle_handler(&detail);
+        let thread_cards_in_diff = threads::InDiff {
+            detail: detail.clone(),
+            handlers: threads::handlers(&detail),
+            reply: self.reply.clone(),
+            unfolded: self.unfolded.clone(),
+            sentinels: self.scroll.sentinels(),
+        };
         let handlers = card_handlers(&detail, self.stands.clone(), self.actions.clone());
         let diff =
             diff.annotations(annotations)
@@ -2980,24 +2963,9 @@ impl ReviewDetail {
                     }
                     if let Some(shown) = thread_cards
                         .iter()
-                        .find(|shown| &thread_card_id(shown.thread.id()) == annotation.id())
+                        .find(|shown| &threads::card_id(shown.thread.id()) == annotation.id())
                     {
-                        let focus = card_focus(&focusing, shown.thread.id(), window, cx);
-                        return div()
-                            .id(ElementId::Name(
-                                format!("proofread-thread-focus/{}", shown.thread.id().as_str())
-                                    .into(),
-                            ))
-                            .track_focus(&focus)
-                            .child(discussion::card(
-                                "thread",
-                                shown,
-                                reply.clone(),
-                                choose.clone(),
-                                settle.clone(),
-                                cx,
-                            ))
-                            .into_any_element();
+                        return thread_cards_in_diff.render(shown, window, cx);
                     }
                     let found = cards
                         .iter()
@@ -3105,6 +3073,7 @@ impl ReviewDetail {
                         .flatten(),
                     coverage: self.header_coverage(index, file),
                     findings: self.findings_in(&file.path),
+                    threads: self.thread_count(&file.path),
                     collapsed: self.scroll.is_collapsed(&file.path),
                     draft_waiting: self.waiting_on(&ComposerPlace::File {
                         path: file.path.clone(),
@@ -3141,6 +3110,8 @@ impl ReviewDetail {
         }
         let settled = self.scroll.settle();
         self.keep_composer_focus(settled.composer.is_some(), window, cx);
+        self.keep_reply_focus(settled.reply.is_some(), window, cx);
+        self.reveal_reply(settled.reply, cx);
         if self.reveal.is_some() {
             // A composer is taller than its line: what has to be on screen is
             // the composer.
@@ -3561,45 +3532,6 @@ impl ReviewDetail {
             })
     }
 
-    /// The forge threads about the selected file as a whole, above its diff.
-    ///
-    /// They are drawn here for the reason a file's private findings are: a
-    /// file with no text diff has no diff to hold them.
-    fn render_file_threads(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let path = self.selected_file_path()?;
-        let here: Vec<&ShownThread> = self
-            .threads
-            .iter()
-            .flatten()
-            .filter(|shown| matches!(&shown.placement, Placement::File { path: found } if found == &path))
-            .collect();
-        if here.is_empty() {
-            return None;
-        }
-        let detail = cx.entity();
-        let mut list = div()
-            .id("proofread-file-threads")
-            .role(Role::Group)
-            .test_support()
-            .aria_label(format!("{} threads about this file", self.thread_provider))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .max_h(rems(8.))
-            .overflow_y_scrollbar();
-        for shown in here {
-            list = list.child(discussion::card(
-                "file-thread",
-                shown,
-                reply_handler(&detail),
-                select_handler(&detail),
-                settle_handler(&detail),
-                cx,
-            ));
-        }
-        Some(list.into_any_element())
-    }
-
     /// The summary of the selected file when the text comparison cannot show it.
     fn selected_no_text_summary(&self) -> Option<String> {
         // A file with no text is a header in a continuous scroll, with its
@@ -3812,6 +3744,7 @@ impl ReviewDetail {
             .child("There is no text diff for this file. ] next file · [ previous file · Ctrl+G go to a file")
             .children(self.no_text_coverage(cx))
             .children(self.notice_cards(cx))
+            .children(self.notice_threads(cx))
     }
 
     /// Alone, a file with no text has no header in the diff: its Reviewed

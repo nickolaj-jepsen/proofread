@@ -169,10 +169,14 @@ fn needs_a_draft(this: &Proofread, _: &App) -> Option<String> {
         .then(|| "Private findings belong to a branch review or a pull request.".to_owned())
 }
 
-fn needs_a_pull_request(this: &Proofread, cx: &App) -> Option<String> {
-    this.threads_state(cx)
-        .is_none()
-        .then(|| "Open a pull request first.".to_owned())
+fn there_is_a_discussion(this: &Proofread, cx: &App) -> Option<String> {
+    this.threads_state(cx).is_none().then(|| {
+        "A branch review and a commit have no threads: they come from a pull request.".to_owned()
+    })
+}
+
+fn there_are_threads(this: &Proofread, cx: &App) -> Option<String> {
+    this.threads_unavailable(cx)
 }
 
 fn needs_a_branch_review(this: &Proofread, _: &App) -> Option<String> {
@@ -410,15 +414,11 @@ commands! {
         |this, window, cx| this.open_plugin_runs(window, cx);
     "plugin-runs", "Plugin runs…", [], needs_a_draft,
         |this, window, cx| this.open_plugin_runs(window, cx);
-    "show-discussion", "Show or hide the discussion", [ToggleDiscussion], needs_a_pull_request,
-        |this, window, cx| this.toggle_discussion(window, cx);
-    "next-thread", "Next thread", [ShowNextThread], needs_a_pull_request,
-        |this, window, cx| this.step_thread(1, window, cx);
-    "previous-thread", "Previous thread", [ShowPreviousThread], needs_a_pull_request,
-        |this, window, cx| this.step_thread(-1, window, cx);
-    "reply-to-thread", "Reply to the thread…", [ReplyToThread], needs_a_pull_request,
+    "next-thread", "Next thread", [ShowNextThread], there_are_threads,
+        |this, window, cx| this.step_thread(window, cx);
+    "reply-to-thread", "Reply on GitHub…", [], there_are_threads,
         |this, window, cx| this.reply_to_thread(None, window, cx);
-    "refresh-discussion", "Read the discussion again", [RefreshDiscussion], needs_a_pull_request,
+    "refresh-discussion", "Read the threads again", [], there_is_a_discussion,
         |this, _, cx| this.refresh_discussion(cx);
     "update-review", "Update review…", [UpdateReview], update_review,
         |this, _, cx| this.update_review(cx);

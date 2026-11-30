@@ -35,6 +35,7 @@ mod runs;
 mod scroll;
 pub mod state;
 mod theme;
+mod thread_card;
 mod tools;
 mod view;
 
@@ -168,18 +169,12 @@ gpui_kit::actions!(
         MarkReviewedAndNext,
         /// Remove the Reviewed mark from the selected file.
         UnmarkReviewed,
-        /// Show or hide the pull request's GitHub discussion.
-        ToggleDiscussion,
-        /// Select the next GitHub thread and show where it is.
+        /// Select the next forge thread and show where it is.
         ShowNextThread,
-        /// Select the previous GitHub thread and show where it is.
-        ShowPreviousThread,
-        /// Reply in the selected GitHub thread. Not a private finding.
-        ReplyToThread,
-        /// Read the pull request's GitHub discussion again.
-        RefreshDiscussion,
         /// Post the reply the confirmation shows, once.
         PostReply,
+        /// Go from the reply's confirmation back to the field, keeping the text.
+        BackToReply,
         /// Replace the review with the newer revision a check found.
         UpdateReview,
         /// Look for a newer revision of the review on screen.
@@ -465,21 +460,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("e", EditFinding, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("ctrl-alt-d", ToggleDraft, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("escape", CloseDraft, Some(DRAFT_KEY_CONTEXT)),
-        // GitHub threads are other people's words, a different thing from a
-        // private finding, so they have their own commands: read, step, reply.
-        KeyBinding::new("ctrl-alt-t", ToggleDiscussion, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-alt-n", ShowNextThread, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new(
-            "ctrl-alt-p",
-            ShowPreviousThread,
-            Some(WORKSPACE_KEY_CONTEXT),
-        ),
-        KeyBinding::new("ctrl-alt-r", ReplyToThread, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new(
-            "ctrl-alt-shift-t",
-            RefreshDiscussion,
-            Some(WORKSPACE_KEY_CONTEXT),
-        ),
+        // `t` steps to the next forge thread, from the diff and from the list
+        // column; typed in a text field it is a letter.
+        KeyBinding::new("t", ShowNextThread, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("t", ShowNextThread, Some(FILES_SINGLE_KEYS)),
         // Posting a reply is a different chord from reviewing it, so a second
         // press of the one cannot become the other.
         KeyBinding::new(
@@ -487,6 +471,7 @@ pub fn init(cx: &mut App) {
             PostReply,
             Some(REPLY_CONFIRM_KEY_CONTEXT),
         ),
+        KeyBinding::new("escape", BackToReply, Some(REPLY_CONFIRM_KEY_CONTEXT)),
         // Submitting a review is its own command, and sending it is a different
         // chord from reviewing it, so a second press of the one cannot become
         // the other.

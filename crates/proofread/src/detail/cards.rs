@@ -73,7 +73,7 @@ impl ReviewDetail {
 
     /// Whether the file's own cards are drawn in the notice that stands in for a
     /// diff (a file with no text, read alone) and so must not be in the diff too.
-    fn cards_are_in_the_notice(&self, path: &str) -> bool {
+    pub(super) fn cards_are_in_the_notice(&self, path: &str) -> bool {
         self.selected_no_text_summary().is_some()
             && self.selected_file_path().as_deref() == Some(path)
     }

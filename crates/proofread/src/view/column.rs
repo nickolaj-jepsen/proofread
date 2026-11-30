@@ -365,26 +365,6 @@ impl Proofread {
         }
     }
 
-    /// The Threads tab: today's list of the discussion.
-    fn threads_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        match self.discussion_panel_content(cx) {
-            Some(list) => div()
-                .id("proofread-threads-tab")
-                .test_support()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(list)
-                .into_any_element(),
-            None => Self::column_note(
-                "proofread-threads-none",
-                "A local branch review has no forge discussion, so it has no threads.".to_owned(),
-                cx,
-            ),
-        }
-    }
-
     /// The Commits view: the review's description, then its commits, with the
     /// states each has (reading, unreadable with a retry, cut off, not listed).
     fn commits_tab(&self, cx: &mut Context<Self>) -> AnyElement {

@@ -134,7 +134,12 @@ impl Proofread {
             DetailEvent::KeepUnmatched(id) => self.keep_unmatched(id, cx),
             DetailEvent::ReplyTo(_)
             | DetailEvent::SelectThread(_)
-            | DetailEvent::SettleReply(..) => {
+            | DetailEvent::SettleReply(..)
+            | DetailEvent::ReplyReview
+            | DetailEvent::ReplyPost
+            | DetailEvent::ReplyBack
+            | DetailEvent::ReplyClose
+            | DetailEvent::ReplyConnect(_) => {
                 self.on_thread_event(event, window, cx);
             }
             DetailEvent::ReadingChoicesChanged => self.persist_workspace(cx),

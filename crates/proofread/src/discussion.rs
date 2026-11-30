@@ -15,11 +15,10 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 use proofread_review::{
     ConversationItem, ConversationKind, Placement, SharedThread, Side, ThreadComment, ThreadId,
@@ -33,6 +32,41 @@ use crate::findings::ReviewScope;
 /// it comes from.
 pub(crate) fn thread_note(provider: &str) -> String {
     format!("{provider} thread")
+}
+
+/// The card's label: that it is a thread on the forge and how many comments it
+/// holds. A finding's card says "Your finding".
+pub(crate) fn heading(shown: &ShownThread) -> String {
+    format!(
+        "Thread on {} · {}",
+        shown.provider,
+        match shown.thread.comments().len() {
+            1 => "1 comment".to_owned(),
+            count => format!("{count} comments"),
+        }
+    )
+}
+
+/// A forge time (`2026-01-02T03:04:05Z`) as seconds since the Unix epoch, or
+/// `None` for a time in another shape.
+pub(crate) fn epoch_seconds(time: &str) -> Option<i64> {
+    let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
+    let mut parts = date.split('-').map(|part| part.parse::<i64>().ok());
+    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+    let mut parts = clock.split(':').map(|part| part.parse::<i64>().ok());
+    let (hour, minute, second) = (parts.next()??, parts.next()??, parts.next()??);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Days since 1970-01-01 of a proleptic Gregorian date.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let shifted = (month + 9) % 12;
+    let day_of_year = (153 * shifted + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
 /// What became of the last attempt to post a reply to one thread.
@@ -62,10 +96,6 @@ impl ReplyOutcome {
                 format!("Reply NOT posted: nothing was sent. {why} Your text is kept.")
             }
         }
-    }
-
-    fn is_alert(&self) -> bool {
-        !matches!(self, Self::Sent)
     }
 }
 
@@ -239,7 +269,7 @@ pub(crate) fn comment_line(comment: &ThreadComment) -> String {
 
 /// The whole of a thread as one accessible name.
 pub(crate) fn thread_label(shown: &ShownThread) -> String {
-    let mut label = format!("{} on {}", thread_note(&shown.provider), shown.place());
+    let mut label = format!("{} · {}", heading(shown), shown.place());
     for comment in shown.thread.comments() {
         label.push_str(" | ");
         label.push_str(&comment_line(comment));
@@ -249,7 +279,7 @@ pub(crate) fn thread_label(shown: &ShownThread) -> String {
         label.push_str(&outcome.words(&shown.provider));
     }
     if shown.selected {
-        label.push_str(" | Selected thread: Ctrl+Alt+R replies in it");
+        label.push_str(" | Selected thread: t moves to the next one");
     }
     if let Some(unconfirmed) = &shown.unconfirmed {
         label.push_str(" | ");
@@ -272,264 +302,6 @@ pub(crate) type ThreadHandler = Rc<dyn Fn(&ThreadId, &mut Window, &mut App)>;
 
 /// What a card's way out of a not-confirmed reply asks for, by thread.
 pub(crate) type SettleHandler = Rc<dyn Fn(&ThreadId, ReplySettle, &mut Window, &mut App)>;
-
-/// One thread as a card: that it is a GitHub thread and where, every comment
-/// with its author and time, what became of the last reply, and the one action
-/// that answers it.
-///
-/// `scope` keeps the element identities of one place's cards distinct from
-/// another's: the same thread may be shown in the diff and in the discussion
-/// list.
-pub(crate) fn card(
-    scope: &'static str,
-    shown: &ShownThread,
-    on_reply: ThreadHandler,
-    on_select: ThreadHandler,
-    on_settle: SettleHandler,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let id = shown.thread.id().clone();
-    let reply_id = id.clone();
-    let select_id = id.clone();
-    let selected = shown.selected;
-    let mut body = div().flex().flex_col().gap_1().min_w_0();
-    for comment in shown.thread.comments() {
-        body = body.child(
-            div()
-                .id(ElementId::Name(
-                    format!("proofread-{scope}-comment/{}/{}", id.as_str(), comment.id()).into(),
-                ))
-                .role(Role::ListItem)
-                .test_support()
-                .aria_label(comment_line(comment))
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .text_xs()
-                        .child(
-                            div()
-                                .font_medium()
-                                .text_color(theme.foreground)
-                                .child(comment.author().to_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .child(time_words(comment.created_at())),
-                        ),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(comment.body().to_owned()),
-                ),
-        );
-    }
-    let outcome = shown.outcome.as_ref().map(|outcome| {
-        let words = outcome.words(&shown.provider);
-        div()
-            .id(ElementId::Name(
-                format!("proofread-{scope}-outcome/{}", id.as_str()).into(),
-            ))
-            .role(if outcome.is_alert() {
-                Role::Alert
-            } else {
-                Role::Status
-            })
-            .test_support()
-            .aria_label(words.clone())
-            .text_xs()
-            .text_color(if outcome.is_alert() {
-                theme.danger
-            } else {
-                theme.muted_foreground
-            })
-            .child(words)
-    });
-    let unsent = shown
-        .unsent
-        .as_ref()
-        .filter(|_| shown.unconfirmed.is_none())
-        .map(|unsent| {
-            let said = format!(
-                "Unsent reply · private to this device, not on {}: {}",
-                shown.provider,
-                first_words(unsent, 80)
-            );
-            div()
-                .id(ElementId::Name(
-                    format!("proofread-{scope}-unsent/{}", id.as_str()).into(),
-                ))
-                .role(Role::Label)
-                .test_support()
-                .aria_label(said.clone())
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(said)
-        });
-    let unconfirmed = shown.unconfirmed.as_ref().map(|unconfirmed| {
-        let settle = |name: &'static str, label: String, how: ReplySettle| {
-            let (on_settle, thread) = (on_settle.clone(), id.clone());
-            Button::new(ElementId::Name(
-                format!("proofread-{scope}-{name}/{}", id.as_str()).into(),
-            ))
-            .xsmall()
-            .outline()
-            .accessibility_label(label.clone())
-            .label(label)
-            .on_click(move |_: &ClickEvent, window, cx| on_settle(&thread, how, window, cx))
-        };
-        let said = unconfirmed.words(&shown.provider);
-        // One short notice, not two: what is not known, then the hint when the
-        // thread already holds the text. It keeps to two lines, and the whole of
-        // it is the notice's name.
-        let notice = match unconfirmed.hint() {
-            Some(hint) => format!("{said} {hint}"),
-            None => said,
-        };
-        let tooltip = notice.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .id(ElementId::Name(
-                        format!("proofread-{scope}-unconfirmed/{}", id.as_str()).into(),
-                    ))
-                    .role(Role::Alert)
-                    .test_support()
-                    .aria_label(notice.clone())
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                            .build(window, cx)
-                    })
-                    .min_w_0()
-                    .line_clamp(2)
-                    .text_xs()
-                    .text_color(theme.warning)
-                    .child(notice),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(settle(
-                        "settle-on",
-                        format!("It is on {}", shown.provider),
-                        ReplySettle::OnForge,
-                    ))
-                    .child(settle(
-                        "settle-off",
-                        format!("It is not on {}", shown.provider),
-                        ReplySettle::NotOnForge,
-                    ))
-                    .child(settle(
-                        "discard",
-                        "Discard".to_owned(),
-                        ReplySettle::Discard,
-                    )),
-            )
-    });
-    let heading = format!(
-        "{} · {} · {}{}",
-        thread_note(&shown.provider),
-        shown.place(),
-        match shown.thread.comments().len() {
-            1 => "1 comment".to_owned(),
-            count => format!("{count} comments"),
-        },
-        if selected { " · selected" } else { "" }
-    );
-    div()
-        .id(ElementId::Name(
-            format!("proofread-{scope}/{}", id.as_str()).into(),
-        ))
-        .role(Role::Group)
-        .test_support()
-        .aria_label(thread_label(shown))
-        .flex()
-        .flex_col()
-        .gap_1()
-        .min_w_0()
-        .mx_2()
-        .my_1()
-        .px_3()
-        .py_2()
-        .rounded(theme.radius)
-        .border_2()
-        .border_color(if selected { theme.ring } else { theme.border })
-        .bg(theme.background)
-        .text_color(theme.foreground)
-        .text_sm()
-        .on_click(move |_: &ClickEvent, window, cx| on_select(&select_id, window, cx))
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(heading),
-        )
-        // A reply that may or may not be on the forge asks for a decision, so
-        // its notice and its three ways out come first, where the card's top
-        // is, not below however many comments the thread holds.
-        .children(unconfirmed)
-        .child(body)
-        .children(outcome)
-        .children(unsent)
-        .children(
-            shown
-                .reply_unsupported
-                .as_ref()
-                .filter(|_| !shown.replyable)
-                .map(|title| {
-                    let said = format!(
-                        "{title} does not support replies from Proofread: there is no way to \
-                         reply in this thread from here."
-                    );
-                    div()
-                        .id(ElementId::Name(
-                            format!("proofread-{scope}-no-reply/{}", id.as_str()).into(),
-                        ))
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(said.clone())
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(said)
-                }),
-        )
-        .when(shown.replyable, |this| {
-            this.child(
-                div().flex().items_center().gap_2().child(
-                    Button::new(ElementId::Name(
-                        format!("proofread-{scope}-reply/{}", id.as_str()).into(),
-                    ))
-                    .xsmall()
-                    .outline()
-                    .label(if shown.unsent.is_some() {
-                        format!("Continue reply on {}…", shown.provider)
-                    } else {
-                        format!("Reply on {}…", shown.provider)
-                    })
-                    .accessibility_label(format!("Reply in this thread on {}", shown.provider))
-                    .tooltip(format!(
-                        "Reply in this thread on {}. Ctrl+Alt+R",
-                        shown.provider
-                    ))
-                    .on_click(move |_: &ClickEvent, window, cx| on_reply(&reply_id, window, cx)),
-                ),
-            )
-        })
-        .into_any_element()
-}
 
 /// One item of the pull request's conversation, read-only.
 pub(crate) fn conversation_row(item: &ConversationItem, index: usize, cx: &App) -> AnyElement {
@@ -717,5 +489,22 @@ impl Replies {
                 .is_ok(),
             _ => true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::epoch_seconds;
+
+    #[test]
+    fn a_forge_time_is_read_as_seconds_since_the_epoch() {
+        assert_eq!(epoch_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(epoch_seconds("2000-01-01T00:00:00Z"), Some(946_684_800));
+        assert_eq!(epoch_seconds("2026-01-01T00:00:00Z"), Some(1_767_225_600));
+        assert_eq!(
+            epoch_seconds("2026-03-01T00:00:01Z"),
+            Some(1_767_225_600 + 59 * 86_400 + 1)
+        );
+        assert_eq!(epoch_seconds("yesterday"), None);
     }
 }

@@ -80,6 +80,8 @@ struct Frame {
     cursor: Option<bool>,
     /// The same for the composer that is open, which is taller than its line.
     composer: Option<bool>,
+    /// The same for the reply that is open under a thread.
+    reply: Option<bool>,
 }
 
 /// A scroll the reading position asked for and the paint has not shown yet.
@@ -110,6 +112,8 @@ pub(crate) struct Settled {
     pub(crate) cursor: Option<bool>,
     /// The same for the composer that is open.
     pub(crate) composer: Option<bool>,
+    /// The same for the reply that is open under a thread.
+    pub(crate) reply: Option<bool>,
 }
 
 /// The reading position and the scroll of one diff.
@@ -459,6 +463,7 @@ impl ReadingScroll {
         let mut settled = Settled {
             cursor: frame.cursor,
             composer: frame.composer,
+            reply: frame.reply,
             ..Settled::default()
         };
         for (path, visible) in &frame.ends {
@@ -604,6 +609,24 @@ impl Sentinels {
                 let visible =
                     bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom();
                 frame.borrow_mut().composer = Some(visible);
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
+    /// The sentinel an open reply carries: the same report as
+    /// [`Self::composer_sentinel`], for the reply under a thread.
+    pub(crate) fn reply_sentinel(&self) -> gpui_kit::AnyElement {
+        let frame = Rc::clone(&self.frame);
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let viewport = window.content_mask().bounds;
+                let visible =
+                    bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom();
+                frame.borrow_mut().reply = Some(visible);
             },
         )
         .absolute()
