@@ -224,10 +224,10 @@ nix develop -c just check  # Rust formatting and Clippy, including test targets
 nix develop -c just test   # workspace tests
 ```
 
-For a shorter edit loop, select the relevant Cargo target; for example:
+For a shorter edit loop, select the relevant crate and tests. The `proofread` crate's integration tests are one Cargo target, `integration`, with a module per area; for example:
 
 ```sh
-nix develop -c cargo test --locked -p proofread --test navigation
+nix develop -c cargo test --locked -p proofread --test integration navigation::
 ```
 
 Before a release, run `nix build` to build the wrapped desktop package. The GitHub Actions workflow also runs this on `v*` tags and manual dispatch. See [AGENTS.md](AGENTS.md) for the change-to-test map.
