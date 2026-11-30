@@ -12,7 +12,8 @@
 //! GitHub" and "It is not on GitHub". It is never settled by guessing. Settling
 //! changes the groups above, which are drawn from the same records.
 
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, button::Button};
 use gpui_kit::{
     AnyElement, ClickEvent, ElementId, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
@@ -22,7 +23,9 @@ use gpui_kit::{
 use super::finish::FinishDestination;
 use super::*;
 use crate::coverage::describe_time;
-use crate::publications::{By, Place, State, SubmissionAttempt, state_words};
+use crate::publications::{
+    By, Place, State, StateSymbol, SubmissionAttempt, state_symbol, state_words,
+};
 
 impl Proofread {
     /// Show the publication history: open the panel on the GitHub review and
@@ -205,7 +208,21 @@ impl Proofread {
             .border_1()
             .border_color(theme.border)
             .bg(theme.muted)
-            .child(line("state", heading, true, record.is_uncertain()));
+            .child(
+                // A symbol and words, so a state is never colour alone.
+                gpui_kit::base::h_flex()
+                    .gap_1()
+                    .items_start()
+                    .child(
+                        Icon::new(match state_symbol(record) {
+                            StateSymbol::Sent => IconName::CircleCheck,
+                            StateSymbol::NotSubmitted => IconName::CircleX,
+                            StateSymbol::NotConfirmed => IconName::CircleAlert,
+                        })
+                        .size_4(),
+                    )
+                    .child(line("state", heading, true, record.is_uncertain())),
+            );
         // What the reviewer must do comes before the detail, so it is never
         // below the fold of a small window.
         if record.is_uncertain() {

@@ -2065,7 +2065,7 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
     // The history lists the submission exactly as sent.
     open_history(&mut app, handle);
     app.update_window(handle, |_, window, _| {
-        assert!(says(window, "✓ Sent to GitHub · confirmed by GitHub · 20"));
+        assert!(says(window, "Sent to GitHub · confirmed by GitHub · 20"));
         assert!(says(window, "octo/proofread#12") || says(window, "octo/proofread"));
         assert!(says(
             window,
@@ -2180,7 +2180,7 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
             window,
             &format!("Comment as sent on src/lib.rs, line 2: {FIRST}")
         ));
-        assert!(says(window, "✓ Sent to GitHub"));
+        assert!(says(window, "Sent to GitHub"));
     })
     .unwrap();
     assert!(publication_text(&environment).contains(FIRST));
@@ -2259,7 +2259,7 @@ fn a_verdict_on_its_own_is_a_publication_too(cx: &mut TestAppContext) {
     let (mut app, handle) = restart(cx, &environment);
     open_history(&mut app, handle);
     app.update_window(handle, |_, window, _| {
-        assert!(says(window, "✓ Sent to GitHub"));
+        assert!(says(window, "Sent to GitHub"));
         assert!(says(window, &format!("Verdict: Approve · head {HEAD_SHA}")));
         assert!(says(
             window,
@@ -2295,12 +2295,12 @@ fn a_review_github_refused_is_remembered_as_not_submitted_and_never_as_sent(
     app.update_window(handle, |_, window, _| {
         assert!(says(
             window,
-            "✗ Not submitted · GitHub did not accept it, nothing was published"
+            "Not submitted · GitHub did not accept it, nothing was published"
         ));
         assert!(
             says(window, "GitHub said:") && says(window, "Can not approve your own pull request")
         );
-        assert!(!says(window, "✓ Sent to GitHub"));
+        assert!(!says(window, "Sent to GitHub"));
     })
     .unwrap();
     close_history(&mut app, handle);
@@ -2346,9 +2346,9 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
     app.update_window(handle, |_, window, _| {
         assert!(says(
             window,
-            "? Not confirmed · it is not known whether GitHub received it"
+            "Not confirmed · it is not known whether GitHub received it"
         ));
-        assert!(!says(window, "✓ Sent to GitHub"));
+        assert!(!says(window, "Sent to GitHub"));
         assert!(says(
             window,
             "Check the pull request at https://github.com/octo/proofread/pull/12"
@@ -2409,7 +2409,7 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
     app.update_window(handle, |_, window, _| {
         assert!(says(
             window,
-            "✓ Sent to GitHub · recorded by you, not confirmed by GitHub"
+            "Sent to GitHub · recorded by you, not confirmed by GitHub"
         ));
         assert!(!says(window, "· confirmed by GitHub"));
     })
@@ -2439,7 +2439,7 @@ fn a_not_confirmed_review_is_read_and_settled_as_not_on_github_from_the_keyboard
     open_history(&mut app, handle);
     app.update_window(handle, |_, window, cx| {
         // Read it: the record names itself, where it went and what it carried.
-        assert!(says(window, "? Not confirmed"));
+        assert!(says(window, "Not confirmed · it is not known whether"));
         assert!(says(window, "Verdict: Comment"));
         assert!(says(
             window,
@@ -2459,9 +2459,9 @@ fn a_not_confirmed_review_is_read_and_settled_as_not_on_github_from_the_keyboard
         window.render_frame(cx);
         assert!(says(
             window,
-            "✗ Not submitted · you checked: it is not on GitHub"
+            "Not submitted · you checked: it is not on GitHub"
         ));
-        assert!(!says(window, "? Not confirmed ·"));
+        assert!(!says(window, "Not confirmed · it is not known whether"));
     })
     .unwrap();
     assert_eq!(records(&environment)[0]["state"], "not-submitted");
@@ -2531,10 +2531,10 @@ fn an_application_that_ended_while_github_held_the_answer_reopens_with_it_not_co
     app.update_window(handle, |_, window, _| {
         assert!(says(
             window,
-            "? Not confirmed · it is not known whether GitHub received it"
+            "Not confirmed · it is not known whether GitHub received it"
         ));
         assert!(says(window, "closed before the answer arrived"));
-        assert!(!says(window, "✓ Sent to GitHub"));
+        assert!(!says(window, "Sent to GitHub"));
     })
     .unwrap();
     assert_eq!(records(&after)[0]["state"], "not-confirmed");
@@ -2838,7 +2838,7 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     // The publication history shows the first as sent against that head.
     open_history(&mut app, reopened);
     app.update_window(reopened, |_, window, _| {
-        assert!(says(window, "✓ Sent to GitHub · confirmed by GitHub · 20"));
+        assert!(says(window, "Sent to GitHub · confirmed by GitHub · 20"));
         assert!(says(
             window,
             &format!("Verdict: Comment · head {HEAD_SHA} · base {BASE_SHA}")
@@ -3640,7 +3640,7 @@ mod history {
             assert!(
                 says(
                     window,
-                    "? Not confirmed · it is not known whether GitHub received it"
+                    "Not confirmed · it is not known whether GitHub received it"
                 ),
                 "the history says it in the same panel"
             );
@@ -3658,7 +3658,7 @@ mod history {
                 window.try_find("proofread-finish-not-confirmed").is_none(),
                 "settled: no longer listed as not confirmed"
             );
-            assert!(!says(window, "? Not confirmed ·"));
+            assert!(!says(window, "Not confirmed · it is not known whether"));
             if on_github {
                 assert_eq!(
                     heading(window, "proofread-finish-already").as_deref(),
@@ -3673,7 +3673,7 @@ mod history {
                 );
                 assert!(says(
                     window,
-                    "✓ Sent to GitHub · recorded by you, not confirmed by GitHub"
+                    "Sent to GitHub · recorded by you, not confirmed by GitHub"
                 ));
             } else {
                 assert_eq!(
@@ -3687,7 +3687,7 @@ mod history {
                 );
                 assert!(says(
                     window,
-                    "✗ Not submitted · you checked: it is not on GitHub"
+                    "Not submitted · you checked: it is not on GitHub"
                 ));
             }
         })
@@ -4597,7 +4597,7 @@ mod decisive_journey {
         // The publication history is back.
         open_history(&mut app, reopened);
         app.update_window(reopened, |_, window, _| {
-            assert!(says(window, "✓ Sent to GitHub · confirmed by GitHub · 20"));
+            assert!(says(window, "Sent to GitHub · confirmed by GitHub · 20"));
             assert!(says(
                 window,
                 &format!("Verdict: Request changes · head {HEAD_SHA} · base {BASE_SHA}")

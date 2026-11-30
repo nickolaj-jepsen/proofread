@@ -2752,8 +2752,12 @@ fn coverage_notes(
                         .role(Role::Status)
                         .test_support()
                         .aria_label(format!("{words}. Allow lets them mark it again."))
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .text_color(theme.foreground)
-                        .child(format!("\u{2298} {words} \u{b7}")),
+                        .child(Icon::new(IconName::Ban).size_3())
+                        .child(format!("{words} \u{b7}")),
                 )
                 .child(
                     Button::new("proofread-allow-analyzers")
@@ -3580,9 +3584,9 @@ impl ReviewDetail {
             )
             .dropdown_menu(move |menu, _, _| {
                 [
-                    ("On the selected line", DetailEvent::WriteOnLine(None)),
-                    ("On the file", DetailEvent::WriteOnFile),
-                    ("On the whole change", DetailEvent::WriteOnComparison),
+                    ("On the selected line…", DetailEvent::WriteOnLine(None)),
+                    ("On the file…", DetailEvent::WriteOnFile),
+                    ("On the whole change…", DetailEvent::WriteOnComparison),
                 ]
                 .into_iter()
                 .fold(menu, |menu, (label, event)| {

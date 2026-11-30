@@ -244,19 +244,37 @@ impl Standing {
 pub(crate) fn state_words(record: &SubmissionAttempt) -> String {
     let title = &record.provider_title;
     match (record.state, record.by) {
-        (State::Confirmed, By::Forge) => format!("✓ Sent to {title} · confirmed by {title}"),
+        (State::Confirmed, By::Forge) => format!("Sent to {title} · confirmed by {title}"),
         (State::Confirmed, By::Reviewer) => {
-            format!("✓ Sent to {title} · recorded by you, not confirmed by {title}")
+            format!("Sent to {title} · recorded by you, not confirmed by {title}")
         }
         (State::NotSubmitted, By::Forge) => {
-            format!("✗ Not submitted · {title} did not accept it, nothing was published")
+            format!("Not submitted · {title} did not accept it, nothing was published")
         }
         (State::NotSubmitted, By::Reviewer) => {
-            format!("✗ Not submitted · you checked: it is not on {title}")
+            format!("Not submitted · you checked: it is not on {title}")
         }
         (State::NotConfirmed | State::Pending, _) => {
-            format!("? Not confirmed · it is not known whether {title} received it")
+            format!("Not confirmed · it is not known whether {title} received it")
         }
+    }
+}
+
+/// The symbol that goes with [`state_words`] in a history row, as the name of
+/// one of the Kit's icons.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StateSymbol {
+    Sent,
+    NotSubmitted,
+    NotConfirmed,
+}
+
+/// Which symbol a record's row carries.
+pub(crate) fn state_symbol(record: &SubmissionAttempt) -> StateSymbol {
+    match record.state {
+        State::Confirmed => StateSymbol::Sent,
+        State::NotSubmitted => StateSymbol::NotSubmitted,
+        State::NotConfirmed | State::Pending => StateSymbol::NotConfirmed,
     }
 }
 
@@ -1139,7 +1157,7 @@ mod tests {
         assert!(state_words(&by_forge).contains("confirmed by GitHub"));
         assert!(state_words(&by_you).contains("recorded by you, not confirmed by GitHub"));
         assert!(state_words(&record("n", State::NotConfirmed)).starts_with("? Not confirmed"));
-        assert!(state_words(&record("n", State::NotSubmitted)).starts_with("✗ Not submitted"));
+        assert!(state_words(&record("n", State::NotSubmitted)).starts_with("Not submitted"));
     }
 
     #[test]

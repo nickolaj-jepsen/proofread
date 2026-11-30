@@ -506,9 +506,9 @@ impl Proofread {
                     )
                     .dropdown_menu(move |menu, _, _| {
                         [
-                            ("On the selected line", 0),
-                            ("On the file", 1),
-                            ("On the whole change", 2),
+                            ("On the selected line…", 0),
+                            ("On the file…", 1),
+                            ("On the whole change…", 2),
                         ]
                         .into_iter()
                         .fold(menu, |menu, (label, which)| {
