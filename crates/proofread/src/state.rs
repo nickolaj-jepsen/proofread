@@ -189,6 +189,10 @@ pub(crate) struct SavedWorkspace {
     recents: Vec<SavedRepository>,
     active: Option<SavedWorktree>,
     history_width_rem: Option<f32>,
+    /// The sidebar's width and whether the reviewer collapsed it: per reviewer,
+    /// across reviews.
+    sidebar_width_rem: Option<f32>,
+    sidebar_collapsed: bool,
     review: Option<SavedReview>,
 }
 
@@ -227,8 +231,30 @@ impl SavedWorkspace {
             history_width_rem: history_width_rem
                 .filter(|width| width.is_finite())
                 .map(|width| width.clamp(MIN_SANE_HISTORY_WIDTH_REM, MAX_SANE_HISTORY_WIDTH_REM)),
+            sidebar_width_rem: None,
+            sidebar_collapsed: false,
             review: None,
         }
+    }
+
+    /// The same state remembering the repository sidebar's width and whether it
+    /// is collapsed.
+    pub(crate) fn with_sidebar(mut self, width_rem: Option<f32>, collapsed: bool) -> Self {
+        self.sidebar_width_rem = width_rem
+            .filter(|width| width.is_finite())
+            .map(|width| width.clamp(MIN_SANE_HISTORY_WIDTH_REM, MAX_SANE_HISTORY_WIDTH_REM));
+        self.sidebar_collapsed = collapsed;
+        self
+    }
+
+    /// The sidebar width the reviewer last chose, in rems.
+    pub(crate) fn sidebar_width_rem(&self) -> Option<f32> {
+        self.sidebar_width_rem
+    }
+
+    /// Whether the reviewer left the sidebar collapsed.
+    pub(crate) fn sidebar_collapsed(&self) -> bool {
+        self.sidebar_collapsed
     }
 
     /// The same state remembering the review that was being read.
@@ -626,7 +652,14 @@ struct WorktreeField {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct LayoutField {
-    history_width_rem: f32,
+    // Every field is optional so a file written before the sidebar existed, or
+    // one that only remembers the sidebar, still reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_width_rem: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sidebar_width_rem: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sidebar_collapsed: bool,
 }
 
 impl Document {
@@ -646,9 +679,14 @@ impl Document {
                 repository: active.repository.clone(),
                 worktree: active.worktree.to_string_lossy().into_owned(),
             }),
-            layout: saved
-                .history_width_rem
-                .map(|history_width_rem| LayoutField { history_width_rem }),
+            layout: (saved.history_width_rem.is_some()
+                || saved.sidebar_width_rem.is_some()
+                || saved.sidebar_collapsed)
+                .then_some(LayoutField {
+                    history_width_rem: saved.history_width_rem,
+                    sidebar_width_rem: saved.sidebar_width_rem,
+                    sidebar_collapsed: saved.sidebar_collapsed,
+                }),
             review: saved.review.as_ref().map(ReviewField::of),
         }
     }
@@ -671,14 +709,21 @@ impl Document {
             .active
             .filter(|entry| bounded(&entry.repository) && usable_path(&entry.worktree))
             .map(|entry| SavedWorktree::new(entry.repository, PathBuf::from(entry.worktree)));
-        let history_width_rem = self
-            .layout
-            .and_then(|layout| valid_width(Some(layout.history_width_rem)));
+        let (history_width_rem, sidebar_width_rem, sidebar_collapsed) =
+            self.layout.map_or((None, None, false), |layout| {
+                (
+                    valid_width(layout.history_width_rem),
+                    valid_width(layout.sidebar_width_rem),
+                    layout.sidebar_collapsed,
+                )
+            });
         let review = self.review.and_then(ReviewField::into_review);
         SavedWorkspace {
             recents,
             active,
             history_width_rem,
+            sidebar_width_rem,
+            sidebar_collapsed,
             review,
         }
     }
@@ -1063,6 +1108,33 @@ mod tests {
             .expect("saved");
         let text = std::fs::read_to_string(store.path()).expect("the file");
         assert!(!text.contains("\"update\""), "{text}");
+    }
+
+    /// The sidebar's width and collapsed state are remembered, and a file from
+    /// before the sidebar (a layout with only the list column's width) loads
+    /// with the sidebar expanded.
+    #[test]
+    fn the_sidebar_is_remembered_and_a_file_without_one_loads() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let path = directory.path().join("workspace.json");
+        let store = StateStore::at(&path);
+        store
+            .save(&SavedWorkspace::default().with_sidebar(Some(18.), true))
+            .expect("a write");
+        let loaded = store.load();
+        assert_eq!(loaded.sidebar_width_rem(), Some(18.));
+        assert!(loaded.sidebar_collapsed());
+        assert_eq!(loaded.history_width_rem(), None);
+
+        std::fs::write(
+            &path,
+            "{\"version\":2,\"layout\":{\"history_width_rem\":30}}",
+        )
+        .expect("a file from before the sidebar");
+        let loaded = store.load();
+        assert_eq!(loaded.history_width_rem(), Some(30.));
+        assert_eq!(loaded.sidebar_width_rem(), None);
+        assert!(!loaded.sidebar_collapsed());
     }
 
     /// Supplemental: a file written before reviews were remembered still loads,
