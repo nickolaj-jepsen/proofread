@@ -148,8 +148,9 @@ fn needs_a_comparison(this: &Proofread, cx: &App) -> Option<String> {
 }
 
 fn needs_a_review_to_read(this: &Proofread, cx: &App) -> Option<String> {
-    (!this.files_navigator(cx))
-        .then(|| "Open a review first: a commit's files are always in one scroll.".to_owned())
+    (!this.files_navigator(cx) && !this.reading_a_commit()).then(|| {
+        "Open a commit or a review first: the sample's files are always in one scroll.".to_owned()
+    })
 }
 
 fn needs_files(this: &Proofread, cx: &App) -> Option<String> {

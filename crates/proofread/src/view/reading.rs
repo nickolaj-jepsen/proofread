@@ -23,6 +23,12 @@ enum ListRow {
 }
 
 impl Proofread {
+    /// Whether the repository's history is on screen: the files are a commit's,
+    /// stacked like a review's, with no list beside them.
+    pub(super) fn reading_a_commit(&self) -> bool {
+        self.active == Some(ActiveSource::Local) && self.review.branch.is_none()
+    }
+
     /// Whether the changed-file list is the navigator of what is on screen.
     ///
     /// A branch review — two local branches or one pull request — is read as one

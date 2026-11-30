@@ -391,6 +391,9 @@ pub struct ReviewDetail {
     /// Whether the workspace's file list or file picker already tells which
     /// files have no text diff, so no comparison-wide band need.
     files_listed: bool,
+    /// Whether the files on screen are a commit's: stacked like a review's,
+    /// with no list beside them.
+    history: bool,
     /// The paths whose change differs from before the last update.
     updated_paths: std::collections::BTreeSet<String>,
     /// The files a file filter keeps listed, with the comparison it was
@@ -501,6 +504,7 @@ impl ReviewDetail {
             ends_seen: Default::default(),
             ends_carried: Default::default(),
             files_listed: false,
+            history: false,
             updated_paths: Default::default(),
             listed: None,
             actions: Default::default(),
@@ -913,6 +917,19 @@ impl ReviewDetail {
         self.files_listed = listed;
     }
 
+    /// Say whether the files on screen are a commit's. A commit is read like a
+    /// review (one scroll or one file at a time, the position following the
+    /// scroll) but has no list, no coverage and no findings.
+    pub(crate) fn set_history(&mut self, history: bool) {
+        self.history = history;
+    }
+
+    /// Whether every file's header is a place the reading position follows:
+    /// a review beside its list, or a commit.
+    fn follows_scroll(&self) -> bool {
+        self.files_listed || self.history
+    }
+
     /// How the reviewer reads: the choices the workspace remembers.
     pub(crate) fn reading_choices(&self) -> ReadingChoices {
         self.choices
@@ -945,7 +962,7 @@ impl ReviewDetail {
     /// Switch between every file in one scroll and one file at a time, and stay
     /// on the same file and change.
     pub(crate) fn switch_files_view(&mut self, cx: &mut Context<Self>) {
-        if !self.files_listed {
+        if !self.follows_scroll() {
             return;
         }
         self.choices.single_file = !self.choices.single_file;
@@ -1604,7 +1621,7 @@ impl ReviewDetail {
     /// How the files are held: every file in one scroll, or one at a time where
     /// the file list is the navigator and the reviewer chose it.
     fn layout(&self) -> Layout {
-        if self.files_listed && self.choices.single_file {
+        if self.follows_scroll() && self.choices.single_file {
             Layout::Single
         } else {
             Layout::Continuous
@@ -1806,7 +1823,7 @@ impl ReviewDetail {
                 has_next_change,
                 cx.listener(|this, _, _, cx| this.show_next_change(cx)),
             ))
-            .children(listed.then(|| {
+            .children(self.follows_scroll().then(|| {
                 self.render_switch(
                     SwitchSpec {
                         id: "proofread-files-view",
@@ -2219,6 +2236,7 @@ fn anchor_path(id: &ElementId) -> Option<String> {
 
 /// What the room under the last file says it is.
 const END_OF_THE_REVIEW: &str = "End of the review";
+const END_OF_THE_COMMIT: &str = "End of the commit";
 
 /// The changed lines each change starts at, as the diff names them: where a
 /// change is brought to the top.
@@ -2774,7 +2792,7 @@ impl ReviewDetail {
         let mut ends = self.ends_of_diff();
         ends.retain(|(path, _)| !self.scroll.is_collapsed(path));
         let last_file = self.scroll.files().last().map(|file| file.path.clone());
-        let space = (self.layout() == Layout::Continuous && self.files_listed)
+        let space = (self.layout() == Layout::Continuous && self.follows_scroll())
             .then(|| scroll::room_for_last_file(window));
         annotations.extend(ends.iter().map(|(path, position)| {
             DiffAnnotation::line(scroll::end_marker_id(path), position.clone())
@@ -2791,6 +2809,11 @@ impl ReviewDetail {
                 path.clone(),
             ));
         }
+        let end_words = if self.history {
+            END_OF_THE_COMMIT
+        } else {
+            END_OF_THE_REVIEW
+        };
         let end_sentinels = self.scroll.sentinels();
         let detail = cx.entity();
         let adding = detail.clone();
@@ -2808,7 +2831,7 @@ impl ReviewDetail {
                         let room = (last_file.as_deref() == Some(path.as_str()))
                             .then_some(space)
                             .flatten()
-                            .map(|height| (height, END_OF_THE_REVIEW));
+                            .map(|height| (height, end_words));
                         let sentinel = end_sentinels.end_sentinel(&path);
                         return if spaced_on_header && last_file.as_deref() == Some(path.as_str()) {
                             scroll::review_end(room, cx)
@@ -2861,7 +2884,7 @@ impl ReviewDetail {
     /// The last source line of each file the diff holds, with its path, where
     /// the file list is the navigator: the places the files end.
     fn ends_of_diff(&self) -> Vec<(String, DiffLinePosition)> {
-        if !self.files_listed {
+        if !self.follows_scroll() {
             return Vec::new();
         }
         let Some(shown) = self.shown.as_ref() else {
@@ -2991,7 +3014,7 @@ impl ReviewDetail {
         // Where a list is beside the diff the reading position follows the file
         // at the top, so the list says where the scroll is. A commit's files
         // have no list to keep in step.
-        if self.files_listed
+        if self.follows_scroll()
             && let Some(top) = settled.scrolled_to
         {
             self.follow_scroll(top, cx);
@@ -3128,7 +3151,7 @@ impl ReviewDetail {
     /// nothing, which report where they are: with them a scroll inside a long
     /// file still says which file is at the top.
     fn anchor_markers(&self) -> Vec<DiffGutterMarker> {
-        if !self.files_listed || self.layout() != Layout::Continuous {
+        if !self.follows_scroll() || self.layout() != Layout::Continuous {
             return Vec::new();
         }
         let Some(shown) = self.shown.as_ref() else {

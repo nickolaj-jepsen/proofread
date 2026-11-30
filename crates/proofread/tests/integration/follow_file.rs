@@ -527,6 +527,11 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
             && window.find("proofread-commit-subject").label().is_some()
     });
 
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("settle the landing");
+    }
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window.find("proofread-commit-subject").label(),
@@ -542,6 +547,19 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
             window.find("proofread-change-indicator").label(),
             change_before.as_deref(),
             "the change inside that file is restored, not reset to the first"
+        );
+        // The commit is one scroll: the place includes where the scroll is,
+        // so the change the reviewer was on is at the top again, not merely
+        // counted as the current one.
+        let body = window.find("diff-body").bounds();
+        let line = window
+            .find_all_by_label("    scroll();")
+            .iter()
+            .find(|line| line.visible())
+            .map(|line| line.bounds().top());
+        assert!(
+            line.is_some_and(|top| (top - body.top()).abs() < gpui_kit::px(60.)),
+            "the change the reviewer left is at the top of the scroll: {line:?} in {body:?}"
         );
         assert_eq!(
             window.find("proofread-list-column-header").label(),

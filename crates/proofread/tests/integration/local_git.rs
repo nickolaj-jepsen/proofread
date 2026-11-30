@@ -4115,3 +4115,521 @@ fn while_a_repository_is_read_the_history_says_what_it_is_waiting_for(cx: &mut T
     })
     .expect("the settled history");
 }
+
+/// How a commit's files are stacked: one scroll or one file at a time, unified
+/// or split, and the keys through its changes and files.
+mod stacked {
+    use super::*;
+
+    /// Whether a file's header (its collapse control) is on screen.
+    fn header_shown(window: &gpui_kit::Window, path: &str) -> bool {
+        !window
+            .find_all_by_label(&format!("Collapse {path}"))
+            .is_empty()
+    }
+
+    fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("render");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_is_read_in_one_scroll_or_one_file_at_a_time(cx: &mut TestAppContext) {
+        let (fixture, _) = positioned_fixture();
+        let handle = open_and_settle(cx, &fixture, 3);
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1366.), px(1400.)));
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                support::is_chosen(window, "proofread-files-view-continuous")
+                    && support::is_chosen(window, "proofread-diff-layout-unified"),
+                "a commit starts in one scroll, unified, as a review does"
+            );
+            for path in ["notes.txt", "src/lib.rs", "src/new.rs"] {
+                assert!(header_shown(window, path), "{path} is in the one scroll");
+            }
+        })
+        .expect("the one scroll");
+
+        cx.update_window(handle, |_, window, cx| {
+            support::read_single_file(window, cx);
+        })
+        .expect("choose one file at a time");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(support::is_chosen(window, "proofread-files-view-single"));
+            assert!(header_shown(window, "notes.txt"), "the selected file");
+            assert!(
+                !header_shown(window, "src/lib.rs") && !header_shown(window, "src/new.rs"),
+                "no other file is on screen"
+            );
+        })
+        .expect("one file");
+
+        // The file buttons of the bar choose the file where no list is beside
+        // the diff.
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-next-file", cx);
+        })
+        .expect("the next file");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(file_and_change(window).0.as_deref(), Some("File 2 of 3"));
+            assert!(header_shown(window, "src/lib.rs"));
+            assert!(!header_shown(window, "notes.txt"));
+        })
+        .expect("the second file alone");
+    }
+
+    /// A commit that changes `files` files of sixty lines each in two places.
+    fn tall_commit(files: usize) -> Fixture {
+        let fixture = Fixture::empty();
+        let body = |edited: bool| -> String {
+            (1..=60)
+                .map(|line| match (edited, line) {
+                    (true, 5) | (true, 50) => format!("line {line}, revised\n"),
+                    _ => format!("line {line}\n"),
+                })
+                .collect()
+        };
+        let before: Vec<(String, String)> = (0..files)
+            .map(|index| (format!("src/file{index:03}.rs"), body(false)))
+            .collect();
+        let before: Vec<(&str, &str)> = before
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        fixture.commit("Add the files", &before);
+        let after: Vec<(String, String)> = (0..files)
+            .map(|index| (format!("src/file{index:03}.rs"), body(true)))
+            .collect();
+        let after: Vec<(&str, &str)> = after
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        fixture.commit("Revise the files", &after);
+        fixture
+    }
+
+    fn wheel(cx: &mut TestAppContext, handle: AnyWindowHandle, pixels: f32) {
+        cx.update_window(handle, |_, window, cx| {
+            window.scroll(
+                "diff-body",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-pixels))),
+                cx,
+            );
+        })
+        .expect("scroll the diff");
+        settle_frames(cx, handle);
+    }
+
+    fn press_in_diff(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
+        cx.update_window(handle, |_, window, cx| window.press(key, cx))
+            .expect("press a key");
+        settle_frames(cx, handle);
+    }
+
+    fn position(cx: &mut TestAppContext, handle: AnyWindowHandle) -> (String, String) {
+        cx.update_window(handle, |_, window, _| {
+            let (file, change) = file_and_change(window);
+            (file.unwrap_or_default(), change.unwrap_or_default())
+        })
+        .expect("the position")
+    }
+
+    #[gpui_kit::test]
+    fn the_two_switches_are_keys_and_the_choices_are_the_reviewers_in_a_review_too(
+        cx: &mut TestAppContext,
+    ) {
+        let (fixture, positioned) = positioned_fixture();
+        fixture.branch_at("refs/heads/topic", positioned.head);
+        fixture.branch_at("refs/heads/base", positioned.root);
+        let handle = open_and_settle(cx, &fixture, 3);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-main-area", cx);
+            window.press("o", cx);
+            window.press("v", cx);
+            window.render_frame(cx);
+            assert!(
+                support::is_chosen(window, "proofread-files-view-single")
+                    && support::is_chosen(window, "proofread-diff-layout-split"),
+                "`o` and `v` choose one file at a time and a split diff on a commit"
+            );
+            window.click("proofread-files-view-continuous", cx);
+            window.click("proofread-diff-layout-unified", cx);
+            window.render_frame(cx);
+            assert!(
+                support::is_chosen(window, "proofread-files-view-continuous")
+                    && support::is_chosen(window, "proofread-diff-layout-unified"),
+                "the pointer chooses them back"
+            );
+            window.click("proofread-files-view-single", cx);
+            window.click("proofread-diff-layout-split", cx);
+            window.render_frame(cx);
+        })
+        .expect("choose on a commit");
+
+        // The reviewer's choice, not the commit's: a review has it too.
+        cx.update_window(handle, |_, window, cx| {
+            support::start_comparison(window, cx);
+            window.render_frame(cx);
+        })
+        .expect("start a comparison");
+        settle_until(cx, handle, |window, _| {
+            window
+                .try_find("proofread-branch-target/refs/heads/base")
+                .is_some()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-branch-target/refs/heads/base", cx);
+        })
+        .expect("choose the target");
+        settle_until(cx, handle, |window, _| {
+            window
+                .try_find("proofread-branch-feature/refs/heads/topic")
+                .is_some()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-branch-feature/refs/heads/topic", cx);
+        })
+        .expect("choose the feature");
+        settle_until(cx, handle, |window, _| {
+            window.try_find("proofread-branch-review").is_some()
+                && window.try_find("proofread-files-view").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                support::is_chosen(window, "proofread-files-view-single")
+                    && support::is_chosen(window, "proofread-diff-layout-split"),
+                "the review is read the way the commit was"
+            );
+        })
+        .expect("the review's switches");
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_go_through_the_changes_and_files_and_the_position_follows_the_scroll(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = tall_commit(8);
+        let handle = open_and_settle(cx, &fixture, 8);
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-main-area", cx)
+        })
+        .expect("focus the diff");
+        assert_eq!(
+            position(cx, handle),
+            ("File 1 of 8".into(), "Change 1 of 2".into())
+        );
+        press_in_diff(cx, handle, "n");
+        assert_eq!(
+            position(cx, handle),
+            ("File 1 of 8".into(), "Change 2 of 2".into())
+        );
+        press_in_diff(cx, handle, "n");
+        assert_eq!(
+            position(cx, handle),
+            ("File 2 of 8".into(), "Change 1 of 2".into()),
+            "`n` goes on into the next file"
+        );
+        press_in_diff(cx, handle, "p");
+        assert_eq!(
+            position(cx, handle),
+            ("File 1 of 8".into(), "Change 2 of 2".into())
+        );
+        press_in_diff(cx, handle, "]");
+        press_in_diff(cx, handle, "]");
+        assert_eq!(position(cx, handle).0, "File 3 of 8");
+        press_in_diff(cx, handle, "[");
+        assert_eq!(position(cx, handle).0, "File 2 of 8");
+        cx.update_window(handle, |_, window, _| {
+            let body = window.find("diff-body").bounds();
+            let header = window
+                .find_all_by_label("Collapse src/file001.rs")
+                .first()
+                .expect("the file's header")
+                .bounds()
+                .top();
+            assert!(
+                (header - body.top()).abs() < px(16.),
+                "`[` brings the file to the top of the scroll"
+            );
+        })
+        .expect("the file at the top");
+
+        // The wheel moves the position with the scroll, and the keys go on
+        // from where the scroll is.
+        wheel(cx, handle, 1_500.);
+        let (file, _) = position(cx, handle);
+        assert_ne!(file, "File 2 of 8", "the indicator follows the wheel");
+        let after_wheel: usize = file
+            .trim_start_matches("File ")
+            .split(' ')
+            .next()
+            .and_then(|number| number.parse().ok())
+            .expect("a file number");
+        assert!(after_wheel > 2);
+        press_in_diff(cx, handle, "]");
+        assert_eq!(
+            position(cx, handle).0,
+            format!("File {} of 8", after_wheel + 1),
+            "the next file is the one after where the scroll is"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_has_no_coverage_findings_or_threads_and_the_review_keys_do_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let (fixture, _) = positioned_fixture();
+        let handle = open_and_settle(cx, &fixture, 3);
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1366.), px(1400.)));
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            for path in ["notes.txt", "src/lib.rs", "src/new.rs"] {
+                assert!(header_shown(window, path));
+                assert!(
+                    window
+                        .try_find(format!("proofread-file-reviewed/{path}"))
+                        .is_none()
+                        && window
+                            .try_find(format!("proofread-file-mark/{path}"))
+                            .is_none(),
+                    "{path} has no Reviewed control"
+                );
+            }
+            assert!(
+                window.find_all_by_label("Finding").is_empty()
+                    && window.try_find("proofread-draft-toggle").is_none()
+                    && window.try_find("proofread-file-findings").is_none(),
+                "no Finding button, no draft"
+            );
+            let inputs = window.find_all_by_role(Role::TextInput).len();
+            let reviewed = window.find_all_by_label("Reviewed by you").len();
+            window.click("proofread-main-area", cx);
+            for key in [
+                "r",
+                "u",
+                "c",
+                "ctrl-alt-l",
+                "ctrl-alt-f",
+                "ctrl-alt-c",
+                "ctrl-alt-d",
+            ] {
+                window.press(key, cx);
+                window.render_frame(cx);
+            }
+            assert_eq!(
+                window.find_all_by_role(Role::TextInput).len(),
+                inputs,
+                "no finding editor opened"
+            );
+            assert!(
+                window.try_find("proofread-picker").is_none()
+                    && window.try_find("proofread-finding-editor-place").is_none(),
+                "no dialog or composer opened"
+            );
+            assert_eq!(
+                window.find_all_by_label("Reviewed by you").len(),
+                reviewed,
+                "nothing was marked"
+            );
+            assert_eq!(
+                file_and_change(window).0.as_deref(),
+                Some("File 1 of 3"),
+                "`r` did not go on to the next file"
+            );
+        })
+        .expect("press the review keys on a commit");
+
+        // The palette says why they cannot run.
+        cx.update_window(handle, |_, window, cx| {
+            for (query, id) in [
+                ("reviewed", "mark-reviewed"),
+                ("reviewed", "unreview"),
+                ("finding on the selected", "write-line-finding"),
+                ("finding on the file", "write-file-finding"),
+            ] {
+                let label = support::command_label(window, cx, query, id)
+                    .unwrap_or_else(|| panic!("{id} is listed, unavailable"));
+                assert!(
+                    label.contains("Open a branch review")
+                        || label.contains("Private findings belong"),
+                    "{id} says why: {label}"
+                );
+            }
+        })
+        .expect("the palette's reasons");
+    }
+
+    #[gpui_kit::test]
+    fn a_merges_stacked_files_and_totals_follow_the_parent_chosen(cx: &mut TestAppContext) {
+        let (fixture, merged) = merge_fixture();
+        let handle = open_and_settle(cx, &fixture, 3);
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1366.), px(1400.)));
+        settle_frames(cx, handle);
+        let row = proofread_git_comparison(&merged.merge);
+        cx.update_window(handle, |_, window, _| {
+            for path in ["side.txt", "docs.txt", "resolution.txt"] {
+                assert!(
+                    header_shown(window, path),
+                    "{path} against the first parent"
+                );
+            }
+            assert!(!header_shown(window, "main.txt"));
+            assert_eq!(
+                totals_of(window).as_deref(),
+                Some("3 files changed, 3 lines added, 0 lines removed")
+            );
+        })
+        .expect("the first parent's stack");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.click(
+                proofread::identity::parent_choice(&row, &merged.side_side.to_string()),
+                cx,
+            );
+        })
+        .expect("choose the second parent");
+        settle_until(cx, handle, |window, _| {
+            header_shown(window, "main.txt") && !header_shown(window, "side.txt")
+        });
+        cx.update_window(handle, |_, window, _| {
+            for path in ["main.txt", "docs.txt", "resolution.txt"] {
+                assert!(
+                    header_shown(window, path),
+                    "{path} against the second parent"
+                );
+            }
+            assert_eq!(
+                totals_of(window).as_deref(),
+                Some("3 files changed, 3 lines added, 0 lines removed")
+            );
+        })
+        .expect("the second parent's stack");
+
+        // Single file keeps following the parent: its one file is the chosen
+        // parent's first.
+        cx.update_window(handle, |_, window, cx| {
+            support::read_single_file(window, cx);
+            window.click(
+                proofread::identity::parent_choice(&row, &merged.docs_side.to_string()),
+                cx,
+            );
+        })
+        .expect("one file of the third parent");
+        settle_until(cx, handle, |window, _| {
+            header_shown(window, "main.txt") && !header_shown(window, "docs.txt")
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                !header_shown(window, "side.txt") && !header_shown(window, "resolution.txt"),
+                "one file of the third parent's three"
+            );
+        })
+        .expect("the third parent's first file");
+    }
+
+    /// Choose `name` in the file picker, as a reviewer does.
+    fn pick_file(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
+        cx.update_window(handle, |_, window, cx| {
+            window.press("ctrl-g", cx);
+            window.render_frame(cx);
+        })
+        .expect("open the picker");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.input(name, cx);
+            window.render_frame(cx);
+        })
+        .expect("type the name");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.press("enter", cx);
+            window.render_frame(cx);
+        })
+        .expect("choose the file");
+        settle_frames(cx, handle);
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_of_300_files_scrolls_to_its_end_and_any_file_can_be_chosen(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = Fixture::empty();
+        let files: Vec<(String, String)> = (0..300)
+            .map(|index| {
+                (
+                    format!("many/file{index:03}.txt"),
+                    "one\ntwo\nthree\n".to_owned(),
+                )
+            })
+            .collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        fixture.commit("Add the files", &files);
+        let handle = open_and_settle(cx, &fixture, 300);
+        settle_frames(cx, handle);
+
+        // To the end by the keyboard, then a file by name, then back.
+        pick_file(cx, handle, "file299");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                file_and_change(window).0.as_deref(),
+                Some("File 300 of 300")
+            );
+            let body = window.find("diff-body").bounds();
+            let header = window
+                .find_all_by_label("Collapse many/file299.txt")
+                .first()
+                .expect("the last file's header")
+                .bounds()
+                .top();
+            assert!(
+                (header - body.top()).abs() < px(16.),
+                "the last of 300 files is at the top: {header:?} in {body:?}"
+            );
+        })
+        .expect("the last file");
+        pick_file(cx, handle, "file150");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                file_and_change(window).0.as_deref(),
+                Some("File 151 of 300")
+            );
+            assert!(header_shown(window, "many/file150.txt"));
+        })
+        .expect("a file from the middle");
+        wheel(cx, handle, -400_000.);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                file_and_change(window).0.as_deref(),
+                Some("File 1 of 300"),
+                "the wheel goes back to the top"
+            );
+        })
+        .expect("the top");
+
+        // One file at a time holds only the chosen file.
+        cx.update_window(handle, |_, window, cx| {
+            support::read_single_file(window, cx)
+        })
+        .expect("one file at a time");
+        pick_file(cx, handle, "file299");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                file_and_change(window).0.as_deref(),
+                Some("File 300 of 300")
+            );
+            assert!(header_shown(window, "many/file299.txt"));
+            assert!(!header_shown(window, "many/file298.txt"));
+        })
+        .expect("the last file alone");
+    }
+}

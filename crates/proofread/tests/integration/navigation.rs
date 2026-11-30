@@ -2022,3 +2022,68 @@ fn the_title_bar_and_every_region_fit_the_minimum_window_and_zoom(cx: &mut TestA
     })
     .expect("the zoomed window while inspecting");
 }
+
+#[gpui_kit::test]
+fn the_way_of_reading_stays_while_the_history_moves_from_commit_to_commit(cx: &mut TestAppContext) {
+    let (fixture, [root, _second, head]) = history_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-file-indicator")
+            .is_some_and(|indicator| indicator.label() == Some("File 1 of 1"))
+    });
+    let shown = |window: &gpui_kit::Window, path: &str| {
+        !window
+            .find_all_by_label(&format!("Collapse {path}"))
+            .is_empty()
+    };
+    cx.update_window(handle, |_, window, cx| {
+        assert!(shown(window, "src/detail.rs"), "the newest commit's file");
+        support::read_single_file(window, cx);
+        window.click("proofread-diff-layout-split", cx);
+        window.render_frame(cx);
+    })
+    .expect("choose one file at a time and a split diff");
+
+    // The older commit is its own stack, read the way the reviewer chose, and
+    // its position starts at its first file.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            proofread::identity::commit_row(&proofread_review::ComparisonId::new(format!(
+                "git/{root}"
+            ))),
+            cx,
+        );
+    })
+    .expect("choose the oldest commit");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-file-indicator")
+            .is_some_and(|indicator| indicator.label() == Some("File 1 of 2"))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            support::is_chosen(window, "proofread-files-view-single")
+                && support::is_chosen(window, "proofread-diff-layout-split"),
+            "the choices belong to the reviewer, not to a commit"
+        );
+        assert!(shown(window, "Cargo.toml"));
+        assert!(!shown(window, "notes.txt"), "one file at a time");
+        window.click("proofread-main-area", cx);
+        window.press("]", cx);
+        window.render_frame(cx);
+        assert!(shown(window, "notes.txt") && !shown(window, "Cargo.toml"));
+        window.click(
+            proofread::identity::commit_row(&proofread_review::ComparisonId::new(format!(
+                "git/{head}"
+            ))),
+            cx,
+        );
+    })
+    .expect("step through the stack and return to the newest commit");
+    settle_until(cx, handle, |window| shown(window, "src/detail.rs"));
+}

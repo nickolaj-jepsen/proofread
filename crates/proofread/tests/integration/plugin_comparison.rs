@@ -1734,6 +1734,12 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
                 .visible(),
             "the built-in route still names the artifact accurately"
         );
+        // The commit's files are one scroll and the record is the file chosen,
+        // so the text file above it is reached as a reviewer reaches it: `[`.
+        window.click("proofread-main-area", cx);
+        window.press("[", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         assert!(
             visible_text(window, "Ready for review."),
             "the text file is still reviewable"

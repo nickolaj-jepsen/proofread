@@ -5088,9 +5088,11 @@ impl Render for Proofread {
         // Where the file list or the picker is the navigator, each file says
         // for itself that it has no text diff.
         let listed = self.files_navigator(cx);
+        let history = self.reading_a_commit();
         let room = self.main_area_fits_split(window, listed);
         self.detail.update(cx, |detail, _| {
             detail.set_files_listed(listed);
+            detail.set_history(history);
             detail.set_room_for_split(room);
         });
         // The draft follows the review on screen. Whatever changed the review —
