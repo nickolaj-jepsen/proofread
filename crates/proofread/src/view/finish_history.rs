@@ -1,4 +1,5 @@
-//! The publication history: what this device sent to GitHub, and where.
+//! The publication history: what this device sent to GitHub, and where. It is
+//! the last section of the Finish review panel, below what is about to be sent.
 //!
 //! The history is read-only evidence kept apart from the private originals: a
 //! record is the review as it was sent, so editing or removing a finding
@@ -8,22 +9,25 @@
 //! An attempt that is not confirmed (no answer arrived, or the application
 //! ended while GitHub held it) is shown as exactly that, with the pull request
 //! to check and two ways to settle it once the reviewer has looked: "It is on
-//! GitHub" and "It is not on GitHub". It is never settled by guessing.
+//! GitHub" and "It is not on GitHub". It is never settled by guessing. Settling
+//! changes the groups above, which are drawn from the same records.
 
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button, dialog::Dialog};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement as _,
+    AnyElement, ClickEvent, ElementId, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, div, prelude::FluentBuilder as _, rems,
+    Window, div, prelude::FluentBuilder as _,
 };
 
+use super::finish::FinishDestination;
 use super::*;
 use crate::coverage::describe_time;
 use crate::publications::{By, Place, State, SubmissionAttempt, state_words};
 
 impl Proofread {
-    /// Show the publication history of the review on screen.
-    pub(super) fn open_publications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show the publication history: open the panel on the GitHub review and
+    /// scroll it to the history section.
+    pub(super) fn open_finish_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
         if !self.is_forge_review() || self.review.findings.draft().is_none() {
             self.review.findings.say(
@@ -33,18 +37,9 @@ impl Proofread {
             cx.notify();
             return;
         }
-        if self.review.submission.history_open {
-            return;
-        }
-        self.review.findings.ledger_mut().reload();
-        self.review.submission.history_open = true;
-        let this = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let view = this.clone();
-            this.update(cx, |this, cx| this.render_publications(view, dialog, cx))
-        });
-        // The keyboard starts in the history, so reading and Tab begin there.
-        self.review.submit_focus.focus(window, cx);
+        self.open_finish_panel(window, cx);
+        self.review.submission.destination = FinishDestination::GitHub;
+        self.review.submission.show_history.set(true);
         cx.notify();
     }
 
@@ -78,59 +73,76 @@ impl Proofread {
                          selected as they were.",
                     );
                 }
+                // What is prepared no longer matches what is decided.
+                self.review.submission.hold = false;
+                self.review.submission.accepted = None;
                 self.push_findings(cx);
             }
             Err(why) => self.review.findings.say(why),
         }
-        // The button that was pressed is gone: the keyboard stays in the history.
+        // The button that was pressed is gone: the keyboard stays in the panel.
         self.review.submit_focus.focus(window, cx);
         cx.notify();
     }
 
-    fn render_publications(&self, this: Entity<Proofread>, dialog: Dialog, cx: &mut App) -> Dialog {
-        let theme = cx.theme();
+    /// The history section of the panel: every attempt, newest first.
+    pub(super) fn finish_history(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let ledger = self.review.findings.ledger();
-        let mut content = div()
-            .id("proofread-history")
-            .role(Role::Group)
-            .test_support()
-            .aria_label("Publication history")
-            .track_focus(&self.review.submit_focus)
-            .tab_stop(true)
-            .flex()
-            .flex_col()
-            .gap_3()
-            .min_w_0();
-        let note = history_note(&self.opened_provider_title(cx));
-        content = content.child(
+        let line = |id: &'static str, text: String, alert: bool| {
             div()
-                .id("proofread-history-note")
-                .role(Role::Label)
+                .id(id)
+                .role(if alert { Role::Alert } else { Role::Label })
                 .test_support()
-                .aria_label(note.clone())
+                .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
                 .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(note),
-        );
-        if let Some(problem) = ledger.problem() {
-            content = content.child(
+                .text_color(if alert {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
+                })
+                .child(text)
+        };
+        let heading = format!("Publication history · {}", ledger.records().len());
+        let mut section = div()
+            .id("proofread-finish-history")
+            .role(Role::Group)
+            .test_support()
+            .aria_label("Publication history")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .pt_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
                 div()
-                    .id("proofread-history-problem")
-                    .role(Role::Alert)
+                    .id("proofread-finish-history-heading")
+                    .role(Role::Heading)
                     .test_support()
-                    .aria_label(problem.to_owned())
-                    .min_w_0()
-                    .whitespace_normal()
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .child(problem.to_owned()),
-            );
+                    .aria_label(heading.clone())
+                    .text_sm()
+                    .font_medium()
+                    .child(heading),
+            )
+            .child(line(
+                "proofread-finish-history-note",
+                history_note(&self.opened_provider_title(cx)),
+                false,
+            ));
+        if let Some(problem) = ledger.problem() {
+            section = section.child(line(
+                "proofread-finish-history-problem",
+                problem.to_owned(),
+                true,
+            ));
         } else if ledger.records().is_empty() {
-            content = content.child(
+            section = section.child(
                 div()
-                    .id("proofread-history-empty")
+                    .id("proofread-finish-history-empty")
                     .role(Role::Status)
                     .test_support()
                     .aria_label("Nothing was sent from this review yet.")
@@ -139,59 +151,18 @@ impl Proofread {
             );
         }
         for record in ledger.records().iter().rev() {
-            content = content.child(self.render_record(&this, record, cx));
+            section = section.child(self.render_record(record, cx));
         }
-        dialog
-            .title("Publication history")
-            // Enter presses the focused button (to settle an attempt); it
-            // never dismisses the history.
-            .on_ok(|_, _, _| false)
-            .child(
-                div()
-                    .max_h(rems(30.))
-                    .overflow_y_scrollbar()
-                    .min_w_0()
-                    .child(content),
-            )
-            .footer(
-                gpui_kit::base::h_flex().justify_end().gap_2().child(
-                    Button::new("proofread-history-close")
-                        .small()
-                        .outline()
-                        .label("Close")
-                        .accessibility_label("Close the publication history")
-                        .on_click({
-                            let this = this.clone();
-                            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                                window.close_dialog(cx);
-                                this.update(cx, |view, cx| {
-                                    view.review.submission.history_open = false;
-                                    view.complete_deferred_close(cx);
-                                });
-                            }
-                        }),
-                ),
-            )
-            .on_close(move |_, _, cx| {
-                this.update(cx, |view, cx| {
-                    view.review.submission.history_open = false;
-                    view.complete_deferred_close(cx);
-                });
-            })
+        section.into_any_element()
     }
 
-    fn render_record(
-        &self,
-        this: &Entity<Proofread>,
-        record: &SubmissionAttempt,
-        cx: &App,
-    ) -> AnyElement {
+    fn render_record(&self, record: &SubmissionAttempt, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let id = record.id.clone();
         let line = |suffix: &str, text: String, strong: bool, warn: bool| {
             div()
                 .id(ElementId::Name(
-                    format!("proofread-history-{suffix}/{id}").into(),
+                    format!("proofread-finish-history-{suffix}/{id}").into(),
                 ))
                 .role(Role::Label)
                 .test_support()
@@ -219,7 +190,7 @@ impl Proofread {
             .map_or_else(String::new, |login| format!(" · as {login}"));
         let mut card = div()
             .id(ElementId::Name(
-                format!("proofread-history-record/{id}").into(),
+                format!("proofread-finish-history-record/{id}").into(),
             ))
             .role(Role::ListItem)
             .test_support()
@@ -255,7 +226,7 @@ impl Proofread {
                         .flex_wrap()
                         .child(
                             Button::new(ElementId::Name(
-                                format!("proofread-history-on-github/{id}").into(),
+                                format!("proofread-finish-history-on-github/{id}").into(),
                             ))
                             .xsmall()
                             .outline()
@@ -266,17 +237,15 @@ impl Proofread {
                                 record.provider_title
                             ))
                             .on_click({
-                                let (this, id) = (this.clone(), id.clone());
-                                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                                    this.update(cx, |view, cx| {
-                                        view.settle_by_reviewer(&id, true, window, cx)
-                                    });
-                                }
+                                let id = id.clone();
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.settle_by_reviewer(&id, true, window, cx)
+                                })
                             }),
                         )
                         .child(
                             Button::new(ElementId::Name(
-                                format!("proofread-history-not-on-github/{id}").into(),
+                                format!("proofread-finish-history-not-on-github/{id}").into(),
                             ))
                             .xsmall()
                             .outline()
@@ -287,12 +256,10 @@ impl Proofread {
                                 record.provider_title
                             ))
                             .on_click({
-                                let (this, id) = (this.clone(), id.clone());
-                                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                                    this.update(cx, |view, cx| {
-                                        view.settle_by_reviewer(&id, false, window, cx)
-                                    });
-                                }
+                                let id = id.clone();
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.settle_by_reviewer(&id, false, window, cx)
+                                })
                             }),
                         ),
                 );
@@ -381,6 +348,6 @@ impl Proofread {
 fn history_note(provider_title: &str) -> String {
     format!(
         "What was sent, exactly as it was sent. Editing or removing a finding \
-         never changes it, and nothing here changes {provider_title}. Esc closes."
+         never changes it, and nothing here changes {provider_title}."
     )
 }

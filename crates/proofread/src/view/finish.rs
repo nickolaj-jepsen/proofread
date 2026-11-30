@@ -28,13 +28,15 @@
 //!   and is never shown as success.
 //!
 //! The panel's body is chosen by [`FinishDestination`]: a destination is one
-//! arm of [`Proofread::render_finish_panel`]. A section for the GitHub side (the
-//! publication history, ticket 20) goes into [`Proofread::finish_github`]; the
-//! handoff's body goes into [`Proofread::finish_handoff`].
+//! arm of [`Proofread::render_finish_panel`]. The GitHub side ends with the
+//! publication history (`finish_history.rs`), pushed into the body by
+//! [`Proofread::finish_github`]; the handoff's body goes into
+//! [`Proofread::finish_handoff`].
 //!
 //! None of this touches coverage: a finding, a summary and a verdict mark no
 //! file.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -44,11 +46,12 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{IndentInline, InputEvent, OutdentInline, Textarea, TextareaState},
     kbd::Kbd,
+    scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    Keystroke, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, rems,
+    Keystroke, ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, Window, div, rems,
 };
 use proofread_extensions::{
     ForgeFailureKind, ForgeSubmission, PreparedSubmission, SentReview, SubmitRefusal,
@@ -59,6 +62,7 @@ use proofread_review::{
 };
 
 use super::*;
+use crate::coverage::describe_time;
 use crate::findings::ReviewScope;
 use crate::publications::Outcome;
 
@@ -87,7 +91,7 @@ pub(super) enum FinishDestination {
 pub(super) struct SubmissionState {
     /// The panel, while it is open.
     pub(super) panel: Option<FinishPanel>,
-    destination: FinishDestination,
+    pub(super) destination: FinishDestination,
     /// The reviewer's explicit choice. Nothing is chosen until they choose.
     verdict: Option<Verdict>,
     /// Why the last attempt did not start, in words.
@@ -97,8 +101,12 @@ pub(super) struct SubmissionState {
     in_flight: Option<ReviewScope>,
     /// The review GitHub last accepted from this window, with what it carried.
     pub(super) accepted: Option<SentReview>,
-    /// Whether the publication history is open.
-    pub(super) history_open: bool,
+    /// The scrolling body of the panel, so a command can bring the history
+    /// section into view.
+    pub(super) scroll: ScrollHandle,
+    /// Set by the command that shows the history: the next draw scrolls the
+    /// panel to that section once.
+    pub(super) show_history: Cell<bool>,
     /// Why the accepted review could not be written down, when it could not.
     record_problem: Option<String>,
     /// The reviewer left the panel to connect an account, and is brought back
@@ -118,7 +126,7 @@ pub(super) struct SubmissionState {
     /// left in the history changes what is ticked, and the request is not
     /// prepared again, and the outcome not hidden, until the reviewer decides
     /// something.
-    hold: bool,
+    pub(super) hold: bool,
 }
 
 /// One finding as the panel lists it.
@@ -130,6 +138,9 @@ struct Row {
     /// What the reviewer must read before this one goes: it is on GitHub
     /// already and was put back in on purpose.
     warning: Option<String>,
+    /// The forge has this finding already and it is not in the review: it is
+    /// put in only by "Send again…", whose words are these.
+    again: Option<String>,
 }
 
 /// The findings, grouped by how GitHub receives them.
@@ -137,6 +148,10 @@ struct Row {
 struct Groups {
     lines: Vec<Row>,
     body: Vec<Row>,
+    /// Findings GitHub already has, each saying when it was sent.
+    already: Vec<Row>,
+    /// Findings carried by an attempt that may have reached GitHub.
+    not_confirmed: Vec<(Row, String)>,
     cannot: Vec<(Row, String)>,
 }
 
@@ -260,6 +275,21 @@ impl Proofread {
         cx.notify();
     }
 
+    /// "Send again…": put a finding GitHub already has back into the review, on
+    /// purpose. The row then carries the warning that this posts a second copy.
+    fn send_again(&mut self, id: &FindingId, cx: &mut Context<Self>) {
+        if matches!(
+            self.review.findings.inclusion(Destination::Forge, id),
+            Some(Inclusion::Delivered(_) | Inclusion::LeftOut)
+        ) && self.review.findings.put_in(Destination::Forge, id).is_ok()
+        {
+            self.review.submission.accepted = None;
+            self.review.submission.raw_open = false;
+            self.review.submission.hold = false;
+        }
+        cx.notify();
+    }
+
     /// Open Finish review, or say why there is nothing to finish.
     pub(super) fn open_submission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_findings(cx);
@@ -285,18 +315,25 @@ impl Proofread {
         if let Err(why) = self.extensions.read(cx).forge_submit_support() {
             return say(self, &why, cx);
         }
-        // A history that cannot be read cannot be added to, and a review that
-        // cannot be recorded is not sent.
-        if let Some(problem) = self.review.findings.ledger().problem() {
-            let problem = problem.to_owned();
-            return say(self, &problem, cx);
-        }
+        self.open_finish_panel(window, cx);
+    }
+
+    /// Open the panel on the GitHub review of the pull request on screen. A
+    /// history that cannot be read does not stop it opening: the panel says why
+    /// nothing can be sent, and shows the history's problem.
+    pub(super) fn open_finish_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.review.submission.panel.is_some() {
             // Already open: the keyboard goes to it.
             self.review.submit_focus.focus(window, cx);
             return;
         }
         self.review.findings.clear_notice();
+        // A panel opens at its top, wherever it was scrolled to when it closed.
+        self.review
+            .submission
+            .scroll
+            .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
+        self.review.submission.show_history.set(false);
         self.review.submission.accepted = None;
         self.review.submission.record_problem = None;
         self.review.submission.problem = None;
@@ -524,6 +561,11 @@ impl Proofread {
     fn send_blocker(&self, cx: &App) -> Option<String> {
         if self.review.submission.destination != FinishDestination::GitHub {
             return Some("Choose the GitHub review to send one.".to_owned());
+        }
+        // A history that cannot be read cannot be added to, and a review that
+        // cannot be recorded is not sent.
+        if let Some(problem) = self.review.findings.ledger().problem() {
+            return Some(problem.to_owned());
         }
         if self.writing_is_open() {
             return Some(
@@ -833,7 +875,7 @@ impl Proofread {
             ForgeSubmission::NotSubmitted { why } => format!(
                 "The review was not accepted and nothing was published. {why} Your summary, \
                  verdict and ticks are kept. It is recorded as not submitted in the \
-                 publication history (Ctrl+Alt+H)."
+                 publication history below."
             ),
             ForgeSubmission::Unknown { why } => {
                 let check = address
@@ -842,7 +884,7 @@ impl Proofread {
                 format!(
                     "{why}{check} Proofread does not send it again by itself. Your summary, \
                      verdict and ticks are kept. It is recorded as not confirmed in the \
-                     publication history (Ctrl+Alt+H), where you can settle it after checking."
+                     publication history below, where you can settle it after checking."
                 )
             }
             _ => return None,
@@ -872,8 +914,41 @@ impl Proofread {
                 text: finding.text().to_owned(),
                 ticked,
                 warning: warning.clone(),
+                again: None,
+            };
+            let standing = self.review.findings.standing(&id);
+            // A finding GitHub has stays in its own group, ticked or not: the
+            // reviewer who put it back on purpose still sees that it is a copy.
+            let sent = standing.sent.last().map(|(record, _)| {
+                format!(
+                    "sent {} with {}",
+                    describe_time(record.at()),
+                    record.verdict.words()
+                )
+            });
+            let already = |ticked: bool| {
+                let mut row = row(ticked);
+                if let Some(sent) = &sent {
+                    row.place = format!("{} · {sent}", row.place);
+                }
+                row.again = (!ticked).then(|| {
+                    format!(
+                        "Send again: put this finding back in the review. It is already on \
+                         {provider}, sent {}; sending it again posts a second copy, and \
+                         {provider} is not asked to deduplicate.",
+                        standing
+                            .sent
+                            .last()
+                            .map(|(record, _)| describe_time(record.at()))
+                            .unwrap_or_default()
+                    )
+                });
+                row
             };
             match state {
+                Inclusion::In | Inclusion::LeftOut if standing.was_sent() => {
+                    groups.already.push(already(state == Inclusion::In));
+                }
                 Inclusion::In | Inclusion::LeftOut => {
                     let ticked = state == Inclusion::In;
                     if ticked && let Some(prepared) = prepared {
@@ -897,6 +972,7 @@ impl Proofread {
                                 text: comment.body().to_owned(),
                                 ticked,
                                 warning: warning.clone(),
+                                again: None,
                             });
                             continue;
                         }
@@ -916,6 +992,7 @@ impl Proofread {
                                 text: found.text().to_owned(),
                                 ticked,
                                 warning: warning.clone(),
+                                again: None,
                             });
                             continue;
                         }
@@ -925,19 +1002,25 @@ impl Proofread {
                         _ => groups.body.push(row(ticked)),
                     }
                 }
-                Inclusion::Delivered(delivery) => {
-                    let standing = self.review.findings.standing(&id);
-                    let reason = match delivery {
-                        Delivery::Sent => format!(
-                            "Already on {provider}: {} It is sent again only on purpose.",
-                            standing.summary(finding.text())
-                        ),
-                        Delivery::NotConfirmed => format!(
-                            "Not confirmed: an earlier attempt may have reached {provider}. \
-                             Check the pull request first."
-                        ),
-                    };
-                    groups.cannot.push((row(false), reason));
+                Inclusion::Delivered(Delivery::Sent) => groups.already.push(already(false)),
+                Inclusion::Delivered(Delivery::NotConfirmed) => {
+                    let reason = standing
+                        .uncertain
+                        .last()
+                        .map(|record| {
+                            format!(
+                                "An earlier attempt on {} may have reached {provider}. Check \
+                                 the pull request first.",
+                                describe_time(record.attempted_at)
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            format!(
+                                "An earlier attempt may have reached {provider}. Check the \
+                                 pull request first."
+                            )
+                        });
+                    groups.not_confirmed.push((row(false), reason));
                 }
                 Inclusion::Unplaced => groups.cannot.push((
                     row(false),
@@ -1053,20 +1136,24 @@ impl Proofread {
                 )
                 .child(
                     div()
-                        .id("proofread-finish-body")
+                        .relative()
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scrollbar()
                         .child(
                             div()
+                                .id("proofread-finish-body")
+                                .size_full()
                                 .flex()
                                 .flex_col()
                                 .gap_2()
                                 .min_w_0()
                                 .px_3()
                                 .pb_2()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.review.submission.scroll)
                                 .children(body),
-                        ),
+                        )
+                        .vertical_scrollbar(&self.review.submission.scroll),
                 )
                 .child(
                     div()
@@ -1262,7 +1349,7 @@ impl Proofread {
                     format!(
                         "An earlier attempt to send a review ({}) may have reached \
                          {provider_title}: it is not confirmed. Check the pull request {} \
-                         first, then settle it in the publication history (Ctrl+Alt+H). \
+                         first, then settle it in the publication history below. \
                          Sending again may post a second copy.",
                         attempts.join("; "),
                         uncertain[0].address
@@ -1423,7 +1510,12 @@ impl Proofread {
                 .font_medium()
                 .child(said)
         };
-        if groups.lines.is_empty() && groups.body.is_empty() && groups.cannot.is_empty() {
+        if groups.lines.is_empty()
+            && groups.body.is_empty()
+            && groups.already.is_empty()
+            && groups.not_confirmed.is_empty()
+            && groups.cannot.is_empty()
+        {
             body.push(
                 note(
                     "proofread-finish-none",
@@ -1464,6 +1556,54 @@ impl Proofread {
             );
             for row in &groups.body {
                 body.push(self.finish_row(row, None, !sending, cx));
+            }
+        }
+        if !groups.already.is_empty() {
+            // Every finding here is on the provider already; which of them were
+            // put back on purpose is said by the rows, not by a count.
+            let said = format!("Already on {provider_title} · {}", groups.already.len());
+            body.push(
+                div()
+                    .id("proofread-finish-already")
+                    .role(Role::Heading)
+                    .test_support()
+                    .aria_label(said.clone())
+                    .text_sm()
+                    .font_medium()
+                    .child(said)
+                    .into_any_element(),
+            );
+            for row in &groups.already {
+                body.push(self.finish_row(row, None, !sending, cx));
+            }
+        }
+        if !groups.not_confirmed.is_empty() {
+            let said = format!("Not confirmed · {}", groups.not_confirmed.len());
+            body.push(
+                div()
+                    .id("proofread-finish-not-confirmed")
+                    .role(Role::Heading)
+                    .test_support()
+                    .aria_label(said.clone())
+                    .text_sm()
+                    .font_medium()
+                    .child(said)
+                    .into_any_element(),
+            );
+            body.push(
+                note(
+                    "proofread-finish-not-confirmed-note",
+                    format!(
+                        "An earlier attempt may have reached {provider_title}. Check the pull \
+                         request first, then say what you found in the publication history \
+                         below. These are not in the review until you do."
+                    ),
+                    true,
+                )
+                .into_any_element(),
+            );
+            for (row, reason) in &groups.not_confirmed {
+                body.push(self.finish_row(row, Some(reason), false, cx));
             }
         }
         if !groups.cannot.is_empty() {
@@ -1511,6 +1651,13 @@ impl Proofread {
                     .child(raw)
                     .into_any_element(),
             );
+        }
+
+        // What was sent before, below what is about to be sent.
+        let history_at = body.len();
+        body.push(self.finish_history(cx));
+        if state.show_history.take() {
+            state.scroll.scroll_to_item(history_at);
         }
 
         // The foot: what the request is, why it cannot be sent, or what came of
@@ -1587,7 +1734,9 @@ impl Proofread {
 
         let count = prepared_current
             .map(|prepared| prepared.submission().findings().len())
-            .unwrap_or_else(|| ticked(&groups.lines) + ticked(&groups.body));
+            .unwrap_or_else(|| {
+                ticked(&groups.lines) + ticked(&groups.body) + ticked(&groups.already)
+            });
         let send_label = match verdict {
             None => "Send review".to_owned(),
             Some(chosen) if count == 0 => chosen.words().to_owned(),
@@ -1668,6 +1817,7 @@ impl Proofread {
             None => format!("{}: {}", row.place, row.text),
         };
         let id = row.id.clone();
+        let again_id = row.id.clone();
         div()
             .id(ElementId::Name(
                 format!("proofread-finish-finding/{}", row.id.as_str()).into(),
@@ -1679,7 +1829,7 @@ impl Proofread {
             .items_start()
             .gap_2()
             .min_w_0()
-            .when(reason.is_none(), |this| {
+            .when(reason.is_none() && row.again.is_none(), |this| {
                 this.child(
                     Checkbox::new(ElementId::Name(
                         format!("proofread-finish-tick/{}", row.id.as_str()).into(),
@@ -1690,6 +1840,18 @@ impl Proofread {
                     .on_click(cx.listener(move |this, _: &bool, _, cx| this.toggle_tick(&id, cx))),
                 )
             })
+            .children(row.again.as_ref().map(|words| {
+                Button::new(ElementId::Name(
+                    format!("proofread-finish-again/{}", row.id.as_str()).into(),
+                ))
+                .xsmall()
+                .outline()
+                .label("Send again…")
+                .accessibility_label(words.clone())
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.send_again(&again_id, cx)),
+                )
+            }))
             .child(
                 div()
                     .flex()
@@ -1744,7 +1906,7 @@ fn accepted_words(sent: &SentReview, provider_title: &str) -> String {
         "Review submitted to {provider_title} with the verdict {}, attached to head {}: {} on lines and {} \
          in the summary.{link} The private findings are still in your draft, unchanged; the ones \
          that were sent are no longer ticked, so a new review does not send them again. \
-         What was sent is kept in the publication history (Ctrl+Alt+H).",
+         What was sent is kept in the publication history below.",
         sent.verdict().words(),
         sent.commit_id(),
         plural(comments, "comment", "comments"),

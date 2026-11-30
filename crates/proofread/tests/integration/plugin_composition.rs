@@ -990,13 +990,14 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     })
     .unwrap();
 
-    // The publication history, where nothing has been sent yet.
-    press(cx, handle, "ctrl-alt-h");
+    // The publication history, a section of the Finish review panel, where
+    // nothing has been sent yet.
+    press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-history-note").is_some()
+        label_of(window, "proofread-finish-history-note").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        let note = label_of(window, "proofread-history-note").unwrap();
+        let note = label_of(window, "proofread-finish-history-note").unwrap();
         assert!(
             note.contains(&format!("nothing here changes {RETITLED_PROVIDER}")),
             "{note}"

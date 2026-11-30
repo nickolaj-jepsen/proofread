@@ -422,8 +422,8 @@ commands! {
         |this, _, cx| this.choose_verdict(proofread_review::Verdict::RequestChanges, cx);
     "send-review", "Send the review", [SendReview], can_send,
         |this, _, cx| this.send_review(cx);
-    "publication-history", "Show what was sent to GitHub", [ShowPublications], publications,
-        |this, window, cx| this.open_publications(window, cx);
+    "publication-history", "Show what was sent to GitHub", [], publications,
+        |this, window, cx| this.open_finish_history(window, cx);
     "handoff", "Hand findings to an agent…", [OpenHandoff], needs_a_draft,
         |this, window, cx| this.open_handoff(window, cx);
     "quit", "Quit Proofread", [QuitProofread external], ready,

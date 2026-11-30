@@ -1282,11 +1282,9 @@ impl Proofread {
                                         "Publication history: what was sent to {provider}, and \
                                          where"
                                     ))
-                                    .tooltip(format!(
-                                        "What was sent to {provider}, and where. Ctrl+Alt+H"
-                                    ))
+                                    .tooltip(format!("What was sent to {provider}, and where"))
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.open_publications(window, cx)
+                                        this.run_command("publication-history", window, cx)
                                     })),
                             )
                         })

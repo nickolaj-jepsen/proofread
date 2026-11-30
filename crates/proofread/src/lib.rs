@@ -193,8 +193,6 @@ gpui_kit::actions!(
         CopyHandoff,
         /// Save the previewed handoff where the reviewer chooses.
         SaveHandoff,
-        /// Show what was sent to GitHub from this review, and where.
-        ShowPublications,
         /// Send the review the Finish review panel has prepared, once.
         SendReview,
         /// Choose Comment as the verdict of the review being finished.
@@ -497,7 +495,6 @@ pub fn init(cx: &mut App) {
         ),
         KeyBinding::new("escape", CloseFinishReview, Some(FINISH_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-enter", SendReview, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-alt-h", ShowPublications, Some(WORKSPACE_KEY_CONTEXT)),
         // Handing findings to an agent is its own command; the outcome field
         // keeps Tab for itself, so copying and saving have chords that work
         // from inside it.

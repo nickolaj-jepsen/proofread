@@ -623,10 +623,21 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
     // second was left out. The panel says so.
     cx.update_window(handle, |_, window, _| {
         let first = label_of(window, "proofread-finish-finding/finding-1").unwrap();
-        assert!(first.contains("Already on GitHub"), "{first}");
         assert!(
-            window.try_find("proofread-finish-tick/finding-1").is_none(),
-            "a finding GitHub has has no tick"
+            label_of(window, "proofread-finish-already")
+                .is_some_and(|heading| heading.starts_with("Already on GitHub")),
+            "the finding GitHub has is in its own group"
+        );
+        assert!(
+            first.contains("sent 20") && first.contains("with Comment"),
+            "it says when it was sent: {first}"
+        );
+        assert!(
+            window.try_find("proofread-finish-tick/finding-1").is_none()
+                && window
+                    .try_find("proofread-finish-again/finding-1")
+                    .is_some(),
+            "a finding GitHub has has no tick, only Send again…"
         );
         assert_eq!(
             window.find("proofread-finish-tick/finding-2").checked(),
@@ -1395,9 +1406,21 @@ fn a_dropped_connection_is_not_known_to_have_been_received_and_nothing_is_resent
     cx.update_window(handle, |_, window, _| {
         let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
         assert!(
-            row.contains("an earlier attempt may have reached GitHub")
-                && window.try_find("proofread-finish-tick/finding-1").is_none(),
-            "in the panel it cannot be sent, with no tick, until the attempt is settled: {row}"
+            row.contains("An earlier attempt")
+                && row.contains("may have reached GitHub")
+                && window.try_find("proofread-finish-tick/finding-1").is_none()
+                && window
+                    .try_find("proofread-finish-again/finding-1")
+                    .is_none(),
+            "in the panel it is listed apart, with no tick, until the attempt is settled: {row}"
+        );
+        let group = label_of(window, "proofread-finish-not-confirmed").unwrap();
+        assert_eq!(group, "Not confirmed · 1");
+        let notice = label_of(window, "proofread-finish-not-confirmed-note").unwrap();
+        assert!(
+            notice.contains("may have reached GitHub")
+                && notice.contains("Check the pull request first"),
+            "{notice}"
         );
     })
     .unwrap();
@@ -1891,18 +1914,24 @@ fn draft_row(window: &gpui_kit::Window, words: &str) -> String {
         .unwrap_or_else(|| panic!("a draft row about {words}"))
 }
 
+/// The publication history is a section of the Finish review panel: the
+/// palette's command opens the panel with that section on screen.
 fn open_history(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    press(cx, handle, "ctrl-alt-h");
+    support::run_command_via(cx, handle, "what was sent");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-history").is_some()
+        let (Some(panel), Some(history)) = (
+            window.try_find("proofread-finish"),
+            window.try_find("proofread-finish-history-heading"),
+        ) else {
+            return false;
+        };
+        let (panel, history) = (panel.bounds(), history.bounds());
+        history.top() >= panel.top() && history.bottom() <= panel.bottom()
     });
 }
 
 fn close_history(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    press(cx, handle, "escape");
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-history").is_none()
-    });
+    close_dialog(cx, handle);
 }
 
 /// Two findings; the first goes to GitHub with the verdict Approve.
@@ -2016,7 +2045,10 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
     begin_submission(&mut app, handle);
     app.update_window(handle, |_, window, _| {
         let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
-        assert!(row.contains("Already on GitHub"), "{row}");
+        assert!(
+            label_of(window, "proofread-finish-already").is_some() && row.contains("sent 20"),
+            "{row}"
+        );
         assert!(
             window.try_find("proofread-finish-tick/finding-1").is_none(),
             "the finding GitHub has is not carried again: it has no tick"
@@ -2330,7 +2362,7 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
     click(
         &mut app,
         handle,
-        &format!("proofread-history-on-github/{id}"),
+        &format!("proofread-finish-history-on-github/{id}"),
     );
     app.update_window(handle, |_, window, _| {
         assert!(says(
@@ -2362,10 +2394,7 @@ fn a_not_confirmed_review_is_read_and_settled_as_not_on_github_from_the_keyboard
 ) {
     let (_github, environment, mut app, handle) = dropped_and_restarted(cx);
     let id = records(&environment)[0]["id"].as_str().unwrap().to_owned();
-    press(&mut app, handle, "ctrl-alt-h");
-    settle_until(&mut app, handle, |window| {
-        window.try_find("proofread-history").is_some()
-    });
+    open_history(&mut app, handle);
     app.update_window(handle, |_, window, cx| {
         // Read it: the record names itself, where it went and what it carried.
         assert!(says(window, "? Not confirmed"));
@@ -2374,7 +2403,11 @@ fn a_not_confirmed_review_is_read_and_settled_as_not_on_github_from_the_keyboard
             window,
             &format!("Comment as sent on src/lib.rs, line 2: {FIRST}")
         ));
-        tab_to(window, cx, &format!("proofread-history-not-on-github/{id}"));
+        tab_to(
+            window,
+            cx,
+            &format!("proofread-finish-history-not-on-github/{id}"),
+        );
         window.press("space", cx);
         window.render_frame(cx);
     })
@@ -2501,9 +2534,17 @@ fn after_a_review_update_the_record_keeps_the_old_head_and_the_finding_still_say
     })
     .unwrap();
     open_history(cx, handle);
+    let id = records(&environment)[0]["id"].as_str().unwrap().to_owned();
     cx.update_window(handle, |_, window, _| {
-        assert!(says(window, &format!("head {HEAD_SHA} ")));
-        assert!(!says(window, &format!("head {NEWER_HEAD_SHA}")));
+        // The panel's own line names the head it would attach to now; the
+        // attempt keeps the head it was sent against.
+        let revision =
+            label_of(window, &format!("proofread-finish-history-revision/{id}")).unwrap();
+        assert!(
+            revision.contains(&format!("head {HEAD_SHA} ")),
+            "{revision}"
+        );
+        assert!(!revision.contains(NEWER_HEAD_SHA), "{revision}");
         assert!(says(
             window,
             &format!("Comment as sent on src/lib.rs, line 2: {FIRST}")
@@ -2525,40 +2566,50 @@ fn an_unreadable_publication_file_is_kept_reported_and_nothing_is_submitted_over
     let file = publication_files(&environment).remove(0);
     std::fs::write(&file, "{ this is not a history").unwrap();
     let (mut app, handle) = restart(cx, &environment);
-    open_history(&mut app, handle);
+    show_draft(&mut app, handle);
+    put_back(&mut app, handle, "finding-2");
+    // The panel opens: it says what is wrong instead of refusing to open.
+    prepare(&mut app, handle, "comment", Some("Trying anyway."));
+    app.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    app.run_until_parked();
     app.update_window(handle, |_, window, _| {
-        let problem = label_of(window, "proofread-history-problem").unwrap();
+        let problem = label_of(window, "proofread-finish-history-problem").unwrap();
         assert!(
             problem.contains("cannot be read") && problem.contains("writes nothing over it"),
             "{problem}"
         );
         assert!(
-            window.try_find("proofread-history-empty").is_none(),
+            window.try_find("proofread-finish-history-empty").is_none(),
             "not shown as empty"
+        );
+        // Sending is unavailable, and the reason is the file's.
+        let blocked = label_of(window, "proofread-finish-blocked").unwrap();
+        assert!(
+            blocked.contains("cannot be read") && blocked.contains("writes nothing over it"),
+            "{blocked}"
+        );
+        assert_eq!(
+            window.find("proofread-finish-send").disabled(),
+            Some(true),
+            "sending is unavailable"
         );
     })
     .unwrap();
-    close_history(&mut app, handle);
-    show_draft(&mut app, handle);
-    put_back(&mut app, handle, "finding-2");
-    press(&mut app, handle, "s");
+    press(&mut app, handle, "ctrl-shift-enter");
     app.run_until_parked();
-    app.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("proofread-finish").is_none());
-        let notice = label_of(window, "proofread-finding-notice").unwrap();
-        assert!(notice.contains("cannot be read"), "{notice}");
-    })
-    .unwrap();
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
-        "{ this is not a history"
+        "{ this is not a history",
+        "nothing is written over it"
     );
-    assert_eq!(github.review_posts().len(), 1);
+    assert_eq!(github.review_posts().len(), 1, "nothing was sent");
 }
 
 #[gpui_kit::test]
-fn the_history_fits_the_window_at_the_common_and_the_smallest_sizes(cx: &mut TestAppContext) {
+fn the_panel_with_its_history_fits_the_window_at_the_common_and_the_smallest_sizes(
+    cx: &mut TestAppContext,
+) {
     let reviewer = first_of_two_sent(cx, GitHub::serving([pull_request()]));
     let handle = reviewer.handle();
     // The draft panel is not part of what is measured.
@@ -2575,14 +2626,15 @@ fn the_history_fits_the_window_at_the_common_and_the_smallest_sizes(cx: &mut Tes
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let viewport = window.viewport_size();
-            let dialog = window.find("dialog").bounds();
+            let panel = window.find("proofread-finish").bounds();
             assert!(
-                dialog.right() <= viewport.width && dialog.bottom() <= viewport.height,
-                "the history fits the window: {dialog:?} in {viewport:?}"
+                panel.right() <= viewport.width && panel.bottom() <= viewport.height,
+                "the panel fits the window: {panel:?} in {viewport:?}"
             );
-            assert!(window.find("proofread-history-close").visible());
-            // The history is a dialog, never a permanent row: at the common
-            // size the diff keeps at least half the window.
+            assert!(window.find("proofread-finish-send").visible());
+            assert!(window.find("proofread-finish-cancel").visible());
+            // The panel is beside the diff, not over it: at the common size
+            // the diff keeps at least half the window's height.
             if width > 1000. {
                 assert!(window.find("diff-body").bounds().size.height >= viewport.height / 2.);
             }
@@ -3244,6 +3296,389 @@ mod panel {
         });
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-finish").is_some(), "still open");
+        })
+        .unwrap();
+    }
+}
+
+/// The publication history and what was sent before, in the Finish review panel.
+mod history {
+    use super::*;
+
+    /// Open the panel on a later run of the application, as a reviewer does.
+    fn reopened(
+        cx: &mut TestAppContext,
+        environment: &Environment,
+    ) -> (TestAppContext, AnyWindowHandle) {
+        let (mut app, handle) = restart(cx, environment);
+        begin_submission(&mut app, handle);
+        (app, handle)
+    }
+
+    /// Send a review with only a verdict and a summary, from the panel.
+    fn send_summary(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+        begin_submission(cx, handle);
+        choose(cx, handle, "comment");
+        write_summary(cx, handle, words);
+        preview(cx, handle);
+        confirm(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-finish-accepted").is_some(),
+                "sent: {:?}",
+                label_of(window, "proofread-finish-outcome")
+            );
+        })
+        .unwrap();
+        close_dialog(cx, handle);
+    }
+
+    fn heading(window: &gpui_kit::Window, id: &str) -> Option<String> {
+        label_of(window, id)
+    }
+
+    #[gpui_kit::test]
+    fn a_finding_already_on_github_is_listed_apart_and_sent_again_only_on_purpose(
+        cx: &mut TestAppContext,
+    ) {
+        let Reviewer {
+            github,
+            environment,
+            ..
+        } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+        let (mut app, handle) = reopened(cx, &environment);
+        app.update_window(handle, |_, window, _| {
+            assert_eq!(
+                heading(window, "proofread-finish-already").as_deref(),
+                Some("Already on GitHub · 1")
+            );
+            let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
+            assert!(
+                row.contains(FIRST) && row.contains("sent 20") && row.contains("with Approve"),
+                "the group says when it was sent: {row}"
+            );
+            assert!(
+                window.try_find("proofread-finish-tick/finding-1").is_none(),
+                "it is not ticked, and has no tick to press by accident"
+            );
+            let again = window.find("proofread-finish-again/finding-1");
+            assert_eq!(
+                again.label().map(|label| label.contains("second copy")),
+                Some(true)
+            );
+        })
+        .unwrap();
+        // Choosing a verdict alone sends nothing of it.
+        choose(&mut app, handle, "comment");
+        write_summary(&mut app, handle, "Again.");
+        preview(&mut app, handle);
+        app.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-finish-send").label(),
+                Some("Comment"),
+                "no finding is in the request"
+            );
+        })
+        .unwrap();
+
+        // Send again…, on purpose.
+        click(&mut app, handle, "proofread-finish-again/finding-1");
+        preview(&mut app, handle);
+        app.update_window(handle, |_, window, _| {
+            let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
+            assert!(
+                row.contains("Already sent to GitHub on") && row.contains("second copy"),
+                "the finding says it was already sent, in its group: {row}"
+            );
+            assert_eq!(
+                window.find("proofread-finish-tick/finding-1").checked(),
+                Some(true)
+            );
+            assert!(
+                window
+                    .try_find("proofread-finish-again/finding-1")
+                    .is_none()
+            );
+            assert_eq!(
+                heading(window, "proofread-finish-already").as_deref(),
+                Some("Already on GitHub · 1"),
+                "still in its group"
+            );
+            assert_eq!(
+                heading(window, "proofread-finish-lines").as_deref(),
+                Some("Comments on lines · 0 of 1"),
+                "not moved among the comments on lines: only the finding left out is there"
+            );
+            assert_eq!(
+                window.find("proofread-finish-send").label(),
+                Some("Comment · 1 finding"),
+                "the prepared request carries it"
+            );
+        })
+        .unwrap();
+        assert_eq!(github.review_posts().len(), 1, "nothing before sending");
+        confirm(&mut app, handle);
+        let bodies = posted(&github);
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[1]["comments"][0]["body"], FIRST);
+        assert_eq!(records(&environment).len(), 2);
+
+        // Sending spent it: it is back to being on GitHub, unticked, listed
+        // once for each time.
+        close_dialog(&mut app, handle);
+        begin_submission(&mut app, handle);
+        app.update_window(handle, |_, window, _| {
+            assert!(
+                window
+                    .try_find("proofread-finish-again/finding-1")
+                    .is_some()
+            );
+            assert!(window.try_find("proofread-finish-tick/finding-1").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn send_again_lives_for_the_session_and_a_restart_puts_the_finding_back_in_its_group(
+        cx: &mut TestAppContext,
+    ) {
+        let Reviewer {
+            environment,
+            handle,
+            github: _github,
+        } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+        begin_submission(cx, handle);
+        click(cx, handle, "proofread-finish-again/finding-1");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-finish-tick/finding-1").checked(),
+                Some(true)
+            );
+        })
+        .unwrap();
+        // The tick can be taken off again, and the finding stays in its group.
+        click(cx, handle, "proofread-finish-tick/finding-1");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window
+                    .try_find("proofread-finish-again/finding-1")
+                    .is_some()
+            );
+        })
+        .unwrap();
+        click(cx, handle, "proofread-finish-again/finding-1");
+        let (mut again, handle) = reopened(cx, &environment);
+        again
+            .update_window(handle, |_, window, _| {
+                assert!(
+                    window
+                        .try_find("proofread-finish-again/finding-1")
+                        .is_some(),
+                    "a restart asks again before a second copy is sent"
+                );
+                assert!(window.try_find("proofread-finish-tick/finding-1").is_none());
+            })
+            .unwrap();
+    }
+
+    fn not_confirmed_case(cx: &mut TestAppContext, on_github: bool) {
+        let (_github, environment, mut app, handle) = dropped_and_restarted(cx);
+        open_history(&mut app, handle);
+        let id = records(&environment)[0]["id"].as_str().unwrap().to_owned();
+        app.update_window(handle, |_, window, _| {
+            assert_eq!(
+                heading(window, "proofread-finish-not-confirmed").as_deref(),
+                Some("Not confirmed · 1")
+            );
+            let notice = label_of(window, "proofread-finish-not-confirmed-note").unwrap();
+            assert!(
+                notice.contains("may have reached GitHub")
+                    && notice.contains("Check the pull request first"),
+                "{notice}"
+            );
+            let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
+            assert!(row.contains(FIRST), "{row}");
+            assert!(
+                window.try_find("proofread-finish-tick/finding-1").is_none(),
+                "unticked"
+            );
+            assert!(window.try_find("proofread-finish-lines").is_none());
+            assert!(
+                says(
+                    window,
+                    "? Not confirmed · it is not known whether GitHub received it"
+                ),
+                "the history says it in the same panel"
+            );
+            assert!(says(window, "It is on GitHub") && says(window, "It is not on GitHub"));
+        })
+        .unwrap();
+        let button = if on_github {
+            format!("proofread-finish-history-on-github/{id}")
+        } else {
+            format!("proofread-finish-history-not-on-github/{id}")
+        };
+        click(&mut app, handle, &button);
+        app.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-finish-not-confirmed").is_none(),
+                "settled: no longer listed as not confirmed"
+            );
+            assert!(!says(window, "? Not confirmed ·"));
+            if on_github {
+                assert_eq!(
+                    heading(window, "proofread-finish-already").as_deref(),
+                    Some("Already on GitHub · 1")
+                );
+                let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
+                assert!(row.contains("sent 20"), "{row}");
+                assert!(
+                    window
+                        .try_find("proofread-finish-again/finding-1")
+                        .is_some()
+                );
+                assert!(says(
+                    window,
+                    "✓ Sent to GitHub · recorded by you, not confirmed by GitHub"
+                ));
+            } else {
+                assert_eq!(
+                    heading(window, "proofread-finish-lines").as_deref(),
+                    Some("Comments on lines · 1"),
+                    "back among what is sent"
+                );
+                assert_eq!(
+                    window.find("proofread-finish-tick/finding-1").checked(),
+                    Some(true)
+                );
+                assert!(says(
+                    window,
+                    "✗ Not submitted · you checked: it is not on GitHub"
+                ));
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn settling_a_not_confirmed_attempt_as_on_github_moves_its_finding_to_already_on_github(
+        cx: &mut TestAppContext,
+    ) {
+        not_confirmed_case(cx, true);
+    }
+
+    #[gpui_kit::test]
+    fn settling_a_not_confirmed_attempt_as_not_on_github_puts_its_finding_back_in_the_review(
+        cx: &mut TestAppContext,
+    ) {
+        not_confirmed_case(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn the_history_after_a_restart_lists_every_attempt_newest_first(cx: &mut TestAppContext) {
+        let Reviewer {
+            environment,
+            handle,
+            github: _github,
+        } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+        send_summary(cx, handle, "The second review.");
+        let (mut app, handle) = restart(cx, &environment);
+        open_history(&mut app, handle);
+        let ids: Vec<String> = records(&environment)
+            .iter()
+            .map(|record| record["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        app.update_window(handle, |_, window, _| {
+            assert_eq!(
+                heading(window, "proofread-finish-history-heading").as_deref(),
+                Some("Publication history · 2")
+            );
+            let top = |id: &str| {
+                window
+                    .find(format!("proofread-finish-history-record/{id}"))
+                    .bounds()
+                    .origin
+                    .y
+            };
+            assert!(top(&ids[1]) < top(&ids[0]), "the newest attempt is first");
+            assert!(says(window, "Summary as sent: The second review."));
+            assert!(says(
+                window,
+                "No summary: the review carried only its verdict and comments."
+            ));
+            assert!(says(
+                window,
+                &format!("Comment as sent on src/lib.rs, line 2: {FIRST}")
+            ));
+            assert!(says(window, "Verdict: Approve") && says(window, "Verdict: Comment"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_opens_the_panel_scrolled_to_the_history(cx: &mut TestAppContext) {
+        let Reviewer {
+            environment,
+            handle,
+            github: _github,
+        } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+        for round in 0..4 {
+            send_summary(cx, handle, &format!("Another review, number {round}."));
+        }
+        assert_eq!(records(&environment).len(), 5);
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(600.)),
+        );
+        // With the panel opened as usual, the history is below the fold.
+        begin_submission(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            let panel = window.find("proofread-finish").bounds();
+            let history = window.find("proofread-finish-history-heading").bounds();
+            assert!(
+                history.bottom() > panel.bottom(),
+                "five attempts push the history below the fold: {history:?} in {panel:?}"
+            );
+        })
+        .unwrap();
+        close_dialog(cx, handle);
+
+        // The palette's command opens it at the history.
+        support::run_command_via(cx, handle, "what was sent");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-finish").is_some()
+        });
+        settle_until(cx, handle, |window| {
+            let panel = window.find("proofread-finish").bounds();
+            let history = window.find("proofread-finish-history-heading").bounds();
+            history.top() >= panel.top() && history.bottom() <= panel.bottom()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.find("proofread-finish-history-heading").visible());
+        })
+        .unwrap();
+
+        // With the panel already open higher up, the command takes it there.
+        cx.update_window(handle, |_, window, cx| {
+            window.press("home", cx);
+        })
+        .unwrap();
+        support::run_command_via(cx, handle, "what was sent");
+        settle_until(cx, handle, |window| {
+            let panel = window.find("proofread-finish").bounds();
+            let history = window.find("proofread-finish-history-heading").bounds();
+            history.top() >= panel.top() && history.bottom() <= panel.bottom()
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_dialog_and_its_chord_are_gone(cx: &mut TestAppContext) {
+        let Reviewer { handle, .. } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
+        press(cx, handle, "ctrl-alt-h");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-history").is_none());
+            assert!(window.try_find("proofread-finish").is_none());
         })
         .unwrap();
     }
