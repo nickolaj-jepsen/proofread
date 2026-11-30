@@ -227,10 +227,23 @@ pub fn show_files_tab(window: &mut Window, cx: &mut App) {
     open_list_tab(window, cx, 0);
 }
 
+/// Rows are read off the screen: a test that reads them while another tab of
+/// the list column is showing sees none, and a negative or universal assertion
+/// (`is_empty`, `all`) would pass on nothing. The readers below refuse to read
+/// unless the Findings list is the one showing.
+#[allow(dead_code)]
+pub fn assert_findings_tab_is_showing(window: &Window) {
+    assert!(
+        window.try_find("proofread-findings-tab").is_some(),
+        "the Findings tab must be showing to read its rows"
+    );
+}
+
 /// The Findings tab's rows of saved findings as they stand on screen, top to
 /// bottom: each finding's identity and the row's accessible name.
 #[allow(dead_code)]
 pub fn finding_rows(window: &Window) -> Vec<(String, String)> {
+    assert_findings_tab_is_showing(window);
     let mut rows: Vec<_> = window
         .find_all_by_role(Role::ListItem)
         .into_iter()
@@ -253,6 +266,7 @@ pub fn finding_rows(window: &Window) -> Vec<(String, String)> {
 /// The Findings tab's rows of what is still being written, top to bottom.
 #[allow(dead_code)]
 pub fn writing_rows(window: &Window) -> Vec<String> {
+    assert_findings_tab_is_showing(window);
     window
         .find_all_by_role(Role::ListItem)
         .into_iter()

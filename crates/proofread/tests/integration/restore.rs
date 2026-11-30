@@ -2843,6 +2843,10 @@ fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revi
                 Some("File 2 of 2"),
                 "the files are the ones that were read, not the rewritten ones"
             );
+            assert!(
+                window.try_find("proofread-files-coverage").is_some(),
+                "the Files tab is the one showing, so its rows can be looked through"
+            );
             assert!(!sees(window, "Added: src/new.rs"));
             assert!(sees(window, "Findings · 1"));
         })
@@ -3757,6 +3761,13 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
 
 /// Whether the changed-file list has a visible row named exactly `label`.
 fn list_has(window: &gpui_kit::Window, label: &str) -> bool {
+    // With another tab showing the list has no rows at all, and a `!list_has`
+    // would pass on nothing.
+    assert!(
+        window.try_find("proofread-findings-tab").is_none()
+            && window.try_find("proofread-files-coverage").is_some(),
+        "the Files tab must be showing to read its rows"
+    );
     window
         .find_all_by_role(Role::ListItem)
         .iter()
