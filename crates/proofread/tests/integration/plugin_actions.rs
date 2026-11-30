@@ -588,6 +588,14 @@ fn draft_rows(window: &Window) -> Vec<String> {
 /// The visible list row of the changed file `path`, as a screen reader names
 /// it: "Modified: src/lib.rs", with its coverage after a comma.
 fn row_of(window: &Window, path: &str) -> Option<ElementSnapshot> {
+    // File rows are read off the screen: with another tab showing there are
+    // none, and a "no such row" would pass on nothing.
+    assert!(
+        window.try_find("proofread-findings-tab").is_none()
+            && (window.try_find("proofread-file-list").is_some()
+                || window.try_find("proofread-files-coverage").is_some()),
+        "the Files tab must be showing to read its rows"
+    );
     window
         .find_all_by_role(Role::ListItem)
         .into_iter()
@@ -610,6 +618,10 @@ fn file_row(window: &Window, path: &str) -> String {
 }
 
 fn total(window: &Window) -> Option<String> {
+    assert!(
+        window.try_find("proofread-findings-tab").is_none(),
+        "the Files tab must be showing to read its coverage total"
+    );
     label_of(window, "proofread-files-coverage")
 }
 
@@ -719,10 +731,10 @@ fn filter_note(window: &Window) -> Option<String> {
     label_of(window, "proofread-file-filter-note")
 }
 
-/// Open the filter chooser from the keyboard and choose by typing its name.
+/// Open the filter chooser from the palette and choose by typing its name.
 fn choose_filter_by_keyboard(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
     show_files(cx, handle);
-    press(cx, handle, "ctrl-alt-j");
+    support::run_command_via(cx, handle, "Filter the changed files");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-picker").is_some()
     });
@@ -1071,7 +1083,7 @@ fn a_bad_filter_leaves_every_file_and_the_draft_alone(
     write_comparison_finding(cx, handle, "Mine.");
     let draft = world.draft_text();
 
-    press(cx, handle, "ctrl-alt-j");
+    support::run_command_via(cx, handle, "Filter the changed files");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-picker").is_some()
     });
@@ -1173,7 +1185,7 @@ fn a_late_answer_for_the_comparison_before_an_update_is_dropped(cx: &mut TestApp
     let world = World::new(&[Package::example().held()], &[]);
     let (handle, view) = world.open_view(cx);
     review_topic(cx, handle, &repository);
-    press(cx, handle, "ctrl-alt-j");
+    support::run_command_via(cx, handle, "Filter the changed files");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-picker").is_some()
     });
@@ -1314,8 +1326,16 @@ fn an_unapproved_manual_plugin_offers_no_filter_until_it_is_approved(cx: &mut Te
         );
     })
     .unwrap();
-    press(cx, handle, "ctrl-alt-j");
-    cx.update_window(handle, |_, window, _| {
+    // The palette lists the command and says why it cannot run, and there is
+    // nothing to choose from.
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            support::command_label(window, cx, "Filter the changed files", "filter-files")
+                .as_deref(),
+            Some(
+                "Filter the changed files… · Unavailable: No loaded plugin provides a file filter."
+            )
+        );
         assert!(
             window.try_find("proofread-picker").is_none(),
             "there is nothing to choose"
@@ -2459,7 +2479,7 @@ fn assert_that_plugin_controls_fit(
         // A long name: the control shortens what it says, the full name stays in
         // its accessible name, and the summary wraps rather than overflowing.
         show_files(cx, handle);
-        press(cx, handle, "ctrl-alt-j");
+        support::run_command_via(cx, handle, "Filter the changed files");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-picker").is_some()
         });

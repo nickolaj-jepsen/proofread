@@ -370,12 +370,9 @@ impl Proofread {
                     .xsmall()
                     .outline()
                     .label(label.clone())
-                    .accessibility_label(format!(
-                        "{label}. Choose a file filter. Now: {current}. Press Ctrl+Alt+J to choose \
-                         from the keyboard"
-                    ))
+                    .accessibility_label(format!("{label}. Choose a file filter. Now: {current}"))
                     .tooltip(format!(
-                        "Choose which changed files are listed · now: {current} · Ctrl+Alt+J"
+                        "Choose which changed files are listed · now: {current}"
                     ))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.open_file_filter_picker(window, cx);

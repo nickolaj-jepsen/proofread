@@ -1,6 +1,6 @@
 # Finding actions
 
-**Purpose.** A finding action is a named command on **one private finding**: "Mark as nit", "Copy as TODO". It appears as a button on the finding's card and its row in the draft, labelled with the action's name and the plugin's, and in a chooser (Ctrl-Alt-K) that lists every action on every finding. The plugin answers with **one effect from a closed set**, and the host applies it.
+**Purpose.** A finding action is a named command on **one private finding**: "Mark as nit", "Copy as TODO". It appears in the menu of the finding's card, labelled with the action's name and the plugin's, and in a chooser (the palette's "Run a plugin's action on a finding…") that lists every action on every finding. The plugin answers with **one effect from a closed set**, and the host applies it.
 
 **Registration and element.**
 

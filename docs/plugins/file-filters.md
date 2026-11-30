@@ -1,6 +1,6 @@
 # File filters
 
-**Purpose.** A file filter narrows the **changed-file list of a branch review** (a local branch comparison or a pull request): "Tests only", "Docs only", "Files touching the parser". The workspace draws the list, the **Filter** control (Ctrl-Alt-J) and what a filter hides; the plugin only answers which files it keeps. Grouping organizes the outline of a sample or a forge's several reviews and allows one owning plugin; filters are keyed by plugin and id, so any number of plugins may each provide some.
+**Purpose.** A file filter narrows the **changed-file list of a branch review** (a local branch comparison or a pull request): "Tests only", "Docs only", "Files touching the parser". The workspace draws the list, the **Show** control at the head of the Files tab (and the palette's "Filter the changed files…") and what a filter hides; the plugin only answers which files it keeps. Grouping organizes the outline of a sample or a forge's several reviews and allows one owning plugin; filters are keyed by plugin and id, so any number of plugins may each provide some.
 
 **Registration and element.**
 

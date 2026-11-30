@@ -5561,11 +5561,7 @@ pub(crate) fn check_button(unsupported_by: Option<&str>, cx: &mut Context<Proofr
         .flex_shrink_0()
         .label("Check")
         .accessibility_label("Check for new revisions")
-        .tooltip_with_action(
-            "Look for a newer revision of this review. Nothing on screen changes.",
-            &crate::CheckForNewRevisions,
-            Some(WORKSPACE_KEY_CONTEXT),
-        )
+        .tooltip("Look for a newer revision of this review. Nothing on screen changes.")
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_for_revisions(true, cx)))
 }
 

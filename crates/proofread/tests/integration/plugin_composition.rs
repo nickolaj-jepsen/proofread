@@ -598,7 +598,7 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
     write_line(cx, handle, FINDING);
     show_draft(cx, handle);
     // The commands themselves ask nothing of the plugin and say the same.
-    press(cx, handle, "ctrl-alt-u");
+    support::run_command_via(cx, handle, "Check for a newer revision");
     press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
         // The panel opens on the handoff side, with GitHub's shown disabled and
@@ -971,7 +971,7 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     let mut pushed = pull_request();
     pushed.head_sha = PUSHED_HEAD;
     github.advance(pushed);
-    press(cx, handle, "ctrl-alt-u");
+    support::run_command_via(cx, handle, "Check for a newer revision");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-revision-notice").is_some()
     });

@@ -1201,8 +1201,7 @@ fn a_check_asked_for_says_when_nothing_moved_and_a_further_move_replaces_the_ann
 ) {
     let fixture = diverged();
     let handle = reviewing_topic(cx, &fixture);
-    cx.update_window(handle, |_, window, cx| window.press("ctrl-alt-u", cx))
-        .expect("ask for a check");
+    support::run_command_via(cx, handle, "Check for a newer revision");
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-revision-checked").as_deref()
             == Some("Checked just now: the branches are where this review is pinned.")

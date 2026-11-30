@@ -4,10 +4,10 @@
 // public analyzer contract, and the fixture the integration tests load.
 //
 // An analyzer reads one comparison and answers with findings and coverage
-// marks. The reviewer starts a run ("Run Example analyzer", Ctrl+Alt+A); it
+// marks. The reviewer starts a run (the Run button of the Plugin runs view); it
 // proceeds in the background while they keep reading. Everything it adds is the
-// reviewer's private draft, attributed to this plugin and this run, selected for
-// nothing, and every mark it makes is named in the file list and the total.
+// reviewer's private draft, attributed to this plugin and this run, and every mark it
+// makes is named in the file list and the total.
 //
 // The contract (documented in full on the host's `analyzer` module):
 //

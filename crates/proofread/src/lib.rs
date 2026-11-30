@@ -175,14 +175,9 @@ gpui_kit::actions!(
         BackToReply,
         /// Replace the review with the newer revision a check found.
         UpdateReview,
-        /// Look for a newer revision of the review on screen.
-        CheckForNewRevisions,
         /// Open Finish review: the panel that sends the findings ticked for
         /// GitHub, with a verdict, as a review.
         SubmitReview,
-        /// Choose which changed files the list shows, from the filters that
-        /// loaded plugins provide.
-        OpenFileFilter,
         /// Send the review the Finish review panel has prepared, once.
         SendReview,
         /// Choose Comment as the verdict of the review being finished.
@@ -493,9 +488,6 @@ pub fn init(cx: &mut App) {
         ),
         KeyBinding::new("escape", CloseFinishReview, Some(FINISH_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-enter", SendReview, Some(WORKSPACE_KEY_CONTEXT)),
-        // A plugin's file filter narrows the changed-file list; it is chosen
-        // here and "All files" is always the first choice.
-        KeyBinding::new("ctrl-alt-j", OpenFileFilter, Some(WORKSPACE_KEY_CONTEXT)),
         // Following a file is a workspace command because the file it acts on is
         // the one the detail pane shows, whichever pane owns focus.
         KeyBinding::new("ctrl-shift-f", FollowFile, Some(WORKSPACE_KEY_CONTEXT)),
@@ -503,11 +495,6 @@ pub fn init(cx: &mut App) {
         // Keeping up with a branch or pull request that moved is a workspace
         // command: it acts on the review on screen, whichever pane has focus.
         KeyBinding::new("ctrl-shift-u", UpdateReview, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new(
-            "ctrl-alt-u",
-            CheckForNewRevisions,
-            Some(WORKSPACE_KEY_CONTEXT),
-        ),
     ]);
 }
 

@@ -2273,7 +2273,7 @@ fn a_pull_request_is_checked_on_command_and_a_failed_check_is_a_state_not_an_err
         window.try_find("proofread-review-title").is_some()
     });
     // Asking when nothing moved says so.
-    press(cx, handle, "ctrl-alt-u");
+    support::run_command_via(cx, handle, "Check for a newer revision");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-revision-checked").as_deref()
             == Some("Checked just now: the pull request is where this review is pinned.")
@@ -4234,7 +4234,7 @@ fn a_check_that_could_not_be_made_is_said_in_the_header_row(cx: &mut TestAppCont
         window.try_find("proofread-review-title").is_some()
     });
     drop(github);
-    press(cx, handle, "ctrl-alt-u");
+    support::run_command_via(cx, handle, "Check for a newer revision");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-revision-check-failed").is_some()
     });

@@ -408,7 +408,7 @@ commands! {
         |this, window, cx| this.step_finding(window, cx);
     "finding-action", "Run a plugin's action on a finding…", [], finding_actions,
         |this, window, cx| this.open_finding_action_picker(window, cx);
-    "filter-files", "Filter the changed files…", [OpenFileFilter], file_filters,
+    "filter-files", "Filter the changed files…", [], file_filters,
         |this, window, cx| this.open_file_filter_picker(window, cx);
     "run-analyzer", "Run an analyzer…", [], needs_a_draft,
         |this, window, cx| this.open_plugin_runs(window, cx);
@@ -422,7 +422,7 @@ commands! {
         |this, _, cx| this.refresh_discussion(cx);
     "update-review", "Update review…", [UpdateReview], update_review,
         |this, _, cx| this.update_review(cx);
-    "check-for-revisions", "Check for a newer revision", [CheckForNewRevisions], check_for_revisions,
+    "check-for-revisions", "Check for a newer revision", [], check_for_revisions,
         |this, _, cx| this.check_for_revisions(true, cx);
     "submit-review", "Finish review…", [SubmitReview], submit,
         |this, window, cx| this.open_submission(window, cx);
@@ -662,5 +662,91 @@ mod tests {
             missing.is_empty(),
             "bound to a key but not in the command registry: {missing:#?}"
         );
+    }
+
+    #[gpui_kit::test]
+    fn no_ctrl_alt_chord_is_bound_anywhere(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let chords: Vec<String> = cx.update(|cx| {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            keymap
+                .bindings()
+                .filter(|binding| {
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .any(|keystroke| keystroke.modifiers().control && keystroke.modifiers().alt)
+                })
+                .map(|binding| {
+                    format!(
+                        "{} -> {}",
+                        binding
+                            .keystrokes()
+                            .iter()
+                            .map(|keystroke| keystroke.key().to_owned())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        binding.action().name()
+                    )
+                })
+                .collect()
+        });
+        assert!(
+            chords.is_empty(),
+            "the single keys replaced the Ctrl+Alt chords: {chords:#?}"
+        );
+    }
+
+    /// The spec's key table, command by command: the key a command's palette
+    /// row shows is the one the keymap binds, as the table says.
+    #[gpui_kit::test]
+    fn the_keys_of_the_table_are_bound_to_the_commands_that_show_them(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let table = [
+            ("next-change", "N"),
+            ("previous-change", "P"),
+            ("next-file", "]"),
+            ("previous-file", "["),
+            ("select-previous-line", "Up"),
+            ("select-next-line", "Down"),
+            ("extend-selection-up", "Shift+Up"),
+            ("extend-selection-down", "Shift+Down"),
+            ("mark-reviewed", "R"),
+            ("unreview", "U"),
+            ("write-line-finding", "C"),
+            ("write-file-finding", "Shift+C"),
+            ("edit-finding", "E"),
+            ("next-finding", "F"),
+            ("next-thread", "T"),
+            ("submit-review", "S"),
+            ("switch-diff-layout", "V"),
+            ("switch-files-view", "O"),
+            ("verdict-comment", "1"),
+            ("verdict-approve", "2"),
+            ("verdict-request-changes", "3"),
+            ("go-to-file", "Ctrl+G"),
+            ("toggle-sidebar", "Ctrl+B"),
+            ("send-review", "Ctrl+Shift+Enter"),
+            ("update-review", "Ctrl+Shift+U"),
+        ];
+        let wrong: Vec<String> = cx.update(|cx| {
+            table
+                .iter()
+                .filter_map(|(id, key)| {
+                    let command = COMMANDS.iter().find(|command| command.id == *id);
+                    let shown = command
+                        .and_then(|command| command.action)
+                        .and_then(|action| bound_key(action().as_ref(), cx))
+                        .map(|stroke| Kbd::format(&stroke));
+                    (shown.as_deref() != Some(*key))
+                        .then(|| format!("{id}: wanted {key}, bound to {shown:?}"))
+                })
+                .collect()
+        });
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        // The palette itself opens on Ctrl+K from anywhere.
+        let palette = cx.update(|cx| bound_key(&OpenCommandPalette, cx).map(|k| Kbd::format(&k)));
+        assert_eq!(palette.as_deref(), Some("Ctrl+K"));
     }
 }

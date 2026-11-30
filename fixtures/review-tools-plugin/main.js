@@ -8,9 +8,9 @@
 //     file list's own header, always together with the name of this plugin, and
 //     "All files" is always first.
 //   * FINDING ACTIONS (`proofread.finding-action-request/1`, `proofread.finding-action-result/1`): "Mark as nit" and "Copy as
-//     TODO" are offered on a private finding's card and in the draft, by name
-//     and with this plugin's name, and in the finding-action chooser
-//     (Ctrl+Alt+K).
+//     TODO" are offered in the menu of a private finding's card, by name
+//     and with this plugin's name, and in the finding-action chooser (the
+//     palette's "Run a plugin's action on a finding…").
 //
 // The workspace draws the list, the card, the control and the editor. This
 // plugin only answers questions with plain data, and the host checks every

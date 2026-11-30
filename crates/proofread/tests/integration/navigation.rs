@@ -2087,3 +2087,84 @@ fn the_way_of_reading_stays_while_the_history_moves_from_commit_to_commit(cx: &m
     .expect("step through the stack and return to the newest commit");
     settle_until(cx, handle, |window| shown(window, "src/detail.rs"));
 }
+
+// ---------------------------------------------------------------------------
+// Every command of the spec's key table is in the palette
+// ---------------------------------------------------------------------------
+
+/// Typing a command's task name narrows the palette to its row, whether or not
+/// the command can run in this window (the row then says why, in place of its
+/// key). The keys themselves are checked against the keymap in the library test
+/// `the_keys_of_the_table_are_bound_to_the_commands_that_show_them`.
+#[gpui_kit::test]
+fn every_command_with_a_key_in_the_table_is_in_the_palette_by_its_task_name(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, _keep, _linked) = sidebar_fixture();
+    let handle = open_sidebar_fixture(cx, &fixture);
+    for (id, name) in [
+        ("next-change", "Next change"),
+        ("previous-change", "Previous change"),
+        ("next-file", "Next file"),
+        ("previous-file", "Previous file"),
+        ("select-previous-line", "Select the previous line"),
+        ("select-next-line", "Select the next line"),
+        ("extend-selection-up", "Extend the selected lines up"),
+        ("extend-selection-down", "Extend the selected lines down"),
+        ("mark-reviewed", "Mark the file Reviewed and go to the next"),
+        ("unreview", "Remove the Reviewed mark from the file"),
+        ("write-line-finding", "Write a finding on the selected line"),
+        ("write-file-finding", "Write a finding on the file"),
+        (
+            "write-comparison-finding",
+            "Write a finding on the whole change",
+        ),
+        ("edit-finding", "Edit the finding on the selected line"),
+        ("next-finding", "Go to the next finding"),
+        ("next-thread", "Next thread"),
+        ("submit-review", "Finish review…"),
+        ("handoff", "Agent handoff"),
+        ("run-analyzer", "Run an analyzer…"),
+        ("check-for-revisions", "Check for a newer revision"),
+        ("follow-file", "Follow the file through history"),
+        (
+            "switch-branch-comparison",
+            "Switch the branch comparison between merge base and tip to tip",
+        ),
+        ("open-sample", "Open sample review"),
+        ("review-pull-request", "Review pull request…"),
+        ("compare-branches", "Compare branches…"),
+        ("check-out-branch", "Check out branch…"),
+        (
+            "switch-diff-layout",
+            "Switch the diff between unified and split",
+        ),
+        (
+            "switch-files-view",
+            "Switch between every file in one scroll and one file at a time",
+        ),
+        ("verdict-comment", "Verdict: Comment"),
+        ("verdict-approve", "Verdict: Approve"),
+        ("verdict-request-changes", "Verdict: Request changes"),
+        ("go-to-file", "Go to file"),
+        ("toggle-sidebar", "Show or hide the repository sidebar"),
+        ("send-review", "Send the review"),
+        ("update-review", "Update review…"),
+    ] {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-k", cx);
+            window.render_frame(cx);
+            window.input(name, cx);
+            window.render_frame(cx);
+            let row = window
+                .try_find(format!("proofread-command/{id}"))
+                .unwrap_or_else(|| panic!("a palette row for {name}"));
+            let label = row.label().unwrap_or_default().to_owned();
+            assert!(label.starts_with(name), "{id}: {label}");
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
