@@ -25,6 +25,7 @@ mod local_git;
 mod presentation;
 mod publications;
 mod review_files;
+mod review_index;
 mod review_source;
 mod revisions;
 mod runs;

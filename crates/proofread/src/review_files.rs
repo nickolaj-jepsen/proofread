@@ -38,6 +38,24 @@ impl ReviewFiles {
         }
     }
 
+    /// Every `.json` file in the directory, stray temporary files left out.
+    pub(crate) fn entries(&self) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(&self.directory) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+                    && path
+                        .file_name()
+                        .is_some_and(|name| !name.to_string_lossy().starts_with('.'))
+            })
+            .collect()
+    }
+
     /// The file of `key` with `extension` (`json`, or `replies.json` for a
     /// sibling of the draft).
     pub(crate) fn path(&self, key: &ReviewKey, extension: &str) -> PathBuf {

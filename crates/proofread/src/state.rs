@@ -563,7 +563,7 @@ struct Document {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ReviewField {
+pub(crate) struct ReviewField {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branch: Option<BranchField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -730,7 +730,7 @@ impl Document {
 }
 
 impl ReviewField {
-    fn of(review: &SavedReview) -> Self {
+    pub(crate) fn of(review: &SavedReview) -> Self {
         let revision = |revision: &SavedRevision| RevisionField {
             name: revision.name.clone(),
             id: revision.id.clone(),
@@ -779,7 +779,7 @@ impl ReviewField {
 
     /// The review this field describes, or nothing when it is not exactly one
     /// review this build can open.
-    fn into_review(self) -> Option<SavedReview> {
+    pub(crate) fn into_review(self) -> Option<SavedReview> {
         let subject = match (self.branch, self.pull_request) {
             (Some(branch), None) => {
                 let mode = [
