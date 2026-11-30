@@ -7,6 +7,9 @@ Proofread is a workspace for examining changes and sharing selected findings wit
 **Review**:
 The subject being examined, such as a proposed branch change, together with the comparisons it offers. Two reviewers examining the same pull request open the same review.
 
+**Review in progress**:
+A review that has a finding or a mark on this device. The window shows one review at a time; the sidebar and the title bar's switcher list the reviews in progress, most recently touched first, each with its coverage total, and choosing one replaces the window's review at the revisions it was pinned to. A review that cannot be reopened stays listed with the reason, and its findings stay readable.
+
 **Review draft**:
 One reviewer’s private working collection of findings about a review. Sharing a finding does not remove the private original or turn it into the published copy.
 
@@ -14,7 +17,7 @@ One reviewer’s private working collection of findings about a review. Sharing 
 An observation about the change under review. It need not identify a defect or refer to a specific line.
 
 **Review update**:
-The reviewer's explicit move of a review from the revisions it is pinned to, to the newer ones its branch or pull request has. A review never moves by itself: a newer revision is announced, and the review on screen stays what it was until the reviewer updates. Every finding survives an update.
+The reviewer's explicit move of a review from the revisions it is pinned to, to the newer ones its branch or pull request has. A review never moves by itself: a newer revision is announced as a chip in the review header, which stays until the review is updated, and the review on screen stays what it was until the reviewer updates. Every finding survives an update.
 
 **Unmatched finding**:
 A line finding whose line could not be found with certainty in the updated review. It stays a line finding, labelled, with the revisions, path, line and text it was written on; the reviewer keeps it, places it on a line they choose, or removes it. It is never turned into a file or comparison finding on its own.
