@@ -66,18 +66,7 @@ impl ComparisonPresentation {
                 });
                 continue;
             }
-            let mut parsed = DiffFile::parse(file.patch())
-                .map_err(|error| format!("Couldn't prepare {}: {error}", file.path()))?;
-            match parsed.len() {
-                1 => files.push(parsed.remove(0)),
-                _ => {
-                    return Err(format!(
-                        "Couldn't prepare {}: the tool produced {} files",
-                        file.path(),
-                        parsed.len()
-                    ));
-                }
-            }
+            files.push(parse_for_display(file.path(), file.patch())?);
         }
         let shown = prepared
             .files()
@@ -147,9 +136,115 @@ fn last_line(patch: &str) -> Option<(Side, usize)> {
     }
 }
 
+/// Parse one file's patch into the document the diff draws.
+///
+/// Every diff in the application is prepared here, the review's and a commit's
+/// on the repository view alike, so the language that colours a file is chosen
+/// in one place.
+pub(crate) fn parse_for_display(path: &str, patch: &str) -> Result<DiffFile, String> {
+    let mut parsed =
+        DiffFile::parse(patch).map_err(|error| format!("Couldn't prepare {path}: {error}"))?;
+    match parsed.len() {
+        1 => Ok(with_syntax(parsed.remove(0))),
+        count => Err(format!(
+            "Couldn't prepare {path}: the tool produced {count} files"
+        )),
+    }
+}
+
+/// Name the language of a file the diff component would leave plain.
+///
+/// The component recognises the languages of a fixed list of extensions; the
+/// highlighter behind it knows more. This names the common ones the list
+/// misses, and returns `None` where the component's own choice stands, which is
+/// plain text for an extension nobody knows.
+/// Extensions the highlighter knows that the component's list lacks. The
+/// highlighter finds a syntax by file extension first, so the extension itself
+/// is the language name.
+const SYNTAX_EXTENSIONS: [&str; 25] = [
+    "nix", "xml", "hs", "dart", "tf", "tfvars", "vue", "ini", "clj", "cljs", "ps1", "r", "ml",
+    "mli", "erl", "hrl", "pl", "pm", "jl", "gradle", "groovy", "less", "rst", "tex", "vim",
+];
+
+pub(crate) fn syntax_language(path: &str) -> Option<&'static str> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+    let language = match name.as_str() {
+        "dockerfile" | "containerfile" => "dockerfile",
+        "cargo.lock" | "poetry.lock" => "toml",
+        "justfile" => "make",
+        _ => match name.rsplit_once('.').map(|(_, extension)| extension)? {
+            extension if SYNTAX_EXTENSIONS.contains(&extension) => SYNTAX_EXTENSIONS
+                .iter()
+                .find(|known| **known == extension)?,
+            "svg" | "xsl" | "plist" | "csproj" => "xml",
+            "cfg" => "ini",
+            "mk" => "make",
+            "zsh" | "fish" => "bash",
+            _ => return None,
+        },
+    };
+    Some(language)
+}
+
+fn with_syntax(file: DiffFile) -> DiffFile {
+    let kit_chose_plain = file.language().as_ref() == "text";
+    match syntax_language(file.path().as_ref()) {
+        Some(language) if kit_chose_plain => file.with_language(language),
+        _ => file,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn patch_of(path: &str) -> String {
+        format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n")
+    }
+
+    fn language_of(path: &str) -> String {
+        parse_for_display(path, &patch_of(path))
+            .expect("a patch parses")
+            .language()
+            .to_string()
+    }
+
+    #[test]
+    fn a_known_language_is_recognised_and_an_unknown_one_is_plain() {
+        assert_eq!(language_of("src/main.rs"), "rust");
+        assert_eq!(language_of("web/app.TS"), "typescript");
+        assert_eq!(language_of("flake.nix"), "nix");
+        assert_eq!(language_of("docs/Dockerfile"), "dockerfile");
+        assert_eq!(language_of("Cargo.lock"), "toml");
+        assert_eq!(language_of("notes.unknownext"), "text");
+        assert_eq!(language_of("LICENSE"), "text");
+        assert_eq!(language_of("notes.txt"), "text");
+    }
+
+    #[test]
+    fn a_prepared_comparison_hands_every_file_its_language() {
+        let review = proofread_sample::SampleReview::new();
+        let tools = crate::tools::comparison_tools();
+        let mut known = 0;
+        for commit in review.commits() {
+            let prepared = ComparisonPresentation::prepare(commit.comparison(), &tools)
+                .expect("the sample prepares");
+            for file in prepared.files() {
+                let expected = parse_for_display(file.path(), &patch_of(file.path()))
+                    .unwrap()
+                    .language();
+                assert_eq!(file.language(), expected, "{}", file.path());
+                known += usize::from(file.language().as_ref() != "text");
+            }
+        }
+        assert!(known > 0, "the sample has files in a recognised language");
+    }
+
+    #[test]
+    fn the_component_choice_stands_where_it_already_has_one() {
+        assert_eq!(syntax_language("src/lib.rs"), None);
+        assert_eq!(language_of("deep.dir/x.py"), "python");
+    }
 
     #[test]
     fn the_last_line_of_a_patch_is_found_from_its_last_hunk() {
