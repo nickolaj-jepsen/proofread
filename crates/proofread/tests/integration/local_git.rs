@@ -4184,6 +4184,106 @@ mod stacked {
         .expect("the second file alone");
     }
 
+    #[gpui_kit::test]
+    fn in_a_narrow_window_the_commit_list_stays_reachable_and_the_commits_files_stay_readable(
+        cx: &mut TestAppContext,
+    ) {
+        let (fixture, _) = positioned_fixture();
+        let handle = open_and_settle(cx, &fixture, 3);
+        let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
+        for base_font in [15., 20.] {
+            cx.update(|cx| {
+                gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(base_font))
+            });
+            let minimum = cx.update(|cx| proofread::min_window_size(cx));
+            cx.simulate_window_resize(handle, minimum);
+            settle_frames(cx, handle);
+            // The commit list: its rows are on screen, whole, in a column of
+            // their own, and the window does not scroll as a whole.
+            cx.update_window(handle, |_, window, _| {
+                let viewport = window.viewport_size();
+                let rem = window.rem_size();
+                let list = window.find("proofread-list-column").bounds();
+                let main = window.find("proofread-main-area").bounds();
+                assert!(
+                    list.size.width >= proofread::HISTORY_MIN_WIDTH.to_pixels(rem) - px(1.),
+                    "at {base_font}px the commit list keeps its column: {list:?}"
+                );
+                assert!(
+                    main.size.width >= proofread::DETAIL_MIN_WIDTH.to_pixels(rem) - px(1.)
+                        && main.right() <= viewport.width + px(1.)
+                        && list.right() <= main.left() + px(1.),
+                    "at {base_font}px the files have a column of their own: {main:?} in {viewport:?}"
+                );
+                let rows: Vec<_> = window
+                    .find_all_by_role(Role::ListItem)
+                    .into_iter()
+                    .filter(|row| row.visible() && row.label().is_some_and(|l| l.contains("commit ")))
+                    .collect();
+                assert!(rows.len() >= 2, "both commits are listed: {}", rows.len());
+                for row in &rows {
+                    assert!(
+                        row.bounds().left() >= list.left() - px(1.)
+                            && row.bounds().right() <= list.right() + px(1.),
+                        "a commit row is not clipped by its column: {:?} in {list:?}",
+                        row.bounds()
+                    );
+                }
+                for id in ["proofread-detail-caption", "diff-body"] {
+                    let bounds = window.find(id).bounds();
+                    assert!(
+                        bounds.left() >= main.left() - px(1.)
+                            && bounds.right() <= main.right() + px(1.)
+                            && bounds.bottom() <= viewport.height + px(1.),
+                        "at {base_font}px {id} lies inside the main area: {bounds:?} in {main:?}"
+                    );
+                }
+            })
+            .expect("measure the repository view");
+            // Choosing the older commit shows its own files, stacked.
+            cx.update_window(handle, |_, window, cx| {
+                use gpui_kit::test::TestEventExt as _;
+                let older = window
+                    .find_all_by_role(Role::ListItem)
+                    .into_iter()
+                    .find(|row| {
+                        row.visible()
+                            && row
+                                .label()
+                                .is_some_and(|l| l.contains("Open the workspace"))
+                    })
+                    .expect("the older commit's row");
+                let center = older.bounds().center();
+                window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+                window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+                window.render_frame(cx);
+            })
+            .expect("choose the older commit");
+            settle_frames(cx, handle);
+            cx.update_window(handle, |_, window, _| {
+                assert!(header_shown(window, "notes.txt"), "its file is readable");
+                assert!(!header_shown(window, "src/new.rs"), "and only its files");
+                let body = window.find("diff-body").bounds();
+                assert!(
+                    body.size.width >= px(10.) * window.rem_size().as_f32() / 15.
+                        && body.size.height >= px(60.),
+                    "the diff keeps room to read: {body:?}"
+                );
+            })
+            .expect("the older commit's files");
+            // Back to the newest, for the next size.
+            cx.update_window(handle, |_, window, cx| {
+                window.press("up", cx);
+                window.render_frame(cx);
+            })
+            .expect("back to the newest commit");
+            settle_frames(cx, handle);
+        }
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = default_font)
+        });
+    }
+
     /// A commit that changes `files` files of sixty lines each in two places.
     fn tall_commit(files: usize) -> Fixture {
         let fixture = Fixture::empty();

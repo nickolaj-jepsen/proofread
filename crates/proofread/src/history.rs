@@ -363,6 +363,9 @@ pub(crate) fn commit_row(
             gpui_kit::component::tooltip::Tooltip::new(hover_text.clone()).build(window, cx)
         })
         .flex_shrink_0()
+        // The column's width, whatever the row says: a long subject is cut to it
+        // instead of making the row wider than the column that holds it.
+        .w_full()
         .h(row_height)
         .flex()
         .items_center()
