@@ -327,7 +327,7 @@ commands! {
         |this, window, cx| this.open_sample(window, cx);
     "plugins", "Plugins…", [], ready,
         |this, window, cx| this.extensions.update(cx, |host, cx| host.open_catalog(window, cx));
-    "refresh-waiting", "Refresh the pull requests waiting for your review", [], needs_a_waiting_list,
+    "refresh-waiting", "Refresh what is waiting for your review", [], needs_a_waiting_list,
         |this, _, cx| this.refresh_waiting(cx);
     "switch-review", "Switch review…", [], needs_reviews_in_progress,
         |this, window, cx| this.open_picker(PickerKind::Reviews, window, cx);

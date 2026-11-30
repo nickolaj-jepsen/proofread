@@ -4444,7 +4444,7 @@ fn the_list_is_read_on_request_from_the_section_and_from_the_palette(cx: &mut Te
     });
 
     github.set_waiting("octo", "proofread", two_waiting());
-    support::run_command_via(cx, handle, "Refresh the pull requests waiting");
+    support::run_command_via(cx, handle, "Refresh what is waiting");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-sidebar-waiting/14").is_none()
             && window.try_find("proofread-sidebar-waiting/13").is_some()
