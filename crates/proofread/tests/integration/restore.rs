@@ -3603,7 +3603,7 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
     // Another review, with things open and said in it that belong to it alone.
     review_and_mark(cx, handle, "extra", NOW - 600);
     press(cx, handle, "ctrl-alt-d");
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-draft-panel").is_some());
         assert!(window.try_find("proofread-finding-notice").is_some());

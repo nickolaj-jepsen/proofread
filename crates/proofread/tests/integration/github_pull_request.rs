@@ -3545,31 +3545,34 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
     settle_until(cx, handle, |window| {
         window.try_find("proofread-draft-panel").is_some()
     });
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_some()
+        window.try_find("proofread-finish").is_some()
     });
+    // The summary first: the request is prepared once the verdict is chosen,
+    // so the diff is read once.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-submission-verdict/comment", cx);
-        window.render_frame(cx);
+        support::focus_finish_summary(window, cx)
     })
     .unwrap();
     type_text(cx, handle, "One question.");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
     github.clear_received();
-    press(cx, handle, "ctrl-enter");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-finish-verdict/comment", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-submission-confirmation")
-            .is_some()
-            || window.try_find("proofread-submission-outcome").is_some()
+        window.try_find("proofread-finish-ready").is_some()
+            || window.try_find("proofread-finish-outcome").is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert!(
-            window
-                .try_find("proofread-submission-confirmation")
-                .is_some(),
+            window.try_find("proofread-finish-ready").is_some(),
             "the line is in GitHub's diff, whose files are all on its first page: {:?}",
-            label_of(window, "proofread-submission-outcome")
+            label_of(window, "proofread-finish-outcome")
         );
     })
     .unwrap();
@@ -3587,8 +3590,8 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
 
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-accepted").is_some()
-            || window.try_find("proofread-submission-outcome").is_some()
+        window.try_find("proofread-finish-accepted").is_some()
+            || window.try_find("proofread-finish-outcome").is_some()
     });
     let posts = github.review_posts();
     assert_eq!(posts.len(), 1, "one review was sent");
@@ -4118,10 +4121,10 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             Some(true),
             "the pull request has not moved"
         );
-        // "Finish review…" opens today's submission flow.
+        // "Finish review…" opens the panel.
         window.click("proofread-finish-review", cx);
         window.render_frame(cx);
-        assert!(window.try_find("proofread-submission").is_some());
+        assert!(window.try_find("proofread-finish").is_some());
     })
     .unwrap();
 }

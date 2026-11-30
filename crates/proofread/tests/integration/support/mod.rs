@@ -2,7 +2,7 @@
 pub mod github;
 pub mod plugins;
 
-use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestWindowExt as _};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, MouseButton, Role, TestAppContext, Window};
 
 /// Run a command from the palette as a reviewer does: open the palette with the
@@ -156,4 +156,21 @@ pub fn is_chosen(window: &Window, choice_id: &str) -> bool {
     window
         .try_find(choice_id.to_owned())
         .is_some_and(|button| button.checked() == Some(true))
+}
+
+/// Put the keyboard in the Finish review panel's summary field, as a reviewer
+/// does: click it. The panel keeps the keyboard itself when it opens, so that
+/// `1`, `2` and `3` choose a verdict.
+#[allow(dead_code)]
+pub fn focus_finish_summary(window: &mut Window, cx: &mut App) {
+    window.render_frame(cx);
+    let center = window
+        .find_all_by_role(Role::MultilineTextInput)
+        .into_iter()
+        .find(|input| input.label() == Some("Summary of the review"))
+        .expect("the summary field of the Finish review panel")
+        .bounds()
+        .center();
+    window.pointer_down(center, MouseButton::Left, cx);
+    window.pointer_up(center, MouseButton::Left, cx);
 }

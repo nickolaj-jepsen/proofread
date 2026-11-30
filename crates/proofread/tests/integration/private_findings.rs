@@ -684,10 +684,10 @@ fn a_local_branch_review_has_no_forge_to_submit_to_and_offers_no_selection(
         assert!(!heading.contains("selected for GitHub"), "{heading}");
     })
     .expect("the draft");
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("proofread-submission").is_none());
+        assert!(window.try_find("proofread-finish").is_none());
         let notice = label_of(window, "proofread-finding-notice").expect("a notice");
         assert!(
             notice.contains("local branch review has no pull request to submit to"),

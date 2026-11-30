@@ -2117,9 +2117,9 @@ const NEWER_HEAD_SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 const REVIEWS_PATH: &str = "/repos/octo/proofread/pulls/12/reviews";
 
 fn begin_submission(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_some()
+        window.try_find("proofread-finish").is_some()
     });
 }
 
@@ -2189,39 +2189,42 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     })
     .unwrap();
     begin_submission(cx, handle);
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "ctrl-shift-enter");
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
-            window
-                .try_find("proofread-submission-confirmation")
-                .is_none(),
-            "a preview needs the verdict first"
+            window.try_find("proofread-finish-ready").is_none(),
+            "a request needs the verdict first"
         );
+        assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
     })
     .unwrap();
-    click(cx, handle, "proofread-submission-verdict/comment");
+    assert!(github.writes().is_empty(), "the chord sent nothing");
+    click(cx, handle, "proofread-finish-verdict/comment");
+    cx.update_window(handle, |_, window, cx| {
+        support::focus_finish_summary(window, cx)
+    })
+    .unwrap();
     type_text(cx, handle, "Looks mostly fine.");
-    press(cx, handle, "ctrl-enter");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-submission-confirmation")
-            .is_some()
+        window.try_find("proofread-finish-ready").is_some()
     });
     assert!(
         github.writes().is_empty(),
-        "a preview sends nothing: {:?}",
+        "a prepared request sends nothing: {:?}",
         github.writes()
     );
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-accepted").is_some()
+        window.try_find("proofread-finish-accepted").is_some()
     });
     assert_eq!(github.review_posts().len(), 1, "{:?}", github.writes());
     assert_eq!(github.review_posts()[0].target, REVIEWS_PATH);
     press(cx, handle, "escape");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_none()
+        window.try_find("proofread-finish").is_none()
     });
 
     // A suggestion saved on a finding that was sent edits the working copy only.

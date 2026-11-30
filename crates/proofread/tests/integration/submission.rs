@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, MouseButton, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
 
 use crate::support;
@@ -370,40 +370,56 @@ fn put_back(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     leave_out(cx, handle, id);
 }
 
-/// Open the submission dialog from the keyboard.
+/// Open Finish review from the keyboard.
 fn begin_submission(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_some()
+        window.try_find("proofread-finish").is_some()
     });
 }
 
 fn choose(cx: &mut TestAppContext, handle: AnyWindowHandle, verdict: &str) {
-    click(
-        cx,
-        handle,
-        &format!("proofread-submission-verdict/{verdict}"),
-    );
+    click(cx, handle, &format!("proofread-finish-verdict/{verdict}"));
 }
 
-/// Ask for the preview and wait for it.
+/// Type into the panel's summary field, the way a reviewer does: put the
+/// keyboard there first.
+fn write_summary(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let center = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Summary of the review"))
+            .expect("the summary field")
+            .bounds()
+            .center();
+        window.pointer_down(center, MouseButton::Left, cx);
+        window.pointer_up(center, MouseButton::Left, cx);
+    })
+    .expect("click the summary");
+    type_text(cx, handle, words);
+}
+
+/// Let the pause after typing pass, and wait until the panel shows the request
+/// the provider prepared, or says why there is none.
 fn preview(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    press(cx, handle, "ctrl-enter");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-submission-confirmation")
-            .is_some()
-            || window.try_find("proofread-submission-outcome").is_some()
-            || window.try_find("proofread-submission-problem").is_some()
+        window.try_find("proofread-finish-ready").is_some()
+            || window.try_find("proofread-finish-outcome").is_some()
+            || window.try_find("proofread-finish-problem").is_some()
+            || window.try_find("proofread-finish-no-account").is_some()
     });
 }
 
-/// Confirm the preview with the keyboard and wait for what came of it.
+/// Send with the keyboard and wait for what came of it.
 fn confirm(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-accepted").is_some()
-            || window.try_find("proofread-submission-outcome").is_some()
+        window.try_find("proofread-finish-accepted").is_some()
+            || window.try_find("proofread-finish-outcome").is_some()
     });
 }
 
@@ -433,7 +449,7 @@ fn everything_received(github: &GitHub) -> String {
 }
 
 #[gpui_kit::test]
-fn only_the_selection_is_submitted_at_the_pinned_head_with_its_verdict(cx: &mut TestAppContext) {
+fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
     let Reviewer {
         github,
@@ -451,71 +467,67 @@ fn only_the_selection_is_submitted_at_the_pinned_head_with_its_verdict(cx: &mut 
     write_line(cx, handle, FIRST);
     press(cx, handle, "]");
     write_line(cx, handle, SECOND);
-    show_draft(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        let rows = labels_of(window, Role::ListItem);
-        for words in [FIRST, SECOND] {
-            let row = rows.iter().find(|row| row.contains(words)).expect("a row");
-            assert!(
-                row.contains("Selected for GitHub"),
-                "a new finding is in the selection without any action, in words: {row}"
-            );
-        }
-        assert!(
-            label_of(window, "proofread-draft-heading")
-                .unwrap()
-                .contains("2 selected for GitHub")
-        );
-    })
-    .unwrap();
 
-    // Only the first goes to GitHub: the reviewer leaves the second out.
-    leave_out(cx, handle, "finding-2");
-    cx.update_window(handle, |_, window, _| {
-        let rows = labels_of(window, Role::ListItem);
-        let first = rows.iter().find(|row| row.contains(FIRST)).unwrap();
-        let second = rows.iter().find(|row| row.contains(SECOND)).unwrap();
-        assert!(first.contains("Selected for GitHub"), "{first}");
-        assert!(second.contains("Left out of the GitHub review"), "{second}");
-    })
-    .unwrap();
-
+    // Both are ticked without any action, each in full.
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
+        for (id, words) in [("finding-1", FIRST), ("finding-2", SECOND)] {
+            let row = label_of(window, &format!("proofread-finish-finding/{id}")).unwrap();
+            assert!(row.contains(words), "the finding in full: {row}");
+            assert_eq!(
+                window.find(format!("proofread-finish-tick/{id}")).checked(),
+                Some(true),
+                "a new finding is ticked without any action"
+            );
+        }
+    })
+    .unwrap();
+
+    // Only the first goes to GitHub: the reviewer unticks the second.
+    click(cx, handle, "proofread-finish-tick/finding-2");
+    cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            window.find("proofread-finish-tick/finding-1").checked(),
+            Some(true)
+        );
+        assert_eq!(
+            window.find("proofread-finish-tick/finding-2").checked(),
+            Some(false)
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: none chosen yet"),
             "no verdict is preselected"
         );
-        let blocked = label_of(window, "proofread-submission-blocked").unwrap();
         assert_eq!(
-            blocked, "Choose a verdict first.",
+            label_of(window, "proofread-finish-blocked").as_deref(),
+            Some("Choose a verdict first."),
             "the send control says why"
         );
-        let selected = label_of(window, "proofread-submission-selected").unwrap();
-        assert!(selected.starts_with("1 finding selected"), "{selected}");
+        assert_eq!(
+            window.find("proofread-finish-send").disabled(),
+            Some(true),
+            "nothing can be sent without a verdict"
+        );
     })
     .unwrap();
-    // Nothing has been asked of GitHub's write endpoint, and asking for the
-    // preview without a verdict does nothing either.
-    press(cx, handle, "ctrl-enter");
+    // Nothing has been asked of GitHub's write endpoint, and the chord does
+    // nothing without a verdict either.
+    press(cx, handle, "ctrl-shift-enter");
     assert!(github.writes().is_empty());
 
     choose(cx, handle, "comment");
-    type_text(cx, handle, "Two questions below.");
+    write_summary(cx, handle, "Two questions below.");
     preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
-            window
-                .try_find("proofread-submission-confirmation")
-                .is_some(),
-            "the preview is offered: {:?}",
+            window.try_find("proofread-finish-ready").is_some(),
+            "the request is prepared: {:?}",
             [
-                "proofread-submission",
-                "proofread-submission-working",
-                "proofread-submission-problem",
-                "proofread-submission-outcome",
-                "proofread-submission-blocked"
+                "proofread-finish-preparing",
+                "proofread-finish-problem",
+                "proofread-finish-outcome",
+                "proofread-finish-blocked"
             ]
             .map(|id| (id, label_of(window, id)))
         );
@@ -523,41 +535,52 @@ fn only_the_selection_is_submitted_at_the_pinned_head_with_its_verdict(cx: &mut 
     .unwrap();
     assert!(
         github.writes().is_empty(),
-        "nothing is sent before the reviewer confirms: {:?}",
+        "nothing is sent before the reviewer sends: {:?}",
         github.writes()
     );
 
-    // What the reviewer reads, from the prepared request itself.
-    let (destination, account, revision, verdict, body, comment) = cx
+    // What the reviewer reads is the prepared request.
+    cx.update_window(handle, |_, window, _| {
+        let account = label_of(window, "proofread-finish-account").unwrap();
+        assert!(account.contains("grace"), "who it is posted as: {account}");
+        assert!(
+            account.contains("octo/proofread#12") && account.contains(HEAD_SHA),
+            "the pull request and the full head: {account}"
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-lines").as_deref(),
+            Some("Comments on lines · 1 of 2")
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-finding/finding-1").unwrap(),
+            format!("src/lib.rs · line 2 · modified side: {FIRST}"),
+            "the comment as it will be sent"
+        );
+        assert_eq!(
+            window.find("proofread-finish-send").label(),
+            Some("Comment · 1 finding"),
+            "the send button names the verdict and the count"
+        );
+        assert_ne!(window.find("proofread-finish-send").disabled(), Some(true));
+        assert!(window.try_find("proofread-finish-blocked").is_none());
+    })
+    .unwrap();
+
+    // The raw request is the request that is sent.
+    click(cx, handle, "proofread-finish-raw-request");
+    let raw = cx
         .update_window(handle, |_, window, _| {
-            (
-                label_of(window, "proofread-submission-confirm-destination").unwrap(),
-                label_of(window, "proofread-submission-confirm-account").unwrap(),
-                label_of(window, "proofread-submission-confirm-revision").unwrap(),
-                label_of(window, "proofread-submission-confirm-verdict").unwrap(),
-                label_of(window, "proofread-submission-confirm-body").unwrap(),
-                label_of(window, "proofread-submission-confirm-comment/0").unwrap(),
-            )
+            label_of(window, "proofread-finish-raw").unwrap()
         })
         .unwrap();
-    for part in ["octo/proofread#12", "Add the pull request reader"] {
-        assert!(destination.contains(part), "{destination}");
-    }
-    assert!(account.contains("grace"), "{account}");
     assert!(
-        revision.contains(HEAD_SHA) && revision.contains(BASE_SHA),
-        "the full revisions are named: {revision}"
-    );
-    assert_eq!(verdict, "Verdict: Comment");
-    assert_eq!(body, "Two questions below.");
-    assert_eq!(
-        comment,
-        format!("src/lib.rs · line 2 · modified side: {FIRST}")
+        raw.starts_with("POST ") && raw.contains(REVIEWS_PATH),
+        "{raw}"
     );
 
     confirm(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let accepted = label_of(window, "proofread-submission-accepted").unwrap();
+        let accepted = label_of(window, "proofread-finish-accepted").unwrap();
         assert!(
             accepted.starts_with("Review submitted to GitHub with the verdict Comment"),
             "{accepted}"
@@ -574,6 +597,10 @@ fn only_the_selection_is_submitted_at_the_pinned_head_with_its_verdict(cx: &mut 
     assert_eq!(
         writes[0].authorization.as_deref(),
         Some(format!("Bearer {TOKEN}").as_str())
+    );
+    assert!(
+        raw.ends_with(writes[0].body.as_deref().unwrap()),
+        "the raw request shown is the request that was sent: {raw}"
     );
     let sent = posted(&github).remove(0);
     assert_eq!(
@@ -593,16 +620,19 @@ fn only_the_selection_is_submitted_at_the_pinned_head_with_its_verdict(cx: &mut 
     );
 
     // Both originals are still in the private draft: the first was sent, the
-    // second was left out.
+    // second was left out. The panel says so.
     cx.update_window(handle, |_, window, _| {
-        let rows = labels_of(window, Role::ListItem);
-        let first = rows.iter().find(|row| row.contains(FIRST)).expect("kept");
+        let first = label_of(window, "proofread-finish-finding/finding-1").unwrap();
+        assert!(first.contains("Already on GitHub"), "{first}");
         assert!(
-            first.contains("Not selected: already sent to GitHub"),
-            "{first}"
+            window.try_find("proofread-finish-tick/finding-1").is_none(),
+            "a finding GitHub has has no tick"
         );
-        let second = rows.iter().find(|row| row.contains(SECOND)).expect("kept");
-        assert!(second.contains("Left out of the GitHub review"), "{second}");
+        assert_eq!(
+            window.find("proofread-finish-tick/finding-2").checked(),
+            Some(false),
+            "what was left out stays left out"
+        );
         assert_eq!(
             window.find("proofread-draft-toggle").label(),
             Some("Private draft, 2 private findings")
@@ -625,12 +655,12 @@ fn only_the_selection_is_submitted_at_the_pinned_head_with_its_verdict(cx: &mut 
     assert_eq!(
         sent[1],
         serde_json::json!({"commit_id": HEAD_SHA, "event": "APPROVE"}),
-        "nothing selected, nothing resent"
+        "nothing ticked, nothing resent"
     );
 }
 
 #[gpui_kit::test]
-fn a_finding_still_being_written_is_not_lost_by_asking_to_submit(cx: &mut TestAppContext) {
+fn a_finding_still_being_written_holds_back_sending_and_is_not_lost(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
     let Reviewer {
         github,
@@ -638,22 +668,41 @@ fn a_finding_still_being_written_is_not_lost_by_asking_to_submit(cx: &mut TestAp
         environment: _environment,
         ..
     } = reviewer(cx, github, None);
+    prepare(cx, handle, "approve", None);
+    preview(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-finish-ready").is_some());
+        assert_ne!(window.find("proofread-finish-send").disabled(), Some(true));
+    })
+    .unwrap();
+
+    // The reviewer starts a finding while the panel is open: sending waits.
     press(cx, handle, "ctrl-alt-l");
     press(cx, handle, "ctrl-alt-l");
     type_text(cx, handle, "Half a thought");
-    // The editor is a modal dialog: the submission cannot be opened beneath it.
-    press(cx, handle, "ctrl-alt-s");
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-submission").is_none());
         assert!(window.try_find("proofread-finding-editor").is_some());
+        let why = label_of(window, "proofread-finish-blocked").unwrap();
+        assert!(why.contains("still open in its editor"), "{why}");
+        assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
     })
     .unwrap();
-    // The words are still there to be saved.
+    press(cx, handle, "ctrl-shift-enter");
+    assert!(github.writes().is_empty(), "the chord sends nothing either");
+
+    // The words are still there to be saved, and the panel catches up.
     press(cx, handle, "ctrl-enter");
+    preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window.find("proofread-draft-toggle").label(),
             Some("Private draft, 1 private finding")
+        );
+        assert!(window.try_find("proofread-finish-blocked").is_none());
+        assert_eq!(
+            window.find("proofread-finish-send").label(),
+            Some("Approve · 1 finding"),
+            "the finding that was saved is ticked and in the request"
         );
     })
     .unwrap();
@@ -664,19 +713,20 @@ fn a_finding_still_being_written_is_not_lost_by_asking_to_submit(cx: &mut TestAp
 // Verdicts
 // ---------------------------------------------------------------------------
 
-/// Open the dialog, choose `verdict` and (when given) type a summary.
+/// Open the panel, choose `verdict` and (when given) type a summary.
 fn prepare(cx: &mut TestAppContext, handle: AnyWindowHandle, verdict: &str, summary: Option<&str>) {
     begin_submission(cx, handle);
     choose(cx, handle, verdict);
     if let Some(summary) = summary {
-        type_text(cx, handle, summary);
+        write_summary(cx, handle, summary);
     }
 }
 
+/// Close the panel with Esc.
 fn close_dialog(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     press(cx, handle, "escape");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_none()
+        window.try_find("proofread-finish").is_none()
     });
 }
 
@@ -701,29 +751,32 @@ fn each_verdict_is_submitted_on_its_own_and_comment_and_request_changes_need_a_s
     prepare(cx, handle, "approve", None);
     cx.update_window(handle, |_, window, _| {
         assert!(
-            window.try_find("proofread-submission-blocked").is_none(),
-            "nothing stops an approval"
+            window.try_find("proofread-finish-blocked").is_none()
+                || label_of(window, "proofread-finish-blocked")
+                    .unwrap()
+                    .contains("Preparing"),
+            "nothing but the preparing stops an approval"
         );
         assert_eq!(
-            label_of(window, "proofread-submission-selected").as_deref(),
-            Some("No findings selected. A verdict can be submitted on its own.")
+            label_of(window, "proofread-finish-none").as_deref(),
+            Some("No findings. A verdict can be sent on its own.")
         );
     })
     .unwrap();
     preview(cx, handle);
+    click(cx, handle, "proofread-finish-raw-request");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-submission-confirm-verdict").as_deref(),
-            Some("Verdict: Approve")
+            window.find("proofread-finish-send").label(),
+            Some("Approve"),
+            "an approval names its verdict and no count"
         );
+        let raw = label_of(window, "proofread-finish-raw").unwrap();
         assert!(
-            label_of(window, "proofread-submission-confirm-body")
-                .unwrap()
-                .starts_with("No summary")
-        );
-        assert_eq!(
-            label_of(window, "proofread-submission-confirm-comments").as_deref(),
-            Some("No comments on lines.")
+            raw.ends_with(&format!(
+                "{{\"commit_id\":\"{HEAD_SHA}\",\"event\":\"APPROVE\"}}"
+            )),
+            "no body and no comments: {raw}"
         );
     })
     .unwrap();
@@ -745,30 +798,30 @@ fn each_verdict_is_submitted_on_its_own_and_comment_and_request_changes_need_a_s
         let asked = github.received().len();
         prepare(cx, handle, verdict, None);
         cx.update_window(handle, |_, window, _| {
-            let blocked = label_of(window, "proofread-submission-blocked").unwrap();
+            let blocked = label_of(window, "proofread-finish-blocked").unwrap();
             assert!(
                 blocked.starts_with(&format!("{words} with no comment needs a summary")),
                 "{blocked}"
             );
             assert_eq!(
-                window.find("proofread-submission-review").disabled(),
+                window.find("proofread-finish-send").disabled(),
                 Some(true),
-                "the control that continues is unavailable, and the reason is shown"
+                "the send button is unavailable, and the reason is shown"
             );
         })
         .unwrap();
-        press(cx, handle, "ctrl-enter");
+        press(cx, handle, "ctrl-shift-enter");
         assert_eq!(
             github.received().len(),
             asked,
             "refused before GitHub is asked anything"
         );
-        type_text(cx, handle, summary);
+        write_summary(cx, handle, summary);
+        preview(cx, handle);
         cx.update_window(handle, |_, window, _| {
-            assert!(window.try_find("proofread-submission-blocked").is_none());
+            assert!(window.try_find("proofread-finish-blocked").is_none());
         })
         .unwrap();
-        preview(cx, handle);
         confirm(cx, handle);
         close_dialog(cx, handle);
         let sent = posted(&github).pop().unwrap();
@@ -818,30 +871,35 @@ fn findings_on_the_comparison_and_on_a_file_are_sent_in_the_summary_as_the_previ
 
     prepare(cx, handle, "request-changes", Some("Some changes please."));
     preview(cx, handle);
-    let (body, notes, comments) = cx
-        .update_window(handle, |_, window, _| {
-            (
-                label_of(window, "proofread-submission-confirm-body").unwrap(),
-                label_of(window, "proofread-submission-confirm-note/finding-2")
-                    .into_iter()
-                    .collect::<Vec<_>>(),
-                label_of(window, "proofread-submission-confirm-comments").unwrap(),
-            )
-        })
-        .unwrap();
-    assert_eq!(
-        body,
-        "Some changes please.\n\nGENERAL: split this up.\n\nOn the file `src/lib.rs`:\nFILE: this file needs a header.",
-        "the review's body, as it will be sent"
-    );
-    assert_eq!(
-        notes,
-        [
-            "GitHub reviews have no file-level comments; this is sent in the summary, naming the file src/lib.rs."
-        ],
-        "the preview says where a finding on a file goes"
-    );
-    assert_eq!(comments, "No comments on lines.");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-body-group").as_deref(),
+            Some("Added to the review body · 2")
+        );
+        assert!(
+            window.try_find("proofread-finish-lines").is_none(),
+            "no finding is a comment on a line"
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-body-note").unwrap(),
+            "GitHub attaches comments to lines only, so a finding on a file or on the whole \
+             change is added to the review body.",
+            "the panel says why they are in the body"
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-finding/finding-1").unwrap(),
+            "the whole comparison: GENERAL: split this up."
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-finding/finding-2").unwrap(),
+            "file src/lib.rs: FILE: this file needs a header."
+        );
+        assert_eq!(
+            window.find("proofread-finish-send").label(),
+            Some("Request changes · 2 findings")
+        );
+    })
+    .unwrap();
     assert!(github.writes().is_empty());
     confirm(cx, handle);
 
@@ -852,9 +910,9 @@ fn findings_on_the_comparison_and_on_a_file_are_sent_in_the_summary_as_the_previ
         serde_json::json!({
             "commit_id": HEAD_SHA,
             "event": "REQUEST_CHANGES",
-            "body": body,
+            "body": "Some changes please.\n\nGENERAL: split this up.\n\nOn the file `src/lib.rs`:\nFILE: this file needs a header.",
         }),
-        "the body the preview showed, with no comment on any line"
+        "the body the panel described, with no comment on any line"
     );
 }
 
@@ -876,45 +934,39 @@ fn nothing_is_sent_without_confirmation_and_one_confirmation_sends_once(cx: &mut
 
     prepare(cx, handle, "comment", Some("Kept for later."));
     preview(cx, handle);
-    // Escape closes the preview and sends nothing.
+    // Escape closes the panel and sends nothing.
     close_dialog(cx, handle);
     assert!(github.writes().is_empty(), "cancelling sends nothing");
 
-    // Everything is where it was left: the verdict, the summary, the selection.
+    // Everything is where it was left: the verdict, the summary, the ticks.
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: Comment")
         );
         assert_eq!(summary_of(window), "Kept for later.");
-        assert!(
-            label_of(window, "proofread-submission-selected")
-                .unwrap()
-                .starts_with("1 finding selected")
+        assert_eq!(
+            window.find("proofread-finish-tick/finding-1").checked(),
+            Some(true)
         );
     })
     .unwrap();
-    // Going back from the preview sends nothing either.
-    preview(cx, handle);
-    click(cx, handle, "proofread-submission-back");
+    // Cancel sends nothing either, and closes the panel.
+    click(cx, handle, "proofread-finish-cancel");
     assert!(github.writes().is_empty());
     cx.update_window(handle, |_, window, _| {
-        assert!(
-            window
-                .try_find("proofread-submission-confirmation")
-                .is_none()
-        );
-        assert!(window.try_find("proofread-submission-review").is_some());
+        assert!(window.try_find("proofread-finish").is_none());
     })
     .unwrap();
 
-    // Asking again and confirming twice in a row posts once.
+    // Asking again and sending twice in a row posts once.
+    begin_submission(cx, handle);
     preview(cx, handle);
     press(cx, handle, "ctrl-shift-enter");
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-accepted").is_some()
+        window.try_find("proofread-finish-accepted").is_some()
     });
     assert_eq!(github.writes().len(), 1, "{:?}", github.writes());
     assert_eq!(github.review_posts().len(), 1);
@@ -961,21 +1013,15 @@ fn a_pull_request_that_moved_pauses_the_submission_and_an_update_resumes_it_at_t
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
 
-    // Someone pushes before the reviewer submits.
+    // Someone pushes before the reviewer sends.
     github.advance(pushed_pull_request());
     prepare(cx, handle, "comment", Some("About the reader."));
-    press(cx, handle, "ctrl-enter");
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-outcome").is_some()
-    });
+    preview(cx, handle);
     let outcome = cx
         .update_window(handle, |_, window, _| {
-            assert!(
-                window
-                    .try_find("proofread-submission-confirmation")
-                    .is_none()
-            );
-            label_of(window, "proofread-submission-outcome").unwrap()
+            assert!(window.try_find("proofread-finish-ready").is_none());
+            assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
+            label_of(window, "proofread-finish-outcome").unwrap()
         })
         .unwrap();
     assert!(
@@ -989,46 +1035,33 @@ fn a_pull_request_that_moved_pauses_the_submission_and_an_update_resumes_it_at_t
     );
     assert!(github.writes().is_empty(), "nothing is posted");
 
-    // Everything the reviewer decided is kept.
+    // Everything the reviewer decided is kept, and the panel offers the update.
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: Comment")
         );
         assert_eq!(summary_of(window), "About the reader.");
+        assert!(window.try_find("proofread-finish-update").is_some());
     })
     .unwrap();
-    close_dialog(cx, handle);
 
-    // The reviewer updates; the finding moved with its line.
+    // The reviewer updates; the finding moves with its line, and the panel
+    // prepares the request again at the new head.
     update_review(cx, handle);
-    show_draft(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        let rows = labels_of(window, Role::ListItem);
-        let row = rows.iter().find(|row| row.contains(FIRST)).unwrap();
-        assert!(
-            row.contains("Selected for GitHub") && row.contains("moved from line 2"),
-            "still selected, now at line 3: {row}"
-        );
-    })
-    .unwrap();
-    begin_submission(cx, handle);
+    preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             summary_of(window),
             "About the reader.",
             "the summary survived the pause and the update"
         );
-    })
-    .unwrap();
-    preview(cx, handle);
-    cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-submission-confirm-comment/0").unwrap(),
+            label_of(window, "proofread-finish-finding/finding-1").unwrap(),
             format!("src/lib.rs · line 3 · modified side · moved from line 2: {FIRST}")
         );
         assert!(
-            label_of(window, "proofread-submission-confirm-revision")
+            label_of(window, "proofread-finish-account")
                 .unwrap()
                 .contains(NEWER_HEAD_SHA),
             "the updated head"
@@ -1060,28 +1093,24 @@ fn a_pull_request_that_moves_while_the_preview_is_open_pauses_at_the_confirmatio
     prepare(cx, handle, "approve", None);
     preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert!(
-            window
-                .try_find("proofread-submission-confirmation")
-                .is_some()
-        );
+        assert!(window.try_find("proofread-finish-ready").is_some());
     })
     .unwrap();
 
     github.advance(pushed_pull_request());
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-outcome").is_some()
+        window.try_find("proofread-finish-outcome").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        let outcome = label_of(window, "proofread-finish-outcome").unwrap();
         assert!(
             outcome.contains(HEAD_SHA) && outcome.contains(NEWER_HEAD_SHA),
             "{outcome}"
         );
-        assert!(window.try_find("proofread-submission-accepted").is_none());
+        assert!(window.try_find("proofread-finish-accepted").is_none());
         assert_eq!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: Approve"),
             "the verdict is kept"
         );
@@ -1125,10 +1154,16 @@ fn a_finding_whose_line_was_not_found_after_an_update_cannot_be_submitted(cx: &m
     click(cx, handle, "proofread-draft-select/finding-1");
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            label_of(window, "proofread-submission-selected").as_deref(),
-            Some("No findings selected. A verdict can be submitted on its own.")
+        let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
+        assert!(
+            row.contains("Cannot be sent") && row.contains("Place it on a line"),
+            "listed with the reason: {row}"
         );
+        assert!(
+            window.try_find("proofread-finish-tick/finding-1").is_none(),
+            "and with no tick"
+        );
+        assert!(label_of(window, "proofread-finish-narrowed").is_some());
     })
     .unwrap();
     choose(cx, handle, "approve");
@@ -1165,12 +1200,9 @@ fn a_line_outside_githubs_diff_is_named_and_blocked_never_moved_elsewhere(cx: &m
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
     prepare(cx, handle, "comment", Some("Have a look."));
-    press(cx, handle, "ctrl-enter");
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-outcome").is_some()
-    });
+    preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        let outcome = label_of(window, "proofread-finish-outcome").unwrap();
         for part in [
             "src/lib.rs line 2 (modified side, “FIRST: why are there two readers",
             "not in GitHub's diff of this pull request",
@@ -1179,11 +1211,7 @@ fn a_line_outside_githubs_diff_is_named_and_blocked_never_moved_elsewhere(cx: &m
         ] {
             assert!(outcome.contains(part), "{part}: {outcome}");
         }
-        assert!(
-            window
-                .try_find("proofread-submission-confirmation")
-                .is_none()
-        );
+        assert!(window.try_find("proofread-finish-ready").is_none());
     })
     .unwrap();
     assert!(github.writes().is_empty(), "nothing is sent");
@@ -1214,7 +1242,7 @@ fn prepare_again(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_ne!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: none chosen yet"),
             "the verdict was kept"
         );
@@ -1239,16 +1267,16 @@ fn a_line_githubs_own_answer_refuses_is_shown_and_the_draft_is_kept(cx: &mut Tes
     preview(cx, handle);
     confirm(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        let outcome = label_of(window, "proofread-finish-outcome").unwrap();
         for part in [
-            "was not submitted and nothing was published",
+            "was not accepted and nothing was published",
             "HTTP 422",
             "Line could not be resolved",
-            "summary, verdict and selection are kept",
+            "summary, verdict and ticks are kept",
         ] {
             assert!(outcome.contains(part), "{part}: {outcome}");
         }
-        assert!(window.try_find("proofread-submission-accepted").is_none());
+        assert!(window.try_find("proofread-finish-accepted").is_none());
         assert_eq!(summary_of(window), "Please look.");
     })
     .unwrap();
@@ -1284,21 +1312,22 @@ fn a_review_github_refuses_is_never_shown_as_submitted_and_a_retry_sends_once(
     preview(cx, handle);
     confirm(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        let outcome = label_of(window, "proofread-finish-outcome").unwrap();
         assert!(
             outcome.contains("Can not approve your own pull request"),
             "{outcome}"
         );
         assert!(outcome.contains("HTTP 422"), "{outcome}");
-        assert!(window.try_find("proofread-submission-accepted").is_none());
+        assert!(window.try_find("proofread-finish-accepted").is_none());
         assert_eq!(summary_of(window), "Looks good.", "the summary is kept");
         assert_eq!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: Approve")
         );
-        assert!(
-            label_of(window, "proofread-submission-finding/finding-1").is_some(),
-            "the selection is kept"
+        assert_eq!(
+            window.find("proofread-finish-tick/finding-1").checked(),
+            Some(true),
+            "the tick is kept"
         );
     })
     .unwrap();
@@ -1318,7 +1347,7 @@ fn a_review_github_refuses_is_never_shown_as_submitted_and_a_retry_sends_once(
     assert_eq!(sent[0]["event"], "APPROVE");
     assert_eq!(sent[1]["event"], "COMMENT");
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-submission-accepted").is_some());
+        assert!(window.try_find("proofread-finish-accepted").is_some());
     })
     .unwrap();
 }
@@ -1348,7 +1377,7 @@ fn a_dropped_connection_is_not_known_to_have_been_received_and_nothing_is_resent
     }
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        let outcome = label_of(window, "proofread-finish-outcome").unwrap();
         assert!(outcome.contains("not known whether"), "{outcome}");
         assert!(
             outcome.contains(PR_URL),
@@ -1358,11 +1387,20 @@ fn a_dropped_connection_is_not_known_to_have_been_received_and_nothing_is_resent
             outcome.contains("does not send it again by itself"),
             "{outcome}"
         );
-        assert!(window.try_find("proofread-submission-accepted").is_none());
+        assert!(window.try_find("proofread-finish-accepted").is_none());
         assert_eq!(summary_of(window), "Hello.");
     })
     .unwrap();
     assert_eq!(github.review_posts().len(), 1, "never resent by itself");
+    cx.update_window(handle, |_, window, _| {
+        let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
+        assert!(
+            row.contains("an earlier attempt may have reached GitHub")
+                && window.try_find("proofread-finish-tick/finding-1").is_none(),
+            "in the panel it cannot be sent, with no tick, until the attempt is settled: {row}"
+        );
+    })
+    .unwrap();
     close_dialog(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let rows = labels_of(window, Role::ListItem);
@@ -1389,15 +1427,15 @@ fn an_unreachable_service_stops_a_submission_before_anything_is_sent(cx: &mut Te
     github.stop();
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-outcome").is_some()
+        window.try_find("proofread-finish-outcome").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        let outcome = label_of(window, "proofread-finish-outcome").unwrap();
         assert!(
             outcome.contains("Couldn't reach GitHub") && outcome.contains("nothing was sent"),
             "{outcome}"
         );
-        assert!(window.try_find("proofread-submission-accepted").is_none());
+        assert!(window.try_find("proofread-finish-accepted").is_none());
     })
     .unwrap();
     assert!(github.writes().is_empty());
@@ -1416,38 +1454,43 @@ fn without_an_account_the_submission_says_so_and_keeps_everything(cx: &mut TestA
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
     prepare(cx, handle, "comment", Some("Anonymous so far."));
-    press(cx, handle, "ctrl-enter");
+    preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let problem = label_of(window, "proofread-submission-problem").unwrap();
+        let problem = label_of(window, "proofread-finish-no-account").unwrap();
         assert!(
-            problem.contains("none is connected") && problem.contains("selection are kept"),
+            problem.contains("none is connected") && problem.contains("ticks are kept"),
             "{problem}"
         );
-        assert!(window.try_find("proofread-submission-connect").is_some());
+        assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
+        assert!(window.try_find("proofread-finish-connect").is_some());
         assert_eq!(summary_of(window), "Anonymous so far.");
     })
     .unwrap();
-    click(cx, handle, "proofread-submission-connect");
+    click(cx, handle, "proofread-finish-connect");
     cx.update_window(handle, |_, window, _| {
         assert!(
             window.try_find("proofread-account-token").is_some()
                 || window.try_find("proofread-account-connect").is_some(),
             "the account dialog is open"
         );
-        assert!(window.try_find("proofread-submission").is_none());
+        assert!(
+            window.try_find("proofread-finish").is_some(),
+            "the panel stays where it was"
+        );
     })
     .unwrap();
 
-    // Connecting the account leads back to the submission, with the verdict and
-    // the summary the reviewer had, not to the review.
+    // Connecting the account leads back to the panel, with the verdict and the
+    // summary the reviewer had, and the request is prepared.
     type_text(cx, handle, TOKEN);
     click(cx, handle, "proofread-account-connect");
+    preview(cx, handle);
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_some()
+        window.try_find("proofread-finish-ready").is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: Comment")
         );
         assert_eq!(summary_of(window), "Anonymous so far.");
@@ -1469,9 +1512,9 @@ fn a_provider_that_does_not_submit_reviews_says_so_instead_of_offering_to(cx: &m
         ..
     } = reviewer(cx, github, Some(environment));
     write_line(cx, handle, FIRST);
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-submission").is_none());
+        assert!(window.try_find("proofread-finish").is_none());
         let notice = label_of(window, "proofread-finding-notice").unwrap();
         assert!(
             notice.contains("GitHub does not take reviews from Proofread"),
@@ -1534,14 +1577,18 @@ fn the_selection_and_the_summary_survive_a_restart_and_the_verdict_is_chosen_aga
         .update_window(handle, |_, window, _| {
             assert_eq!(summary_of(window), "A summary to keep\nacross a restart.");
             assert_eq!(
-                label_of(window, "proofread-submission-verdict-label").as_deref(),
+                label_of(window, "proofread-finish-verdict-label").as_deref(),
                 Some("Verdict: none chosen yet"),
                 "a verdict is chosen each time, never carried over"
             );
-            assert!(
-                label_of(window, "proofread-submission-selected")
-                    .unwrap()
-                    .starts_with("1 finding selected")
+            assert_eq!(
+                window.find("proofread-finish-tick/finding-1").checked(),
+                Some(false),
+                "what was left out stays left out"
+            );
+            assert_eq!(
+                window.find("proofread-finish-tick/finding-2").checked(),
+                Some(true)
             );
         })
         .unwrap();
@@ -1596,26 +1643,51 @@ fn a_review_is_selected_chosen_and_confirmed_from_the_keyboard_alone(cx: &mut Te
     })
     .unwrap();
 
-    // Open the submission with its key, choose the verdict with its chord (the
-    // summary keeps Tab for itself) and review it.
-    press(cx, handle, "ctrl-alt-s");
+    // Open Finish review with its key and choose the verdict with its key.
+    press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_some()
+        window.try_find("proofread-finish").is_some()
     });
-    press(cx, handle, "ctrl-alt-2");
+    press(cx, handle, "2");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: Approve")
         );
     })
     .unwrap();
-    press(cx, handle, "ctrl-enter");
-    settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-submission-confirmation")
-            .is_some()
-    });
+    // Untick the finding with Tab and Space, and tick it again.
+    cx.update_window(handle, |_, window, cx| {
+        tab_to(window, cx, "proofread-finish-tick/finding-1");
+        window.press("space", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-finish-tick/finding-1").checked(),
+            Some(false)
+        );
+        window.press("space", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    preview(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-finish-tick/finding-1").checked(),
+            Some(true)
+        );
+        assert_eq!(
+            window.find("proofread-finish-tick/finding-1").focused(),
+            Some(true),
+            "the focus is visible: the control that has it says so"
+        );
+    })
+    .unwrap();
     assert!(github.writes().is_empty());
     confirm(cx, handle);
     assert_eq!(
@@ -1629,7 +1701,9 @@ fn a_review_is_selected_chosen_and_confirmed_from_the_keyboard_alone(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn a_long_preview_scrolls_inside_the_dialog_at_the_smallest_window(cx: &mut TestAppContext) {
+fn a_long_finding_scrolls_inside_the_panel_and_the_send_button_stays_on_screen(
+    cx: &mut TestAppContext,
+) {
     let github = GitHub::serving([pull_request()]);
     let Reviewer {
         github,
@@ -1639,8 +1713,6 @@ fn a_long_preview_scrolls_inside_the_dialog_at_the_smallest_window(cx: &mut Test
     } = reviewer(cx, github, None);
     let long = "a long line of review words, ".repeat(16);
     write_line(cx, handle, &long);
-    show_draft(cx, handle);
-    press(cx, handle, "escape");
     cx.simulate_window_resize(
         handle,
         gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.)),
@@ -1649,16 +1721,22 @@ fn a_long_preview_scrolls_inside_the_dialog_at_the_smallest_window(cx: &mut Test
     preview(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // The dialog is over the window, so it costs the diff nothing.
-        let half = window.viewport_size().height / 2.;
+        // The panel is beside the diff, so it costs the diff no height.
+        let height = window.viewport_size().height;
+        let diff = window.find("diff-body").bounds();
+        let panel = window.find("proofread-finish").bounds();
         assert!(
-            window.find("diff-body").bounds().size.height >= half,
-            "the diff keeps half the window with the submission open"
+            diff.size.height >= height / 2.,
+            "the diff keeps half the window with the panel open"
         );
-        assert!(window.find("proofread-submission-send").visible());
+        assert!(
+            diff.right() <= panel.left() + gpui_kit::px(1.),
+            "beside the diff, not over it: {diff:?} and {panel:?}"
+        );
+        assert!(window.find("proofread-finish-send").visible());
     })
     .unwrap();
-    press(cx, handle, "escape");
+    close_dialog(cx, handle);
     // The smallest window the workspace is designed for.
     cx.simulate_window_resize(
         handle,
@@ -1670,16 +1748,16 @@ fn a_long_preview_scrolls_inside_the_dialog_at_the_smallest_window(cx: &mut Test
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let viewport = window.viewport_size();
-        let dialog = window.find("dialog").bounds();
+        let panel = window.find("proofread-finish").bounds();
         assert!(
-            dialog.right() <= viewport.width && dialog.bottom() <= viewport.height,
-            "the dialog fits the window: {dialog:?} in {viewport:?}"
+            panel.right() <= viewport.width && panel.bottom() <= viewport.height,
+            "the panel fits the window: {panel:?} in {viewport:?}"
         );
         assert!(
-            window.find("proofread-submission-send").visible(),
-            "the control that submits stays on screen"
+            window.find("proofread-finish-send").visible(),
+            "the button that sends stays on screen"
         );
-        assert!(window.find("proofread-submission-back").visible());
+        assert!(window.find("proofread-finish-cancel").visible());
     })
     .unwrap();
     assert!(github.writes().is_empty());
@@ -1698,13 +1776,11 @@ fn a_verdict_the_provider_does_not_declare_is_shown_as_unavailable(cx: &mut Test
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_ne!(
-            window
-                .find("proofread-submission-verdict/comment")
-                .disabled(),
+            window.find("proofread-finish-verdict/comment").disabled(),
             Some(true)
         );
         for verdict in ["approve", "request-changes"] {
-            let button = window.find(format!("proofread-submission-verdict/{verdict}"));
+            let button = window.find(format!("proofread-finish-verdict/{verdict}"));
             assert_eq!(button.disabled(), Some(true), "{verdict}");
             assert!(
                 button
@@ -1717,15 +1793,15 @@ fn a_verdict_the_provider_does_not_declare_is_shown_as_unavailable(cx: &mut Test
         }
     })
     .unwrap();
-    // Not even its chord chooses one.
-    press(cx, handle, "ctrl-alt-2");
+    // Not even its key chooses one.
+    press(cx, handle, "2");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: none chosen yet")
         );
         assert!(
-            label_of(window, "proofread-submission-problem")
+            label_of(window, "proofread-finish-problem")
                 .unwrap()
                 .contains("does not take the verdict Approve")
         );
@@ -1939,10 +2015,11 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
     // The dialog does not carry the first finding again.
     begin_submission(&mut app, handle);
     app.update_window(handle, |_, window, _| {
+        let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
+        assert!(row.contains("Already on GitHub"), "{row}");
         assert!(
-            label_of(window, "proofread-submission-selected")
-                .unwrap()
-                .starts_with("No findings selected")
+            window.try_find("proofread-finish-tick/finding-1").is_none(),
+            "the finding GitHub has is not carried again: it has no tick"
         );
     })
     .unwrap();
@@ -2058,16 +2135,21 @@ fn selecting_a_sent_finding_again_on_purpose_warns_in_the_row_and_the_preview(
     .unwrap();
     prepare(&mut app, handle, "comment", Some("Again, on purpose."));
     app.update_window(handle, |_, window, _| {
-        let listed = label_of(window, "proofread-submission-finding/finding-1").unwrap();
+        let listed = label_of(window, "proofread-finish-finding/finding-1").unwrap();
         assert!(listed.contains("second copy"), "{listed}");
+        assert_eq!(
+            window.find("proofread-finish-tick/finding-1").checked(),
+            Some(true),
+            "put back on purpose, so it is ticked"
+        );
     })
     .unwrap();
     preview(&mut app, handle);
     app.update_window(handle, |_, window, _| {
-        let warning = label_of(window, "proofread-submission-confirm-again/finding-1").unwrap();
+        let warning = label_of(window, "proofread-finish-finding/finding-1").unwrap();
         assert!(
             warning.contains("Already sent to GitHub on") && warning.contains("second copy"),
-            "{warning}"
+            "the prepared request still says it: {warning}"
         );
     })
     .unwrap();
@@ -2228,14 +2310,14 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
     put_back(&mut app, handle, "finding-1");
     prepare(&mut app, handle, "comment", Some("Trying again."));
     app.update_window(handle, |_, window, _| {
-        let uncertain = label_of(window, "proofread-submission-uncertain").unwrap();
+        let uncertain = label_of(window, "proofread-finish-uncertain").unwrap();
         assert!(uncertain.contains("may have reached GitHub"), "{uncertain}");
         assert!(uncertain.contains("Check the pull request"), "{uncertain}");
     })
     .unwrap();
     preview(&mut app, handle);
     app.update_window(handle, |_, window, _| {
-        let warning = label_of(window, "proofread-submission-confirm-again/finding-1").unwrap();
+        let warning = label_of(window, "proofread-finish-finding/finding-1").unwrap();
         assert!(warning.contains("may have reached GitHub"), "{warning}");
     })
     .unwrap();
@@ -2459,11 +2541,11 @@ fn an_unreadable_publication_file_is_kept_reported_and_nothing_is_submitted_over
     close_history(&mut app, handle);
     show_draft(&mut app, handle);
     put_back(&mut app, handle, "finding-2");
-    press(&mut app, handle, "ctrl-alt-s");
+    press(&mut app, handle, "s");
     app.run_until_parked();
     app.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("proofread-submission").is_none());
+        assert!(window.try_find("proofread-finish").is_none());
         let notice = label_of(window, "proofread-finding-notice").unwrap();
         assert!(notice.contains("cannot be read"), "{notice}");
     })
@@ -2804,7 +2886,7 @@ fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewe
     // And in the submission dialog, until it has been seen.
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let narrowed = label_of(window, "proofread-submission-narrowed")
+        let narrowed = label_of(window, "proofread-finish-narrowed")
             .expect("the dialog says the selection was narrowed");
         assert!(
             narrowed.contains("no longer placed and was left out of it")
@@ -2817,7 +2899,7 @@ fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewe
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
-            window.try_find("proofread-submission-narrowed").is_none(),
+            window.try_find("proofread-finish-narrowed").is_none(),
             "said once the reviewer has seen it"
         );
     })
@@ -2840,7 +2922,7 @@ fn a_server_error_on_submit_is_said_in_one_clear_sentence_with_its_status(cx: &m
     preview(cx, handle);
     confirm(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let outcome = label_of(window, "proofread-submission-outcome").unwrap();
+        let outcome = label_of(window, "proofread-finish-outcome").unwrap();
         assert!(
             outcome.contains(
                 "GitHub answered with an error (HTTP 500). It said: Server Error. Your summary"
@@ -2924,4 +3006,245 @@ fn a_sent_finding_is_called_the_private_original_beside_the_copy_that_was_sent(
         );
     })
     .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// The panel beside the diff
+// ---------------------------------------------------------------------------
+
+mod panel {
+    use super::*;
+
+    fn long_pull_request() -> PullRequest {
+        let mut pull = pull_request();
+        let lines: String = (0..160).map(|n| format!("fn line_{n}() {{}}\n")).collect();
+        pull.files[0].new = Some(Box::leak(lines.into_boxed_str()));
+        pull
+    }
+
+    fn position(window: &gpui_kit::Window) -> String {
+        label_of(window, "proofread-file-indicator").unwrap_or_default()
+    }
+
+    #[gpui_kit::test]
+    fn the_single_keys_type_in_the_summary_and_choose_a_verdict_only_while_the_panel_is_open(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([pull_request()]);
+        let reviewer = reviewer(cx, github, None);
+        let handle = reviewer.handle();
+
+        // With the panel closed, a verdict key means nothing.
+        press(cx, handle, "2");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-finish").is_none());
+        })
+        .unwrap();
+        begin_submission(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-finish-verdict-label").as_deref(),
+                Some("Verdict: none chosen yet"),
+                "the key pressed before the panel opened chose nothing"
+            );
+        })
+        .unwrap();
+
+        // In the summary, the same keys are letters and nothing else.
+        write_summary(cx, handle, "s123");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(summary_of(window), "s123");
+            assert_eq!(
+                label_of(window, "proofread-finish-verdict-label").as_deref(),
+                Some("Verdict: none chosen yet")
+            );
+        })
+        .unwrap();
+
+        // Out of the field, 1, 2 and 3 choose, and `s` finds the panel open.
+        press(cx, handle, "tab");
+        for (key, verdict) in [("3", "Request changes"), ("1", "Comment"), ("2", "Approve")] {
+            cx.update_window(handle, |_, window, cx| {
+                tab_to(window, cx, "proofread-finish-verdict/comment");
+                window.press(key, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.update_window(handle, |_, window, _| {
+                assert_eq!(
+                    label_of(window, "proofread-finish-verdict-label"),
+                    Some(format!("Verdict: {verdict}"))
+                );
+            })
+            .unwrap();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_request_is_prepared_again_when_the_verdict_or_a_tick_changes_and_after_a_pause_in_typing(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([pull_request()]);
+        let Reviewer {
+            github,
+            handle,
+            environment: _environment,
+            ..
+        } = reviewer(cx, github, None);
+        write_line(cx, handle, FIRST);
+        prepare(cx, handle, "comment", Some("Before."));
+        // While the reviewer is typing the request is out of date, and the send
+        // button says so.
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
+            let why = label_of(window, "proofread-finish-blocked").unwrap();
+            assert!(why.contains("out of date"), "{why}");
+            assert!(window.try_find("proofread-finish-ready").is_none());
+        })
+        .unwrap();
+        press(cx, handle, "ctrl-shift-enter");
+        assert!(
+            github.writes().is_empty(),
+            "nothing goes while it is out of date"
+        );
+
+        // After the pause it is prepared with the words as they stand.
+        preview(cx, handle);
+        click(cx, handle, "proofread-finish-raw-request");
+        cx.update_window(handle, |_, window, _| {
+            let raw = label_of(window, "proofread-finish-raw").unwrap();
+            assert!(raw.contains("Before."), "{raw}");
+            assert!(raw.contains(FIRST), "{raw}");
+        })
+        .unwrap();
+
+        // A tick changes the request.
+        click(cx, handle, "proofread-finish-tick/finding-1");
+        preview(cx, handle);
+        click(cx, handle, "proofread-finish-raw-request");
+        cx.update_window(handle, |_, window, _| {
+            let raw = label_of(window, "proofread-finish-raw").unwrap();
+            assert!(!raw.contains(FIRST), "left out of the request: {raw}");
+            assert_eq!(
+                window.find("proofread-finish-send").label(),
+                Some("Comment")
+            );
+        })
+        .unwrap();
+
+        // So does a verdict.
+        choose(cx, handle, "request-changes");
+        preview(cx, handle);
+        click(cx, handle, "proofread-finish-raw-request");
+        cx.update_window(handle, |_, window, _| {
+            let raw = label_of(window, "proofread-finish-raw").unwrap();
+            assert!(raw.contains("REQUEST_CHANGES"), "{raw}");
+        })
+        .unwrap();
+        assert!(github.writes().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_request_that_could_not_be_prepared_is_said_and_nothing_can_be_sent(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([pull_request()]);
+        let Reviewer {
+            github,
+            handle,
+            environment: _environment,
+            ..
+        } = reviewer(cx, github, None);
+        github.stop();
+        prepare(cx, handle, "approve", None);
+        preview(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            let outcome = label_of(window, "proofread-finish-outcome").unwrap();
+            assert!(
+                outcome.contains("could not be prepared") && outcome.contains("nothing was sent"),
+                "{outcome}"
+            );
+            assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
+            assert!(window.try_find("proofread-finish-prepare").is_some());
+            assert_eq!(
+                window.find("proofread-finish-verdict/approve").label(),
+                Some("Verdict: Approve, chosen"),
+                "the verdict is kept"
+            );
+        })
+        .unwrap();
+        assert!(github.writes().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_diff_stays_scrollable_and_a_file_can_be_chosen_with_the_panel_open(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([long_pull_request()]);
+        let reviewer = reviewer(cx, github, None);
+        let handle = reviewer.handle();
+        begin_submission(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                position(window).starts_with("File 1 of 2"),
+                "{}",
+                position(window)
+            );
+            let diff = window.find("diff-body").bounds();
+            let panel = window.find("proofread-finish").bounds();
+            assert!(
+                diff.right() <= panel.left() + gpui_kit::px(1.),
+                "the diff is beside the panel, not under it"
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        // The wheel scrolls the diff with the panel open, until the second
+        // file is the one at the top.
+        let mut reached = false;
+        for _ in 0..60 {
+            cx.update_window(handle, |_, window, cx| {
+                window.scroll(
+                    "diff-body",
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        gpui_kit::px(0.),
+                        gpui_kit::px(-800.),
+                    )),
+                    cx,
+                );
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            reached = cx
+                .update_window(handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    position(window).starts_with("File 2 of 2")
+                })
+                .unwrap();
+            if reached {
+                break;
+            }
+        }
+        assert!(reached, "the wheel scrolled the diff beside the panel");
+
+        // A file is chosen by name with the panel still open.
+        cx.update_window(handle, |_, window, cx| {
+            window.press("ctrl-g", cx);
+            window.render_frame(cx);
+            window.input("lib.rs", cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        settle_until(cx, handle, |window| {
+            position(window).starts_with("File 1 of 2")
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-finish").is_some(), "still open");
+        })
+        .unwrap();
+    }
 }

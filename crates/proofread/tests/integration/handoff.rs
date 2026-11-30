@@ -376,10 +376,14 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     .unwrap();
 
     // A summary written for GitHub, which the handoff must never carry.
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_some()
+        window.try_find("proofread-finish").is_some()
     });
+    cx.update_window(handle, |_, window, cx| {
+        support::focus_finish_summary(window, cx)
+    })
+    .unwrap();
     type_text(cx, handle, GITHUB_SUMMARY);
     press(cx, handle, "escape");
 
@@ -448,20 +452,17 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     .unwrap();
 
     // Submitting the first to GitHub does not carry the second.
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_some()
+        window.try_find("proofread-finish").is_some()
     });
-    press(cx, handle, "ctrl-alt-1");
-    press(cx, handle, "ctrl-enter");
+    press(cx, handle, "1");
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-submission-confirmation")
-            .is_some()
+        window.try_find("proofread-finish-ready").is_some()
     });
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-accepted").is_some()
+        window.try_find("proofread-finish-accepted").is_some()
     });
     let posts = github.review_posts();
     assert_eq!(posts.len(), 1);

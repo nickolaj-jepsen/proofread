@@ -2029,22 +2029,30 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
     })
     .unwrap();
 
-    // The submission dialog has no verdict chosen, though the findings are in.
-    press(cx, handle, "ctrl-alt-s");
+    // Finish review has no verdict chosen, though the findings are in and
+    // ticked.
+    press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_some()
+        window.try_find("proofread-finish").is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: none chosen yet")
         );
+        let ticked = window
+            .elements()
+            .into_iter()
+            .filter(|element| {
+                element
+                    .label()
+                    .is_some_and(|label| label.starts_with("Include in the review:"))
+                    && element.checked() == Some(true)
+            })
+            .count();
+        assert_eq!(ticked, 2, "both contributed findings are ticked by default");
         assert_eq!(
-            label_of(window, "proofread-submission-selected").as_deref(),
-            Some("2 findings selected for GitHub:")
-        );
-        assert_eq!(
-            label_of(window, "proofread-submission-blocked").as_deref(),
+            label_of(window, "proofread-finish-blocked").as_deref(),
             Some("Choose a verdict first.")
         );
     })
@@ -2390,20 +2398,17 @@ fn a_finding_that_was_sent_is_not_overwritten_and_inspect_says_where_and_when(
     let temp = id_of(cx, handle, "Temporary note");
     // Only the first goes to GitHub; the run may still withdraw the other.
     click(cx, handle, &format!("proofread-draft-select/{temp}"));
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_some()
+        window.try_find("proofread-finish").is_some()
     });
-    click(cx, handle, "proofread-submission-verdict/comment");
-    press(cx, handle, "ctrl-enter");
+    click(cx, handle, "proofread-finish-verdict/comment");
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-submission-confirmation")
-            .is_some()
+        window.try_find("proofread-finish-ready").is_some()
     });
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-accepted").is_some()
+        window.try_find("proofread-finish-accepted").is_some()
     });
     press(cx, handle, "escape");
     assert_eq!(github.review_posts().len(), 1);
@@ -3045,20 +3050,17 @@ fn a_sent_finding_is_kept_by_an_undo_which_changes_nothing_on_github(cx: &mut Te
     // Only the TODO goes to GitHub; the other finding stays private.
     let read = id_of(cx, handle, "Read ");
     click(cx, handle, &format!("proofread-draft-select/{read}"));
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission").is_some()
+        window.try_find("proofread-finish").is_some()
     });
-    click(cx, handle, "proofread-submission-verdict/comment");
-    press(cx, handle, "ctrl-enter");
+    click(cx, handle, "proofread-finish-verdict/comment");
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-submission-confirmation")
-            .is_some()
+        window.try_find("proofread-finish-ready").is_some()
     });
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-submission-accepted").is_some()
+        window.try_find("proofread-finish-accepted").is_some()
     });
     press(cx, handle, "escape");
     let received = github.received().len();

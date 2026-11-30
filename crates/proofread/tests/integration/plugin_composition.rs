@@ -608,10 +608,10 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
     .unwrap();
 
     // The commands themselves ask nothing of the plugin and say the same.
-    press(cx, handle, "ctrl-alt-s");
+    press(cx, handle, "s");
     press(cx, handle, "ctrl-alt-u");
     cx.update_window(handle, |_, window, _| {
-        assert!(!visible(window, "proofread-submission"), "no dialog opens");
+        assert!(!visible(window, "proofread-finish"), "no panel opens");
         let notice = label_of(window, "proofread-finding-notice").unwrap();
         assert!(
             notice.starts_with("GitHub does not take reviews from Proofread"),
@@ -720,21 +720,19 @@ fn a_provider_that_does_not_take_every_verdict_shows_it_unavailable_with_the_rea
     connect_account(cx, &view, "github");
     open_pull_request(cx, handle);
     write_line(cx, handle, FINDING);
-    press(cx, handle, "ctrl-alt-s");
-    settle_until(cx, handle, |window| visible(window, "proofread-submission"));
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| visible(window, "proofread-finish"));
 
     cx.update_window(handle, |_, window, _| {
         assert_ne!(
-            window
-                .find("proofread-submission-verdict/comment")
-                .disabled(),
+            window.find("proofread-finish-verdict/comment").disabled(),
             Some(true)
         );
         for (token, words) in [
             ("approve", "Approve"),
             ("request-changes", "Request changes"),
         ] {
-            let button = window.find(format!("proofread-submission-verdict/{token}"));
+            let button = window.find(format!("proofread-finish-verdict/{token}"));
             assert_eq!(button.disabled(), Some(true), "{token}");
             assert_eq!(
                 button.label().map(str::to_owned),
@@ -742,7 +740,7 @@ fn a_provider_that_does_not_take_every_verdict_shows_it_unavailable_with_the_rea
             );
         }
         assert_eq!(
-            label_of(window, "proofread-submission-verdicts-unsupported").as_deref(),
+            label_of(window, "proofread-finish-verdicts-unsupported").as_deref(),
             Some(
                 "GitHub does not support Approve or Request changes: not offered, so it cannot \
                  be chosen and then refused."
@@ -750,14 +748,14 @@ fn a_provider_that_does_not_take_every_verdict_shows_it_unavailable_with_the_rea
         );
     })
     .unwrap();
-    press(cx, handle, "ctrl-alt-3");
+    press(cx, handle, "3");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-submission-verdict-label").as_deref(),
+            label_of(window, "proofread-finish-verdict-label").as_deref(),
             Some("Verdict: none chosen yet")
         );
         assert_eq!(
-            label_of(window, "proofread-submission-problem").as_deref(),
+            label_of(window, "proofread-finish-problem").as_deref(),
             Some(
                 "GitHub does not take the verdict Request changes, so it is not offered. Choose \
                  one of the others."
@@ -1007,16 +1005,21 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     .unwrap();
     press(cx, handle, "escape");
 
-    // The submission dialog.
-    press(cx, handle, "ctrl-alt-s");
-    settle_until(cx, handle, |window| visible(window, "proofread-submission"));
+    // Finish review.
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| visible(window, "proofread-finish"));
     cx.update_window(handle, |_, window, _| {
         let words = labels_of(window, gpui_kit::Role::Label).join("\n");
-        assert!(
-            words.contains(&format!("selected for {RETITLED_PROVIDER}")),
-            "{words}"
-        );
+        assert!(words.contains(RETITLED_PROVIDER), "{words}");
         assert!(!words.contains("GitHub"), "{words}");
+        assert_eq!(
+            window
+                .find("proofread-finish-destination/github")
+                .label()
+                .map(|label| label.contains(RETITLED_PROVIDER)),
+            Some(true),
+            "the destination is named as the provider names itself"
+        );
     })
     .unwrap();
 }
