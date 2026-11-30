@@ -4105,3 +4105,535 @@ mod narrow_panel {
         });
     }
 }
+
+// ---------------------------------------------------------------------------
+// The decisive journey, from the first screen to the second submission
+// ---------------------------------------------------------------------------
+
+/// The whole of a review as the spec tells it, with physical input only: from
+/// a repository whose remote has a pull request waiting, to the restart and a
+/// second submission that does not repeat what was sent.
+mod decisive_journey {
+    use super::*;
+    use support::github::{Discussion, ReviewComment, Waiting};
+
+    const GITHUB_REMOTE: &str = "https://github.com/octo/proofread.git";
+    const THREAD_REPLIES: &str = "/repos/octo/proofread/pulls/12/comments/1001/replies";
+    const LINE_WORDS: &str = "LINE: why are there two readers?";
+    const FILE_WORDS: &str = "FILE: this file needs an owner.";
+    const CHANGE_WORDS: &str = "CHANGE: split this change up.";
+    const HALF_WORDS: &str = "HALF: not finished";
+    const REPLY_WORDS: &str = "REPLY: the second reader is for the cache.";
+
+    /// A temporary repository with one commit and an `origin` on GitHub.
+    fn repository_with_remote() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().expect("a temporary repository");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repository =
+            git2::Repository::init_opts(directory.path(), &options).expect("a new repository");
+        std::fs::write(directory.path().join("notes.txt"), "alpha\n").expect("a file");
+        let mut index = repository.index().expect("an index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("stage the file");
+        let tree = repository
+            .find_tree(index.write_tree().expect("a tree"))
+            .expect("the tree");
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520, 60),
+        )
+        .expect("a signature");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "Add notes",
+                &tree,
+                &[],
+            )
+            .expect("a commit");
+        repository
+            .remote("origin", GITHUB_REMOTE)
+            .expect("a remote");
+        directory
+    }
+
+    /// One thread of another reviewer, on the second line of the library.
+    fn one_thread() -> Discussion {
+        Discussion {
+            review_comments: vec![ReviewComment {
+                id: 1001,
+                in_reply_to: None,
+                path: "src/lib.rs",
+                line: Some(2),
+                original_line: 2,
+                side: "RIGHT",
+                commit: HEAD_SHA,
+                original_commit: HEAD_SHA,
+                subject: "line",
+                author: "ada",
+                body: "Why two readers here?",
+                created_at: "2026-01-02T03:04:05Z",
+            }],
+            conversation: vec![],
+            reviews: vec![],
+        }
+    }
+
+    fn sees(window: &gpui_kit::Window, label: &str) -> bool {
+        window
+            .find_all_by_label(label)
+            .iter()
+            .any(|element| element.visible())
+    }
+
+    fn shown(window: &gpui_kit::Window, id: &str) -> bool {
+        window
+            .try_find(id.to_owned())
+            .is_some_and(|element| element.visible())
+    }
+
+    /// Whether the element starts inside the diff's own scroll: it is drawn in
+    /// the diff, and the diff is still on screen.
+    fn in_the_diff(window: &gpui_kit::Window, id: &str) -> bool {
+        let Some(element) = window.try_find(id.to_owned()) else {
+            return false;
+        };
+        let diff = window.find("diff-body").bounds();
+        let card = element.bounds();
+        element.visible() && card.top() >= diff.top() && card.top() < diff.bottom()
+    }
+
+    /// What is typed in the finding composer, when it is open.
+    fn composer_text(window: &gpui_kit::Window) -> Option<String> {
+        window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Finding text"))
+            .map(|input| input.value().unwrap_or_default().to_owned())
+    }
+
+    /// Open the repository from the title bar's own control, with its path.
+    fn open_repository_at(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        repository: &tempfile::TempDir,
+    ) {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("proofread-open-repository", cx);
+            window.render_frame(cx);
+            support::click_picker_input(window, cx);
+            window.input(repository.path().to_string_lossy().as_ref(), cx);
+            window.click("proofread-repository-open", cx);
+        })
+        .expect("open the repository");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-sidebar-all-commits").is_some()
+        });
+    }
+
+    #[gpui_kit::test]
+    fn from_the_waiting_list_to_a_second_submission_across_a_restart(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()])
+            .with_waiting(
+                "octo",
+                "proofread",
+                vec![Waiting {
+                    number: 12,
+                    title: "Add the pull request reader",
+                    author: "ada",
+                }],
+            )
+            .with_discussion("octo", "proofread", 12, one_thread());
+        let environment = Environment::new(github.url());
+        let (handle, view) = open(cx, &environment);
+        connect_account(cx, &view);
+
+        // A repository whose remote has a pull request waiting for the reviewer.
+        let repository = repository_with_remote();
+        open_repository_at(cx, handle, &repository);
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-sidebar-waiting/12").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-sidebar-waiting-heading").as_deref(),
+                Some("Waiting for your review")
+            );
+            assert_eq!(
+                label_of(window, "proofread-sidebar-waiting/12").as_deref(),
+                Some("#12 Add the pull request reader · ada")
+            );
+        })
+        .unwrap();
+
+        // Open it from the sidebar: the sidebar gives its width to the review.
+        click(cx, handle, "proofread-sidebar-waiting/12");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-file-indicator").is_some()
+                && window.try_find("proofread-finding-menu").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-review-title").as_deref(),
+                Some("Add the pull request reader")
+            );
+            assert!(
+                !shown(window, "proofread-sidebar-waiting/12"),
+                "opening a review collapses the sidebar"
+            );
+            // Continuous scroll is the default: both files are in one scroll.
+            assert!(support::is_chosen(
+                window,
+                "proofread-files-view-continuous"
+            ));
+            assert!(sees(window, "Collapse src/lib.rs"));
+            assert!(sees(window, "Collapse docs/notes.md"));
+        })
+        .unwrap();
+
+        // Mark the first file Reviewed with one key: it collapses to its header
+        // and the scroll goes on to the file that is left.
+        press(cx, handle, "r");
+        // The next file is at the top; the wheel looks back at the one marked.
+        cx.update_window(handle, |_, window, cx| {
+            window.scroll(
+                "diff-body",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(400.),
+                )),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                sees(window, "Expand src/lib.rs"),
+                "the marked file collapsed"
+            );
+            assert!(sees(window, "Collapse docs/notes.md"), "the other is open");
+            let total = label_of(window, "proofread-files-coverage").expect("the total");
+            assert!(total.contains("1 by you"), "{total}");
+        })
+        .unwrap();
+        // And back down to where the reading goes on.
+        cx.update_window(handle, |_, window, cx| {
+            window.scroll(
+                "diff-body",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-400.),
+                )),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        // A line finding, a file finding and a whole-change finding, each written
+        // where it belongs with the diff still on screen.
+        write_line(cx, handle, LINE_WORDS);
+        cx.update_window(handle, |_, window, _| {
+            assert!(in_the_diff(window, "proofread-finding/finding-1"));
+        })
+        .unwrap();
+        write_with(cx, handle, "shift-c", FILE_WORDS);
+        write_with(cx, handle, "whole change", CHANGE_WORDS);
+        cx.update_window(handle, |_, window, _| {
+            for id in ["finding-1", "finding-2"] {
+                assert!(
+                    in_the_diff(window, &format!("proofread-finding/{id}")),
+                    "{id}"
+                );
+            }
+            assert!(shown(window, "proofread-whole-change"), "pinned at the top");
+            assert!(shown(window, "proofread-finding/finding-3"));
+            assert!(window.try_find("proofread-composer").is_none());
+        })
+        .unwrap();
+
+        // Esc in a half-written finding closes the composer; the words are
+        // there again when a composer opens at that place.
+        press(cx, handle, "c");
+        type_text(cx, handle, HALF_WORDS);
+        press(cx, handle, "escape");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("proofread-composer").is_none(), "closed");
+        })
+        .unwrap();
+        press(cx, handle, "c");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(composer_text(window).as_deref(), Some(HALF_WORDS));
+        })
+        .unwrap();
+        press(cx, handle, "escape");
+
+        // Reply to the thread in place: `t` goes to it (opening its file and
+        // keeping the mark), the reply is written and confirmed under it.
+        press(cx, handle, "t");
+        settle_until(cx, handle, |window| {
+            shown(window, "proofread-thread/github/1001")
+        });
+        click(cx, handle, "proofread-thread-reply/github/1001");
+        type_text(cx, handle, REPLY_WORDS);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                in_the_diff(window, "proofread-reply-editor"),
+                "the reply is written under its thread, in the diff"
+            );
+            assert!(in_the_diff(window, "proofread-thread/github/1001"));
+        })
+        .unwrap();
+        press(cx, handle, "ctrl-enter");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-reply-confirmation").is_some()
+        });
+        assert!(
+            github.writes().is_empty(),
+            "nothing before the confirmation"
+        );
+        press(cx, handle, "ctrl-shift-enter");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-reply-editor").is_none()
+                && window
+                    .find("proofread-thread/github/1001")
+                    .label()
+                    .unwrap_or_default()
+                    .contains(REPLY_WORDS)
+        });
+        let writes = github.writes();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        assert_eq!(writes[0].target, THREAD_REPLIES);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(writes[0].body.as_deref().unwrap()).unwrap(),
+            serde_json::json!({"body": REPLY_WORDS})
+        );
+        assert!(github.review_posts().is_empty(), "a reply is not a review");
+
+        // Finish review: untick the file finding, choose a verdict, send.
+        begin_submission(cx, handle);
+        click(cx, handle, "proofread-finish-tick/finding-2");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-finish-tick/finding-1").checked(),
+                Some(true)
+            );
+            assert_eq!(
+                window.find("proofread-finish-tick/finding-2").checked(),
+                Some(false)
+            );
+            assert_eq!(
+                window.find("proofread-finish-tick/finding-3").checked(),
+                Some(true)
+            );
+            assert_eq!(
+                label_of(window, "proofread-finish-verdict-label").as_deref(),
+                Some("Verdict: none chosen yet"),
+                "no verdict is chosen for the reviewer"
+            );
+            assert_eq!(window.find("proofread-finish-send").disabled(), Some(true));
+        })
+        .unwrap();
+        choose(cx, handle, "request-changes");
+        write_summary(cx, handle, "Please look.");
+        preview(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            let lines = label_of(window, "proofread-finish-lines").expect("comments on lines");
+            assert!(lines.starts_with("Comments on lines"), "{lines}");
+            let body = label_of(window, "proofread-finish-body-group").expect("the body group");
+            assert!(body.starts_with("Added to the review body"), "{body}");
+            assert_eq!(
+                window.find("proofread-finish-send").label(),
+                Some("Request changes · 2 findings")
+            );
+        })
+        .unwrap();
+        confirm(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            let accepted = label_of(window, "proofread-finish-accepted").expect("the outcome");
+            assert!(
+                accepted.starts_with("Review submitted to GitHub with the verdict Request changes"),
+                "{accepted}"
+            );
+        })
+        .unwrap();
+
+        // The endpoint received the verdict, the pinned head and exactly the
+        // ticked findings, each in its group.
+        assert_eq!(
+            posted(&github),
+            vec![serde_json::json!({
+                "commit_id": HEAD_SHA,
+                "event": "REQUEST_CHANGES",
+                "body": format!("Please look.\n\n{CHANGE_WORDS}"),
+                "comments": [{
+                    "path": "docs/notes.md",
+                    "line": 1,
+                    "side": "RIGHT",
+                    "body": LINE_WORDS,
+                }],
+            })]
+        );
+        let everything = everything_received(&github);
+        for left_out in [FILE_WORDS, HALF_WORDS] {
+            assert!(!everything.contains(left_out), "{left_out} was not ticked");
+        }
+        close_dialog(cx, handle);
+
+        // Agent handoff, in the same panel, carries its own selection: every
+        // finding but the one this side leaves out, sent ones included.
+        support::run_command_via(cx, handle, "Agent handoff");
+        settle_until(cx, handle, |window| {
+            handoff_preview(window).contains(LINE_WORDS)
+        });
+        click(cx, handle, "proofread-finish-handoff-tick/finding-3");
+        settle_until(cx, handle, |window| {
+            let text = handoff_preview(window);
+            text.contains(LINE_WORDS) && !text.contains(CHANGE_WORDS)
+        });
+        cx.update_window(handle, |_, window, _| {
+            let text = handoff_preview(window);
+            assert!(
+                text.contains(FILE_WORDS),
+                "the file finding GitHub left out"
+            );
+            assert!(text.contains(HEAD_SHA) && text.contains(BASE_SHA), "{text}");
+            assert!(!text.contains("Please look."), "no GitHub summary");
+        })
+        .unwrap();
+        close_dialog(cx, handle);
+        assert_eq!(github.review_posts().len(), 1, "a handoff sends nothing");
+
+        // The reading place and the diff choices, as they are left.
+        press(cx, handle, "]");
+        click(cx, handle, "proofread-files-view-single");
+        click(cx, handle, "proofread-diff-layout-split");
+        show_draft(cx, handle);
+        let place = cx
+            .update_window(handle, |_, window, _| {
+                assert!(support::is_chosen(window, "proofread-files-view-single"));
+                assert!(support::is_chosen(window, "proofread-diff-layout-split"));
+                reading_position(window)
+            })
+            .unwrap();
+        assert_eq!(place.0.as_deref(), Some("File 2 of 2"), "{place:?}");
+        let writes_before_restart = github.writes().len();
+
+        // Close and reopen over the same state directory.
+        let mut app = cx.new_app();
+        let (reopened, view) = open(&mut app, &environment);
+        connect_account(&mut app, &view);
+        settle_until(&mut app, reopened, |window| {
+            window.try_find("proofread-file-indicator").is_some()
+                && window.try_find("proofread-findings-tab").is_some()
+        });
+
+        // The review, the place, the tab and the diff choices are back.
+        app.update_window(reopened, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-review-title").as_deref(),
+                Some("Add the pull request reader")
+            );
+            assert_eq!(reading_position(window), place, "the same file and change");
+            assert!(support::is_chosen(window, "proofread-files-view-single"));
+            assert!(support::is_chosen(window, "proofread-diff-layout-split"));
+            assert!(
+                window.try_find("proofread-findings-tab").is_some(),
+                "the tab"
+            );
+        })
+        .unwrap();
+
+        // The findings, where each stands, and the words kept with Esc.
+        app.update_window(reopened, |_, window, _| {
+            assert_eq!(support::finding_rows(window).len(), 3);
+            assert!(draft_row(window, LINE_WORDS).contains("On GitHub since "));
+            assert!(draft_row(window, FILE_WORDS).contains("Not sent"));
+            assert!(draft_row(window, CHANGE_WORDS).contains("On GitHub since "));
+            let writing = support::writing_rows(window);
+            assert_eq!(writing.len(), 1, "{writing:?}");
+            assert!(writing[0].contains("Writing now"), "{}", writing[0]);
+        })
+        .unwrap();
+
+        // What was left out of each destination, and what was sent.
+        assert_eq!(is_ticked(&mut app, reopened, "finding-2"), Some(false));
+        assert!(is_held_back(&mut app, reopened, "finding-1"));
+        assert!(is_held_back(&mut app, reopened, "finding-3"));
+        support::run_command_via(&mut app, reopened, "Agent handoff");
+        settle_until(&mut app, reopened, |window| {
+            window
+                .try_find("proofread-finish-handoff-tick/finding-3")
+                .is_some()
+        });
+        app.update_window(reopened, |_, window, _| {
+            for (id, ticked) in [
+                ("finding-1", true),
+                ("finding-2", true),
+                ("finding-3", false),
+            ] {
+                assert_eq!(
+                    window
+                        .find(format!("proofread-finish-handoff-tick/{id}"))
+                        .checked(),
+                    Some(ticked),
+                    "the handoff's own tick of {id}"
+                );
+            }
+        })
+        .unwrap();
+        close_dialog(&mut app, reopened);
+
+        // The publication history is back.
+        open_history(&mut app, reopened);
+        app.update_window(reopened, |_, window, _| {
+            assert!(says(window, "✓ Sent to GitHub · confirmed by GitHub · 20"));
+            assert!(says(
+                window,
+                &format!("Verdict: Request changes · head {HEAD_SHA} · base {BASE_SHA}")
+            ));
+        })
+        .unwrap();
+        close_history(&mut app, reopened);
+        assert_eq!(
+            github.writes().len(),
+            writes_before_restart,
+            "the restart sent nothing"
+        );
+
+        // A second submission, with the file finding put back in, does not
+        // repeat the two findings that were sent.
+        put_back(&mut app, reopened, "finding-2");
+        choose(&mut app, reopened, "comment");
+        write_summary(&mut app, reopened, "Second pass.");
+        preview(&mut app, reopened);
+        confirm(&mut app, reopened);
+        let second = posted(&github);
+        assert_eq!(second.len(), 2, "{second:?}");
+        let body = second[1]["body"].as_str().expect("a body");
+        assert!(body.starts_with("Second pass."), "{body}");
+        assert!(body.contains(FILE_WORDS), "{body}");
+        for sent_before in [LINE_WORDS, CHANGE_WORDS] {
+            assert!(!body.contains(sent_before), "{sent_before} again: {body}");
+        }
+        assert_eq!(second[1]["commit_id"], HEAD_SHA);
+        assert_eq!(second[1]["event"], "COMMENT");
+        assert!(
+            second[1]["comments"]
+                .as_array()
+                .is_none_or(|comments| comments.is_empty()),
+            "no line comment again: {:?}",
+            second[1]
+        );
+    }
+}
