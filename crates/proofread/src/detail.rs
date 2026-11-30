@@ -163,6 +163,29 @@ struct ShownComparison {
     selected_change: usize,
 }
 
+/// How much a comparison changed: its files and its lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChangeTotals {
+    pub(crate) files: usize,
+    pub(crate) added: usize,
+    pub(crate) removed: usize,
+}
+
+impl ChangeTotals {
+    /// The totals as a sentence, for the bar's accessible name.
+    pub(crate) fn sentence(self) -> String {
+        let plural = |count: usize, one: &str, many: &str| {
+            format!("{count} {}", if count == 1 { one } else { many })
+        };
+        format!(
+            "{} changed, {} added, {} removed",
+            plural(self.files, "file", "files"),
+            plural(self.added, "line", "lines"),
+            plural(self.removed, "line", "lines"),
+        )
+    }
+}
+
 /// One comparison's navigated position: which file, and which change in it.
 ///
 /// The file is kept both by its stable identity and by the path the
@@ -1277,6 +1300,26 @@ impl ReviewDetail {
     }
 
     /// The display path of the file the region currently selects.
+    /// What the shown comparison changed, or `None` when none is shown.
+    pub(crate) fn change_totals(&self) -> Option<ChangeTotals> {
+        let shown = self.shown.as_ref()?;
+        let (added, removed) = shown
+            .files
+            .iter()
+            .flat_map(|file| file.changes.iter())
+            .fold((0, 0), |(added, removed), change| {
+                (
+                    added + change.modified().len(),
+                    removed + change.original().len(),
+                )
+            });
+        Some(ChangeTotals {
+            files: shown.files.len(),
+            added,
+            removed,
+        })
+    }
+
     pub fn selected_file_path(&self) -> Option<String> {
         let shown = self.shown.as_ref()?;
         shown

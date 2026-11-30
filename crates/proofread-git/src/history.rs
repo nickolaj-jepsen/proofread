@@ -148,6 +148,7 @@ pub struct HistoryEntry {
     subject: String,
     author: String,
     authored_at: String,
+    authored_seconds: i64,
     parents: Vec<String>,
     refs: Vec<CommitRef>,
 }
@@ -176,6 +177,12 @@ impl HistoryEntry {
     /// When the commit was authored, in its own timezone.
     pub fn authored_at(&self) -> &str {
         &self.authored_at
+    }
+
+    /// When the commit was authored, as seconds since the Unix epoch, for
+    /// reading its age.
+    pub fn authored_seconds(&self) -> i64 {
+        self.authored_seconds
     }
 
     /// The full commit ids this commit's edges lead to, first parent first.
@@ -416,6 +423,7 @@ pub fn read_history_at(
                 let when = author.when();
                 format_timestamp(when.seconds(), when.offset_minutes())
             },
+            authored_seconds: author.when().seconds(),
             refs,
         });
     }

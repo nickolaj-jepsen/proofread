@@ -1896,21 +1896,27 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
         );
 
         // Both commits are listed newest first, from their own metadata.
-        assert_eq!(
+        assert!(
             window
                 .find(proofread::identity::commit_row(&proofread_git_comparison(
                     &head
                 )))
-                .label(),
-            Some(format!("{} · Add the diff region", &head.to_string()[..7]).as_str())
+                .label()
+                .is_some_and(|label| label
+                    .starts_with(&format!("{} · Add the diff region", &head.to_string()[..7]))),
+            "the row leads with its short id and subject"
         );
-        assert_eq!(
+        assert!(
             window
                 .find(proofread::identity::commit_row(&proofread_git_comparison(
                     &second
                 )))
-                .label(),
-            Some(format!("{} · Split the workspace", &second.to_string()[..7]).as_str())
+                .label()
+                .is_some_and(|label| label.starts_with(&format!(
+                    "{} · Split the workspace",
+                    &second.to_string()[..7]
+                ))),
+            "the row leads with its short id and subject"
         );
 
         // Opening selects the newest commit and shows its real content.
@@ -2261,9 +2267,11 @@ fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppC
         let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
             &root,
         )));
-        assert_eq!(
-            row.label(),
-            Some(format!("{} · Commit 0", &root.to_string()[..7]).as_str())
+        assert!(
+            row.label().is_some_and(
+                |label| label.starts_with(&format!("{} · Commit 0", &root.to_string()[..7]))
+            ),
+            "the row leads with its short id and subject"
         );
         assert_eq!(row.selected(), Some(true));
         assert!(row.visible(), "the revealed row is in view");
@@ -2838,9 +2846,11 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
         let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
             &page_end,
         )));
-        assert_eq!(
-            row.label(),
-            Some(format!("{} · Commit 70", &page_end.to_string()[..7]).as_str())
+        assert!(
+            row.label()
+                .is_some_and(|label| label
+                    .starts_with(&format!("{} · Commit 70", &page_end.to_string()[..7]))),
+            "the row leads with its short id and subject"
         );
         assert_eq!(row.selected(), Some(true));
         assert!(row.visible(), "the selected row is revealed, not just set");
@@ -3042,13 +3052,16 @@ fn an_orphaned_head_still_shows_the_history_its_other_refs_reach(cx: &mut TestAp
             Some("unborn deleted-branch"),
             "the checkout's own state is still stated"
         );
-        assert_eq!(
+        assert!(
             window
                 .find(proofread::identity::commit_row(&proofread_git_comparison(
                     &newest
                 )))
-                .label(),
-            Some(format!("{} · Newest", &newest.to_string()[..7]).as_str())
+                .label()
+                .is_some_and(
+                    |label| label.starts_with(&format!("{} · Newest", &newest.to_string()[..7]))
+                ),
+            "the row leads with its short id and subject"
         );
         assert_eq!(
             window
@@ -3807,4 +3820,298 @@ fn leaving_the_review_forgets_the_places_it_remembered(cx: &mut TestAppContext) 
         );
     })
     .expect("the repository's fresh review");
+}
+
+/// The moment the row tests hold still, so a relative time is a fact of the
+/// fixture and not of the day the suite runs.
+const NOW: i64 = 1_800_000_000;
+
+/// Commits of known age, oldest first, each `ago` seconds before [`NOW`].
+fn aged_fixture(ages: &[i64]) -> (Fixture, Vec<git2::Oid>) {
+    let fixture = Fixture::empty();
+    let commits = ages
+        .iter()
+        .enumerate()
+        .map(|(index, ago)| {
+            fixture.commit_on_at(
+                "HEAD",
+                &format!("Change {index}"),
+                &[("log.txt", &format!("{index}\n"))],
+                NOW - ago,
+            )
+        })
+        .collect();
+    (fixture, commits)
+}
+
+fn open_at_now(cx: &mut TestAppContext, fixture: &Fixture, rows: usize) -> AnyWindowHandle {
+    let handle = open_proofread(cx);
+    cx.update(|cx| cx.set_global(proofread::Clock::fixed(NOW)));
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() == rows
+    });
+    handle
+}
+
+#[gpui_kit::test]
+fn a_commit_row_reads_its_author_age_and_short_id_on_a_second_line(cx: &mut TestAppContext) {
+    // Newest last: 45 days, 3 days, 2 hours, 5 minutes, and 10 seconds old.
+    let (fixture, commits) = aged_fixture(&[45 * 86_400, 3 * 86_400, 7_200, 300, 10]);
+    let handle = open_at_now(cx, &fixture, 5);
+    let expected = [
+        "just now",
+        "5 minutes ago",
+        "2 hours ago",
+        "3 days ago",
+        "1 month ago",
+    ];
+    cx.update_window(handle, |_, window, _| {
+        for (oid, age) in commits.iter().rev().zip(expected) {
+            let id = proofread_git_comparison(oid);
+            assert_eq!(
+                window.find(proofread::identity::row_meta(&id)).label(),
+                Some(format!("Ada Lovelace · {age} · {}", &oid.to_string()[..7]).as_str()),
+            );
+        }
+    })
+    .expect("the rows' second lines");
+}
+
+#[gpui_kit::test]
+fn a_commit_rows_full_id_and_date_are_in_its_name_without_opening_it(cx: &mut TestAppContext) {
+    let (fixture, commits) = aged_fixture(&[300, 10]);
+    let handle = open_at_now(cx, &fixture, 2);
+    let older = commits[0].to_string();
+    cx.update_window(handle, |_, window, _| {
+        let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
+            &commits[0],
+        )));
+        let name = row.label().expect("the row has an accessible name");
+        assert!(name.contains(&older), "the whole id is named: {name}");
+        assert!(
+            name.contains("authored 2027-01-15 08:55"),
+            "the full date is named: {name}"
+        );
+        assert!(
+            name.starts_with(&format!("{} · Change 0", &older[..7])),
+            "the short id and subject still lead: {name}"
+        );
+    })
+    .expect("the older row");
+}
+
+#[gpui_kit::test]
+fn a_long_reference_name_is_cut_and_never_pushes_the_rest_off_the_row(cx: &mut TestAppContext) {
+    let (fixture, commits) = aged_fixture(&[300, 10]);
+    let long = "feature/an-extraordinarily-long-branch-name-that-keeps-going-and-going";
+    fixture.branch_at(&format!("refs/heads/{long}"), commits[1]);
+    let handle = open_at_now(cx, &fixture, 2);
+    cx.update_window(handle, |_, window, _| {
+        let id = proofread_git_comparison(&commits[1]);
+        let row = window.find(proofread::identity::commit_row(&id)).bounds();
+        let meta = window.find(proofread::identity::row_meta(&id)).bounds();
+        let chip = window
+            .find(proofread::identity::ref_chip(
+                &id,
+                &format!("refs/heads/{long}"),
+            ))
+            .bounds();
+        assert_eq!(
+            window
+                .find(proofread::identity::ref_chip(
+                    &id,
+                    &format!("refs/heads/{long}")
+                ))
+                .label(),
+            Some(long),
+            "the whole name stays available to a reader of the interface"
+        );
+        assert!(
+            chip.size.width < row.size.width / 2.,
+            "the name is cut: {chip:?} in {row:?}"
+        );
+        assert!(
+            meta.size.width >= window.rem_size() * 8.,
+            "the author, age and id keep room: {meta:?}"
+        );
+        assert!(
+            meta.right() <= row.right() && chip.right() <= row.right(),
+            "nothing leaves the row: chip {chip:?} meta {meta:?} row {row:?}"
+        );
+        assert!(
+            (chip.top() - meta.top()).abs() < px(2.),
+            "names and details share the second line"
+        );
+    })
+    .expect("the newest row");
+}
+
+#[gpui_kit::test]
+fn the_commit_header_copies_the_full_id_and_says_it_was_copied(cx: &mut TestAppContext) {
+    let (fixture, commits) = history_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() == 3
+    });
+    let full = commits.head.to_string();
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some("Add the diff region")
+        );
+        assert_eq!(
+            window.find("proofread-commit-id").label(),
+            Some(&full[..7]),
+            "the header names the short id"
+        );
+        assert!(
+            window.try_find("proofread-commit-copied").is_none(),
+            "nothing is said to be copied before it is"
+        );
+        let copy = window.find("proofread-commit-copy");
+        assert_eq!(copy.label(), Some("Copy the commit id"));
+        window.click("proofread-commit-copy", cx);
+        window.render_frame(cx);
+    })
+    .expect("copy the id");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(full),
+        "the whole id is copied, not the short one"
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-commit-copied").label(),
+            Some("Copied the commit id")
+        );
+    })
+    .expect("the confirmation");
+    // Choosing another commit forgets that anything was copied.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            proofread::identity::commit_row(&proofread_git_comparison(&commits.second)),
+            cx,
+        );
+    })
+    .expect("select another commit");
+    settle_until(cx, handle, |window, _| {
+        window.find("proofread-commit-subject").label() == Some("Split the workspace")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-commit-copied").is_none());
+    })
+    .expect("the other commit's header");
+}
+
+fn totals_of(window: &gpui_kit::Window) -> Option<String> {
+    window
+        .try_find("proofread-commit-totals")
+        .and_then(|bar| bar.label().map(str::to_owned))
+}
+
+#[gpui_kit::test]
+fn the_bar_under_the_header_counts_the_files_and_the_lines_added_and_removed(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, commits) = history_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| totals_of(window).is_some());
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            totals_of(window).as_deref(),
+            Some("1 file changed, 3 lines added, 0 lines removed")
+        );
+    })
+    .expect("the newest commit's bar");
+
+    // A commit that replaces a line counts it on both sides.
+    for (commit, totals) in [
+        (
+            &commits.second,
+            "2 files changed, 3 lines added, 1 line removed",
+        ),
+        (
+            &commits.root,
+            "2 files changed, 4 lines added, 0 lines removed",
+        ),
+    ] {
+        cx.update_window(handle, |_, window, cx| {
+            window.click(
+                proofread::identity::commit_row(&proofread_git_comparison(commit)),
+                cx,
+            );
+        })
+        .expect("select a commit");
+        settle_until(cx, handle, |window, _| {
+            totals_of(window).as_deref() == Some(totals)
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn while_a_repository_is_read_the_history_says_what_it_is_waiting_for(cx: &mut TestAppContext) {
+    let (fixture, _) = history_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository");
+    // Watch every frame between choosing the repository and its commits.
+    let mut said: Vec<String> = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let listed = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                for id in [
+                    "proofread-repository-opening",
+                    "proofread-repository-loading",
+                ] {
+                    if let Some(message) = window.try_find(id) {
+                        let text = message.label().unwrap_or_default().to_owned();
+                        if said.last() != Some(&text) {
+                            said.push(text);
+                        }
+                    }
+                }
+                window.find_all_by_role(Role::ListItem).len() == 3
+            })
+            .expect("render the window");
+        if listed {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the commits never arrived"
+        );
+        cx.executor().tick();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        !said.is_empty()
+            && said.iter().all(|text| {
+                text.starts_with("Opening ") || text == "Reading this repository's history…"
+            }),
+        "the wait is said in words: {said:?}"
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-repository-opening").is_none()
+                && window.try_find("proofread-repository-loading").is_none(),
+            "nothing waits once the commits are listed"
+        );
+    })
+    .expect("the settled history");
 }

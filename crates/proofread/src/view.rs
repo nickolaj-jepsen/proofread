@@ -47,7 +47,7 @@ use proofread_sample::{SampleCommit, SampleReview};
 use crate::branch::{self, BranchReview};
 use crate::close_guard::CloseGuard;
 use crate::coverage::{Coverage, CoverageStore};
-use crate::detail::{DetailPosition, ReviewDetail};
+use crate::detail::{ChangeTotals, DetailPosition, ReviewDetail};
 use crate::drafts::DraftStore;
 use crate::files;
 use crate::findings::Findings;
@@ -416,6 +416,9 @@ pub struct Proofread {
     /// The selected commit's own facts, so its band is shown even while its
     /// comparison is being prepared or after one failed.
     local_description: Option<CommitDescription>,
+    /// The commit whose id the reviewer last copied from its header, so the
+    /// header says so only while that commit is the one shown.
+    copied_commit: Option<String>,
     /// The file whose history is in scope, with the answer read so far.
     ///
     /// `None` is the ordinary history: the repository's own commits. `Some`
@@ -708,6 +711,7 @@ impl Proofread {
             pending_ref_tip: None,
             history_notice: None,
             local_description: None,
+            copied_commit: None,
             local_outcome: None,
             observed_repository: None,
             follow: None,
@@ -2382,6 +2386,13 @@ impl Proofread {
             return None;
         }
         Some(self.resolve_baseline(&outcome.base))
+    }
+
+    /// Copy a commit's whole id and remember that this commit's was copied.
+    fn copy_commit_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(id.to_owned()));
+        self.copied_commit = Some(id.to_owned());
+        cx.notify();
     }
 
     /// What the band should say about the selected commit's comparison.
@@ -4868,7 +4879,9 @@ impl Proofread {
             }
             SelectedEntry::Local(description) => {
                 let state = self.band_state(cx);
-                render_commit_metadata(description, &state, cx)
+                let totals = self.detail.read(cx).change_totals();
+                let copied = self.copied_commit.as_deref() == Some(description.metadata().id());
+                render_commit_metadata(description, &state, totals, copied, cx)
             }
             SelectedEntry::Branch => match &self.review.branch {
                 Some(branch) => branch::render_branch_band(branch, cx),
@@ -5765,6 +5778,8 @@ fn render_empty_body_with(
 fn render_commit_metadata(
     description: &CommitDescription,
     state: &LocalBandState,
+    totals: Option<ChangeTotals>,
+    copied: bool,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
     let metadata = description.metadata();
@@ -5789,6 +5804,7 @@ fn render_commit_metadata(
         ),
     };
     let body = metadata.body().to_owned();
+    let copy_id = metadata.id().to_owned();
     // A short message is laid out at its natural height. A long one gets a
     // region of its own with a definite height, so it scrolls instead of
     // growing the band: the line naming the comparison's baseline below it must
@@ -5847,52 +5863,82 @@ fn render_commit_metadata(
         .border_b_1()
         .border_color(theme.border)
         .child(
+            // The subject, then the id and the way to copy it. The end of this
+            // row is left free for the commands that belong to the commit.
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .text_xs()
-                .text_color(theme.muted_foreground)
+                .child(
+                    div()
+                        .id("proofread-commit-subject")
+                        .role(Role::Heading)
+                        .test_support()
+                        .min_w_0()
+                        .flex_shrink_1()
+                        .aria_label(metadata.subject().to_owned())
+                        .text_sm()
+                        .font_medium()
+                        .text_color(theme.foreground)
+                        .child(metadata.subject().to_owned()),
+                )
                 .child(
                     div()
                         .id("proofread-commit-id")
                         .test_support()
                         .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
                         .aria_label(metadata.short_id().to_owned())
                         .child(metadata.short_id().to_owned()),
                 )
                 .child(
-                    div()
-                        .id("proofread-commit-attribution")
-                        .test_support()
-                        .min_w_0()
-                        .flex_shrink_1()
-                        .truncate()
-                        .aria_label(format!(
-                            "{} · {}",
-                            metadata.author(),
-                            metadata.authored_at()
-                        ))
-                        .child(format!(
-                            "{} · {}",
-                            metadata.author(),
-                            metadata.authored_at()
-                        )),
-                ),
+                    Button::new("proofread-commit-copy")
+                        .xsmall()
+                        .ghost()
+                        .flex_shrink_0()
+                        .icon(IconName::Copy)
+                        .accessibility_label("Copy the commit id")
+                        .tooltip("Copy the full commit id")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.copy_commit_id(&copy_id, cx);
+                        })),
+                )
+                .when(copied, |this| {
+                    this.child(
+                        div()
+                            .id("proofread-commit-copied")
+                            .role(Role::Status)
+                            .test_support()
+                            .flex_shrink_0()
+                            .aria_label("Copied the commit id")
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Copied"),
+                    )
+                }),
         )
         .child(
             div()
-                .id("proofread-commit-subject")
-                .role(Role::Heading)
+                .id("proofread-commit-attribution")
                 .test_support()
                 .flex_shrink_0()
-                .aria_label(metadata.subject().to_owned())
-                .text_sm()
-                .font_medium()
-                .text_color(theme.foreground)
-                .child(metadata.subject().to_owned()),
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .aria_label(format!(
+                    "{} · {}",
+                    metadata.author(),
+                    metadata.authored_at()
+                ))
+                .child(format!(
+                    "{} · {}",
+                    metadata.author(),
+                    metadata.authored_at()
+                )),
         );
     if !body.is_empty() {
         band = band.child(message_region);
@@ -5912,7 +5958,46 @@ fn render_commit_metadata(
     if description.parents().len() > 1 {
         band = band.child(render_parent_choices(description, state, cx));
     }
+    if let Some(totals) = totals {
+        band = band.child(render_change_totals(totals, cx));
+    }
     band.into_any_element()
+}
+
+/// The bar under a commit's header: how many files it changes and how many
+/// lines it adds and removes.
+///
+/// The ends of the bar are left free for the switches that choose how the
+/// changes are read.
+fn render_change_totals(totals: ChangeTotals, cx: &mut Context<Proofread>) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id("proofread-commit-totals")
+        .role(Role::Group)
+        .test_support()
+        .aria_label(totals.sentence())
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_3()
+        .min_w_0()
+        .text_xs()
+        .child(div().text_color(theme.muted_foreground).child(format!(
+            "{} file{}",
+            totals.files,
+            if totals.files == 1 { "" } else { "s" }
+        )))
+        .child(
+            div()
+                .text_color(theme.success)
+                .child(format!("+{}", totals.added)),
+        )
+        .child(
+            div()
+                .text_color(theme.danger)
+                .child(format!("\u{2212}{}", totals.removed)),
+        )
+        .into_any_element()
 }
 
 /// One choice per parent of a merge, in the commit's own parent order.

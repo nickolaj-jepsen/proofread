@@ -19,6 +19,7 @@ use gpui_kit::{
 use proofread_git::HistoryEntry;
 use proofread_review::ComparisonId;
 
+use crate::clock::{self, Clock};
 use crate::graph::GraphRow;
 use crate::identity;
 use crate::review_source::{ComparisonRow, ReviewHeader, ReviewSection};
@@ -326,6 +327,8 @@ pub(crate) fn commit_row(
                 .test_support()
                 .aria_label(display.clone())
                 .flex_shrink_0()
+                .max_w(gpui_kit::rems(8.))
+                .truncate()
                 .px_1()
                 .rounded(theme.radius * 0.5)
                 .border_1()
@@ -337,12 +340,28 @@ pub(crate) fn commit_row(
         })
         .collect();
     let id = entry.comparison_id();
+    let age = clock::relative(Clock::now(cx), entry.authored_seconds());
+    let meta = format!("{} · {age} · {}", entry.author(), entry.short_oid());
+    let full_date = format!("Authored {}", entry.authored_at());
+    let full_id = entry.oid().to_owned();
+    let hover_text = format!("{full_id}\n{full_date}");
     div()
         .id(identity::commit_row(&id))
         .role(Role::ListItem)
         .test_support()
-        .aria_label(format!("{} · {}", entry.short_oid(), entry.subject()))
+        // The row's name carries what the line shows and what it shortens: the
+        // whole id and the full date, without opening the commit.
+        .aria_label(format!(
+            "{} · {} · {} · {age} · commit {full_id} · {}",
+            entry.short_oid(),
+            entry.subject(),
+            entry.author(),
+            full_date.to_lowercase()
+        ))
         .aria_selected(selected)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(hover_text.clone()).build(window, cx)
+        })
         .flex_shrink_0()
         .h(row_height)
         .flex()
@@ -367,34 +386,45 @@ pub(crate) fn commit_row(
                 .flex_col()
                 .child(
                     div()
+                        .id(identity::row_subject(&entry.comparison_id()))
+                        .test_support()
+                        .aria_label(entry.subject().to_owned())
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .child(entry.subject().to_owned()),
+                )
+                .child(
+                    div()
                         .flex()
                         .items_center()
                         .gap_2()
                         .min_w_0()
+                        .when(!refs.is_empty(), |this| {
+                            // Names share at most half the line and each is cut
+                            // to its own width, so they never push the author,
+                            // age and id off the row.
+                            this.child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .min_w_0()
+                                    .max_w_1_2()
+                                    .overflow_hidden()
+                                    .children(refs),
+                            )
+                        })
                         .child(
                             div()
-                                .id(identity::row_subject(&entry.comparison_id()))
+                                .id(identity::row_meta(&entry.comparison_id()))
                                 .test_support()
-                                .aria_label(entry.subject().to_owned())
+                                .aria_label(meta.clone())
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .child(entry.subject().to_owned()),
-                        )
-                        .children(refs),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} · {} · {}",
-                            entry.short_oid(),
-                            entry.author(),
-                            entry.authored_at()
-                        )),
+                                .text_color(theme.muted_foreground)
+                                .child(meta),
+                        ),
                 ),
         )
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {

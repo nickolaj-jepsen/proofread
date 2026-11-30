@@ -26,6 +26,7 @@ use crate::{MAX_TEXT_SIDE_BYTES, commit_comparison_id};
 /// either source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitMetadata {
+    id: String,
     short_id: String,
     author: String,
     authored_at: String,
@@ -34,6 +35,11 @@ pub struct CommitMetadata {
 }
 
 impl CommitMetadata {
+    /// The whole commit identity.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// The abbreviated commit identity.
     pub fn short_id(&self) -> &str {
         &self.short_id
@@ -449,6 +455,7 @@ fn metadata_of(commit: &git2::Commit<'_>, oid: git2::Oid) -> CommitMetadata {
     let author = commit.author();
     let when = author.when();
     CommitMetadata {
+        id: oid.to_string(),
         short_id: short(&oid.to_string()),
         author: author.name().unwrap_or("unknown author").to_owned(),
         authored_at: format_timestamp(when.seconds(), when.offset_minutes()),

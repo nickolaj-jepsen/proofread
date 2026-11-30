@@ -95,3 +95,9 @@ pub fn follow_subject(oid: &str) -> ElementId {
 pub fn row_subject(id: &ComparisonId) -> ElementId {
     ElementId::Name(format!("proofread-row-subject/{}", id.as_str()).into())
 }
+
+/// The identity of the second line of one history row: its author, age and
+/// short id.
+pub fn row_meta(id: &ComparisonId) -> ElementId {
+    ElementId::Name(format!("proofread-row-meta/{}", id.as_str()).into())
+}

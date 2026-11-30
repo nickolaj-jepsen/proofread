@@ -7,6 +7,7 @@
 mod actions;
 mod analyzers;
 mod branch;
+mod clock;
 mod close_guard;
 mod coverage;
 mod detail;
@@ -32,6 +33,7 @@ mod theme;
 mod tools;
 mod view;
 
+pub use clock::Clock;
 pub use proofread_extensions::ExtensionSources;
 pub use state::StateStore;
 pub use view::Proofread;
