@@ -40,6 +40,16 @@ The access token is one file per provider under `accounts/` in the data director
 
 [docs/plugins/](docs/plugins/README.md) is the contract reference for plugin authors: every contribution kind (forge provider, comparison tool, review groups, file filter, finding action, background analyzer, handoff format), its versioned request and answer schemas, what the host refuses and what the reviewer then sees, what a plugin can never do, how plugins compose, [how contracts are versioned](docs/plugins/versioning.md), and a runnable example package for each kind with the commands to run it. A test fails when a page and the host disagree.
 
+## The window
+
+The window has a title bar and three regions, each with one purpose ([the decision](docs/adr/0001-window-regions.md)):
+
+- The **repository sidebar** (left) chooses what history the commit list shows. Its Repository section lists **All commits**, the repository's local branches (the checked-out one says so), its **Remotes** (open one with a click or Right to list its cached branches), and its **Worktrees**. Choosing a row shows that history in the list column and marks the row selected; it checks nothing out and leaves the repository untouched (**Check out…** in the title bar is the one command that switches branches). Up, Down, Home and End move through the rows, Enter chooses, Right and Left open and close a remote.
+- The **list column** (middle) lists what is being chosen from: the commits, and while a branch review or pull request is open, its changed files.
+- The **main area** (right) shows what was chosen: today the commit's or review's details and diff.
+
+The title bar holds the repository's name (a button that switches repository), the sidebar control, the commands and **Plugins…**. Ctrl-B, or the control at the left of the title bar, hides and shows the sidebar. Dragging a divider resizes the regions beside it. The sidebar's width and whether it is hidden, and the list column's width, are remembered across restarts. Tab moves the keyboard between the three regions, which each show a ring while they hold it. The smallest window (50 rem wide, 30 rem tall at the base font) keeps all three side by side, and the window never scrolls as a whole.
+
 ## Read a branch review
 
 **Compare…** (Ctrl-Shift-D) reviews a feature branch against a target without checking either out; **Open pull request** reads a GitHub pull request in the same reader. A pull request of up to 300 files opens from its link: GitHub's comparison lists its changed files on its first page, no more than 300, and says nothing when it cut the list, so Proofread checks the list against the pull request's own count. When the list is shorter than that count the review is refused as too large, naming both numbers; when exactly 300 files are listed for revisions the pull request no longer has, the review opens and says near the file list that it may be cut off at 300. A pull request of more than 40 files lists every file at once and reads a file's content when you open it (a file that cannot be read says why and stays listed); one over 300 files says in words that it cannot be opened in full, with the limit and its file count. The changed files are the navigator and the selected file's diff is the working view. In a window too narrow to keep the list beside a diff of useful width, the list gives up its column and the same files are one command away.
@@ -59,7 +69,7 @@ The access token is one file per provider under `accounts/` in the data director
 | Ctrl-Shift-H | Show or hide the feature's commits, or the pull request's description and then its commits (the **Context** button in the header does the same) |
 | Ctrl-Shift-T | Switch between the merge base and tip to tip |
 
-The title bar keeps every command reachable at every width. Below 60 rem (the 40 rem minimum window included) **Open pull request**, **Open sample review**, **Compare branches** and **Check out branch** share one **Commands…** button whose chooser names each by task and key; the breadcrumb (with **Inspect ref…** and **Stop**), the source choice and **Plugins…** stay on the bar, and nothing is clipped or drawn over another control.
+The title bar keeps every command reachable at every width. Below 60 rem (the 50 rem minimum window included) **Open pull request**, **Open sample review**, **Compare branches** and **Check out branch** share one **Commands…** button whose chooser names each by task and key; the repository's name (which switches repository), the sidebar control, the source choice and **Plugins…** stay on the bar, and nothing is clipped or drawn over another control.
 
 ### Narrow the file list with a plugin's filter
 
