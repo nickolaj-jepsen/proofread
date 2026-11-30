@@ -579,20 +579,36 @@ fn status(window: &Window) -> Option<String> {
     label_of(window, "proofread-analyzer-status")
 }
 
+thread_local! {
+    /// Whether the test last asked for the Findings tab (`show_draft`) and not
+    /// the Files tab (`show_files`). The Plugin runs view shares the list column
+    /// with both, so a look at the status line returns to the one chosen.
+    static FINDINGS_CHOSEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Return from the Plugin runs view to the tab the test last chose.
+fn back_to_chosen_tab(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    if FINDINGS_CHOSEN.get() {
+        show_draft(cx, handle);
+    } else {
+        show_files(cx, handle);
+    }
+}
+
 /// What the view's line says, read as a reviewer does: open the Plugin runs
-/// view, look, and return to the Files tab.
+/// view, look, and return to the tab that was chosen before.
 fn status_line(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
     support::run_command_via(cx, handle, "plugin runs");
     settle_frames(cx, handle);
     let said = cx
         .update_window(handle, |_, window, _| status(window))
         .unwrap();
-    show_files(cx, handle);
+    back_to_chosen_tab(cx, handle);
     said
 }
 
 /// Wait until the view's line says `part`, looking at the view as a reviewer
-/// does, and then return to the Files tab.
+/// does, and then return to the tab that was chosen before.
 fn wait_for_status(cx: &mut TestAppContext, handle: AnyWindowHandle, part: &'static str) {
     let shown = cx
         .update_window(handle, |_, window, _| {
@@ -605,11 +621,12 @@ fn wait_for_status(cx: &mut TestAppContext, handle: AnyWindowHandle, part: &'sta
     settle_until(cx, handle, |window| {
         status(window).is_some_and(|text| text.contains(part))
     });
-    show_files(cx, handle);
+    back_to_chosen_tab(cx, handle);
 }
 
 /// Show the findings: open the Findings tab, as a reviewer does.
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    FINDINGS_CHOSEN.set(true);
     cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
         .unwrap();
     settle_until(cx, handle, |window| {
@@ -619,12 +636,19 @@ fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 
 /// Open the Files tab, where the coverage total and the file rows are.
 fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    FINDINGS_CHOSEN.set(false);
     cx.update_window(handle, |_, window, cx| support::show_files_tab(window, cx))
         .unwrap();
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-file-list").is_some()
-            || window.try_find("proofread-files-coverage").is_some()
-    });
+    // With coverage Off the Files tab has no footer to wait for, so wait for
+    // the other views of the column to be gone.
+    settle_until(cx, handle, |window| !another_view_is_showing(window));
+}
+
+/// Whether the list column shows the Findings tab or the Plugin runs view and
+/// not the Files tab.
+fn another_view_is_showing(window: &Window) -> bool {
+    window.try_find("proofread-findings-tab").is_some()
+        || window.try_find("proofread-plugin-runs-tab").is_some()
 }
 
 /// Tick or untick a finding in Finish review's GitHub list, opening the panel to
@@ -696,6 +720,12 @@ fn remove_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
 }
 
 fn draft_rows(window: &Window) -> Vec<String> {
+    // Rows are read off the screen, so a test that reads them on another tab
+    // would see none and pass or fail for the wrong reason.
+    assert!(
+        window.try_find("proofread-findings-tab").is_some(),
+        "the Findings tab must be showing to read its rows"
+    );
     support::finding_rows(window)
         .into_iter()
         .map(|(_, label)| label)
@@ -768,6 +798,10 @@ fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &str) {
 }
 
 fn total(window: &Window) -> Option<String> {
+    assert!(
+        !another_view_is_showing(window),
+        "the Files tab must be showing to read its coverage total"
+    );
     label_of(window, "proofread-files-coverage")
 }
 
@@ -2410,7 +2444,7 @@ fn preview_undo(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 /// Inspect run `number`, preview its undo and confirm it, then go back to the
-/// Files tab.
+/// tab that was chosen before.
 fn undo_run(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
     inspect(cx, handle, number);
     preview_undo(cx, handle);
@@ -2418,7 +2452,7 @@ fn undo_run(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
     settle_until(cx, handle, |window| {
         window.try_find("proofread-inspect-undone/0").is_some()
     });
-    show_files(cx, handle);
+    back_to_chosen_tab(cx, handle);
 }
 
 fn edit_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, words: &str) {
@@ -3093,7 +3127,8 @@ fn undoing_a_run_reverses_its_update_and_its_withdrawal_and_leaves_other_runs_al
         assert!(label_of(window, "proofread-undo-nothing").is_some());
     })
     .unwrap();
-    show_files(cx, handle);
+    // Leave the preview without undoing run 1.
+    back_to_chosen_tab(cx, handle);
 
     undo_run(cx, handle, 2);
     cx.update_window(handle, |_, window, _| {
@@ -3195,6 +3230,11 @@ fn undo_works_after_an_update_a_restart_and_with_the_plugin_disabled(cx: &mut Te
     restarted
         .update_window(reopened, |_, window, _| {
             assert!(total(window).is_none_or(|text| !text.contains("Example analyzer")));
+        })
+        .unwrap();
+    show_draft(&mut restarted, reopened);
+    restarted
+        .update_window(reopened, |_, window, _| {
             assert!(draft_rows(window).is_empty(), "{:#?}", draft_rows(window));
         })
         .unwrap();
@@ -3312,7 +3352,7 @@ fn a_sent_finding_is_kept_by_an_undo_which_changes_nothing_on_github(cx: &mut Te
     settle_until(cx, handle, |window| {
         window.try_find("proofread-inspect-undone/0").is_some()
     });
-    show_files(cx, handle);
+    show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(row_with(window, "A TODO was added").is_some());
         assert!(
