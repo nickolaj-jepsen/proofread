@@ -34,6 +34,9 @@ pub const MAX_FINDING_CHARS: usize = 8_000;
 /// The most findings one draft may hold.
 pub const MAX_FINDINGS: usize = 200;
 
+/// The most places one draft keeps words that are not a finding yet for.
+pub const MAX_UNSAVED_PLACES: usize = 50;
+
 /// How many lines of context are kept on each side of an anchored line.
 pub(crate) const CONTEXT_LINES: usize = 2;
 
@@ -173,6 +176,26 @@ impl Side {
             _ => None,
         }
     }
+}
+
+/// Where words that are not a finding yet were being written.
+///
+/// A composer keeps what was typed in it with the draft, by the place it was
+/// open at, so the words are offered again the next time a composer opens there.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ComposerPlace {
+    /// A line of the file shown at `path`, on one side.
+    Line {
+        path: String,
+        side: Side,
+        line: usize,
+    },
+    /// A file, by the path it is shown at.
+    File { path: String },
+    /// The whole change.
+    Change,
+    /// New words for a finding that is already kept.
+    Finding(FindingId),
 }
 
 /// The comparison a finding was written against, exactly as it was pinned.
@@ -591,6 +614,9 @@ pub struct ReviewDraft {
     /// The `(plugin, key)` of every finding a plugin ever contributed here, kept
     /// after the finding is removed.
     contributed: Vec<(String, String)>,
+    /// Words typed in a composer and not saved as a finding, by the place they
+    /// were written at. Only discarding, or saving them, removes them.
+    unsaved: Vec<(ComposerPlace, String)>,
 }
 
 impl ReviewDraft {
@@ -611,6 +637,7 @@ impl ReviewDraft {
             next_run: 1,
             runs: Vec::new(),
             contributed: Vec::new(),
+            unsaved: Vec::new(),
         }
     }
 
@@ -939,6 +966,8 @@ impl ReviewDraft {
             left.remove(id);
         }
         self.send_again.remove(id);
+        self.unsaved
+            .retain(|(place, _)| place != &ComposerPlace::Finding(id.clone()));
         Some(self.findings.remove(index))
     }
 
@@ -1054,6 +1083,66 @@ impl ReviewDraft {
             self.summaries.insert(destination, text);
         }
         Ok(())
+    }
+
+    /// The words kept for `place` that were never saved as a finding.
+    pub fn unsaved(&self, place: &ComposerPlace) -> Option<&str> {
+        self.unsaved
+            .iter()
+            .find(|(held, _)| held == place)
+            .map(|(_, text)| text.as_str())
+    }
+
+    /// Every place that holds unsaved words, with them, oldest first.
+    pub fn unsaved_places(&self) -> impl Iterator<Item = (&ComposerPlace, &str)> {
+        self.unsaved
+            .iter()
+            .map(|(place, text)| (place, text.as_str()))
+    }
+
+    /// Keep the words typed at `place`. Words of nothing but space are none, so
+    /// the place holds nothing. Only [`Self::discard_unsaved`] and saving the
+    /// words as a finding take them away.
+    pub fn keep_unsaved(
+        &mut self,
+        place: ComposerPlace,
+        text: impl Into<String>,
+    ) -> Result<(), DraftError> {
+        let text = text.into();
+        if text.trim().is_empty() {
+            self.discard_unsaved(&place);
+            return Ok(());
+        }
+        if text.chars().count() > MAX_SUMMARY_CHARS {
+            return Err(DraftError::TooLong);
+        }
+        if let Some(held) = self.unsaved.iter_mut().find(|(held, _)| *held == place) {
+            held.1 = text;
+            return Ok(());
+        }
+        if self.unsaved.len() >= MAX_UNSAVED_PLACES {
+            return Err(DraftError::Full);
+        }
+        self.unsaved.push((place, text));
+        Ok(())
+    }
+
+    /// Throw away the words kept for `place`.
+    pub fn discard_unsaved(&mut self, place: &ComposerPlace) {
+        self.unsaved.retain(|(held, _)| held != place);
+    }
+
+    /// Bring back unsaved words as they were written down. A place that names a
+    /// finding the draft no longer holds is dropped.
+    pub fn restore_unsaved(&mut self, kept: impl IntoIterator<Item = (ComposerPlace, String)>) {
+        for (place, text) in kept {
+            if let ComposerPlace::Finding(id) = &place
+                && self.finding(id).is_none()
+            {
+                continue;
+            }
+            let _ = self.keep_unsaved(place, text);
+        }
     }
 
     /// What the reviewer left out of each destination, for writing the draft
@@ -1680,6 +1769,95 @@ mod tests {
         held.hold(unsure.clone(), Delivery::Sent);
         held.hold(unsure.clone(), Delivery::NotConfirmed);
         assert_eq!(held.of(&unsure), Some(Delivery::Sent));
+    }
+
+    #[test]
+    fn words_not_yet_saved_are_kept_per_place_until_discarded() {
+        let mut draft = draft();
+        let line = ComposerPlace::Line {
+            path: "src/a.txt".into(),
+            side: Side::Modified,
+            line: 3,
+        };
+        let file = ComposerPlace::File {
+            path: "src/a.txt".into(),
+        };
+        assert_eq!(draft.unsaved(&line), None);
+
+        draft.keep_unsaved(line.clone(), "half a thought").unwrap();
+        draft.keep_unsaved(file.clone(), "about the file").unwrap();
+        draft
+            .keep_unsaved(ComposerPlace::Change, "overall")
+            .unwrap();
+        assert_eq!(draft.unsaved(&line), Some("half a thought"));
+        assert_eq!(draft.unsaved(&file), Some("about the file"));
+        assert_eq!(draft.unsaved(&ComposerPlace::Change), Some("overall"));
+        assert_eq!(draft.unsaved_places().count(), 3);
+        assert!(
+            draft.findings().is_empty(),
+            "words not saved are no finding"
+        );
+
+        // A place holds one text: keeping again replaces it.
+        draft.keep_unsaved(line.clone(), "a whole thought").unwrap();
+        assert_eq!(draft.unsaved(&line), Some("a whole thought"));
+        assert_eq!(draft.unsaved_places().count(), 3);
+
+        // Words of nothing but space are no words: the place holds nothing.
+        draft.keep_unsaved(file.clone(), " \n ").unwrap();
+        assert_eq!(draft.unsaved(&file), None);
+
+        draft.discard_unsaved(&line);
+        assert_eq!(draft.unsaved(&line), None);
+        assert_eq!(draft.unsaved_places().count(), 1);
+    }
+
+    #[test]
+    fn unsaved_words_are_bounded_and_the_edit_of_a_removed_finding_goes_with_it() {
+        let mut draft = draft();
+        let long = "x".repeat(MAX_SUMMARY_CHARS + 1);
+        assert_eq!(
+            draft.keep_unsaved(ComposerPlace::Change, long),
+            Err(DraftError::TooLong)
+        );
+        for line in 1..=MAX_UNSAVED_PLACES {
+            draft
+                .keep_unsaved(
+                    ComposerPlace::Line {
+                        path: "f".into(),
+                        side: Side::Modified,
+                        line,
+                    },
+                    "w",
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            draft.keep_unsaved(ComposerPlace::Change, "one more"),
+            Err(DraftError::Full)
+        );
+        // A place that already holds words may always be rewritten.
+        draft
+            .keep_unsaved(
+                ComposerPlace::Line {
+                    path: "f".into(),
+                    side: Side::Modified,
+                    line: 1,
+                },
+                "again",
+            )
+            .unwrap();
+
+        let target =
+            FindingTarget::line(&comparison(), &FileId::new("src/a.txt"), Side::Modified, 3)
+                .unwrap();
+        let mut other = self::draft();
+        let id = other.add("kept", context(), target).unwrap();
+        other
+            .keep_unsaved(ComposerPlace::Finding(id.clone()), "a new wording")
+            .unwrap();
+        other.remove(&id);
+        assert_eq!(other.unsaved_places().count(), 0);
     }
 
     #[test]

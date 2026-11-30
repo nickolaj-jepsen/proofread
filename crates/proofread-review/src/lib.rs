@@ -47,9 +47,9 @@ pub use coverage::{
     MAX_HOLDS, MAX_MARKS, ReviewCoverage, Reviewed, SideIdentity, SourceCount,
 };
 pub use draft::{
-    ComparisonContext, Delivered, Delivery, Destination, DraftError, FileContext, Finding,
-    FindingOrigin, FindingTarget, Inclusion, LineContext, MAX_FINDING_CHARS, MAX_FINDINGS,
-    MAX_KEY_CHARS, MAX_SUMMARY_CHARS, ReviewDraft, Side,
+    ComparisonContext, ComposerPlace, Delivered, Delivery, Destination, DraftError, FileContext,
+    Finding, FindingOrigin, FindingTarget, Inclusion, LineContext, MAX_FINDING_CHARS, MAX_FINDINGS,
+    MAX_KEY_CHARS, MAX_SUMMARY_CHARS, MAX_UNSAVED_PLACES, ReviewDraft, Side,
 };
 pub use group::{
     GroupMember, GroupReference, REVIEW_GROUP_CONTRACT_VERSION, ReviewGroup, ReviewGroups,

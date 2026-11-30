@@ -22,9 +22,10 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 use proofread_review::{
-    Carried, CarriedPlace, ComparisonContext, ComparisonId, Destination, FileContext, FileId,
-    Finding, FindingId, FindingOrigin, FindingTarget, LineContext, MAX_KEY_CHARS, ReviewDraft,
-    ReviewKey, RunEffect, RunOutcome, RunRecord, RunUndone, Side, SnapshotId, UnmatchedReason,
+    Carried, CarriedPlace, ComparisonContext, ComparisonId, ComposerPlace, Destination,
+    FileContext, FileId, Finding, FindingId, FindingOrigin, FindingTarget, LineContext,
+    MAX_KEY_CHARS, ReviewDraft, ReviewKey, RunEffect, RunOutcome, RunRecord, RunUndone, Side,
+    SnapshotId, UnmatchedReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -142,6 +143,13 @@ impl DraftStore {
                 .filter_map(|value| serde_json::from_value::<RunField>(value).ok())
                 .filter_map(RunField::into_record)
                 .collect(),
+        );
+        draft.restore_unsaved(
+            document
+                .unsaved
+                .into_iter()
+                .filter_map(|value| serde_json::from_value::<UnsavedField>(value).ok())
+                .filter_map(UnsavedField::into_entry),
         );
         draft.restore_submission(
             document.left_out.into_iter().filter_map(|(token, ids)| {
@@ -350,6 +358,77 @@ struct Document {
     /// the reviewer has since removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     contributed: Vec<[String; 2]>,
+    /// Words written in a composer and not saved as a finding, by place. Absent
+    /// until there are some. Parsed one by one, like the findings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsaved: Vec<serde_json::Value>,
+}
+
+/// The on-disk shape of words kept at one place.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UnsavedField {
+    /// `line`, `file`, `change` or `finding`.
+    place: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    side: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finding: Option<String>,
+    text: String,
+}
+
+impl UnsavedField {
+    fn of(place: &ComposerPlace, text: &str) -> Self {
+        let mut field = Self {
+            place: String::new(),
+            path: None,
+            side: None,
+            line: None,
+            finding: None,
+            text: text.to_owned(),
+        };
+        match place {
+            ComposerPlace::Line { path, side, line } => {
+                field.place = "line".to_owned();
+                field.path = Some(path.clone());
+                field.side = Some(side.token().to_owned());
+                field.line = Some(*line);
+            }
+            ComposerPlace::File { path } => {
+                field.place = "file".to_owned();
+                field.path = Some(path.clone());
+            }
+            ComposerPlace::Change => field.place = "change".to_owned(),
+            ComposerPlace::Finding(id) => {
+                field.place = "finding".to_owned();
+                field.finding = Some(id.as_str().to_owned());
+            }
+            _ => {}
+        }
+        field
+    }
+
+    fn into_entry(self) -> Option<(ComposerPlace, String)> {
+        let path = |path: Option<String>| path.filter(|path| bounded_field(path));
+        let place = match self.place.as_str() {
+            "line" => ComposerPlace::Line {
+                path: path(self.path)?,
+                side: Side::from_token(self.side.as_deref()?)?,
+                line: self.line.filter(|line| *line > 0)?,
+            },
+            "file" => ComposerPlace::File {
+                path: path(self.path)?,
+            },
+            "change" => ComposerPlace::Change,
+            "finding" => ComposerPlace::Finding(FindingId::new(self.finding?)),
+            _ => return None,
+        };
+        Some((place, self.text))
+    }
 }
 
 fn first_run() -> u64 {
@@ -737,6 +816,12 @@ impl Document {
             contributed: draft
                 .saved_contributions()
                 .map(|(plugin, key)| [plugin.to_owned(), key.to_owned()])
+                .collect(),
+            unsaved: draft
+                .unsaved_places()
+                .filter_map(|(place, text)| {
+                    serde_json::to_value(UnsavedField::of(place, text)).ok()
+                })
                 .collect(),
         }
     }
@@ -1662,6 +1747,76 @@ mod tests {
         assert_eq!(value["summaries"]["handoff"], "Outcome");
         assert!(value.get("selections").is_none());
         assert_eq!(value["findings"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn words_not_saved_as_a_finding_survive_a_restart_by_place() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = draft("main..topic");
+        let finding = saved.findings()[0].id().clone();
+        let line = ComposerPlace::Line {
+            path: "new.txt".into(),
+            side: Side::Original,
+            line: 2,
+        };
+        saved.keep_unsaved(line.clone(), "half a\nthought").unwrap();
+        saved
+            .keep_unsaved(
+                ComposerPlace::File {
+                    path: "new.txt".into(),
+                },
+                "file words",
+            )
+            .unwrap();
+        saved
+            .keep_unsaved(ComposerPlace::Change, "whole change words")
+            .unwrap();
+        saved
+            .keep_unsaved(ComposerPlace::Finding(finding.clone()), "a new wording")
+            .unwrap();
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+
+        let loaded = store.load(&saved.key());
+        assert_eq!(loaded, saved);
+        assert_eq!(loaded.unsaved(&line), Some("half a\nthought"));
+        assert_eq!(
+            loaded.unsaved(&ComposerPlace::Change),
+            Some("whole change words")
+        );
+        assert_eq!(
+            loaded.unsaved(&ComposerPlace::Finding(finding)),
+            Some("a new wording")
+        );
+
+        // The version is not raised, and a draft with no such words writes no key.
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(only_file(&dir)).unwrap()).unwrap();
+        assert_eq!(value["version"], 1);
+        let plain = draft("other");
+        store.save(&plain).unwrap();
+        let text = std::fs::read_dir(dir.path().join("drafts"))
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .find(|text| text.contains("\"other\""))
+            .unwrap();
+        assert!(!text.contains("unsaved"), "{text}");
+
+        // One entry this build cannot read costs only itself.
+        let path = store.file(&saved.key());
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        value["unsaved"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"place": "somewhere-else", "text": "lost"}));
+        value["unsaved"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"place": "finding", "finding": "finding-99", "text": "gone"}));
+        std::fs::write(&path, value.to_string()).unwrap();
+        let tolerant = store.load(&saved.key());
+        assert_eq!(tolerant.unsaved_places().count(), 4);
     }
 
     #[test]
