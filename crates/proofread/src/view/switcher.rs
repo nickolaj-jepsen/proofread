@@ -274,6 +274,9 @@ impl Proofread {
     /// Close what belonged to the review on screen: the dialogs over it, the
     /// work in flight for it and what the window says about it.
     fn end_review_surfaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Words typed in a composer are kept with the draft of the review being
+        // left, which is about to be replaced.
+        self.keep_composer_words(cx);
         self.picker = None;
         self.account = None;
         window.close_all_dialogs(cx);

@@ -2584,4 +2584,72 @@ mod composer {
         .expect("scrolled along");
         assert_ne!(top(cx), at_first, "the diff scrolled to keep up");
     }
+
+    #[gpui_kit::test]
+    fn a_review_update_waits_while_a_composer_is_open_and_goes_ahead_once_it_is_closed(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let (handle, fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "Half a thought");
+        let pinned = cx
+            .update_window(handle, |_, window, _| {
+                label_of(window, "proofread-branch-feature")
+            })
+            .expect("the pinned feature");
+        let mut files = TOPIC_FILES.to_vec();
+        files[0] = ("src/lib.rs", b"changed by someone else\n");
+        push_to_topic(&fixture, &files, "A newer commit");
+        tick(cx, handle);
+        settle_until(cx, handle, |window, _| notice_of(window).is_some());
+
+        press(cx, handle, "ctrl-shift-u");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                notice_of(window).as_deref(),
+                Some(
+                    "Close the finding you are writing before updating the review. Esc keeps \
+                     what you typed: nothing is lost."
+                ),
+                "the update says why it waits"
+            );
+            assert_eq!(label_of(window, "proofread-branch-feature"), pinned);
+            assert_eq!(input_of(window).as_deref(), Some("Half a thought"));
+        })
+        .expect("the update waited");
+
+        // Closed, the words are kept and the update goes ahead.
+        press(cx, handle, "escape");
+        press(cx, handle, "ctrl-shift-u");
+        settle_until(cx, handle, |window, _| {
+            window.try_find("proofread-update-summary").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert_ne!(label_of(window, "proofread-branch-feature"), pinned);
+        })
+        .expect("updated");
+        let text = std::fs::read_to_string(&data.drafts()[0]).expect("the draft");
+        assert!(
+            text.contains("Half a thought"),
+            "the words are still kept with the draft after the update"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn leaving_the_review_with_a_composer_open_keeps_its_words_with_the_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let data = Data::new();
+        let (handle, _fixture) = reading(cx, &data);
+        press(cx, handle, "c");
+        write(cx, handle, "Half a thought");
+        assert!(data.drafts().is_empty(), "nothing is on disk while typing");
+        support::run_command_via(cx, handle, "back to the repository");
+        cx.run_until_parked();
+        let drafts = data.drafts();
+        assert_eq!(drafts.len(), 1, "the words reached the review's draft");
+        let text = std::fs::read_to_string(&drafts[0]).expect("the draft");
+        assert!(text.contains("Half a thought"), "{text}");
+    }
 }
