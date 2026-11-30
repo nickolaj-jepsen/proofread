@@ -1,6 +1,6 @@
 # Background analyzers
 
-**Purpose.** An analyzer reads **one comparison** and answers with findings and coverage marks, in the background, so useful local work (a lint, a rule, a checklist) does not need every item accepted by hand. Only the reviewer starts a run (**Run <title>**, Ctrl-Alt-A, or the Analyzers button of the draft); the reviewer keeps working meanwhile. Everything an analyzer adds is private, attributed to the plugin and the run, in the selection like any finding of the reviewer (who can leave it out of a destination), and can be inspected and **undone as one run**.
+**Purpose.** An analyzer reads **one comparison** and answers with findings and coverage marks, in the background, so useful local work (a lint, a rule, a checklist) does not need every item accepted by hand. Only the reviewer starts a run (**Run <title>** in the Plugin runs view of the list column, which the palette's Run an analyzer… opens); the reviewer keeps working meanwhile. Everything an analyzer adds is private, attributed to the plugin and the run, in the selection like any finding of the reviewer (who can leave it out of a destination), and can be inspected and **undone as one run**.
 
 **Registration and element.**
 

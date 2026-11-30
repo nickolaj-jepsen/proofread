@@ -26,8 +26,8 @@
 //!
 //! # Starting a run
 //!
-//! Only the reviewer starts a run, with the *Run `<title>`* command (Ctrl+Alt+A,
-//! the Analyzers button of the draft panel). A run is one request to one
+//! Only the reviewer starts a run, with the *Run `<title>`* button of the Plugin
+//! runs view in the list column. A run is one request to one
 //! analyzer about one comparison of one review; it proceeds in the background
 //! and the reviewer keeps working. A plugin is offered only while it is loaded:
 //! bundled plugins always, manually installed ones once approved, none after
