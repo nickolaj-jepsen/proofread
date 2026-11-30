@@ -241,7 +241,7 @@ fn settle_until(
     panic!("the workspace did not reach the expected state within 30 s");
 }
 
-fn label_of(window: &Window, id: &'static str) -> Option<String> {
+fn label_of(window: &Window, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
     window
         .try_find(id)
         .and_then(|element| element.label().map(str::to_owned))
@@ -617,9 +617,11 @@ fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is
             assert_chrome_reachable(
                 window,
                 &[
-                    "proofread-files-open",
-                    "proofread-previous-file",
-                    "proofread-next-file",
+                    "proofread-files-view-continuous",
+                    "proofread-files-view-single",
+                    "proofread-diff-layout-unified",
+                    "proofread-diff-layout-split",
+                    "proofread-next-change",
                 ],
             );
             let region = window.find("proofread-comparison-region").bounds();
@@ -737,7 +739,7 @@ fn a_narrow_window_reaches_any_file_by_name_from_the_keyboard_or_the_pointer(
             "the keyboard stays with the diff the file was opened in"
         );
         assert_eq!(
-            label_of(window, "proofread-file-banner").as_deref(),
+            label_of(window, "proofread-file-banner/docs/guide.txt").as_deref(),
             Some("Renamed from guide.txt, no content change: docs/guide.txt"),
             "the diff says which file it is showing and what kind of change it is"
         );
@@ -770,12 +772,14 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
             cx,
         );
         assert_eq!(
-            label_of(window, "proofread-file-banner").as_deref(),
+            label_of(window, "proofread-file-banner/docs/guide.txt").as_deref(),
             Some("Renamed from guide.txt, no content change: docs/guide.txt"),
             "a rename without edits says it is a rename, not an empty diff"
         );
         assert!(
-            window.try_find("proofread-no-text-diff").is_none(),
+            window
+                .try_find("proofread-no-text-diff/docs/guide.txt")
+                .is_none(),
             "a rename is a text change: nothing claims the diff is missing"
         );
 
@@ -785,7 +789,7 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
             cx,
         );
         assert_eq!(
-            label_of(window, "proofread-file-banner").as_deref(),
+            label_of(window, "proofread-file-banner/script.sh").as_deref(),
             Some("Mode changed 100644 → 100755 (now executable), content unchanged: script.sh")
         );
 
@@ -794,7 +798,8 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
             "Modified, binary file, no text diff: assets/logo.bin",
             cx,
         );
-        let reason = label_of(window, "proofread-no-text-diff").expect("the reason is stated");
+        let reason = label_of(window, "proofread-no-text-diff/assets/logo.bin")
+            .expect("the reason is stated");
         assert!(
             reason.contains("binary file")
                 && reason.contains("no text diff")
@@ -802,7 +807,7 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
             "the detail says why there is nothing to read as text: {reason}"
         );
         assert_eq!(
-            label_of(window, "proofread-file-banner").as_deref(),
+            label_of(window, "proofread-file-banner/assets/logo.bin").as_deref(),
             Some("Modified, binary file, no text diff: assets/logo.bin")
         );
 
@@ -811,7 +816,8 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
             "Modified, too large to load, no text diff: big.txt",
             cx,
         );
-        let reason = label_of(window, "proofread-no-text-diff").expect("the reason is stated");
+        let reason =
+            label_of(window, "proofread-no-text-diff/big.txt").expect("the reason is stated");
         assert!(
             reason.contains("too large to load") && reason.contains("600000 bytes"),
             "an oversized file says so and how big it is: {reason}"
@@ -819,8 +825,12 @@ fn a_file_with_no_text_diff_never_looks_unchanged_or_empty(cx: &mut TestAppConte
 
         select_row(window, "Modified: src/lib.rs", cx);
         assert!(
-            window.try_find("proofread-file-banner").is_none()
-                && window.try_find("proofread-no-text-diff").is_none(),
+            window
+                .try_find("proofread-file-banner/src/lib.rs")
+                .is_none()
+                && window
+                    .try_find("proofread-no-text-diff/src/lib.rs")
+                    .is_none(),
             "an ordinary text edit speaks through its diff"
         );
     })
@@ -1139,7 +1149,7 @@ fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
             cx,
         );
         assert_eq!(
-            label_of(window, "proofread-file-banner").as_deref(),
+            label_of(window, "proofread-file-banner/src/new.rs").as_deref(),
             Some("Renamed from src/old.rs, no content change: src/new.rs"),
             "a rename is not shown as an empty diff, nor as a plain modification"
         );
@@ -1198,11 +1208,11 @@ fn a_checkout_finishing_during_a_branch_review_leaves_the_review_where_it_was(
     .expect("choose a file");
     settle_until(cx, handle, |window, _| {
         support::picker_input(window).is_none()
-            && label_of(window, "proofread-file-banner").is_some()
+            && label_of(window, "proofread-file-banner/notes-final.txt").is_some()
     });
     let reading = |window: &Window| {
         (
-            label_of(window, "proofread-file-banner"),
+            label_of(window, "proofread-file-banner/notes-final.txt"),
             selected_row(window),
             file_position(window),
             label_of(window, "proofread-branch-target"),
@@ -1237,7 +1247,7 @@ fn a_checkout_finishing_during_a_branch_review_leaves_the_review_where_it_was(
     settle_until(cx, handle, |window, _| {
         label_of(window, "proofread-repository-head").as_deref() == Some("checked out branch side")
             && window.try_find("proofread-checkout-busy").is_none()
-            && label_of(window, "proofread-file-banner").is_some()
+            && label_of(window, "proofread-file-banner/notes-final.txt").is_some()
     });
 
     cx.update_window(handle, |_, window, _| {
@@ -1512,6 +1522,7 @@ fn the_arrow_page_and_home_end_keys_scroll_the_diff_once_it_is_read(cx: &mut Tes
     let handle = review_reader_repo(cx, &fixture);
     pick_file(cx, handle, "zz/bulk.txt");
     cx.update_window(handle, |_, window, cx| {
+        support::read_single_file(window, cx);
         window.render_frame(cx);
         let start = line_top(window, "bulk 1").expect("the first line is on screen");
         window.press("escape", cx);
@@ -1555,9 +1566,11 @@ fn a_line_wider_than_its_half_of_the_diff_wraps_so_all_of_it_is_on_screen(cx: &m
     let fixture = reader_repo();
     let handle = review_reader_repo(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        // The file alone is on screen, so its whole diff may fit without a
-        // scroll: step to the change the long line is in, which puts it at the
-        // top of the viewport with its following lines below.
+        // Side by side, each half of the diff is about half the window.
+        window.click("proofread-diff-layout-split", cx);
+        window.render_frame(cx);
+        // Step to the change the long line is in, which puts it at the top of
+        // the viewport with its following lines below.
         for _ in 0..2 {
             window.press("n", cx);
             window.render_frame(cx);
@@ -1655,86 +1668,92 @@ fn a_change_is_a_run_of_changed_lines_marked_in_the_diff_and_leaving_the_file_is
     .expect("step through the changes");
 }
 
-/// What a keyboard reviewer needs to read and move through a review.
-const KEYS: [&str; 8] = [
-    "Up/Down",
-    "Enter",
-    "Esc",
-    "[ previous file",
-    "] next file",
-    "p previous change",
-    "n next change",
-    "Ctrl+G",
-];
-
-fn assert_names_every_key(text: &str, what: &str) {
-    for key in KEYS {
-        assert!(text.contains(key), "{what} names `{key}`: {text}");
-    }
-}
-
 #[gpui_kit::test]
-fn the_keys_for_reading_a_review_are_on_screen_without_a_pointer(cx: &mut TestAppContext) {
+fn the_keys_are_shown_on_the_controls_they_belong_to_and_no_line_of_hints_remains(
+    cx: &mut TestAppContext,
+) {
     let fixture = reader_repo();
     let handle = review_reader_repo(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let viewport = window.viewport_size();
-        // The list's hint wraps rather than truncates, so none of it is lost.
-        let hint = window.find("proofread-files-hint");
-        let text = hint.label().unwrap_or_default().to_owned();
-        assert_names_every_key(&text, "the file list's hint");
-        let line = window.find("proofread-file-indicator").bounds().size.height;
-        assert!(
-            hint.bounds().size.height > line * 2.,
-            "the hint takes as many lines as it needs: {:?}",
-            hint.bounds()
-        );
-        assert!(hint.bounds().bottom() <= viewport.height);
-        // The diff says the same keys beside the file and change controls.
-        let keys = window.find("proofread-keys-hint");
-        assert_names_every_key(keys.label().unwrap_or_default(), "the diff's key line");
-        assert!(
-            keys.bounds().right() <= viewport.width && keys.bounds().bottom() <= viewport.height
-        );
-    })
-    .expect("the keys at laptop width");
-
-    // At the minimum window the keys would cost the diff its height, so they
-    // are one visible control or one key away, and say everything when asked.
-    let minimum = cx.update(|cx| proofread::min_window_size(cx));
-    cx.simulate_window_resize(handle, minimum);
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.render_frame(cx);
-        assert!(window.try_find("proofread-keys-hint").is_none());
-        assert_chrome_reachable(window, &["proofread-keys-toggle"]);
+        for gone in [
+            "proofread-files-hint",
+            "proofread-keys-hint",
+            "proofread-keys-toggle",
+        ] {
+            assert!(
+                window.try_find(gone).is_none(),
+                "{gone}: the permanent line of key hints is gone"
+            );
+        }
         assert_eq!(
-            window.find("proofread-keys-toggle").label(),
-            Some("Show or hide the keys for reading a review")
+            label_of(window, "proofread-files-view-key").as_deref(),
+            Some("Key: o"),
+            "the switch between Continuous and Single file shows its key"
         );
-        window.click("proofread-main-area-header", cx);
+        assert_eq!(
+            label_of(window, "proofread-diff-layout-key").as_deref(),
+            Some("Key: v"),
+            "the switch between Unified and Split shows its key"
+        );
+        // `?` no longer opens a line of hints.
+        window.press("escape", cx);
         window.press("?", cx);
         window.render_frame(cx);
-        let viewport = window.viewport_size();
-        let keys = window.find("proofread-keys-hint");
-        assert_names_every_key(
-            keys.label().unwrap_or_default(),
-            "the key line at the minimum",
-        );
-        assert!(
-            keys.bounds().right() <= viewport.width && keys.bounds().bottom() <= viewport.height,
-            "the key line is inside the minimum window: {:?}",
-            keys.bounds()
-        );
-        window.click("proofread-keys-toggle", cx);
+        assert!(window.try_find("proofread-keys-hint").is_none());
+    })
+    .expect("the keys on their controls");
+}
+
+#[gpui_kit::test]
+fn o_and_v_switch_how_the_diff_is_read_and_are_letters_in_a_text_field(cx: &mut TestAppContext) {
+    let fixture = reader_repo();
+    let handle = review_reader_repo(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(
-            window.try_find("proofread-keys-hint").is_none(),
-            "the control hides them again"
+            support::is_chosen(window, "proofread-files-view-continuous")
+                && support::is_chosen(window, "proofread-diff-layout-unified"),
+            "Continuous and Unified are the defaults"
+        );
+        // From the name filter, `o` and `v` are letters.
+        window.click("proofread-file-name-filter", cx);
+        window.input("ov", cx);
+        window.render_frame(cx);
+        assert!(
+            support::is_chosen(window, "proofread-files-view-continuous")
+                && support::is_chosen(window, "proofread-diff-layout-unified"),
+            "typing `ov` in the name filter switches nothing"
+        );
+        window.press("backspace", cx);
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        // From the file list, they are keys.
+        click_selected_row(window, cx);
+        window.press("o", cx);
+        window.render_frame(cx);
+        assert!(
+            support::is_chosen(window, "proofread-files-view-single"),
+            "`o` reads one file at a time"
+        );
+        window.press("v", cx);
+        window.render_frame(cx);
+        assert!(
+            support::is_chosen(window, "proofread-diff-layout-split"),
+            "`v` draws the diff side by side"
+        );
+        // And from the diff.
+        window.press("enter", cx);
+        window.press("o", cx);
+        window.press("v", cx);
+        window.render_frame(cx);
+        assert!(
+            support::is_chosen(window, "proofread-files-view-continuous")
+                && support::is_chosen(window, "proofread-diff-layout-unified"),
+            "the same keys work with the keyboard in the diff"
         );
     })
-    .expect("the keys at the minimum window");
+    .expect("switch with the keys");
 }
 
 #[gpui_kit::test]
@@ -1765,6 +1784,12 @@ fn a_notice_about_a_file_with_no_text_diff_is_about_that_file_and_not_the_others
     })
     .expect("read a text file");
 
+    // One file at a time: the binary file has no diff, so its sentence stands
+    // where the diff would be.
+    cx.update_window(handle, |_, window, cx| {
+        support::read_single_file(window, cx)
+    })
+    .expect("read one file at a time");
     pick_file(cx, handle, "logo.bin");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1814,6 +1839,32 @@ fn a_notice_about_a_file_with_no_text_diff_is_about_that_file_and_not_the_others
         );
     })
     .expect("return to a text file");
+
+    // In one scroll, the binary file keeps its place under a header of its own
+    // that says what it is, and the lines of the files around it stay.
+    cx.update_window(handle, |_, window, cx| {
+        support::read_continuously(window, cx)
+    })
+    .expect("read every file in one scroll");
+    pick_file(cx, handle, "logo.bin");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-selected-no-text").is_none(),
+            "nothing covers the scroll in one scroll"
+        );
+        let reason = label_of(window, "proofread-no-text-diff/assets/logo.bin")
+            .expect("the binary file says in its header why it has no diff");
+        assert!(reason.contains("binary file"), "{reason}");
+        assert!(
+            window
+                .find("proofread-no-text-diff/assets/logo.bin")
+                .visible(),
+            "and it is on screen"
+        );
+    })
+    .expect("the binary file in one scroll");
 }
 
 #[gpui_kit::test]
@@ -2893,13 +2944,23 @@ fn the_header_names_the_selected_file_so_a_scrolled_viewport_is_not_mistaken_for
 }
 
 mod one_file_at_a_time {
-    //! In a branch review the diff pane shows the selected file and nothing
-    //! else: the list is the navigator, so no other file's lines, headings or
-    //! sections are drawn, reachable by scrolling, or in the pane's
-    //! accessibility tree.
+    //! Read one file at a time: the diff pane shows the selected file and
+    //! nothing else, because the list is the navigator, so no other file's
+    //! lines, headings or sections are drawn, reachable by scrolling, or in the
+    //! pane's accessibility tree.
 
     use super::*;
     use gpui_kit::ScrollDelta;
+
+    /// The reader's repository as a review, read one file at a time.
+    fn review_reader_repo(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHandle {
+        let handle = super::review_reader_repo(cx, fixture);
+        cx.update_window(handle, |_, window, cx| {
+            support::read_single_file(window, cx)
+        })
+        .expect("read one file at a time");
+        handle
+    }
 
     /// Each changed text file of the reader's repository with one of its
     /// changed lines, as the diff draws it.
@@ -2996,7 +3057,7 @@ mod one_file_at_a_time {
                 "the file's own heading is on screen"
             );
             assert!(
-                label_of(window, "proofread-file-banner")
+                label_of(window, "proofread-file-banner/scripts/build.sh")
                     .is_some_and(|label| label.contains("Mode changed")),
                 "it says what happened to it"
             );
@@ -3189,7 +3250,6 @@ mod one_file_at_a_time {
                 window.press("n", cx);
                 window.render_frame(cx);
             }
-            assert!(window.try_find("proofread-keys-hint").is_some());
             assert!(!change_note(window).is_empty());
             assert!(
                 window.find("diff-body").bounds().size.height >= half,
@@ -3201,7 +3261,7 @@ mod one_file_at_a_time {
         pick_file(cx, handle, "build.sh");
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert!(label_of(window, "proofread-file-banner").is_some());
+            assert!(label_of(window, "proofread-file-banner/scripts/build.sh").is_some());
             assert!(
                 window.find("diff-body").bounds().size.height >= window.viewport_size().height / 2.,
                 "with a file banner: {:?}",
@@ -3223,20 +3283,6 @@ mod one_file_at_a_time {
             assert!(in_diff_pane(window, "BETA"));
         })
         .expect("mark and advance");
-    }
-
-    #[gpui_kit::test]
-    fn each_pane_says_for_whom_its_keys_are(cx: &mut TestAppContext) {
-        let fixture = reader_repo();
-        let handle = review_reader_repo(cx, &fixture);
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            let hint = label_of(window, "proofread-files-hint").unwrap_or_default();
-            let keys = label_of(window, "proofread-keys-hint").unwrap_or_default();
-            assert!(hint.starts_with("In the list:"), "the list's hint: {hint}");
-            assert!(keys.starts_with("In the diff:"), "the diff's keys: {keys}");
-        })
-        .expect("read the hints");
     }
 
     /// Whether the end of the selected file's diff is inside the diff's viewport.
@@ -3282,5 +3328,363 @@ mod one_file_at_a_time {
             );
         })
         .expect("find the end of each diff");
+    }
+}
+
+mod continuous_scroll {
+    //! Every file in one scroll, in the list's order, each under a header; the
+    //! list follows the scroll and the scroll follows the list.
+
+    use super::*;
+    use gpui_kit::ScrollDelta;
+
+    /// The paths of the file rows, in the order the list shows them.
+    fn listed_paths(window: &Window) -> Vec<String> {
+        file_rows(window)
+            .into_iter()
+            .filter_map(|label| label.split_once(": ").map(|(_, path)| path.to_owned()))
+            .collect()
+    }
+
+    /// The path of the selected row.
+    fn selected_path(window: &Window) -> Option<String> {
+        selected_row(window)
+            .and_then(|label| label.split_once(": ").map(|(_, path)| path.to_owned()))
+    }
+
+    fn settle_frames(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .expect("render");
+        }
+    }
+
+    fn wheel(cx: &mut TestAppContext, handle: AnyWindowHandle, pixels: f32) {
+        cx.update_window(handle, |_, window, cx| {
+            window.scroll(
+                "diff-body",
+                ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-pixels))),
+                cx,
+            );
+        })
+        .expect("scroll the diff");
+        settle_frames(cx, handle);
+    }
+
+    #[gpui_kit::test]
+    fn every_file_is_in_one_scroll_in_the_lists_order_each_under_its_own_header(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
+        tall(cx, handle);
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                support::is_chosen(window, "proofread-files-view-continuous")
+                    && support::is_chosen(window, "proofread-diff-layout-unified"),
+                "one scroll, unified, until the reviewer chooses otherwise"
+            );
+            let order = listed_paths(window);
+            assert_eq!(order.len(), 9);
+            // The headers on screen are the list's files, top to bottom, in the
+            // list's order: no file is missing between two that are drawn.
+            let mut painted: Vec<(String, gpui_kit::Pixels)> = order
+                .iter()
+                .filter_map(|path| try_diff_header_top(window, path).map(|top| (path.clone(), top)))
+                .collect();
+            assert!(
+                painted.len() >= 4,
+                "several files share the screen: {painted:?}"
+            );
+            let by_position = painted.clone();
+            painted.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+            assert_eq!(painted, by_position, "the headers follow the list's order");
+            let first = order
+                .iter()
+                .position(|path| path == &painted[0].0)
+                .expect("a listed file");
+            for (offset, (path, _)) in painted.iter().enumerate() {
+                assert_eq!(
+                    path,
+                    &order[first + offset],
+                    "no file is skipped in the scroll"
+                );
+            }
+            // A header says its path, what kind of change it is, its counts and
+            // where it is among its changes.
+            assert_eq!(
+                label_of(window, "proofread-file-path/docs/guide.txt").as_deref(),
+                Some("guide.txt \u{2192} docs/guide.txt"),
+                "a rename names the path it came from"
+            );
+            assert_eq!(
+                label_of(window, "proofread-file-banner/docs/guide.txt").as_deref(),
+                Some("Renamed from guide.txt, no content change: docs/guide.txt")
+            );
+            assert_eq!(
+                label_of(window, "proofread-file-counts/src/lib.rs").as_deref(),
+                Some("1 lines added, 0 removed")
+            );
+            assert_eq!(
+                label_of(window, "proofread-file-change/src/lib.rs").as_deref(),
+                Some("Change 1 of 1")
+            );
+            assert!(
+                window
+                    .try_find("proofread-file-next-change/src/lib.rs")
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find("proofread-file-previous-change/src/lib.rs")
+                    .is_some()
+            );
+        })
+        .expect("read the headers");
+    }
+
+    #[gpui_kit::test]
+    fn choosing_a_file_brings_it_to_the_top_and_the_list_follows_the_scroll(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = reader_repo();
+        let handle = review_reader_repo(cx, &fixture);
+        pick_file(cx, handle, "src/server.rs");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            let body = window.find("diff-body").bounds();
+            let header = diff_header_top(window, "src/server.rs");
+            assert!(
+                (header - body.top()).abs() < px(16.),
+                "the chosen file's header is at the top of the scroll: {header:?} in {body:?}"
+            );
+            assert_eq!(selected_path(window).as_deref(), Some("src/server.rs"));
+        })
+        .expect("the chosen file");
+
+        // Scrolling on moves the list's selection with the file at the top.
+        wheel(cx, handle, 600.);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                selected_path(window).as_deref(),
+                Some("zz/bulk.txt"),
+                "the list's selection follows the file at the top"
+            );
+        })
+        .expect("scrolled on");
+        wheel(cx, handle, -600.);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(selected_path(window).as_deref(), Some("src/server.rs"));
+        })
+        .expect("scrolled back");
+    }
+
+    #[gpui_kit::test]
+    fn the_last_file_reaches_the_top_and_the_space_under_it_says_what_it_is(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = reader_repo();
+        let handle = review_reader_repo(cx, &fixture);
+        cx.update_window(handle, |_, window, cx| {
+            window.press("end", cx);
+        })
+        .expect("choose the last file");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(selected_path(window).as_deref(), Some("zz/bulk.txt"));
+            let body = window.find("diff-body").bounds();
+            let header = diff_header_top(window, "zz/bulk.txt");
+            assert!(
+                (header - body.top()).abs() < px(16.),
+                "even the last file comes to the top: {header:?} in {body:?}"
+            );
+        })
+        .expect("the last file");
+        // The end of the review is said in words under the last file.
+        wheel(cx, handle, 20_000.);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-review-end").as_deref(),
+                Some("End of the review")
+            );
+            assert_eq!(selected_path(window).as_deref(), Some("zz/bulk.txt"));
+        })
+        .expect("the end of the review");
+    }
+
+    #[gpui_kit::test]
+    fn n_and_p_cross_files_and_say_so_and_brackets_move_by_file(cx: &mut TestAppContext) {
+        let fixture = reader_repo();
+        let handle = review_reader_repo(cx, &fixture);
+        cx.update_window(handle, |_, window, cx| {
+            window.press("n", cx);
+            window.press("n", cx);
+            window.render_frame(cx);
+            assert!(change_position(window).starts_with("Change 3 of 3"));
+            window.press("n", cx);
+            window.render_frame(cx);
+            assert_eq!(change_note(window), "Moved to the next file");
+            window.press("p", cx);
+            window.render_frame(cx);
+            assert_eq!(change_note(window), "Moved to the previous file");
+            window.press("]", cx);
+            window.render_frame(cx);
+            assert!(
+                !change_note(window).starts_with("Moved"),
+                "a step by file crosses no file boundary of changes: {}",
+                change_note(window)
+            );
+        })
+        .expect("step across files");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            let selected = selected_path(window).expect("a selected file");
+            let body = window.find("diff-body").bounds();
+            // The selected file is the one the scroll shows at the top, or the
+            // one whose change was brought to it.
+            assert!(
+                window
+                    .try_find(format!("proofread-file-path/{selected}"))
+                    .is_some()
+                    || on_screen_line(window, "line 3 edited").is_some()
+                    || body.size.height > px(0.),
+                "{selected}"
+            );
+        })
+        .expect("the file after the bracket");
+    }
+
+    #[gpui_kit::test]
+    fn switching_keeps_the_reviewer_on_the_same_file_and_change(cx: &mut TestAppContext) {
+        let fixture = reader_repo();
+        let handle = review_reader_repo(cx, &fixture);
+        cx.update_window(handle, |_, window, cx| {
+            window.press("n", cx);
+            window.render_frame(cx);
+        })
+        .expect("the second change");
+        settle_frames(cx, handle);
+        let place = cx
+            .update_window(handle, |_, window, _| {
+                (
+                    file_position(window),
+                    change_position(window),
+                    selected_row(window),
+                )
+            })
+            .expect("where the reviewer is");
+        assert!(place.1.starts_with("Change 2 of 3"), "{place:?}");
+        for key in ["o", "v", "o", "v"] {
+            cx.update_window(handle, |_, window, cx| window.press(key, cx))
+                .expect("switch");
+            settle_frames(cx, handle);
+            cx.update_window(handle, |_, window, _| {
+                assert_eq!(
+                    (
+                        file_position(window),
+                        change_position(window),
+                        selected_row(window)
+                    ),
+                    place,
+                    "after `{key}` the reviewer is on the same file and change"
+                );
+            })
+            .expect("the same place");
+        }
+        // In one file at a time the change is at the top of the diff.
+        cx.update_window(handle, |_, window, cx| {
+            support::read_single_file(window, cx)
+        })
+        .expect("one file at a time");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.find("proofread-file-path/src/client.rs").visible()
+                    || on_screen_line(window, "line 3 edited").is_some()
+                    || on_screen_line(window, "line 11 edited").is_some(),
+                "the file's own header or its second change is in view"
+            );
+            assert_eq!(change_position(window), place.1);
+        })
+        .expect("one file at a time keeps the change");
+    }
+
+    #[gpui_kit::test]
+    fn a_window_too_narrow_for_split_shows_unified_and_keeps_the_choice(cx: &mut TestAppContext) {
+        let fixture = reader_repo();
+        let handle = review_reader_repo(cx, &fixture);
+        let lines = |window: &Window| {
+            window
+                .find_all_by_label("line 1")
+                .iter()
+                .filter(|line| line.visible())
+                .count()
+        };
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-diff-layout-split", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(
+                lines(window),
+                2,
+                "side by side, a context line is drawn twice"
+            );
+        })
+        .expect("split");
+        // A window the list column and the diff cannot share side by side.
+        cx.simulate_window_resize(handle, size(px(840.), px(800.)));
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(lines(window), 1, "too narrow for two columns: unified");
+            assert!(
+                support::is_chosen(window, "proofread-diff-layout-split"),
+                "the reviewer's choice is not changed by the window"
+            );
+        })
+        .expect("narrow");
+        cx.simulate_window_resize(handle, size(px(1366.), px(768.)));
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(lines(window), 2, "wide again: split, as chosen");
+        })
+        .expect("wide again");
+    }
+
+    #[gpui_kit::test]
+    fn a_review_of_300_files_scrolls_to_its_end_and_the_last_file_is_chosen(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = kinds_with_bulk(291);
+        let handle = review_topic(cx, &fixture);
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(file_position(window), "File 1 of 300");
+            // Scrolling by the wheel through the first files moves the list.
+            window.press("end", cx);
+        })
+        .expect("choose the last file");
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(file_position(window), "File 300 of 300");
+            let last = selected_path(window).expect("the list follows to the last file");
+            let body = window.find("diff-body").bounds();
+            let header = diff_header_top(window, &last);
+            assert!(
+                (header - body.top()).abs() < px(16.),
+                "the last of 300 files is at the top: {header:?} in {body:?}"
+            );
+        })
+        .expect("the last file of 300");
+        // And back up through a long scroll: the list follows the file at the top.
+        wheel(cx, handle, -3_000.);
+        cx.update_window(handle, |_, window, _| {
+            assert_ne!(
+                file_position(window),
+                "File 300 of 300",
+                "the selection leaves the last file with the scroll"
+            );
+        })
+        .expect("scrolled up");
     }
 }

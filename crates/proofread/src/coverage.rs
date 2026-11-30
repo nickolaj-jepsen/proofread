@@ -439,13 +439,6 @@ pub(crate) struct CoverageView {
     pub(crate) review: Option<ReviewKey>,
 }
 
-impl CoverageView {
-    /// Whether the mark and unmark commands are on offer.
-    pub(crate) fn offers_marks(&self) -> bool {
-        self.mode.is_shown() && self.progress.is_some()
-    }
-}
-
 /// What a plugin's marks became: each requested file is counted once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MarkTally {

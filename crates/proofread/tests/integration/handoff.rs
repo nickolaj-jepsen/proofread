@@ -846,6 +846,10 @@ fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words
 /// the diff's own add control, which sits left of the modified one.
 fn write_on_original(cx: &mut TestAppContext, handle: AnyWindowHandle, line: usize, words: &str) {
     cx.update_window(handle, |_, window, cx| {
+        // A line of the original side has its own control only side by side,
+        // and the file on show alone has one line of that number.
+        window.click("proofread-files-view-single", cx);
+        window.click("proofread-diff-layout-split", cx);
         window.render_frame(cx);
         let mut adds = window.find_all_by_label(&format!("Add annotation to line {line}"));
         adds.sort_by(|a, b| {

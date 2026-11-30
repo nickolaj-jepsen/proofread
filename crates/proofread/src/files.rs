@@ -330,6 +330,11 @@ impl FileEntry {
         &self.path
     }
 
+    /// The path the file had before, when it was renamed.
+    pub(crate) fn old_path(&self) -> Option<&str> {
+        self.old_path.as_deref()
+    }
+
     pub(crate) fn change(&self) -> &FileChange {
         &self.change
     }

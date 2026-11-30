@@ -157,6 +157,7 @@ impl Proofread {
             | DetailEvent::SettleReply(..) => {
                 self.on_thread_event(event, window, cx);
             }
+            DetailEvent::ReadingChoicesChanged => self.persist_workspace(cx),
             DetailEvent::SetCoverageMode(mode) => self.set_coverage_mode(*mode, cx),
             DetailEvent::AllowAnalyzers(file) => self.allow_analyzers(file, cx),
             DetailEvent::LeftAfterItsEnd {

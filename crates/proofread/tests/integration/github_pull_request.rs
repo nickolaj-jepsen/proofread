@@ -285,7 +285,9 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
             window.find("proofread-file-indicator").label(),
             Some("File 1 of 2")
         );
-        // The list is the navigator: the diff shows the selected file alone.
+        // Read one file at a time, the diff shows the selected file alone.
+        window.click("proofread-files-view-single", cx);
+        window.render_frame(cx);
         assert!(visible_label(window, "Collapse src/lib.rs"));
         assert!(visible_label(window, "fn two_reader() {}"));
         assert!(!visible_label(window, "Collapse docs/notes.md"));
@@ -2696,7 +2698,7 @@ fn a_mode_only_change_in_a_pull_request_is_named_as_it_is_in_a_local_review(
         window.press("]", cx);
         window.render_frame(cx);
         assert_eq!(
-            label_of(window, "proofread-file-banner").as_deref(),
+            label_of(window, "proofread-file-banner/tools/build.sh").as_deref(),
             Some(
                 "Mode changed 100644 → 100755 (now executable), content unchanged: tools/build.sh"
             )
@@ -3341,19 +3343,18 @@ fn a_pull_request_of_250_files_and_120_commits_lists_every_file_from_the_first_p
         );
     })
     .unwrap();
-    assert_eq!(
-        sorted(
-            opened
-                .iter()
-                .filter(|target| target.contains("/contents/"))
-                .cloned()
-                .collect()
-        ),
-        sorted(vec![
-            format!("{API}/contents/src/d00/file000.rs?ref={MERGE_BASE_SHA}"),
-            format!("{API}/contents/src/d00/file000.rs?ref={HEAD_SHA}"),
-        ]),
-        "only the file on show was read, not 500 contents: {opened:?}"
+    let read = files_read(&opened);
+    assert!(
+        read.contains("src/d00/file000.rs") && read.len() <= 20,
+        "the files near the view were read, not 250 of them: {read:?}"
+    );
+    assert!(
+        opened
+            .iter()
+            .filter(|target| target.contains("/contents/"))
+            .count()
+            <= 40,
+        "two sides each, for the files near the view only: {opened:?}"
     );
     let trees: Vec<_> = opened
         .iter()
@@ -3379,14 +3380,27 @@ fn a_pull_request_of_250_files_and_120_commits_lists_every_file_from_the_first_p
         );
     })
     .unwrap();
-    assert_eq!(
-        sorted(targets(&github)),
-        sorted(vec![
-            format!("{API}/contents/{LAST}?ref={MERGE_BASE_SHA}"),
-            format!("{API}/contents/{LAST}?ref={HEAD_SHA}"),
-        ]),
-        "only that file's two sides were read, when it was opened"
+    let read = targets(&github);
+    for side in [MERGE_BASE_SHA, HEAD_SHA] {
+        assert!(
+            read.contains(&format!("{API}/contents/{LAST}?ref={side}")),
+            "the last file's sides were read when it was chosen: {read:?}"
+        );
+    }
+    assert!(
+        files_read(&read).len() <= 20,
+        "and only files near the view with it, not the 249 passed: {read:?}"
     );
+}
+
+/// The paths of the files whose contents were asked for.
+fn files_read(targets: &[String]) -> std::collections::BTreeSet<String> {
+    targets
+        .iter()
+        .filter_map(|target| target.strip_prefix(&format!("{API}/contents/")))
+        .filter_map(|rest| rest.split('?').next())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[gpui_kit::test]

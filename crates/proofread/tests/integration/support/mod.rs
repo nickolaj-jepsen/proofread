@@ -133,3 +133,27 @@ pub fn all_commits_selected(window: &Window) -> bool {
         .try_find("proofread-sidebar-all-commits")
         .is_some_and(|row| row.selected() == Some(true))
 }
+
+/// Read one file at a time, as a reviewer does: the "Single file" choice of
+/// the diff bar.
+#[allow(dead_code)]
+pub fn read_single_file(window: &mut Window, cx: &mut App) {
+    window.click("proofread-files-view-single", cx);
+    window.render_frame(cx);
+}
+
+/// Read every file in one scroll: the "Continuous" choice of the diff bar.
+#[allow(dead_code)]
+pub fn read_continuously(window: &mut Window, cx: &mut App) {
+    window.click("proofread-files-view-continuous", cx);
+    window.render_frame(cx);
+}
+
+/// Whether the diff bar's `choice` button of the switch `group` is the chosen
+/// one.
+#[allow(dead_code)]
+pub fn is_chosen(window: &Window, choice_id: &str) -> bool {
+    window
+        .try_find(choice_id.to_owned())
+        .is_some_and(|button| button.checked() == Some(true))
+}

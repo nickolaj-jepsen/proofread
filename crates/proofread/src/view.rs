@@ -48,7 +48,7 @@ use proofread_sample::{SampleCommit, SampleReview};
 use crate::branch::{self, BranchReview};
 use crate::close_guard::CloseGuard;
 use crate::coverage::{Coverage, CoverageStore};
-use crate::detail::{ChangeTotals, DetailPosition, ReviewDetail};
+use crate::detail::{ChangeTotals, DetailPosition, ReadingChoices, ReviewDetail};
 use crate::drafts::DraftStore;
 use crate::files;
 use crate::findings::Findings;
@@ -92,7 +92,7 @@ use crate::{
     SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup, SelectPreviousRefTip,
     ShowNextGroupMember, ShowPreviousGroupMember, ToggleReviewContext, WORKSPACE_KEY_CONTEXT,
 };
-use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile, ToggleKeys};
+use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
 use column::{ColumnTab, NameFilter};
 pub(crate) use commands::open_palette_in_active_window;
 use discussion::DiscussionState;
@@ -803,6 +803,15 @@ impl Proofread {
             self.sidebar.saved_width_rem = Some(width);
             self.sidebar.width_rem = width;
         }
+        self.detail.update(cx, |detail, cx| {
+            detail.restore_reading_choices(
+                ReadingChoices {
+                    single_file: saved.single_file(),
+                    split: saved.split(),
+                },
+                cx,
+            )
+        });
         self.sidebar.review_open = saved.review().is_some();
         if let Some(review) = saved.review().cloned() {
             self.begin_resume(
@@ -922,6 +931,10 @@ impl Proofread {
         });
         SavedWorkspace::new(recents, active, self.saved_history_width_rem)
             .with_sidebar(self.sidebar.saved_width_rem, self.sidebar.collapsed)
+            .with_reading(
+                self.detail.read(cx).reading_choices().single_file,
+                self.detail.read(cx).reading_choices().split,
+            )
             .with_review(self.review.committed_review.clone())
     }
 
@@ -1105,26 +1118,39 @@ impl Proofread {
         if !matches!(self.active, Some(ActiveSource::Forge { .. })) {
             return;
         }
-        let waiting = {
+        // The file the reviewer is at, and, in a continuous scroll, the files
+        // painted and the one after them. At most a few reads run at once, so
+        // scrolling fast through a long review asks for what is near the view
+        // and not for every file it passed.
+        const READS_AT_ONCE: usize = 3;
+        let waiting: Vec<(ComparisonId, FileId)> = {
             let detail = self.detail.read(cx);
-            let (Some(comparison), Some(file)) = (detail.comparison(), detail.selected_file_id())
-            else {
+            let Some(comparison) = detail.comparison() else {
                 return;
             };
-            comparison
-                .file(&file)
-                .is_some_and(|changed| {
-                    [changed.original(), changed.modified()]
-                        .into_iter()
-                        .any(|side| {
-                            side.version()
-                                .and_then(|version| version.content().as_unloaded())
-                                .is_some_and(|unloaded| unloaded.later().is_some())
-                        })
+            detail
+                .files_near_the_view()
+                .into_iter()
+                .filter(|file| {
+                    comparison.file(file).is_some_and(|changed| {
+                        [changed.original(), changed.modified()]
+                            .into_iter()
+                            .any(|side| {
+                                side.version()
+                                    .and_then(|version| version.content().as_unloaded())
+                                    .is_some_and(|unloaded| unloaded.later().is_some())
+                            })
+                    })
                 })
-                .then(|| (comparison.id().clone(), file))
+                .map(|file| (comparison.id().clone(), file))
+                .collect()
         };
-        if let Some((comparison, file)) = waiting {
+        for (comparison, file) in waiting {
+            let room =
+                READS_AT_ONCE.saturating_sub(self.extensions.read(cx).forge_files_being_read());
+            if room == 0 {
+                break;
+            }
             self.extensions.update(cx, |host, cx| {
                 host.load_forge_file(&comparison, &file, cx);
             });
@@ -4429,9 +4455,6 @@ impl Proofread {
             this.detail
                 .update(cx, |detail, cx| detail.show_last_file(cx))
         }))
-        .on_action(cx.listener(|this, _: &ToggleKeys, _, cx| {
-            this.detail.update(cx, |detail, cx| detail.toggle_keys(cx))
-        }))
         .on_action(cx.listener(|this, _: &FocusDiff, window, cx| {
             // The diff's own body, not the pane around it: the arrow, page and
             // Home/End keys scroll the body only while it holds the focus.
@@ -4543,9 +4566,6 @@ impl Proofread {
             window,
             cx,
         )
-        .on_action(cx.listener(|this, _: &ToggleKeys, _, cx| {
-            this.detail.update(cx, |detail, cx| detail.toggle_keys(cx))
-        }))
         .on_action(cx.listener(|this, _: &FocusFileList, window, cx| {
             this.focus_file_list(window, cx);
         }))
@@ -5068,8 +5088,11 @@ impl Render for Proofread {
         // Where the file list or the picker is the navigator, each file says
         // for itself that it has no text diff.
         let listed = self.files_navigator(cx);
-        self.detail
-            .update(cx, |detail, _| detail.set_files_listed(listed));
+        let room = self.main_area_fits_split(window, listed);
+        self.detail.update(cx, |detail, _| {
+            detail.set_files_listed(listed);
+            detail.set_room_for_split(room);
+        });
         // The draft follows the review on screen. Whatever changed the review —
         // a read finishing, a source arriving, a mode — the next frame opens the
         // right draft, so no path that shows a review can forget to.

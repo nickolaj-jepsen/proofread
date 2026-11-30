@@ -35,14 +35,6 @@ pub(crate) fn thread_note(provider: &str) -> String {
     format!("{provider} thread")
 }
 
-/// The keys of the discussion, said where the keys of the diff are.
-pub(crate) fn thread_keys(provider: &str) -> String {
-    format!(
-        " · {provider} threads: Ctrl+Alt+N next · Ctrl+Alt+P previous · \
-         Ctrl+Alt+R reply · Ctrl+Alt+T discussion · Ctrl+Alt+Shift+T refresh"
-    )
-}
-
 /// What became of the last attempt to post a reply to one thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ReplyOutcome {

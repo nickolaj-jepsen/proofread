@@ -6,17 +6,13 @@
 //! layout of its own. Everything here is workspace composition; the retained
 //! selection belongs to [`ReviewDetail`](crate::detail::ReviewDetail).
 
+use gpui_kit::{Rems, rems};
 use proofread_review::FileId;
 
-use super::*;
+/// The narrowest main area that keeps both sides of a split diff readable.
+const SPLIT_MIN_WIDTH: Rems = rems(44.);
 
-/// The commands of the file list, said once where the list is.
-///
-/// It wraps rather than truncates: every key a reviewer needs to read a review
-/// is on screen at any width. Keys are named as typed (`p`, not `P`).
-const FILES_HINT: &str = "In the list: Up/Down choose a file · Enter reads it · Esc back to the list · \
-     [ previous file · ] next file · p previous change · n next change · \
-     Ctrl+G go to a file by name · Ctrl+Shift+D compare branches";
+use super::*;
 
 /// A row of the file list: a directory's heading, or one of its files. Both
 /// hold a position among the review's files: the directory's is its first
@@ -52,6 +48,25 @@ impl Proofread {
             }
             _ => false,
         }
+    }
+
+    /// Whether the main area is wide enough for a split diff: each side keeps
+    /// the width of a readable column. Where it is not, the diff is drawn
+    /// unified and the reviewer's choice is left as it was.
+    pub(super) fn main_area_fits_split(&self, window: &Window, files_navigator: bool) -> bool {
+        let sidebar = if self.sidebar_shown() {
+            self.effective_sidebar_width(window)
+        } else {
+            gpui_kit::px(0.)
+        };
+        let column = if files_navigator && !self.files_pane_fits(window) {
+            gpui_kit::px(0.)
+        } else {
+            self.effective_history_width(window)
+                .to_pixels(window.rem_size())
+        };
+        window.viewport_size().width - sidebar - column
+            >= SPLIT_MIN_WIDTH.to_pixels(window.rem_size())
     }
 
     /// Whether the window is wide enough to keep the file list beside the diff.
@@ -196,14 +211,6 @@ impl Proofread {
                 })
                 .collect()
         });
-        let mut hint = if self.detail.read(cx).offers_coverage() {
-            format!("{FILES_HINT}{}", crate::detail::COVERAGE_KEYS)
-        } else {
-            FILES_HINT.to_owned()
-        };
-        if !self.file_filters_offered(cx).is_empty() {
-            hint.push_str(" · Ctrl+Alt+J filter the files");
-        }
         let entity = cx.entity();
         let list_items = items.clone();
         let list = v_virtual_list(
@@ -307,23 +314,6 @@ impl Proofread {
                     .into_any_element()
             })
             .children(self.render_coverage_footer(cx))
-            .child(
-                // The keys a keyboard-only reviewer needs, where they are looking:
-                // nothing here depends on hovering a control to learn them.
-                div()
-                    .id("proofread-files-hint")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(hint.clone())
-                    .flex_shrink_0()
-                    .px_3()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(hint),
-            )
             .into_any_element()
     }
 

@@ -1309,10 +1309,6 @@ fn an_unapproved_manual_plugin_offers_no_filter_until_it_is_approved(cx: &mut Te
             !filter_is_offered(window),
             "nothing of it runs before approval"
         );
-        assert!(
-            label_of(window, "proofread-files-hint")
-                .is_some_and(|hint| !hint.contains("Ctrl+Alt+J"))
-        );
     })
     .unwrap();
     press(cx, handle, "ctrl-alt-j");

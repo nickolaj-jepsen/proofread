@@ -29,6 +29,7 @@ mod review_index;
 mod review_source;
 mod revisions;
 mod runs;
+mod scroll;
 pub mod state;
 mod theme;
 mod tools;
@@ -91,9 +92,11 @@ gpui_kit::actions!(
         FocusFileList,
         /// Choose a changed file of the displayed comparison by name.
         GoToFile,
-        /// Show or hide the keys for reading a review, where the window has no
-        /// room to keep them on screen.
-        ToggleKeys,
+        /// Switch the diff between every file in one scroll and one file at a
+        /// time.
+        SwitchFilesView,
+        /// Switch the diff between unified and split.
+        SwitchDiffLayout,
         /// Reveal the previous changed group of the displayed comparison.
         ShowPreviousChange,
         /// Reveal the next changed group of the displayed comparison.
@@ -255,6 +258,10 @@ const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
 /// The key context in which file and change navigation is bound.
 const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
 
+/// Where the diff's single keys stand: in the diff's pane, but not while a text
+/// field inside it has the keyboard.
+const DETAIL_SINGLE_KEYS: &str = "ProofreadDetail && !Input";
+
 /// The key context of the private draft panel.
 const DRAFT_KEY_CONTEXT: &str = "ProofreadDraft";
 const REPLY_CONFIRM_KEY_CONTEXT: &str = "ProofreadReplyConfirm";
@@ -401,12 +408,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-alt-m", ToggleCoverage, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("enter", FocusDiff, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusFileList, Some(DETAIL_KEY_CONTEXT)),
-        // `?` is typed as Shift and the slash key on a US layout, and some
-        // platforms report it either way, so both spellings are bound.
-        KeyBinding::new("?", ToggleKeys, Some(DETAIL_KEY_CONTEXT)),
-        KeyBinding::new("shift-/", ToggleKeys, Some(DETAIL_KEY_CONTEXT)),
-        KeyBinding::new("?", ToggleKeys, Some(FILES_SINGLE_KEYS)),
-        KeyBinding::new("shift-/", ToggleKeys, Some(FILES_SINGLE_KEYS)),
+        // How the diff is read: `o` and `v` are single keys, so they stand only
+        // where no text field has the keyboard.
+        KeyBinding::new("o", SwitchFilesView, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("v", SwitchDiffLayout, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("o", SwitchFilesView, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("v", SwitchDiffLayout, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("ctrl-g", GoToFile, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("up", SelectPreviousGroup, Some(GROUPS_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextGroup, Some(GROUPS_KEY_CONTEXT)),

@@ -147,6 +147,11 @@ fn needs_a_comparison(this: &Proofread, cx: &App) -> Option<String> {
         .then(|| "Choose a commit or open a review first.".to_owned())
 }
 
+fn needs_a_review_to_read(this: &Proofread, cx: &App) -> Option<String> {
+    (!this.files_navigator(cx))
+        .then(|| "Open a review first: a commit's files are always in one scroll.".to_owned())
+}
+
 fn needs_files(this: &Proofread, cx: &App) -> Option<String> {
     this.detail
         .read(cx)
@@ -357,6 +362,10 @@ commands! {
         |this, _, cx| this.detail.update(cx, |detail, cx| detail.show_next_change(cx));
     "previous-change", "Previous change", [ShowPreviousChange], needs_a_comparison,
         |this, _, cx| this.detail.update(cx, |detail, cx| detail.show_previous_change(cx));
+    "switch-files-view", "Switch between every file in one scroll and one file at a time", [SwitchFilesView], needs_a_review_to_read,
+        |this, _, cx| this.detail.update(cx, |detail, cx| detail.switch_files_view(cx));
+    "switch-diff-layout", "Switch the diff between unified and split", [SwitchDiffLayout], needs_a_comparison,
+        |this, _, cx| this.detail.update(cx, |detail, cx| detail.switch_diff_layout(cx));
     "mark-reviewed", "Mark the file Reviewed and go to the next", [MarkReviewedAndNext], coverage_is_on,
         |this, _, cx| this.mark_reviewed_and_next(cx);
     "unreview", "Remove the Reviewed mark from the file", [UnmarkReviewed], coverage_is_on,

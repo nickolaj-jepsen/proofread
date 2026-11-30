@@ -407,8 +407,19 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         );
         assert!(visible_label(window, FIRST_FILE_LINE));
 
-        // The built-in text tool presents split mode: an unchanged source
-        // line is rendered once per side, side by side on one row.
+        // Unified is the default: an unchanged source line is drawn once.
+        assert_eq!(
+            window
+                .find_all_by_label("//! Proofread's application composition boundary.")
+                .len(),
+            1,
+            "unified mode draws an unchanged line once"
+        );
+        // Split is the reviewer's choice: the line is rendered once per side,
+        // side by side on one row.
+        window.click("proofread-diff-layout-split", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         let context_line =
             window.find_all_by_label("//! Proofread's application composition boundary.");
         assert_eq!(

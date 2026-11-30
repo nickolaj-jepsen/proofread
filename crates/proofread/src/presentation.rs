@@ -64,6 +64,12 @@ impl ComparisonPresentation {
                     file: file.file().clone(),
                     summary: summary.to_owned(),
                 });
+                // A file with no text keeps its place in a continuous scroll:
+                // it is held as a header and a sentence, not as a diff.
+                files.push(parse_for_display(
+                    file.path(),
+                    &placeholder_patch(file.path(), summary),
+                )?);
                 continue;
             }
             files.push(parse_for_display(file.path(), file.patch())?);
@@ -87,7 +93,8 @@ impl ComparisonPresentation {
         })
     }
 
-    /// The parsed diff documents, in comparison order.
+    /// The diff documents, one for each file of the comparison and in its
+    /// order. A file with no text is a header-only document.
     pub(crate) fn files(&self) -> Vec<DiffFile> {
         self.files.clone()
     }
@@ -134,6 +141,53 @@ fn last_line(patch: &str) -> Option<(Side, usize)> {
             .map(|line| (Side::Modified, line))
             .or_else(|| end(original).map(|line| (Side::Original, line))),
     }
+}
+
+/// A patch with a header and a sentence and no lines, for a file the text tool
+/// cannot show: the diff draws its header and says the sentence.
+fn placeholder_patch(path: &str, summary: &str) -> String {
+    let side = |prefix: &str| patch_path(&format!("{prefix}/{path}"));
+    let sentence: String = summary
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    format!("diff --git {} {}\n# {sentence}\n", side("a"), side("b"))
+}
+
+/// A path as a patch header names it: quoted, as Git does, where an unquoted
+/// one could be read as several.
+fn patch_path(path: &str) -> String {
+    let ambiguous = path
+        .chars()
+        .any(|character| character == '"' || character == '\\' || character.is_control());
+    if !ambiguous {
+        return path.to_owned();
+    }
+    let mut quoted = String::from("\"");
+    for character in path.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            control if control.is_control() => {
+                let mut buffer = [0u8; 4];
+                for byte in control.encode_utf8(&mut buffer).as_bytes() {
+                    quoted.push_str(&format!("\\{byte:03o}"));
+                }
+            }
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// Parse one file's patch into the document the diff draws.

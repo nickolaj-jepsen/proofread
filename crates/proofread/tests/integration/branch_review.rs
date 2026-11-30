@@ -419,8 +419,9 @@ fn a_branch_is_reviewed_from_its_merge_base_and_the_checkout_is_left_alone(
             window.find("proofread-branch-mode/tip-to-tip").checked(),
             Some(false)
         );
-        // The file list is the navigator and the diff shows the selected file
-        // alone: the second file is one step away, not under the first.
+        // Read one file at a time, the diff shows the selected file alone: the
+        // second file is one step away, not under the first.
+        support::read_single_file(window, cx);
         assert!(visible_label(window, "Collapse feature.txt"));
         assert!(visible_label(window, "the proposal"));
         assert!(!visible_label(window, "Collapse shared.txt"));

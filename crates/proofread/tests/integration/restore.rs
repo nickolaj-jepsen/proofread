@@ -2568,6 +2568,79 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
         .expect("the resumed review");
 }
 
+/// The reviewer's choices of how to read, and the place in the review, after a
+/// restart: in one scroll and in one file at a time, unified and split.
+#[gpui_kit::test]
+fn a_restart_restores_how_the_reviewer_reads_and_the_place_in_both_modes(cx: &mut TestAppContext) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    compare(cx, handle, "main", "topic");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            support::is_chosen(window, "proofread-files-view-continuous")
+                && support::is_chosen(window, "proofread-diff-layout-unified"),
+            "in one scroll and unified until the reviewer chooses"
+        );
+    })
+    .expect("the defaults");
+    open_file(cx, handle, "Modified: src/lib.rs");
+    press(cx, handle, "enter");
+    press(cx, handle, "n");
+    press(cx, handle, "n");
+    cx.update_window(handle, |_, window, _| {
+        assert!(change_position(window).starts_with("Change 3 of 3"));
+    })
+    .expect("the third change, in one scroll");
+    cx.run_until_parked();
+
+    // One scroll: the place is restored.
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && change_position(window).starts_with("Change 3 of 3")
+    });
+
+    // The reviewer chooses one file at a time and a split diff.
+    restarted
+        .update_window(handle, |_, window, cx| {
+            support::read_single_file(window, cx);
+            window.click("proofread-diff-layout-split", cx);
+            window.render_frame(cx);
+        })
+        .expect("choose");
+    restarted.run_until_parked();
+
+    // One file at a time: the place and both choices are restored.
+    let (mut again, handle) = restart(&mut restarted, &root);
+    settle_until(&mut again, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+            && change_position(window).starts_with("Change 3 of 3")
+    });
+    again
+        .update_window(handle, |_, window, _| {
+            assert!(
+                support::is_chosen(window, "proofread-files-view-single")
+                    && support::is_chosen(window, "proofread-diff-layout-split"),
+                "the choices outlive the restart"
+            );
+        })
+        .expect("the choices after a restart");
+
+    // And they are the reviewer's, not the review's: another review has them.
+    compare(&mut again, handle, "main", "extra");
+    again
+        .update_window(handle, |_, window, _| {
+            assert!(
+                support::is_chosen(window, "proofread-files-view-single")
+                    && support::is_chosen(window, "proofread-diff-layout-split"),
+                "another review is read the same way"
+            );
+        })
+        .expect("another review");
+}
+
 #[gpui_kit::test]
 fn a_restart_resumes_the_review_with_the_files_the_reviewer_marked_reviewed(
     cx: &mut TestAppContext,

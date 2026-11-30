@@ -489,17 +489,6 @@ fn the_key_works_from_the_diff_and_the_commands_are_named_where_a_reviewer_looks
     open_file(cx, handle, LIB);
     press(cx, handle, "enter");
     cx.update_window(handle, |_, window, _| {
-        let keys = label_of(window, "proofread-keys-hint").unwrap_or_default();
-        assert!(
-            keys.contains("r mark reviewed and go to the next file"),
-            "{keys}"
-        );
-        assert!(keys.contains("u unmark"), "{keys}");
-        let list = label_of(window, "proofread-files-hint").unwrap_or_default();
-        assert!(
-            list.contains("r mark reviewed and go to the next file"),
-            "{list}"
-        );
         let button = window.find("proofread-mark-reviewed");
         assert_eq!(
             button.label(),
@@ -1286,6 +1275,9 @@ fn automatically(row: &str) -> String {
 fn review_automatically(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &Fixture) {
     review_topic(cx, handle, fixture);
     click_id(cx, handle, "proofread-coverage-automatic");
+    // Automatic coverage in one file at a time keeps its rule: a file whose end
+    // was on screen is marked on leaving it.
+    click_id(cx, handle, "proofread-files-view-single");
     settle_frames(cx, handle);
 }
 
@@ -1980,8 +1972,6 @@ fn ctrl_alt_m_turns_coverage_off_and_back_on_in_the_mode_it_had(cx: &mut TestApp
                 "Coverage is Automatic: moving on from a file whose end you saw marks it reviewed"
             )
         );
-        let keys = label_of(window, "proofread-keys-hint").unwrap_or_default();
-        assert!(keys.contains("Ctrl+Alt+M coverage on or off"), "{keys}");
     })
     .expect("back to automatic");
 }
@@ -2857,4 +2847,50 @@ fn an_end_seen_before_an_update_still_counts_for_a_file_the_update_left_identica
         );
     })
     .expect("an identical change keeps the end that was seen");
+}
+
+#[gpui_kit::test]
+fn in_one_scroll_the_file_and_change_are_kept_across_an_update_that_left_the_file_identical(
+    cx: &mut TestAppContext,
+) {
+    let fixture = auto_fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    // Every file in one scroll, which is what a review opens in.
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, LONG_C);
+    settle_frames(cx, handle);
+    let place = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, _| {
+            (
+                selected_row(window),
+                label_of(window, "proofread-change-indicator"),
+                label_of(window, "proofread-file-indicator"),
+            )
+        })
+        .expect("where the reviewer is")
+    };
+    let before = place(cx);
+    assert!(
+        before
+            .0
+            .as_deref()
+            .is_some_and(|row| row.starts_with(LONG_C)),
+        "{before:?}"
+    );
+
+    // Only the other long file changes.
+    commit_on(
+        &fixture,
+        "topic",
+        &["topic"],
+        &auto_topic(&numbered(400, 7, true), b"one\nTWO\nthree\n"),
+        "Edit the other long file",
+    );
+    update_review(cx, handle);
+    assert_eq!(
+        place(cx),
+        before,
+        "the file and the change the reviewer was at are where they were"
+    );
 }
