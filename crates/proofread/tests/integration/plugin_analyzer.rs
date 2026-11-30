@@ -13,7 +13,7 @@
 //! plugin could do (wait for its own work), and then moves the review before
 //! pressing "Answer now".
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

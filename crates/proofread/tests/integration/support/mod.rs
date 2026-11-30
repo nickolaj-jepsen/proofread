@@ -1,11 +1,10 @@
-//! Native observations and physical input helpers shared by navigation tests.
+//! Native observations and physical input helpers shared by the integration tests.
 pub mod github;
 pub mod plugins;
 
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{App, MouseButton, Role, Window};
 
-#[allow(dead_code)] // Used by navigation, while local_git shares the input helpers.
 pub fn assert_highlighted(window: &Window, destination: &str) {
     let item = window.find(destination.to_owned());
     let options = gpui_kit::test::TestQueryExt::find_all_by_role(window, Role::ListBoxOption);
@@ -20,7 +19,6 @@ pub fn assert_highlighted(window: &Window, destination: &str) {
     );
 }
 
-#[allow(dead_code)]
 pub fn picker_input(window: &mut Window) -> Option<ElementSnapshot> {
     window.try_find("proofread-picker")?;
     let mut inputs = window
@@ -30,7 +28,6 @@ pub fn picker_input(window: &mut Window) -> Option<ElementSnapshot> {
     inputs.pop()
 }
 
-#[allow(dead_code)]
 pub fn click_picker_input(window: &mut Window, cx: &mut App) {
     let center = picker_input(window)
         .expect("the picker query input")

@@ -917,7 +917,7 @@ mod tests {
     ///
     /// Lexical `..` resolution is not a safe cleanup here: across a symbolic
     /// link it names a different directory than the one the open resolved to.
-    /// The production scenario in `tests/restore.rs` proves that with two real
+    /// The production scenario in `tests/integration/restore.rs` proves that with two real
     /// repositories and a real link; this pins the helper's own rule.
     #[test]
     fn a_checkout_is_remembered_absolute_without_rewriting_its_dot_dot() {

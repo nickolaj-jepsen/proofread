@@ -7,7 +7,7 @@
 //! and the durable state of every checkout is compared before and after the
 //! workflow: inspecting a ref or opening another worktree changes nothing.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

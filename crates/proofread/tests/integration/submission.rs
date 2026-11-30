@@ -13,7 +13,7 @@ use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
 
-mod support;
+use crate::support;
 
 use support::github::{GitHub, PrFile, PullRequest, ReplyBehavior};
 

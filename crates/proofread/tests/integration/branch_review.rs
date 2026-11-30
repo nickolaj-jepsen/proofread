@@ -7,7 +7,7 @@
 //! durable state — checkout, refs, index, and every working file — is compared
 //! byte for byte before and after the workflow.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

@@ -6,7 +6,7 @@
 //! created for each test with libgit2, never a developer's own repository, and
 //! their durable state is compared before and after the workflow.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

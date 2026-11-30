@@ -8,7 +8,7 @@
 //! about what a fresh workspace shows afterwards - never widget nesting.
 //! Coverage is not approval: nothing here is a verdict, and nothing is sent.
 
-mod support;
+use crate::support;
 
 use support::github::{GitHub, PrFile, PullRequest};
 

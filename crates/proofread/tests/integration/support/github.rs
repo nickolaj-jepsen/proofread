@@ -5,7 +5,7 @@
 //! request needs, behaves like GitHub for a private repository (it answers
 //! `404` to a request that carries no accepted credential), and records every
 //! request it received so a test can assert what actually crossed the wire.
-#![allow(dead_code)] // Each test target uses a different part of the endpoint.
+#![allow(dead_code)] // The endpoint records and offers more than today's tests read.
 
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};

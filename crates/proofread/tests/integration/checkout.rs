@@ -8,7 +8,7 @@
 //! refusal is only accepted when those facts are unchanged, never because a
 //! message said so.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

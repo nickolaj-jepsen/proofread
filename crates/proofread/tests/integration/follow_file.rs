@@ -18,7 +18,7 @@
 //! match — so the empty case is proven at the adapter boundary below, which is
 //! the answer the scope renders as "No commit in this history touched …".
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

@@ -7,7 +7,7 @@
 //! list must name honestly. Assertions are about what a reviewer can see and
 //! reach — labels, focus, and resolved geometry — never about widget nesting.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 

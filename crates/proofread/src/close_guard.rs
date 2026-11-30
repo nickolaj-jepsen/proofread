@@ -165,7 +165,7 @@ mod tests {
     /// Supplemental: the guard asks every participant, remembers a refusal, and
     /// lets go once the last refusal is gone.
     ///
-    /// The production UI scenarios in `tests/restore.rs` drive the real platform
+    /// The production UI scenarios in `tests/integration/restore.rs` drive the real platform
     /// callback and a real window; this test pins the composition rule the
     /// participants rely on: no participant is skipped because another one
     /// already refused, and a refusal is remembered until it is completed.
@@ -203,7 +203,7 @@ mod tests {
         assert!(!guard.deferred(), "the completed close is forgotten");
         assert_eq!(asks.get(), 4, "both participants were asked again");
         // Whether the window the guard removed is gone is asserted through the
-        // production composition in `tests/restore.rs`, where the real window
+        // production composition in `tests/integration/restore.rs`, where the real window
         // and the real writer exist; here the composition rule is the subject.
     }
 
@@ -212,7 +212,7 @@ mod tests {
     ///
     /// The participants stand for the two real ones — a native checkout write and
     /// the workspace state save — which the production scenarios in
-    /// `tests/restore.rs` drive together with a real repository and a real store.
+    /// `tests/integration/restore.rs` drive together with a real repository and a real store.
     /// That seam cannot force one completion order deterministically without an
     /// artificial delay, so the ordering rule itself is pinned here on the real
     /// production guard: a completion re-asks every participant and removes the

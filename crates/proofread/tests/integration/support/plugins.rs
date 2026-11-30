@@ -6,7 +6,7 @@
 //! checkout's `fixtures/` placed in a temporary plugin directory. GitHub is the
 //! local helper in [`super::github`]; nothing here reaches the network.
 
-#![allow(dead_code)] // Each test target uses the helpers it needs.
+#![allow(dead_code)] // Not every helper has a caller today.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

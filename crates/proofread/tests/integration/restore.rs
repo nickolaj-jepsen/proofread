@@ -18,7 +18,7 @@ use gpui_kit::{
 use proofread::{ExtensionSources, StateStore};
 use tempfile::TempDir;
 
-mod support;
+use crate::support;
 
 /// A temporary real repository, created with libgit2.
 struct Fixture {

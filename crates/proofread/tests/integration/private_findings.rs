@@ -7,7 +7,7 @@
 //! directory. Assertions are about what the reviewer can see and reach, and
 //! about what a fresh workspace shows afterwards - never widget nesting.
 
-mod support;
+use crate::support;
 
 use support::github::{GitHub, PrFile, PullRequest};
 

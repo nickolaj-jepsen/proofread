@@ -12,7 +12,7 @@
 //! its answers late the way a plugin waiting for its own work would be: a click
 //! on its view then releases them.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 
