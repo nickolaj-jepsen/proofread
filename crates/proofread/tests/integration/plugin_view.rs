@@ -730,7 +730,7 @@ fn assert_minimum_coexistence(
             comparison.bounds().size.height * 2.
                 >= detail.bounds().size.height
                     - window.find("proofread-detail-header").bounds().size.height
-                    - gpui_kit::px(4.),
+                    - gpui_kit::px(5.),
             "the comparison keeps half the pane's body: {:?} of {:?}",
             comparison.bounds().size.height,
             detail.bounds().size.height

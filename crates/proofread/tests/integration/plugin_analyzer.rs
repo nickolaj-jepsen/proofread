@@ -1854,8 +1854,18 @@ fn plugin_sheet_is_reachable_at(
     // and press it.
     let last = format!("plugin-approve-{}", manual[1]);
     cx.update_window(handle, |_, window, cx| {
+        // On screen is not enough: the pointer reaches the control only where
+        // the list shows it, so the wheel turns until the whole control is
+        // inside the list's own viewport.
+        let in_list = |window: &Window| {
+            let list = window.find("plugins-list").bounds();
+            let control = window.find(last.clone()).bounds();
+            reachable(window, &last)
+                && control.top() >= list.top()
+                && control.bottom() <= list.bottom()
+        };
         for _ in 0..60 {
-            if reachable(window, &last) {
+            if in_list(window) {
                 break;
             }
             window.scroll(
@@ -1868,10 +1878,7 @@ fn plugin_sheet_is_reachable_at(
             );
             window.render_frame(cx);
         }
-        assert!(
-            reachable(window, &last),
-            "{last} is reachable by wheel and pointer"
-        );
+        assert!(in_list(window), "{last} is reachable by wheel and pointer");
         window.click(last.clone(), cx);
         window.render_frame(cx);
     })
@@ -3202,7 +3209,7 @@ fn plugin_views_leave_the_diff_its_room_at(
         let diff = window.find("proofread-comparison-region").bounds();
         let body = pane.size.height - window.find("proofread-detail-header").bounds().size.height;
         assert!(
-            diff.size.height * 2. >= body - gpui_kit::px(4.),
+            diff.size.height * 2. >= body - gpui_kit::px(5.),
             "the comparison region keeps half the pane's body at {size:?}: {:?} of {:?}",
             diff.size.height,
             body

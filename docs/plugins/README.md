@@ -18,7 +18,7 @@ A plugin is a directory with a `gpui-shell.json` manifest and a JavaScript entry
 
 A plugin may also call `declare_headless()`. It has an effect only for a **bundled** plugin: such a plugin that draws nothing keeps no band in the plugin region. A manually installed plugin always shows its name and **Unload**.
 
-The plugin views share one region below the comparison, side by side, each in its own column that scrolls. The region takes at most 18 rems for all of them, however many views are loaded, and the comparison keeps at least half of the detail pane's body; in a pane too short for both, the region shrinks first, down to its heading.
+The plugin views share one region below the comparison, side by side, each in its own column that scrolls. The region takes at most 16 rems for all of them, however many views are loaded, and the comparison keeps at least half of the detail pane's body; in a pane too short for both, the region shrinks first, down to its heading.
 
 The host module is `proofread`; the native elements come from `proofread-native`. The complete list of host functions is `HOST_MODULE_DECLARATIONS` in `crates/proofread-extensions/src/host.rs`, which is also the module's TypeScript declaration.
 

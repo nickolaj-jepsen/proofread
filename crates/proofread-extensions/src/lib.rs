@@ -299,7 +299,7 @@ pub const NATIVE_MODULE: &str = "proofread-native";
 ///
 /// The slot is a band, not a dock: an approved plugin view draws inside a
 /// defined region below the review content and cannot take over the workspace.
-pub const PLUGIN_SLOT_HEIGHT: Rems = rems(18.);
+pub const PLUGIN_SLOT_HEIGHT: Rems = rems(16.);
 
 /// The least height the plugin slot keeps, however short the window: its
 /// heading, with **Unload**.

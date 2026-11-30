@@ -850,6 +850,7 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
 
     // Zoomed in, the list keeps its column only while the diff keeps its width;
     // past that the diff takes the window.
+    let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
     for (base_font, list_stays) in [(20., true), (24., false)] {
         cx.update(|cx| {
             gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(base_font))
@@ -871,7 +872,7 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
         })
         .expect("the zoomed laptop window");
     }
-    cx.update(|cx| gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(16.)));
+    cx.update(|cx| gpui_kit::component::Theme::update(cx, |theme| theme.font_size = default_font));
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("restore the zoom");
 

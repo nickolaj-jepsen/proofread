@@ -27,7 +27,7 @@ use crate::review_source::{ComparisonRow, ReviewHeader, ReviewSection};
 ///
 /// The virtualized list is told this height for every row, so the row itself is
 /// given the same definite height: measured and declared geometry cannot drift.
-pub(crate) const ROW_HEIGHT_REMS: f32 = 2.75;
+pub(crate) const ROW_HEIGHT_REMS: f32 = 2.5;
 
 /// The width one graph lane occupies, in rems.
 const LANE_WIDTH_REMS: f32 = 0.8;

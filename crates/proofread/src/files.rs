@@ -31,7 +31,7 @@ use crate::identity;
 /// The virtualized list is told this height for every row, and the row is
 /// given the same definite height, so measured and declared geometry cannot
 /// drift apart at any zoom.
-pub(crate) const ROW_HEIGHT_REMS: f32 = 2.75;
+pub(crate) const ROW_HEIGHT_REMS: f32 = 2.5;
 
 /// The media type a repository source declares for a submodule pointer.
 const SUBMODULE_MEDIA: &str = "application/vnd.git.submodule";
@@ -484,7 +484,7 @@ pub(crate) fn file_row(
                     .bottom_0()
                     .left_0()
                     .w_1()
-                    .bg(theme.primary),
+                    .bg(theme.ring),
             )
         })
         .tooltip(move |window, cx| {

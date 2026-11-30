@@ -1643,7 +1643,7 @@ impl ReviewDetail {
             )
             .children(narrow.then(|| {
                 Button::new("proofread-keys-toggle")
-                    .xsmall()
+                    .small()
                     .ghost()
                     .flex_shrink_0()
                     .label("Keys")
