@@ -687,17 +687,25 @@ fn a_local_branch_review_has_no_forge_to_submit_to_and_offers_no_selection(
         assert!(!heading.contains("selected for GitHub"), "{heading}");
     })
     .expect("the draft");
+    // Finish review opens on the handoff side, with the GitHub side shown
+    // disabled and why.
     press(cx, handle, "s");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("proofread-finish").is_none());
-        let notice = label_of(window, "proofread-finding-notice").expect("a notice");
+        assert!(window.try_find("proofread-finish").is_some());
+        assert_eq!(
+            window
+                .find("proofread-finish-destination/github")
+                .disabled(),
+            Some(true)
+        );
+        let why = label_of(window, "proofread-finish-destination-reason").expect("a reason");
         assert!(
-            notice.contains("local branch review has no pull request to submit to"),
-            "{notice}"
+            why.contains("local branch review has no pull request"),
+            "{why}"
         );
     })
-    .expect("the notice");
+    .expect("the panel");
 }
 
 #[gpui_kit::test]

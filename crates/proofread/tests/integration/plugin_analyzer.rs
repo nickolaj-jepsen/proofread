@@ -2076,13 +2076,15 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
     press(cx, handle, "escape");
 
     // The handoff has them too, and exporting is the reviewer's to do.
-    press(cx, handle, "ctrl-alt-e");
+    support::run_command_via(cx, handle, "Agent handoff");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-handoff").is_some()
+        window
+            .try_find("proofread-finish-handoff-selected")
+            .is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert!(
-            label_of(window, "proofread-handoff-selected")
+            label_of(window, "proofread-finish-handoff-selected")
                 .unwrap()
                 .starts_with("2 findings selected for the handoff"),
         );

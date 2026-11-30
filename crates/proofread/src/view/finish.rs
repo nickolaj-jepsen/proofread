@@ -30,8 +30,8 @@
 //! The panel's body is chosen by [`FinishDestination`]: a destination is one
 //! arm of [`Proofread::render_finish_panel`]. The GitHub side ends with the
 //! publication history (`finish_history.rs`), pushed into the body by
-//! [`Proofread::finish_github`]; the handoff's body goes into
-//! [`Proofread::finish_handoff`].
+//! [`Proofread::finish_github`]; the handoff's body is
+//! [`Proofread::finish_handoff`] (`finish_handoff.rs`).
 //!
 //! None of this touches coverage: a finding, a summary and a verdict mark no
 //! file.
@@ -73,6 +73,8 @@ pub(crate) const SUMMARY_PAUSE: Duration = Duration::from_millis(700);
 pub(super) struct FinishPanel {
     summary: Entity<TextareaState>,
     _subscription: Subscription,
+    /// The handoff side's outcome and preview fields.
+    pub(super) handoff: super::finish_handoff::HandoffPane,
 }
 
 /// Where the review being finished goes. The reviewer picks one at the top of
@@ -213,7 +215,7 @@ impl Proofread {
     ///
     /// Sending waits for it, so nothing the reviewer is still writing is left
     /// out of what is sent without their knowing.
-    fn writing_is_open(&self) -> bool {
+    pub(super) fn writing_is_open(&self) -> bool {
         self.composer_open() || self.discussion_editor_open()
     }
 
@@ -297,33 +299,55 @@ impl Proofread {
             this.review.findings.say(words);
             cx.notify();
         };
-        if self.review.branch.is_some() {
+        if self.review.findings.draft().is_none() {
             return say(
                 self,
-                "A local branch review has no pull request to submit to. Your findings stay \
-                 private.",
+                "Open a pull request or compare two branches first: a review is finished from \
+                 the one on screen.",
                 cx,
             );
         }
-        if !self.is_forge_review() || self.review.findings.draft().is_none() {
-            return say(
-                self,
-                "Open a pull request first: a review is submitted to the pull request on screen.",
-                cx,
-            );
-        }
-        if let Err(why) = self.extensions.read(cx).forge_submit_support() {
-            return say(self, &why, cx);
-        }
-        self.open_finish_panel(window, cx);
+        // A review with no GitHub review to send (a local branch, or a provider
+        // that takes none) still opens the panel: on the handoff side, with the
+        // GitHub side shown disabled and why.
+        let destination = if self.github_unavailable(cx).is_some() {
+            FinishDestination::Handoff
+        } else {
+            FinishDestination::GitHub
+        };
+        self.open_finish_panel_on(destination, window, cx);
     }
 
-    /// Open the panel on the GitHub review of the pull request on screen. A
-    /// history that cannot be read does not stop it opening: the panel says why
-    /// nothing can be sent, and shows the history's problem.
-    pub(super) fn open_finish_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Why a GitHub review cannot be sent from the review on screen, or `None`
+    /// when it can be.
+    pub(super) fn github_unavailable(&self, cx: &App) -> Option<String> {
+        if self.review.branch.is_some() {
+            return Some(
+                "A local branch review has no pull request to send a review to. Your findings \
+                 stay private; hand them to an agent instead."
+                    .to_owned(),
+            );
+        }
+        if !self.is_forge_review() {
+            return Some(
+                "A review is sent to the pull request on screen; none is open.".to_owned(),
+            );
+        }
+        self.extensions.read(cx).forge_submit_support().err()
+    }
+
+    /// Open the panel on `destination`, or move an open one to it. A history
+    /// that cannot be read does not stop it opening: the panel says why nothing
+    /// can be sent, and shows the history's problem.
+    pub(super) fn open_finish_panel_on(
+        &mut self,
+        destination: FinishDestination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.review.submission.panel.is_some() {
-            // Already open: the keyboard goes to it.
+            // Already open: the keyboard goes to it, on the side asked for.
+            self.set_destination(destination, window, cx);
             self.review.submit_focus.focus(window, cx);
             return;
         }
@@ -341,7 +365,8 @@ impl Proofread {
         self.review.submission.raw_open = false;
         self.review.submission.typing_pending = false;
         self.review.submission.hold = false;
-        self.review.submission.destination = FinishDestination::GitHub;
+        self.review.submission.destination = destination;
+        self.reset_handoff(cx);
         self.review.findings.ledger_mut().reload();
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_submission(cx));
@@ -368,11 +393,14 @@ impl Proofread {
                 this.summary_changed(cx);
             }
         });
+        let handoff = self.new_handoff_pane(window, cx);
         self.review.submission.panel = Some(FinishPanel {
             summary: input,
             _subscription: subscription,
+            handoff,
         });
         self.review.submit_focus.focus(window, cx);
+        self.advance_handoff(window, cx);
         cx.notify();
     }
 
@@ -441,8 +469,9 @@ impl Proofread {
         )
     }
 
-    /// Choose the destination. A handoff is still prepared in its own dialog.
-    fn set_destination(
+    /// Choose the destination. Each side keeps its own ticks and its own text;
+    /// changing the side changes neither.
+    pub(super) fn set_destination(
         &mut self,
         destination: FinishDestination,
         window: &mut Window,
@@ -451,9 +480,16 @@ impl Proofread {
         if self.review.submission.destination == destination {
             return;
         }
+        if destination == FinishDestination::GitHub && self.github_unavailable(cx).is_some() {
+            return;
+        }
         self.review.submission.destination = destination;
-        if destination == FinishDestination::Handoff {
-            self.open_handoff(window, cx);
+        match destination {
+            FinishDestination::Handoff => {
+                self.clear_handoff_note();
+                self.advance_handoff(window, cx);
+            }
+            FinishDestination::GitHub => self.release_handoff_side(cx),
         }
         cx.notify();
     }
@@ -654,6 +690,7 @@ impl Proofread {
         self.review.submission.panel = None;
         self.review.submission.typing_pending = false;
         self.review.submission.raw_open = false;
+        self.release_handoff_side(cx);
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_submission(cx));
         self.detail_focus.focus(window, cx);
@@ -1040,19 +1077,28 @@ impl Proofread {
         let theme = cx.theme().clone();
         let (body, foot) = match destination {
             FinishDestination::GitHub => self.finish_github(panel, cx),
-            FinishDestination::Handoff => self.finish_handoff(cx),
+            FinishDestination::Handoff => self.finish_handoff(panel, cx),
         };
         let provider = self.opened_provider_title(cx);
+        let github_unavailable = self.github_unavailable(cx);
         let choice = |id: &'static str, words: String, chosen: FinishDestination| {
             let on = destination == chosen;
+            let unavailable = chosen == FinishDestination::GitHub && github_unavailable.is_some();
             Button::new(id)
                 .small()
                 .outline()
                 .selected(on)
+                .disabled(unavailable)
                 .label(words.clone())
                 .accessibility_label(format!(
                     "Destination: {words}, {}",
-                    if on { "chosen" } else { "not chosen" }
+                    if on {
+                        "chosen"
+                    } else if unavailable {
+                        "not available, the reason is shown below"
+                    } else {
+                        "not chosen"
+                    }
                 ))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.set_destination(chosen, window, cx)
@@ -1134,6 +1180,20 @@ impl Proofread {
                             FinishDestination::Handoff,
                         )),
                 )
+                .children(github_unavailable.as_ref().map(|why| {
+                    div()
+                        .id("proofread-finish-destination-reason")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(why.clone())
+                        .px_3()
+                        .pb_2()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(why.clone())
+                }))
                 .child(
                     div()
                         .relative()
@@ -1168,53 +1228,6 @@ impl Proofread {
                 )
                 .into_any_element(),
         )
-    }
-
-    /// The handoff's side of the panel: until it is built here, a handoff is
-    /// prepared in its own dialog.
-    fn finish_handoff(&self, cx: &mut Context<Self>) -> (Vec<AnyElement>, AnyElement) {
-        let theme = cx.theme().clone();
-        let body = vec![
-            div()
-                .id("proofread-finish-handoff-note")
-                .role(Role::Label)
-                .test_support()
-                .aria_label(
-                    "An agent handoff turns the ticked findings into a document that an agent \
-                     can read. Nothing is sent or recorded as sent.",
-                )
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(
-                    "An agent handoff turns the ticked findings into a document that an agent \
-                     can read. Nothing is sent or recorded as sent.",
-                )
-                .into_any_element(),
-            Button::new("proofread-finish-handoff-open")
-                .small()
-                .outline()
-                .label("Open handoff…")
-                .accessibility_label("Open the agent handoff")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.run_command("handoff", window, cx)
-                }))
-                .into_any_element(),
-        ];
-        let foot = div()
-            .flex()
-            .justify_end()
-            .child(
-                Button::new("proofread-finish-cancel")
-                    .small()
-                    .ghost()
-                    .label("Cancel")
-                    .accessibility_label("Close and keep the verdict, the summary and the ticks")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.close_submission(window, cx)
-                    })),
-            )
-            .into_any_element();
-        (body, foot)
     }
 
     /// The GitHub side of the panel: its body, top to bottom, and its foot.

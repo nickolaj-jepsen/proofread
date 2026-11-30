@@ -2266,9 +2266,9 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
         assert_eq!(selection(window), (false, true), "put back for the handoff");
     })
     .unwrap();
-    press(cx, handle, "ctrl-alt-e");
+    support::run_command_via(cx, handle, "Agent handoff");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-handoff").is_some()
+        window.try_find("proofread-finish-handoff-copy").is_some()
     });
     let clipboard = |cx: &mut TestAppContext| {
         cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
@@ -2278,7 +2278,10 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
         Some("sentinel"),
         "opening the handoff copies nothing"
     );
-    press(cx, handle, "ctrl-enter");
+    settle_until(cx, handle, |window| {
+        window.find("proofread-finish-handoff-copy").disabled() != Some(true)
+    });
+    click(cx, handle, "proofread-finish-handoff-copy");
     settle_frames(cx, handle);
     assert!(
         clipboard(cx).is_some_and(|text| text.contains("nit: Rename this module.")),

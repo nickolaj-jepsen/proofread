@@ -18,7 +18,7 @@ use super::column::ColumnState;
 use super::composer::Composer;
 use super::discussion::DiscussionState;
 use super::finish::SubmissionState;
-use super::handoff::HandoffUi;
+use super::finish_handoff::HandoffUi;
 use super::runs::RunsUi;
 use crate::actions::ActionUi;
 use crate::branch::BranchReview;

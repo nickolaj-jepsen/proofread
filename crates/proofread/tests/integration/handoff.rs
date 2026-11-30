@@ -308,11 +308,12 @@ fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open the handoff dialog from the keyboard and wait for its preview.
+/// Open Finish review on its Agent handoff side from the palette and wait for
+/// it.
 fn begin_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    press(cx, handle, "ctrl-alt-e");
+    support::run_command_via(cx, handle, "Agent handoff");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-handoff").is_some()
+        window.try_find("proofread-finish-handoff-format").is_some()
     });
 }
 
@@ -328,6 +329,60 @@ fn preview(cx: &mut TestAppContext, handle: AnyWindowHandle) -> String {
 
 fn clipboard(cx: &TestAppContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+/// Let the pause after the last keystroke pass, so what was typed is prepared.
+fn after_the_pause(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+/// Put the keyboard in the requested outcome with the pointer, as a reviewer
+/// does: the panel keeps the keyboard itself when it opens.
+fn focus_outcome(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    use gpui_kit::MouseButton;
+    use gpui_kit::test::TestEventExt as _;
+    window.render_frame(cx);
+    let center = window
+        .find_all_by_role(Role::MultilineTextInput)
+        .into_iter()
+        .find(|input| input.label() == Some("Requested outcome of the handoff"))
+        .expect("the outcome field of the handoff side")
+        .bounds()
+        .center();
+    window.pointer_down(center, MouseButton::Left, cx);
+    window.pointer_up(center, MouseButton::Left, cx);
+}
+
+/// Write the requested outcome and wait until the document says it.
+fn write_outcome(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+    cx.update_window(handle, |_, window, cx| focus_outcome(window, cx))
+        .unwrap();
+    type_text(cx, handle, words);
+    after_the_pause(cx, handle);
+}
+
+/// What the last copy or save said.
+fn note_of(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
+    cx.update_window(handle, |_, window, _| {
+        label_of(window, "proofread-finish-handoff-note")
+    })
+    .unwrap()
+}
+
+/// Whether the panel's tick for `id` is set on the handoff side.
+fn handoff_tick(window: &gpui_kit::Window, id: &str) -> Option<bool> {
+    window
+        .find(format!("proofread-finish-handoff-tick/{id}"))
+        .checked()
+}
+
+/// Whether the panel's tick for `id` is set on the GitHub side.
+fn github_tick(window: &gpui_kit::Window, id: &str) -> Option<bool> {
+    window.find(format!("proofread-finish-tick/{id}")).checked()
 }
 
 #[gpui_kit::test]
@@ -346,48 +401,53 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     write_line(cx, handle, FIRST);
     press(cx, handle, "]");
     write_line(cx, handle, SECOND);
-    show_draft(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        for words in [FIRST, SECOND] {
-            let row = row_with(window, words);
-            assert!(
-                row.contains("Selected for GitHub") && row.contains("Selected for the handoff"),
-                "a finding just written is in both selections, in words: {row}"
-            );
-        }
-    })
-    .unwrap();
 
-    // The first goes to GitHub only; the second to the handoff only.
-    click(cx, handle, "proofread-draft-select/finding-2");
-    click(cx, handle, "proofread-draft-handoff/finding-1");
-    cx.update_window(handle, |_, window, _| {
-        let first = row_with(window, FIRST);
-        let second = row_with(window, SECOND);
-        assert!(first.contains("Selected for GitHub"), "{first}");
-        assert!(first.contains("Left out of the handoff"), "{first}");
-        assert!(second.contains("Left out of the GitHub review"), "{second}");
-        assert!(second.contains("Selected for the handoff"), "{second}");
-        let heading = label_of(window, "proofread-draft-heading").unwrap();
-        assert!(heading.contains("1 selected for GitHub"), "{heading}");
-        assert!(heading.contains("1 selected for the handoff"), "{heading}");
-    })
-    .unwrap();
-
-    // A summary written for GitHub, which the handoff must never carry.
+    // In the panel, the first is ticked for GitHub only and the second for the
+    // handoff only. Each side keeps its own ticks.
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()
     });
+    click(cx, handle, "proofread-finish-tick/finding-2");
+    click(cx, handle, "proofread-finish-destination/handoff");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish-handoff-format").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(handoff_tick(window, "finding-1"), Some(true));
+        assert_eq!(
+            handoff_tick(window, "finding-2"),
+            Some(true),
+            "unticking the second for GitHub did not touch the handoff"
+        );
+    })
+    .unwrap();
+    click(cx, handle, "proofread-finish-handoff-tick/finding-1");
+    click(cx, handle, "proofread-finish-destination/github");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(github_tick(window, "finding-1"), Some(true));
+        assert_eq!(
+            github_tick(window, "finding-2"),
+            Some(false),
+            "the GitHub side kept its own ticks"
+        );
+    })
+    .unwrap();
+
+    // A summary written for GitHub, which the handoff must never carry.
     cx.update_window(handle, |_, window, cx| {
         support::focus_finish_summary(window, cx)
     })
     .unwrap();
     type_text(cx, handle, GITHUB_SUMMARY);
-    press(cx, handle, "escape");
 
-    begin_handoff(cx, handle);
-    type_text(cx, handle, OUTCOME);
+    click(cx, handle, "proofread-finish-destination/handoff");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(handoff_tick(window, "finding-1"), Some(false));
+        assert_eq!(handoff_tick(window, "finding-2"), Some(true));
+    })
+    .unwrap();
+    write_outcome(cx, handle, OUTCOME);
     preview_holds(cx, handle, OUTCOME);
     let text = preview(cx, handle);
 
@@ -419,14 +479,11 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
 
     // Copy puts exactly the previewed text on the clipboard, and says only
     // what happened.
-    press(cx, handle, "ctrl-enter");
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            label_of(window, "proofread-handoff-note").as_deref(),
-            Some("Copied to the clipboard.")
-        );
-    })
-    .unwrap();
+    click(cx, handle, "proofread-finish-handoff-copy");
+    assert_eq!(
+        note_of(cx, handle).as_deref(),
+        Some("Copied to the clipboard.")
+    );
     assert_eq!(clipboard(cx).as_deref(), Some(text.as_str()));
     assert!(
         github.writes().is_empty(),
@@ -437,10 +494,13 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     // The private originals and both selections are as they were, and no
     // marker claims delivery.
     press(cx, handle, "escape");
+    show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let first = row_with(window, FIRST);
         let second = row_with(window, SECOND);
         assert!(first.contains("Selected for GitHub"), "{first}");
+        assert!(first.contains("Left out of the handoff"), "{first}");
+        assert!(second.contains("Left out of the GitHub review"), "{second}");
         assert!(second.contains("Selected for the handoff"), "{second}");
         assert!(second.contains("Private: never sent"), "{second}");
         assert!(
@@ -470,9 +530,9 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
     assert!(!body.contains(SECOND), "{body}");
 }
 
-/// A reviewer who wrote FIRST and SECOND, chose only SECOND for the handoff,
-/// and has the dialog open on its preview.
-fn second_in_the_dialog(cx: &mut TestAppContext, reviewer: &Reviewer) {
+/// A reviewer who wrote FIRST and SECOND, left FIRST out of the handoff, and
+/// has the panel open on the handoff's preview.
+fn second_in_the_panel(cx: &mut TestAppContext, reviewer: &Reviewer) {
     let handle = reviewer.handle;
     write_line(cx, handle, FIRST);
     press(cx, handle, "]");
@@ -492,13 +552,6 @@ fn choose_save_path(cx: &mut TestAppContext, handle: AnyWindowHandle, path: Path
         .expect("render");
 }
 
-fn note_of(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Option<String> {
-    cx.update_window(handle, |_, window, _| {
-        label_of(window, "proofread-handoff-note")
-    })
-    .unwrap()
-}
-
 #[gpui_kit::test]
 fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded_as_sent(
     cx: &mut TestAppContext,
@@ -506,13 +559,30 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
     let github = GitHub::serving([pull_request()]);
     let reviewer = reviewer(cx, github, None);
     let handle = reviewer.handle;
-    second_in_the_dialog(cx, &reviewer);
-    type_text(cx, handle, OUTCOME);
+    second_in_the_panel(cx, &reviewer);
+    write_outcome(cx, handle, OUTCOME);
     preview_holds(cx, handle, OUTCOME);
     let shown = preview(cx, handle);
     let before = reviewer.github.received().len();
 
-    click(cx, handle, "proofread-handoff-copy");
+    // Copy is the panel's primary here and Save sits beside it.
+    cx.update_window(handle, |_, window, _| {
+        let copy = window.find("proofread-finish-handoff-copy");
+        let save = window.find("proofread-finish-handoff-save");
+        assert_eq!(
+            copy.label(),
+            Some("Copy handoff: put the previewed text on the clipboard")
+        );
+        assert_ne!(save.disabled(), Some(true));
+        assert_ne!(copy.disabled(), Some(true));
+        assert!(
+            save.bounds().right() <= copy.bounds().left() + gpui_kit::px(1.),
+            "Save handoff… is beside Copy handoff"
+        );
+    })
+    .unwrap();
+
+    click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(clipboard(cx).as_deref(), Some(shown.as_str()));
     assert_eq!(
         note_of(cx, handle).as_deref(),
@@ -522,10 +592,11 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
     // Save asks the platform where, proposes nothing it was not asked, and
     // writes exactly the previewed text.
     let target = reviewer.environment.directory.path().join("task.md");
-    click(cx, handle, "proofread-handoff-save");
+    click(cx, handle, "proofread-finish-handoff-save");
     choose_save_path(cx, handle, target.clone());
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-handoff-note").is_some_and(|note| note.starts_with("Saved to"))
+        label_of(window, "proofread-finish-handoff-note")
+            .is_some_and(|note| note.starts_with("Saved to"))
     });
     assert_eq!(
         note_of(cx, handle),
@@ -538,9 +609,21 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
     );
     assert_eq!(clipboard(cx).as_deref(), Some(shown.as_str()));
 
-    // Copying again is allowed: nothing was used up, nothing delivered.
-    click(cx, handle, "proofread-handoff-copy");
+    // Copying again is allowed: nothing was used up, nothing delivered, and the
+    // ticks and the outcome are where they were.
+    click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(preview(cx, handle), shown, "the preview did not change");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(handoff_tick(window, "finding-1"), Some(false));
+        assert_eq!(handoff_tick(window, "finding-2"), Some(true));
+        let outcome = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Requested outcome of the handoff"))
+            .and_then(|input| input.value().map(str::to_owned));
+        assert_eq!(outcome.as_deref(), Some(OUTCOME));
+    })
+    .unwrap();
     assert_eq!(
         reviewer.github.received().len(),
         before,
@@ -549,6 +632,7 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
 
     // Nothing says it was sent: no marker, no publication record.
     press(cx, handle, "escape");
+    show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let second = row_with(window, SECOND);
         assert!(second.contains("Private: never sent"), "{second}");
@@ -573,11 +657,11 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
     let github = GitHub::serving([pull_request()]);
     let reviewer = reviewer(cx, github, None);
     let handle = reviewer.handle;
-    second_in_the_dialog(cx, &reviewer);
+    second_in_the_panel(cx, &reviewer);
     let shown = preview(cx, handle);
 
     // The reviewer closes the save prompt.
-    press(cx, handle, "ctrl-shift-s");
+    click(cx, handle, "proofread-finish-handoff-save");
     cx.run_until_parked();
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
@@ -594,10 +678,11 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
         .directory
         .path()
         .join("no-such-directory/task.md");
-    click(cx, handle, "proofread-handoff-save");
+    click(cx, handle, "proofread-finish-handoff-save");
     choose_save_path(cx, handle, missing.clone());
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-handoff-note").is_some_and(|note| note.starts_with("Could not"))
+        label_of(window, "proofread-finish-handoff-note")
+            .is_some_and(|note| note.starts_with("Could not"))
     });
     let note = note_of(cx, handle).unwrap();
     assert!(note.contains(&missing.display().to_string()), "{note}");
@@ -607,10 +692,11 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
     // A failed save leaves everything as it was, and the reviewer may try again.
     assert_eq!(preview(cx, handle), shown);
     let target = reviewer.environment.directory.path().join("again.md");
-    click(cx, handle, "proofread-handoff-save");
+    click(cx, handle, "proofread-finish-handoff-save");
     choose_save_path(cx, handle, target.clone());
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-handoff-note").is_some_and(|note| note.starts_with("Saved"))
+        label_of(window, "proofread-finish-handoff-note")
+            .is_some_and(|note| note.starts_with("Saved"))
     });
     assert_eq!(std::fs::read(&target).unwrap(), shown.as_bytes());
     assert!(
@@ -623,43 +709,128 @@ fn a_save_that_fails_says_so_and_a_cancelled_prompt_writes_nothing(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn nothing_in_the_selection_means_nothing_to_copy_or_save_and_the_dialog_says_why(
+fn nothing_ticked_means_nothing_to_copy_or_save_and_the_panel_says_why(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    write_line(cx, handle, FIRST);
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, FIRST);
+    // An empty outcome is allowed: the document says so.
+    assert!(
+        preview(cx, handle).contains("No outcome was requested"),
+        "{}",
+        preview(cx, handle)
+    );
+
+    click(cx, handle, "proofread-finish-handoff-tick/finding-1");
+    cx.update_window(handle, |_, window, _| {
+        let selected = label_of(window, "proofread-finish-handoff-selected").unwrap();
+        assert!(
+            selected.starts_with("No findings are ticked for the handoff"),
+            "{selected}"
+        );
+        let why = label_of(window, "proofread-finish-handoff-blocked").unwrap();
+        assert!(why.contains("Nothing is ticked"), "{why}");
+        assert_eq!(
+            window.find("proofread-finish-handoff-copy").disabled(),
+            Some(true)
+        );
+        assert_eq!(
+            window.find("proofread-finish-handoff-save").disabled(),
+            Some(true)
+        );
+        assert_eq!(preview_of(window), "");
+    })
+    .unwrap();
+    click(cx, handle, "proofread-finish-handoff-copy");
+    assert_eq!(clipboard(cx), None, "nothing reached the clipboard");
+    assert_eq!(note_of(cx, handle), None, "a disabled button says nothing");
+
+    // Ticking it again prepares the text again.
+    click(cx, handle, "proofread-finish-handoff-tick/finding-1");
+    preview_holds(cx, handle, FIRST);
+}
+
+#[gpui_kit::test]
+fn the_text_is_prepared_again_after_a_pause_in_typing_and_not_copied_before_it(
     cx: &mut TestAppContext,
 ) {
     let github = GitHub::serving([pull_request()]);
     let reviewer = reviewer(cx, github, None);
     let handle = reviewer.handle;
     write_line(cx, handle, FIRST);
-    click_when_shown(cx, handle);
-    click(cx, handle, "proofread-draft-handoff/finding-1");
     begin_handoff(cx, handle);
+    preview_holds(cx, handle, FIRST);
+
+    cx.update_window(handle, |_, window, cx| focus_outcome(window, cx))
+        .unwrap();
+    type_text(cx, handle, OUTCOME);
     cx.update_window(handle, |_, window, _| {
-        let selected = label_of(window, "proofread-handoff-selected").unwrap();
         assert!(
-            selected.starts_with("No findings are in the handoff"),
-            "{selected}"
+            !preview_of(window).contains(OUTCOME),
+            "the text still shows what was last prepared"
         );
-        assert!(label_of(window, "proofread-handoff-blocked").is_some());
-        assert_eq!(window.find("proofread-handoff-copy").disabled(), Some(true));
-        assert_eq!(window.find("proofread-handoff-save").disabled(), Some(true));
-        assert_eq!(preview_of(window), "");
+        let why = label_of(window, "proofread-finish-handoff-blocked").unwrap();
+        assert!(why.contains("stop typing"), "{why}");
+        assert_eq!(
+            window.find("proofread-finish-handoff-copy").disabled(),
+            Some(true),
+            "a text that is out of date is not copied"
+        );
     })
     .unwrap();
-    press(cx, handle, "ctrl-enter");
-    assert_eq!(clipboard(cx), None, "nothing reached the clipboard");
+    after_the_pause(cx, handle);
+    preview_holds(cx, handle, OUTCOME);
     cx.update_window(handle, |_, window, _| {
-        assert!(
-            label_of(window, "proofread-handoff-note")
-                .is_some_and(|note| note.contains("No finding")),
-            "pressing copy says why it did nothing"
+        assert_ne!(
+            window.find("proofread-finish-handoff-copy").disabled(),
+            Some(true)
         );
     })
     .unwrap();
 }
 
-/// Show the draft, as a reviewer who has not yet chosen anything does.
-fn click_when_shown(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    show_draft(cx, handle);
+#[gpui_kit::test]
+fn a_finding_already_sent_to_github_can_be_ticked_for_the_handoff(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_some()
+    });
+    press(cx, handle, "1");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish-ready").is_some()
+    });
+    press(cx, handle, "ctrl-shift-enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish-accepted").is_some()
+    });
+    assert_eq!(reviewer.github.review_posts().len(), 1);
+
+    click(cx, handle, "proofread-finish-destination/handoff");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            handoff_tick(window, "finding-1"),
+            Some(true),
+            "a handoff records no delivery, so the sent finding is ticked"
+        );
+        let row = label_of(window, "proofread-finish-handoff-finding/finding-1").unwrap();
+        assert!(row.contains("Already on GitHub, sent"), "{row}");
+        assert_ne!(
+            window
+                .find("proofread-finish-handoff-tick/finding-1")
+                .disabled(),
+            Some(true)
+        );
+    })
+    .unwrap();
+    preview_holds(cx, handle, FIRST);
+    click(cx, handle, "proofread-finish-handoff-copy");
+    assert!(clipboard(cx).is_some_and(|text| text.contains(FIRST)));
 }
 
 /// A reviewer whose bundled plugins were changed, with FIRST in the handoff.
@@ -689,18 +860,30 @@ fn without_a_handoff_format_the_commands_say_so_and_the_draft_is_untouched(
     let handle = reviewer.handle;
     begin_handoff(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let format = label_of(window, "proofread-handoff-format").unwrap();
+        let format = label_of(window, "proofread-finish-handoff-format").unwrap();
         assert!(
             format.starts_with("No handoff format is available"),
             "{format}"
         );
-        assert_eq!(window.find("proofread-handoff-copy").disabled(), Some(true));
-        assert_eq!(window.find("proofread-handoff-save").disabled(), Some(true));
+        let why = label_of(window, "proofread-finish-handoff-blocked").unwrap();
+        assert!(
+            why.contains("Your draft and selection are untouched"),
+            "{why}"
+        );
+        assert_eq!(
+            window.find("proofread-finish-handoff-copy").disabled(),
+            Some(true)
+        );
+        assert_eq!(
+            window.find("proofread-finish-handoff-save").disabled(),
+            Some(true)
+        );
     })
     .unwrap();
-    press(cx, handle, "ctrl-enter");
+    click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(clipboard(cx), None);
     press(cx, handle, "escape");
+    show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let row = row_with(window, FIRST);
         assert!(
@@ -730,12 +913,12 @@ fn a_formatter_that_is_turned_off_takes_its_format_away_without_touching_the_dra
     begin_handoff(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
-            label_of(window, "proofread-handoff-format")
+            label_of(window, "proofread-finish-handoff-format")
                 .unwrap()
                 .starts_with("No handoff format is available")
         );
         assert_eq!(preview_of(window), "", "nothing stale is shown");
-        let selected = label_of(window, "proofread-handoff-selected").unwrap();
+        let selected = label_of(window, "proofread-finish-handoff-selected").unwrap();
         assert!(selected.starts_with("1 finding selected"), "{selected}");
     })
     .unwrap();
@@ -761,18 +944,79 @@ fn a_formatter_that_fails_is_reported_and_exports_nothing(cx: &mut TestAppContex
     let handle = reviewer.handle;
     begin_handoff(cx, handle);
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-handoff-failed").is_some()
+        window.try_find("proofread-finish-handoff-failed").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        let failure = label_of(window, "proofread-handoff-failed").unwrap();
+        let failure = label_of(window, "proofread-finish-handoff-failed").unwrap();
         assert!(failure.contains("the formatter broke"), "{failure}");
         assert!(failure.contains("untouched"), "{failure}");
         assert_eq!(preview_of(window), "");
-        assert_eq!(window.find("proofread-handoff-copy").disabled(), Some(true));
+        assert_eq!(
+            window.find("proofread-finish-handoff-copy").disabled(),
+            Some(true)
+        );
     })
     .unwrap();
-    press(cx, handle, "ctrl-enter");
+    click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(clipboard(cx), None);
+}
+
+#[gpui_kit::test]
+fn with_two_formats_the_panel_offers_the_choice_and_each_prepares_the_same_text(
+    cx: &mut TestAppContext,
+) {
+    let reviewer = with_changed_formatter(cx, |bundled| {
+        let second = bundled.join("plain-handoff");
+        copy_directory(&bundled.join("markdown-handoff"), &second);
+        let manifest = second.join("gpui-shell.json");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            text.replace(
+                "dev.proofread.markdown-handoff",
+                "dev.proofread.plain-handoff",
+            ),
+        )
+        .unwrap();
+        let main = second.join("main.js");
+        let source = std::fs::read_to_string(&main).unwrap();
+        let changed = source
+            .replace("const FORMAT = \"markdown\";", "const FORMAT = \"plain\";")
+            .replace(
+                "const FORMAT_TITLE = \"Markdown\";",
+                "const FORMAT_TITLE = \"Plain Markdown\";",
+            );
+        assert_ne!(changed, source);
+        std::fs::write(&main, changed).unwrap();
+    });
+    let handle = reviewer.handle;
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, FIRST);
+    let first = preview(cx, handle);
+    let named = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, _| {
+            label_of(window, "proofread-finish-handoff-format").unwrap()
+        })
+        .unwrap()
+    };
+    let before = named(cx);
+    click(cx, handle, "proofread-finish-handoff-change-format");
+    preview_holds(cx, handle, FIRST);
+    let after = named(cx);
+    assert_ne!(before, after, "the other format is chosen");
+    assert!(
+        [&before, &after]
+            .iter()
+            .any(|words| words.contains("Plain Markdown")),
+        "{before} / {after}"
+    );
+    assert_eq!(
+        preview(cx, handle),
+        first,
+        "the same findings, the same text"
+    );
+    click(cx, handle, "proofread-finish-handoff-copy");
+    assert_eq!(clipboard(cx).as_deref(), Some(first.as_str()));
 }
 
 #[gpui_kit::test]
@@ -799,11 +1043,14 @@ fn an_answer_for_another_request_is_never_previewed_or_exported(cx: &mut TestApp
             "",
             "a late answer is not the current preview"
         );
-        assert_eq!(window.find("proofread-handoff-copy").disabled(), Some(true));
-        assert!(label_of(window, "proofread-handoff-preparing").is_some());
+        assert_eq!(
+            window.find("proofread-finish-handoff-copy").disabled(),
+            Some(true)
+        );
+        assert!(label_of(window, "proofread-finish-handoff-preparing").is_some());
     })
     .unwrap();
-    press(cx, handle, "ctrl-enter");
+    click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(clipboard(cx), None, "it is never exported");
 }
 
@@ -1137,23 +1384,22 @@ fn a_local_branch_handoff_names_the_repository_and_exact_revisions_and_leaves_it
         assert!(label_of(window, "proofread-draft-submit").is_none());
     })
     .unwrap();
+    // The draft's own control leaves it out and opens the panel on this side.
     click(cx, handle, "proofread-draft-handoff/finding-1");
     click(cx, handle, "proofread-draft-handoff-open");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-handoff").is_some()
+        window.try_find("proofread-finish-handoff-format").is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert!(
-            label_of(window, "proofread-handoff-selected")
+            label_of(window, "proofread-finish-handoff-selected")
                 .unwrap()
-                .starts_with("No findings are in the handoff")
+                .starts_with("No findings are ticked for the handoff")
         );
     })
     .unwrap();
-    press(cx, handle, "escape");
-    click(cx, handle, "proofread-draft-handoff/finding-1");
-    begin_handoff(cx, handle);
-    type_text(cx, handle, OUTCOME);
+    click(cx, handle, "proofread-finish-handoff-tick/finding-1");
+    write_outcome(cx, handle, OUTCOME);
     preview_holds(cx, handle, OUTCOME);
     let text = preview(cx, handle);
 
@@ -1188,13 +1434,14 @@ fn a_local_branch_handoff_names_the_repository_and_exact_revisions_and_leaves_it
         );
     }
 
-    press(cx, handle, "ctrl-enter");
+    click(cx, handle, "proofread-finish-handoff-copy");
     assert_eq!(clipboard(cx).as_deref(), Some(text.as_str()));
     let target = state.path().join("local.md");
-    press(cx, handle, "ctrl-shift-s");
+    click(cx, handle, "proofread-finish-handoff-save");
     choose_save_path(cx, handle, target.clone());
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-handoff-note").is_some_and(|note| note.starts_with("Saved"))
+        label_of(window, "proofread-finish-handoff-note")
+            .is_some_and(|note| note.starts_with("Saved"))
     });
     assert_eq!(std::fs::read(&target).unwrap(), text.as_bytes());
     assert_eq!(
@@ -1217,10 +1464,9 @@ fn what_was_left_out_and_the_outcome_survive_a_restart_and_the_other_selection_s
     cx.run_until_parked();
     type_text(cx, handle, "Second note.");
     press(cx, handle, "ctrl-enter");
-    show_draft(cx, handle);
-    click(cx, handle, "proofread-draft-handoff/finding-1");
     begin_handoff(cx, handle);
-    type_text(cx, handle, "Keep this outcome\nacross a restart.");
+    click(cx, handle, "proofread-finish-handoff-tick/finding-1");
+    write_outcome(cx, handle, "Keep this outcome\nacross a restart.");
     preview_holds(cx, handle, "across a restart.");
     press(cx, handle, "escape");
 
@@ -1237,7 +1483,14 @@ fn what_was_left_out_and_the_outcome_survive_a_restart_and_the_other_selection_s
             assert!(heading.contains("1 selected for the handoff"), "{heading}");
         })
         .unwrap();
+    press(&mut restarted, handle, "escape");
     begin_handoff(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert_eq!(handoff_tick(window, "finding-1"), Some(false));
+            assert_eq!(handoff_tick(window, "finding-2"), Some(true));
+        })
+        .unwrap();
     preview_holds(&mut restarted, handle, "across a restart.");
     let text = preview(&mut restarted, handle);
     assert!(
@@ -1294,7 +1547,7 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
     begin_handoff(cx, handle);
     preview_holds(cx, handle, FIRST);
     cx.update_window(handle, |_, window, _| {
-        let newer = label_of(window, "proofread-handoff-newer").unwrap();
+        let newer = label_of(window, "proofread-finish-handoff-newer").unwrap();
         assert!(
             newer.contains("still describes the revisions being read"),
             "{newer}"
@@ -1332,6 +1585,32 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
     })
     .unwrap();
     begin_handoff(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            handoff_tick(window, "finding-1"),
+            Some(true),
+            "the unmatched finding is ticked for the handoff"
+        );
+        assert_ne!(
+            window
+                .find("proofread-finish-handoff-tick/finding-1")
+                .disabled(),
+            Some(true)
+        );
+        let row = label_of(window, "proofread-finish-handoff-finding/finding-1").unwrap();
+        assert!(row.contains("cannot go to GitHub"), "{row}");
+    })
+    .unwrap();
+    click(cx, handle, "proofread-finish-destination/github");
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-finish-tick/finding-1").is_none(),
+            "GitHub offers no tick for it"
+        );
+        assert!(window.try_find("proofread-finish-cannot").is_some());
+    })
+    .unwrap();
+    click(cx, handle, "proofread-finish-destination/handoff");
     preview_holds(cx, handle, "was not found in the revisions");
     let text = preview(cx, handle);
     for wanted in [
@@ -1367,6 +1646,22 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
 // Keyboard and layout
 // ---------------------------------------------------------------------------
 
+/// Press Tab until the text field named `label` has the keyboard.
+fn tab_to_field(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, label: &str) {
+    for _ in 0..120 {
+        window.render_frame(cx);
+        let focused = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .any(|input| input.label() == Some(label) && input.focused() == Some(true));
+        if focused {
+            return;
+        }
+        window.press("tab", cx);
+    }
+    panic!("{label} is not reachable with Tab");
+}
+
 #[gpui_kit::test]
 fn the_whole_handoff_is_done_from_the_keyboard(cx: &mut TestAppContext) {
     let github = GitHub::serving([pull_request()]);
@@ -1389,35 +1684,48 @@ fn the_whole_handoff_is_done_from_the_keyboard(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
-    // The keyboard opens the dialog, writes the outcome, and copies, with no
-    // pointer and without leaving the outcome field.
-    begin_handoff(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        let outcome = window
-            .find_all_by_role(Role::MultilineTextInput)
-            .into_iter()
-            .find(|input| input.label() == Some("Requested outcome of the handoff"))
-            .expect("the outcome field");
-        assert_eq!(outcome.focused(), Some(true), "typing starts there");
+
+    // The palette opens the panel on the handoff side, Tab reaches the outcome
+    // and then the buttons, with no pointer.
+    press(cx, handle, "ctrl-k");
+    type_text(cx, handle, "Agent handoff");
+    press(cx, handle, "enter");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish-handoff-format").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        tab_to_field(window, cx, "Requested outcome of the handoff")
     })
     .unwrap();
     type_text(cx, handle, OUTCOME);
+    after_the_pause(cx, handle);
     preview_holds(cx, handle, OUTCOME);
-    press(cx, handle, "ctrl-enter");
+    cx.update_window(handle, |_, window, cx| {
+        tab_to(window, cx, "proofread-finish-handoff-copy")
+    })
+    .unwrap();
+    press(cx, handle, "enter");
     assert_eq!(clipboard(cx), Some(preview(cx, handle)));
-    press(cx, handle, "ctrl-shift-s");
+    press(cx, handle, "shift-tab");
+    press(cx, handle, "enter");
     cx.run_until_parked();
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    assert_eq!(
+        note_of(cx, handle).as_deref(),
+        Some("Save cancelled. Nothing was written.")
+    );
     press(cx, handle, "escape");
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-handoff").is_none(), "Esc closes");
+        assert!(window.try_find("proofread-finish").is_none(), "Esc closes");
     })
     .unwrap();
 }
 
 #[gpui_kit::test]
-fn the_dialog_fits_the_default_and_the_minimum_window_and_its_preview_scrolls_inside(
+fn the_panel_fits_the_default_and_the_minimum_window_and_its_preview_scrolls_inside(
     cx: &mut TestAppContext,
 ) {
     let github = GitHub::serving([pull_request()]);
@@ -1435,9 +1743,9 @@ fn the_dialog_fits_the_default_and_the_minimum_window_and_its_preview_scrolls_in
         cx.update_window(handle, |_, window, _| {
             let viewport = window.viewport_size();
             for id in [
-                "proofread-handoff-copy",
-                "proofread-handoff-save",
-                "proofread-handoff-close",
+                "proofread-finish-handoff-copy",
+                "proofread-finish-handoff-save",
+                "proofread-finish-cancel",
             ] {
                 let bounds = window.find(id).bounds();
                 assert!(
@@ -1448,13 +1756,63 @@ fn the_dialog_fits_the_default_and_the_minimum_window_and_its_preview_scrolls_in
                     "{id} is inside the {width}x{height} window: {bounds:?} in {viewport:?}"
                 );
             }
-            let dialog = window.find("proofread-handoff").bounds();
+            let panel = window.find("proofread-finish").bounds();
             assert!(
-                dialog.right() <= viewport.width,
-                "no horizontal overflow: {dialog:?}"
+                panel.right() <= viewport.width,
+                "no horizontal overflow: {panel:?}"
             );
         })
         .unwrap();
         press(cx, handle, "escape");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Where the handoff is the only destination
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn a_local_branch_review_opens_finish_review_on_the_handoff_side_and_says_why_github_is_off(
+    cx: &mut TestAppContext,
+) {
+    let local = local_repository();
+    let state = tempfile::tempdir().unwrap();
+    let handle = open_local_review(cx, state.path(), &local);
+    write_line(cx, handle, "The local finding.");
+
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish-handoff-format").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let github = window.find("proofread-finish-destination/github");
+        assert_eq!(github.disabled(), Some(true), "GitHub is shown, disabled");
+        let why = label_of(window, "proofread-finish-destination-reason").unwrap();
+        assert!(why.contains("no pull request"), "{why}");
+        assert!(
+            window
+                .find("proofread-finish-destination/handoff")
+                .label()
+                .is_some_and(|label| label.ends_with("chosen")),
+            "the handoff side is chosen"
+        );
+        assert!(window.try_find("proofread-finish-send").is_none());
+    })
+    .unwrap();
+    preview_holds(cx, handle, "The local finding.");
+    // The disabled side cannot be chosen by a click either.
+    click(cx, handle, "proofread-finish-destination/github");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-finish-send").is_none());
+        assert!(window.try_find("proofread-finish-handoff-copy").is_some());
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+
+    // The palette's Finish review… is available here too, and the history,
+    // which is GitHub's, is not.
+    support::run_command_via(cx, handle, "Finish review");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish-handoff-format").is_some()
+    });
 }

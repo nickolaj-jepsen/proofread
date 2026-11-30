@@ -223,12 +223,14 @@ fn more_history(this: &Proofread, _: &App) -> Option<String> {
     (this.active != Some(ActiveSource::Local)).then(|| "Open a repository first.".to_owned())
 }
 
+/// Finish review opens for any review with a draft: on a local branch review,
+/// or with a provider that takes no reviews, on the handoff side.
 fn submit(this: &Proofread, _: &App) -> Option<String> {
-    if this.review.branch.is_some() {
-        return Some("A local branch review has no pull request to submit to.".to_owned());
-    }
-    (!this.is_forge_review() || this.review.findings.draft().is_none())
-        .then(|| "Open a pull request first.".to_owned())
+    this.review
+        .findings
+        .draft()
+        .is_none()
+        .then(|| "Open a pull request or compare two branches first.".to_owned())
 }
 
 fn finish_open_reason(this: &Proofread, _: &App) -> Option<String> {
@@ -432,7 +434,7 @@ commands! {
         |this, _, cx| this.send_review(cx);
     "publication-history", "Show what was sent to GitHub", [], publications,
         |this, window, cx| this.open_finish_history(window, cx);
-    "handoff", "Hand findings to an agent…", [OpenHandoff], needs_a_draft,
+    "handoff", "Agent handoff", [], needs_a_draft,
         |this, window, cx| this.open_handoff(window, cx);
     "quit", "Quit Proofread", [QuitProofread external], ready,
         |_, _, cx| close_guard::request_close_of_every_window(cx);

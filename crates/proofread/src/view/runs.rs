@@ -128,9 +128,6 @@ impl Proofread {
             cx.notify();
             return;
         }
-        if self.review.handoff.dialog.is_some() {
-            self.close_handoff(window, cx);
-        }
         self.review.runs.dialog_open = true;
         self.review.runs.mode = RunsMode::List;
         self.review.runs.problem.clear();

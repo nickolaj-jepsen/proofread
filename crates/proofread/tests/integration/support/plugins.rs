@@ -347,7 +347,7 @@ pub fn row_with(window: &gpui_kit::Window, words: &str) -> String {
         .unwrap_or_else(|| panic!("a draft row holding {words:?}"))
 }
 
-/// The text in the handoff dialog's preview field, exactly.
+/// The text in the handoff side's preview field, exactly.
 pub fn preview_of(window: &gpui_kit::Window) -> String {
     window
         .find_all_by_role(Role::MultilineTextInput)
@@ -400,11 +400,12 @@ pub fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open the handoff dialog from the keyboard and wait for it.
+/// Open Finish review on its Agent handoff side from the palette and wait for
+/// it.
 pub fn begin_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    press(cx, handle, "ctrl-alt-e");
+    super::run_command_via(cx, handle, "Agent handoff");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-handoff").is_some()
+        window.try_find("proofread-finish-handoff-format").is_some()
     });
 }
 

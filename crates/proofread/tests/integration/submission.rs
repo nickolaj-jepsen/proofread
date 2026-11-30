@@ -2669,7 +2669,7 @@ fn two_change_pull_request() -> PullRequest {
     pull
 }
 
-/// The text in the handoff dialog's preview field.
+/// The text in the handoff side's preview field.
 fn handoff_preview(window: &gpui_kit::Window) -> String {
     window
         .find_all_by_role(Role::MultilineTextInput)
@@ -2742,7 +2742,7 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     assert!(!everything_received(&github).contains("needs an owner"));
 
     // The handoff has only the second finding and names the revisions.
-    press(cx, handle, "ctrl-alt-e");
+    support::run_command_via(cx, handle, "Agent handoff");
     settle_until(cx, handle, |window| {
         handoff_preview(window).contains(SECOND)
     });
@@ -2756,10 +2756,10 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
         }
     })
     .unwrap();
-    press(cx, handle, "ctrl-enter");
+    click(cx, handle, "proofread-finish-handoff-copy");
     press(cx, handle, "escape");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-handoff").is_none()
+        window.try_find("proofread-finish").is_none()
     });
     let writes_before_restart = github.writes().len();
 

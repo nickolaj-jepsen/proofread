@@ -126,9 +126,6 @@ impl Proofread {
             cx.notify();
             return;
         }
-        if self.review.handoff.dialog.is_some() {
-            self.close_handoff(window, cx);
-        }
         self.review.analyzers.dialog_open = true;
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {

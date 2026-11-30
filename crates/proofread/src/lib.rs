@@ -194,13 +194,6 @@ gpui_kit::actions!(
         /// Choose a finding action that loaded plugins provide, and the finding
         /// to run it on.
         OpenFindingActions,
-        /// Prepare the findings selected for an agent as a Markdown handoff to
-        /// preview, copy or save.
-        OpenHandoff,
-        /// Put the previewed handoff on the clipboard.
-        CopyHandoff,
-        /// Save the previewed handoff where the reviewer chooses.
-        SaveHandoff,
         /// Send the review the Finish review panel has prepared, once.
         SendReview,
         /// Choose Comment as the verdict of the review being finished.
@@ -288,10 +281,6 @@ pub const FINISH_MIN_WIDTH: Rems = rems(22.);
 
 /// Comfortable initial width of the Finish review panel.
 pub const FINISH_INITIAL_WIDTH: Rems = rems(28.);
-
-/// The key context of the handoff dialog, in which copying and saving are
-/// bound from wherever the keyboard is, including the outcome field.
-const HANDOFF_KEY_CONTEXT: &str = "ProofreadHandoff";
 
 /// The key context of the file filter's controls at the head of the file list.
 const FILE_FILTER_KEY_CONTEXT: &str = "ProofreadFileFilter";
@@ -513,10 +502,6 @@ pub fn init(cx: &mut App) {
         ),
         KeyBinding::new("escape", CloseFinishReview, Some(FINISH_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-enter", SendReview, Some(WORKSPACE_KEY_CONTEXT)),
-        // Handing findings to an agent is its own command; the outcome field
-        // keeps Tab for itself, so copying and saving have chords that work
-        // from inside it.
-        KeyBinding::new("ctrl-alt-e", OpenHandoff, Some(WORKSPACE_KEY_CONTEXT)),
         // A plugin's file filter narrows the changed-file list; it is chosen
         // here and "All files" is always the first choice.
         KeyBinding::new("ctrl-alt-j", OpenFileFilter, Some(WORKSPACE_KEY_CONTEXT)),
@@ -532,8 +517,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-alt-a", OpenAnalyzers, Some(WORKSPACE_KEY_CONTEXT)),
         // Inspecting a run is a separate chord from starting one.
         KeyBinding::new("ctrl-alt-i", OpenRuns, Some(WORKSPACE_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-enter", CopyHandoff, Some(HANDOFF_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-s", SaveHandoff, Some(HANDOFF_KEY_CONTEXT)),
         // Following a file is a workspace command because the file it acts on is
         // the one the detail pane shows, whichever pane owns focus.
         KeyBinding::new("ctrl-shift-f", FollowFile, Some(WORKSPACE_KEY_CONTEXT)),

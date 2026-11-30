@@ -73,8 +73,8 @@ mod file_filters;
 mod finding_actions;
 mod findings;
 mod finish;
+mod finish_handoff;
 mod finish_history;
-mod handoff;
 mod open_review;
 mod pull_request;
 mod reading;
@@ -5170,6 +5170,12 @@ impl Render for Proofread {
         if self.finish_is_stale(cx) {
             let this = cx.entity();
             cx.defer(move |cx| this.update(cx, |this, cx| this.prepare_finish(cx)));
+        }
+        // The handoff side shows the document that answers what is ticked and
+        // written, so a tick, a pause in typing or a moved review it has not
+        // asked about yet is asked about now.
+        if self.handoff_is_stale(cx) {
+            cx.defer_in(window, |this, window, cx| this.advance_handoff(window, cx));
         }
         // Every command's key goes through the registry, so the palette and the
         // keys run the same code.

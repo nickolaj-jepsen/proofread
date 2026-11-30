@@ -3861,7 +3861,7 @@ fn click_by_id(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
 }
 
 #[gpui_kit::test]
-fn the_handoff_chord_still_works_after_the_discussion_was_opened_and_closed_from_the_keyboard(
+fn the_handoff_command_still_works_after_the_discussion_was_opened_and_closed_from_the_keyboard(
     cx: &mut TestAppContext,
 ) {
     let github =
@@ -3891,9 +3891,9 @@ fn the_handoff_chord_still_works_after_the_discussion_was_opened_and_closed_from
         );
     })
     .unwrap();
-    press(cx, handle, "ctrl-alt-e");
+    support::run_command_via(cx, handle, "Agent handoff");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-handoff").is_some()
+        window.try_find("proofread-finish-handoff-copy").is_some()
     });
 }
 

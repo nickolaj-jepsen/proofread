@@ -80,7 +80,7 @@ fn assert_handoff_exports(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHa
                 "the handoff holds {wanted:?}:\n{text}"
             );
         }
-        let format = label_of(window, "proofread-handoff-format").unwrap();
+        let format = label_of(window, "proofread-finish-handoff-format").unwrap();
         assert!(
             format.contains("Markdown") && format.contains(MARKDOWN_ID),
             "the handoff names its formatter package: {format}"
@@ -238,10 +238,12 @@ fn disabling_the_formatter_says_no_format_is_available_and_keeps_the_rest(cx: &m
 
     assert_review_readable(cx, handle);
     assert_viewer_shows(cx, handle);
-    press(cx, handle, "ctrl-alt-e");
-    settle_until(cx, handle, |window| visible(window, "proofread-handoff"));
+    support::run_command_via(cx, handle, "Agent handoff");
+    settle_until(cx, handle, |window| {
+        visible(window, "proofread-finish-handoff-format")
+    });
     cx.update_window(handle, |_, window, _| {
-        let format = label_of(window, "proofread-handoff-format").unwrap();
+        let format = label_of(window, "proofread-finish-handoff-format").unwrap();
         assert!(
             format.starts_with("No handoff format is available"),
             "{format}"
@@ -407,10 +409,10 @@ fn a_formatter_that_answers_badly_fails_alone(cx: &mut TestAppContext) {
 
     begin_handoff(cx, handle);
     settle_until(cx, handle, |window| {
-        visible(window, "proofread-handoff-failed")
+        visible(window, "proofread-finish-handoff-failed")
     });
     cx.update_window(handle, |_, window, _| {
-        let failed = label_of(window, "proofread-handoff-failed").unwrap();
+        let failed = label_of(window, "proofread-finish-handoff-failed").unwrap();
         assert!(failed.contains("handoff-document/9"), "{failed}");
         assert!(
             preview_of(window).is_empty(),
@@ -608,17 +610,27 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
     .unwrap();
 
     // The commands themselves ask nothing of the plugin and say the same.
-    press(cx, handle, "s");
     press(cx, handle, "ctrl-alt-u");
+    press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
-        assert!(!visible(window, "proofread-finish"), "no panel opens");
-        let notice = label_of(window, "proofread-finding-notice").unwrap();
+        // The panel opens on the handoff side, with GitHub's shown disabled and
+        // the provider's own reason.
+        assert!(visible(window, "proofread-finish"), "the panel opens");
+        assert!(visible(window, "proofread-finish-handoff-format"));
+        assert_eq!(
+            window
+                .find("proofread-finish-destination/github")
+                .disabled(),
+            Some(true)
+        );
+        let why = label_of(window, "proofread-finish-destination-reason").unwrap();
         assert!(
-            notice.starts_with("GitHub does not take reviews from Proofread"),
-            "{notice}"
+            why.starts_with("GitHub does not take reviews from Proofread"),
+            "{why}"
         );
     })
     .unwrap();
+    press(cx, handle, "escape");
     let asked = targets(&github);
     assert!(
         asked.iter().all(|target| is_open_read(target)),

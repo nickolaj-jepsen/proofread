@@ -793,8 +793,8 @@ impl Proofread {
                                      save as Markdown",
                                 )
                                 .tooltip(
-                                    "Preview, copy or save the selected findings as a Markdown \
-                                     task for an agent. Nothing is launched. Ctrl+Alt+E",
+                                    "Prepare the selected findings as a Markdown task for an \
+                                     agent, to copy or save. Nothing is launched.",
                                 )
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.open_handoff(window, cx)

@@ -37,8 +37,9 @@ impl Proofread {
             cx.notify();
             return;
         }
-        self.open_finish_panel(window, cx);
-        self.review.submission.destination = FinishDestination::GitHub;
+        // The history is GitHub's: a branch review has none, so the command
+        // says so there instead of opening the handoff side.
+        self.open_finish_panel_on(FinishDestination::GitHub, window, cx);
         self.review.submission.show_history.set(true);
         cx.notify();
     }
