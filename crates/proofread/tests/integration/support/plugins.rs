@@ -341,10 +341,44 @@ pub fn labels_of(window: &gpui_kit::Window, role: Role) -> Vec<String> {
 
 /// The row of the draft that holds `words`.
 pub fn row_with(window: &gpui_kit::Window, words: &str) -> String {
-    labels_of(window, Role::ListItem)
+    super::finding_rows(window)
         .into_iter()
+        .map(|(_, label)| label)
         .find(|row| row.contains(words))
-        .unwrap_or_else(|| panic!("a draft row holding {words:?}"))
+        .unwrap_or_else(|| panic!("a row of the Findings tab holding {words:?}"))
+}
+
+/// Both ticks of a finding as Finish review shows them, `(GitHub, handoff)`: the
+/// panel is opened to look, and closed again.
+pub fn ticks_of(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    id: &str,
+) -> (Option<bool>, Option<bool>) {
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_some()
+    });
+    let github = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .try_find(format!("proofread-finish-tick/{id}"))
+                .and_then(|tick| tick.checked())
+        })
+        .unwrap();
+    begin_handoff(cx, handle);
+    let handoff = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .try_find(format!("proofread-finish-handoff-tick/{id}"))
+                .and_then(|tick| tick.checked())
+        })
+        .unwrap();
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+    (github, handoff)
 }
 
 /// The text in the handoff side's preview field, exactly.
@@ -374,7 +408,7 @@ pub fn open_review_at(cx: &mut TestAppContext, handle: AnyWindowHandle, url: &st
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-draft-toggle").is_some()
+            && window.try_find("proofread-finding-menu").is_some()
     });
 }
 
@@ -385,18 +419,12 @@ pub fn write_line(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str)
     press(cx, handle, "ctrl-enter");
 }
 
-/// Show the private draft.
+/// Show the findings: open the Findings tab, as a reviewer does.
 pub fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    let shown = cx
-        .update_window(handle, |_, window, _| {
-            window.try_find("proofread-draft-panel").is_some()
-        })
+    cx.update_window(handle, |_, window, cx| super::show_findings(window, cx))
         .unwrap();
-    if !shown {
-        press(cx, handle, "ctrl-alt-d");
-    }
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-draft-panel").is_some()
+        window.try_find("proofread-findings-tab").is_some()
     });
 }
 

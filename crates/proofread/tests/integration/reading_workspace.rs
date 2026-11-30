@@ -2284,9 +2284,8 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column-header", cx);
-        // With the draft open, its own buttons join the tour.
-        window.press("ctrl-alt-d", cx);
-        window.render_frame(cx);
+        // With the Findings tab open, its own button joins the tour.
+        support::show_findings(window, cx);
         let mut buttons = std::collections::BTreeSet::new();
         for step in 0..60 {
             window.press("tab", cx);
@@ -2307,17 +2306,8 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
                         );
                     }
                     Some(Role::Region) => {
-                        // The draft panel, inside the diff's pane, takes the
-                        // outline from the pane while it holds the keyboard.
-                        let drawn = visible_outline_around(window, element.bounds())
-                            || window
-                                .try_find("proofread-draft-panel")
-                                .is_some_and(|draft| {
-                                    draft.focused() == Some(true)
-                                        && visible_outline_around(window, draft.bounds())
-                                });
                         assert!(
-                            drawn,
+                            visible_outline_around(window, element.bounds()),
                             "step {step}: the region {name:?} has the keyboard but shows no outline"
                         );
                     }
@@ -2329,7 +2319,8 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
             buttons.len() >= 12,
             "the tour reached the controls: {buttons:?}"
         );
-        assert!(window.try_find("proofread-draft-panel").is_some());
+        assert!(window.try_find("proofread-findings-menu").is_some());
+        assert!(buttons.contains("Write a finding"), "{buttons:?}");
     })
     .expect("tab through the window");
 }
@@ -2400,38 +2391,58 @@ fn the_selected_file_looks_different_when_the_list_has_the_keyboard_than_when_it
 }
 
 #[gpui_kit::test]
-fn the_draft_panel_is_outlined_while_it_has_the_keyboard_and_gives_it_back(
+fn a_finding_row_that_has_the_keyboard_is_outlined_and_the_list_gives_it_back(
     cx: &mut TestAppContext,
 ) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
+    // A finding, written as a reviewer does: the list, the diff, `c`, the words.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-list-column-header", cx);
-        window.press("ctrl-alt-d", cx);
+        click_selected_row(window, cx);
+        window.press("enter", cx);
+        window.press("c", cx);
+    })
+    .expect("open the composer");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        window.input("Why is this here?", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .expect("save the finding");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("proofread-draft-panel").focused(), Some(true));
+        support::show_findings(window, cx);
+        let mut reached = false;
+        for _ in 0..40 {
+            window.render_frame(cx);
+            if window
+                .try_find("proofread-finding-row/finding-1")
+                .is_some_and(|row| row.focused() == Some(true))
+            {
+                reached = true;
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert!(reached, "Tab reaches the finding's row");
+        let row = window.find("proofread-finding-row/finding-1").bounds();
         assert!(
-            focus_outline_of(window, "proofread-draft-panel").is_some(),
-            "the draft that has the keyboard is outlined"
+            visible_outline_around(window, row),
+            "the row that has the keyboard is outlined"
         );
-        assert!(
-            focus_outline_of(window, "proofread-list-column").is_none(),
-            "and the list that lost it is not"
-        );
-        assert!(
-            focus_outline_of(window, "proofread-main-area").is_none(),
-            "nor is the pane around the draft: one outline says one place"
-        );
-        window.press("escape", cx);
+        window.press("shift-tab", cx);
         window.render_frame(cx);
-        assert!(window.try_find("proofread-draft-panel").is_none());
         assert!(
-            focus_outline_of(window, "proofread-main-area").is_some(),
-            "closing the draft hands the outline to the diff it was written about"
+            !visible_outline_around(
+                window,
+                window.find("proofread-finding-row/finding-1").bounds()
+            ),
+            "the row that lost it is not"
         );
     })
-    .expect("open and close the draft");
+    .expect("tab to the row and away");
 }
 
 #[gpui_kit::test]

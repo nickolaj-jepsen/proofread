@@ -997,7 +997,7 @@ fn the_threads_and_findings_tabs_carry_their_counts_and_open_in_the_column(
         window.within("proofread-list-tabs").click(1usize, cx);
         window.render_frame(cx);
         window.render_frame(cx);
-        assert!(window.try_find("proofread-draft-empty").is_some());
+        assert!(window.try_find("proofread-findings-empty").is_some());
         // Threads: the discussion's list, every thread with a way to it.
         window.within("proofread-list-tabs").click(2usize, cx);
         window.render_frame(cx);
@@ -1078,9 +1078,9 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
             "both files say `1 thread` on their rows"
         );
         // A thread is not a private finding: the private draft is unchanged.
-        assert_eq!(
-            window.find("proofread-draft-toggle").label(),
-            Some("Private draft, 0 private findings")
+        assert!(
+            !window.find_all_by_label("Findings · 0").is_empty(),
+            "the draft is unchanged"
         );
 
         // The file-level thread is at its file's header.
@@ -1632,9 +1632,8 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
             !card.contains("Unsent reply"),
             "the unsent text is cleared once it is sent: {card}"
         );
-        assert_eq!(
-            window.find("proofread-draft-toggle").label(),
-            Some("Private draft, 0 private findings"),
+        assert!(
+            !window.find_all_by_label("Findings · 0").is_empty(),
             "a reply is not a finding"
         );
         assert_eq!(
@@ -1988,9 +1987,8 @@ fn a_finding_written_on_a_threads_line_is_not_a_reply_and_sends_nothing(cx: &mut
             !thread.contains("My own note") && !thread.contains("Your finding"),
             "the finding is not in the thread: {thread}"
         );
-        assert_eq!(
-            window.find("proofread-draft-toggle").label(),
-            Some("Private draft, 1 private finding"),
+        assert!(
+            !window.find_all_by_label("Findings · 1").is_empty(),
             "only the finding is counted"
         );
     })
@@ -3651,10 +3649,6 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
     press(cx, handle, "c");
     type_text(cx, handle, "THIRD: why is this renamed?");
     press(cx, handle, "ctrl-enter");
-    press(cx, handle, "ctrl-alt-d");
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-draft-panel").is_some()
-    });
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()

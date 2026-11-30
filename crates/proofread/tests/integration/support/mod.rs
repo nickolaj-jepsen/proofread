@@ -185,3 +185,74 @@ pub fn focus_finish_summary(window: &mut Window, cx: &mut App) {
     window.pointer_down(center, MouseButton::Left, cx);
     window.pointer_up(center, MouseButton::Left, cx);
 }
+
+/// Open the list column's tab `index` as a reviewer does: click it. 0 is Files,
+/// 1 Findings, 2 Threads.
+#[allow(dead_code)]
+pub fn open_list_tab(window: &mut Window, cx: &mut App, index: usize) {
+    window.render_frame(cx);
+    window.within("proofread-list-tabs").click(index, cx);
+    window.render_frame(cx);
+}
+
+/// The Findings tab, opened.
+#[allow(dead_code)]
+pub fn show_findings(window: &mut Window, cx: &mut App) {
+    open_list_tab(window, cx, 1);
+}
+
+/// The Files tab, opened.
+#[allow(dead_code)]
+pub fn show_files_tab(window: &mut Window, cx: &mut App) {
+    open_list_tab(window, cx, 0);
+}
+
+/// The Findings tab's rows of saved findings as they stand on screen, top to
+/// bottom: each finding's identity and the row's accessible name.
+#[allow(dead_code)]
+pub fn finding_rows(window: &Window) -> Vec<(String, String)> {
+    let mut rows: Vec<_> = window
+        .find_all_by_role(Role::ListItem)
+        .into_iter()
+        .filter(|row| row.visible())
+        .filter_map(|row| {
+            let id = row
+                .path()
+                .last()
+                .map(ToString::to_string)?
+                .strip_prefix("proofread-finding-row/")?
+                .to_owned();
+            let top = row.bounds().origin.y;
+            Some((top, id, row.label()?.to_owned()))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.partial_cmp(&b.0).expect("a position"));
+    rows.into_iter().map(|(_, id, label)| (id, label)).collect()
+}
+
+/// The Findings tab's rows of what is still being written, top to bottom.
+#[allow(dead_code)]
+pub fn writing_rows(window: &Window) -> Vec<String> {
+    window
+        .find_all_by_role(Role::ListItem)
+        .into_iter()
+        .filter(|row| row.visible())
+        .filter(|row| {
+            row.path()
+                .last()
+                .map(ToString::to_string)
+                .is_some_and(|id| id.starts_with("proofread-finding-writing/"))
+        })
+        .filter_map(|row| row.label().map(str::to_owned))
+        .collect()
+}
+
+/// What the Findings tab says of itself in the strip: "Findings · 2".
+#[allow(dead_code)]
+pub fn findings_tab_label(window: &Window) -> Option<String> {
+    window
+        .find_all_by_role(Role::Tab)
+        .into_iter()
+        .filter_map(|tab| tab.label().map(str::to_owned))
+        .find(|label| label.starts_with("Findings"))
+}

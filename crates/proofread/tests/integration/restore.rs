@@ -2486,16 +2486,10 @@ fn write_with_keys(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, 
         .expect("the editor closes");
 }
 
-/// Show the draft panel, unless it is already open.
+/// Show the Findings tab, as a reviewer does: click it.
 fn open_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    let open = cx
-        .update_window(handle, |_, window, _| {
-            window.try_find("proofread-draft-panel").is_some()
-        })
-        .expect("look for the draft");
-    if !open {
-        press(cx, handle, "ctrl-alt-d");
-    }
+    cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
+        .expect("open the Findings tab");
 }
 
 fn change_position(window: &gpui_kit::Window) -> String {
@@ -2565,10 +2559,7 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
                     .iter()
                     .any(|row| row.selected() == Some(true))
             );
-            assert!(
-                sees(window, "Private draft, 1 private finding"),
-                "the draft is open again"
-            );
+            assert!(sees(window, "Findings · 1"), "the draft is open again");
         })
         .expect("the resumed review");
 }
@@ -2763,7 +2754,7 @@ fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revi
                 "the files are the ones that were read, not the rewritten ones"
             );
             assert!(!sees(window, "Added: src/new.rs"));
-            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(sees(window, "Findings · 1"));
         })
         .expect("the resumed review");
 }
@@ -2840,8 +2831,8 @@ fn assert_cannot_reopen(window: &gpui_kit::Window, reason: &str) {
         "a retry"
     );
     assert!(
-        sees(window, "Private draft, 1 private finding"),
-        "the draft is one control away"
+        sees(window, "1 finding saved on this device"),
+        "the draft is listed with the alert"
     );
     assert!(
         sees_part(window, "file src/lib.rs: Check the second edit"),
@@ -2870,7 +2861,7 @@ fn a_repository_that_is_gone_is_said_and_the_draft_stays_readable_and_untouched(
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
         window.try_find("proofread-resume-problem").is_some()
-            && sees(window, "Private draft, 1 private finding")
+            && sees(window, "1 finding saved on this device")
     });
     restarted
         .update_window(handle, |_, window, _| {
@@ -2942,7 +2933,7 @@ fn a_revision_that_no_longer_exists_is_said_and_trying_again_reads_it_once_it_is
     restarted
         .update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-resume-problem").is_none());
-            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(sees(window, "Findings · 1"));
         })
         .expect("the review is back");
 }
@@ -2968,7 +2959,7 @@ fn a_torn_write_or_stray_partial_file_never_costs_the_state_that_was_saved(
     settle_on_second_change(&mut restarted, handle);
     restarted
         .update_window(handle, |_, window, _| {
-            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(sees(window, "Findings · 1"));
         })
         .expect("the resumed review");
 }
@@ -2987,7 +2978,7 @@ fn a_damaged_state_file_starts_empty_and_the_draft_is_still_found_again(cx: &mut
     compare(&mut restarted, handle, "main", "topic");
     restarted
         .update_window(handle, |_, window, _| {
-            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(sees(window, "Findings · 1"));
         })
         .expect("the draft");
 }
@@ -3011,7 +3002,7 @@ fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppCont
     compare(cx, handle, "main", "topic");
     cx.update_window(handle, |_, window, _| {
         assert!(
-            sees(window, "Private draft, 0 private findings"),
+            sees(window, "Findings · 0"),
             "the same names in another repository start a draft of their own"
         );
     })
@@ -3023,8 +3014,7 @@ fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppCont
     // The next run resumes C, and shows only C's finding.
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
-            && sees(window, "Private draft, 1 private finding")
+        window.try_find("proofread-branch-review").is_some() && sees(window, "Findings · 1")
     });
     open_draft(&mut restarted, handle);
     restarted
@@ -3049,8 +3039,7 @@ fn drafts_of_separate_reviews_stay_distinct_across_restarts(cx: &mut TestAppCont
 
     let (mut again, handle) = restart(&mut restarted, &root);
     settle_until(&mut again, handle, |window| {
-        window.try_find("proofread-branch-review").is_some()
-            && sees(window, "Private draft, 1 private finding")
+        window.try_find("proofread-branch-review").is_some() && sees(window, "Findings · 1")
     });
     open_draft(&mut again, handle);
     again
@@ -3090,7 +3079,7 @@ fn closing_with_words_still_being_typed_does_not_ask_and_keeps_them(cx: &mut Tes
     restarted
         .update_window(handle, |_, window, _| {
             assert!(
-                sees(window, "Private draft, 1 private finding"),
+                sees(window, "Findings · 1"),
                 "the words were never a finding"
             );
             assert!(
@@ -3244,7 +3233,7 @@ fn a_restart_resumes_a_pull_request_at_its_pinned_revisions_with_get_requests_on
                     .any(|row| row.selected() == Some(true)),
                 "the file that was being read"
             );
-            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(sees(window, "Findings · 1"));
             assert!(window.try_find("proofread-resume-problem").is_none());
         })
         .expect("the resumed pull request");
@@ -3279,7 +3268,7 @@ fn a_pull_request_that_moved_while_closed_is_still_read_at_the_pinned_revisions(
     });
     restarted
         .update_window(handle, |_, window, _| {
-            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(sees(window, "Findings · 1"));
             assert!(
                 !visible_text(window, "fn rewritten() {}"),
                 "the moved head is not shown"
@@ -3337,7 +3326,7 @@ fn a_pull_request_that_cannot_be_fetched_is_said_and_the_draft_stays_readable(
                 "{alert}"
             );
             assert!(window.try_find("proofread-resume-retry").is_some());
-            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(sees(window, "1 finding saved on this device"));
             assert!(
                 sees_part(window, "file src/lib.rs: Check the second edit"),
                 "the saved finding is readable without the diff"
@@ -3416,7 +3405,7 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
     restarted
         .update_window(handle, |_, window, _| {
             assert!(window.try_find("proofread-resume-connect").is_some());
-            assert!(sees(window, "Private draft, 1 private finding"));
+            assert!(sees(window, "1 finding saved on this device"));
         })
         .expect("the notice");
 }
@@ -3452,7 +3441,7 @@ fn the_drafts_of_two_pull_requests_stay_apart_across_restarts(cx: &mut TestAppCo
     // The next run is in the second one, and only its finding is there.
     let (mut restarted, handle) = restart_pull_request(cx, &root, &github.url());
     settle_until(&mut restarted, handle, |window| {
-        sees(window, "Private draft, 1 private finding")
+        sees(window, "Findings · 1")
     });
     open_draft(&mut restarted, handle);
     restarted
@@ -3616,17 +3605,20 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
 
     // Another review, with things open and said in it that belong to it alone.
     review_and_mark(cx, handle, "extra", NOW - 600);
-    press(cx, handle, "ctrl-alt-d");
+    cx.update_window(handle, |_, window, _| {
+        assert!(list_has(window, "Modified: notes.md, reviewed"));
+    })
+    .expect("the second review is open");
+    open_draft(cx, handle);
     press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-draft-panel").is_some());
+        assert!(window.try_find("proofread-findings-tab").is_some());
         assert!(
             window.try_find("proofread-finish").is_some(),
             "Finish review opens on a branch review, on its handoff side"
         );
-        assert!(list_has(window, "Modified: notes.md, reviewed"));
     })
-    .expect("the second review is open");
+    .expect("the second review has the Findings tab and Finish review open");
 
     press(cx, handle, "ctrl-b");
     cx.update_window(handle, |_, window, cx| {
@@ -3653,8 +3645,8 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
             "nothing of the other review is listed"
         );
         assert!(
-            window.try_find("proofread-draft-panel").is_none(),
-            "what was open in the other review is closed"
+            window.try_find("proofread-findings-tab").is_none(),
+            "the tab that was open in the other review is closed: this one opens on its own"
         );
         assert!(
             window.try_find("proofread-finish").is_none(),

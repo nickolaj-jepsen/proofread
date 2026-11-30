@@ -4404,14 +4404,14 @@ mod stacked {
             }
             assert!(
                 window.find_all_by_label("Finding").is_empty()
-                    && window.try_find("proofread-draft-toggle").is_none()
+                    && window.try_find("proofread-findings-tab").is_none()
                     && window.try_find("proofread-file-findings").is_none(),
                 "no Finding button, no draft"
             );
             let inputs = window.find_all_by_role(Role::TextInput).len();
             let reviewed = window.find_all_by_label("Reviewed by you").len();
             window.click("proofread-main-area", cx);
-            for key in ["r", "u", "c", "shift-c", "e", "up", "down", "ctrl-alt-d"] {
+            for key in ["r", "u", "c", "shift-c", "e", "f", "up", "down"] {
                 window.press(key, cx);
                 window.render_frame(cx);
             }
@@ -4424,6 +4424,10 @@ mod stacked {
                 window.try_find("proofread-picker").is_none()
                     && window.try_find("proofread-composer").is_none(),
                 "no dialog or composer opened"
+            );
+            assert!(
+                window.try_find("proofread-finding-notice").is_none(),
+                "`f` on a commit does nothing, and says nothing"
             );
             assert_eq!(
                 window.find_all_by_label("Reviewed by you").len(),

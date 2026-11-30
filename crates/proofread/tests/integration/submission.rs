@@ -250,15 +250,6 @@ fn summary_of(window: &gpui_kit::Window) -> String {
         .to_owned()
 }
 
-fn labels_of(window: &gpui_kit::Window, role: Role) -> Vec<String> {
-    window
-        .find_all_by_role(role)
-        .into_iter()
-        .filter(|element| element.visible())
-        .filter_map(|element| element.label().map(str::to_owned))
-        .collect()
-}
-
 /// Press Tab until the element `id` has the keyboard, as a reviewer reaches a
 /// control with no pointer.
 fn tab_to(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &str) {
@@ -327,7 +318,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-draft-toggle").is_some()
+            && window.try_find("proofread-finding-menu").is_some()
     });
 }
 
@@ -351,30 +342,117 @@ fn write_with(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str, words
     press(cx, handle, "ctrl-enter");
 }
 
-/// Show the private draft.
+/// Show the findings: open the Findings tab, as a reviewer does.
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    let shown = cx
-        .update_window(handle, |_, window, _| {
-            window.try_find("proofread-draft-panel").is_some()
-        })
+    cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
         .unwrap();
-    if !shown {
-        press(cx, handle, "ctrl-alt-d");
-    }
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-draft-panel").is_some()
+        window.try_find("proofread-findings-tab").is_some()
     });
 }
 
-/// Press a finding's GitHub control with the pointer, from the shown draft:
-/// it leaves a finding out of the review, or puts it back.
+/// Open the Files tab.
+fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| support::show_files_tab(window, cx))
+        .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-files-coverage").is_some()
+    });
+}
+
+/// Press a finding's tick in Finish review with the pointer, opening the panel
+/// first when it is not open: it leaves a finding out of the review, or puts it
+/// back.
 fn leave_out(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    click(cx, handle, &format!("proofread-draft-select/{id}"));
+    let open = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("proofread-finish").is_some()
+        })
+        .unwrap();
+    if !open {
+        begin_submission(cx, handle);
+    }
+    click(cx, handle, &format!("proofread-finish-tick/{id}"));
+}
+
+/// Whether the finding's tick in Finish review is ticked, with the panel opened
+/// to look and closed again. `None` when the finding has no tick there.
+fn is_ticked(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> Option<bool> {
+    let open = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("proofread-finish").is_some()
+        })
+        .unwrap();
+    if !open {
+        begin_submission(cx, handle);
+    }
+    let ticked = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .try_find(format!("proofread-finish-tick/{id}"))
+                .and_then(|tick| tick.checked())
+        })
+        .unwrap();
+    if !open {
+        close_dialog(cx, handle);
+    }
+    ticked
+}
+
+/// Whether Finish review holds a finding back from the review with its
+/// "Send again…" and no tick, with the panel opened to look and closed again.
+fn is_held_back(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> bool {
+    begin_submission(cx, handle);
+    let held = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .try_find(format!("proofread-finish-again/{id}"))
+                .is_some()
+                && window
+                    .try_find(format!("proofread-finish-tick/{id}"))
+                    .is_none()
+        })
+        .unwrap();
+    close_dialog(cx, handle);
+    held
+}
+
+/// Remove a finding as a reviewer does: through the menu on its card.
+fn remove_from_card(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("proofread-finding-more/{id}"), cx);
+        window.render_frame(cx);
+        window.within("popup-menu").click(0usize, cx);
+    })
+    .expect("remove from the card's menu");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
 }
 
 /// The same control, pressed to put a finding back (or in again).
 fn put_back(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    leave_out(cx, handle, id);
+    let open = cx
+        .update_window(handle, |_, window, _| {
+            window.try_find("proofread-finish").is_some()
+        })
+        .unwrap();
+    if !open {
+        begin_submission(cx, handle);
+    }
+    let again = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .try_find(format!("proofread-finish-again/{id}"))
+                .is_some()
+        })
+        .unwrap();
+    if again {
+        click(cx, handle, &format!("proofread-finish-again/{id}"));
+    } else {
+        click(cx, handle, &format!("proofread-finish-tick/{id}"));
+    }
 }
 
 /// Open Finish review from the keyboard.
@@ -652,8 +730,8 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
             "what was left out stays left out"
         );
         assert_eq!(
-            window.find("proofread-draft-toggle").label(),
-            Some("Private draft, 2 private findings")
+            support::findings_tab_label(window).as_deref(),
+            Some("Findings · 2")
         );
         assert_eq!(
             label_of(window, "proofread-files-coverage"),
@@ -713,8 +791,8 @@ fn a_finding_still_being_written_holds_back_sending_and_is_not_lost(cx: &mut Tes
     preview(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-draft-toggle").label(),
-            Some("Private draft, 1 private finding")
+            support::findings_tab_label(window).as_deref(),
+            Some("Findings · 1")
         );
         assert!(window.try_find("proofread-finish-blocked").is_none());
         assert_eq!(
@@ -1155,21 +1233,25 @@ fn a_finding_whose_line_was_not_found_after_an_update_cannot_be_submitted(cx: &m
     update_review(cx, handle);
     show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let rows = labels_of(window, Role::ListItem);
-        let row = rows.iter().find(|row| row.contains(FIRST)).unwrap();
+        let row = draft_row(window, FIRST);
         assert!(
-            row.contains("Not selected: it cannot be sent")
-                && row.contains("Place it on a line, keep it as it is, or remove it"),
-            "the update released it, and the draft says why: {row}"
+            row.contains("not found in the updated review"),
+            "the update released it, and the Findings tab says why: {row}"
         );
-        assert_eq!(
-            window.find("proofread-draft-select/finding-1").disabled(),
-            Some(true)
+        assert!(
+            window
+                .try_find("proofread-findings-place/finding-1")
+                .is_some()
+                && window
+                    .try_find("proofread-findings-keep/finding-1")
+                    .is_some()
+                && window
+                    .try_find("proofread-findings-remove/finding-1")
+                    .is_some(),
+            "and offers its three ways out"
         );
     })
     .unwrap();
-    // Choosing it anyway does nothing.
-    click(cx, handle, "proofread-draft-select/finding-1");
     begin_submission(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let row = label_of(window, "proofread-finish-finding/finding-1").unwrap();
@@ -1235,14 +1317,18 @@ fn a_line_outside_githubs_diff_is_named_and_blocked_never_moved_elsewhere(cx: &m
     assert!(github.writes().is_empty(), "nothing is sent");
     close_dialog(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let rows = labels_of(window, Role::ListItem);
-        let row = rows.iter().find(|row| row.contains(FIRST)).unwrap();
+        let row = draft_row(window, FIRST);
         assert!(
-            row.contains("Selected for GitHub") && row.contains("line 2 of src/lib.rs"),
-            "the finding is where it was and still selected: {row}"
+            row.contains("line 2 of src/lib.rs"),
+            "the finding is where it was: {row}"
         );
     })
     .unwrap();
+    assert_eq!(
+        is_ticked(cx, handle, "finding-1"),
+        Some(true),
+        "and still selected"
+    );
 
     // Once GitHub's diff contains the line, the same finding goes out at it.
     github.set_patch("src/lib.rs", Some(WIDE_PATCH));
@@ -1300,12 +1386,11 @@ fn a_line_githubs_own_answer_refuses_is_shown_and_the_draft_is_kept(cx: &mut Tes
     .unwrap();
     assert_eq!(github.writes().len(), 1, "one attempt, no automatic retry");
     close_dialog(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        let rows = labels_of(window, Role::ListItem);
-        let row = rows.iter().find(|row| row.contains(FIRST)).unwrap();
-        assert!(row.contains("Selected for GitHub"), "{row}");
-    })
-    .unwrap();
+    assert_eq!(
+        is_ticked(cx, handle, "finding-1"),
+        Some(true),
+        "the finding stays selected"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1433,14 +1518,15 @@ fn a_dropped_connection_is_not_known_to_have_been_received_and_nothing_is_resent
     .unwrap();
     close_dialog(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let rows = labels_of(window, Role::ListItem);
-        let row = rows.iter().find(|row| row.contains(FIRST)).unwrap();
-        assert!(
-            row.contains("Not selected: an earlier attempt may have reached GitHub"),
-            "out of the selection until the attempt is settled: {row}"
-        );
+        let row = draft_row(window, FIRST);
+        assert!(row.contains("Not confirmed"), "{row}");
     })
     .unwrap();
+    assert_eq!(
+        is_ticked(cx, handle, "finding-1"),
+        None,
+        "out of the selection until the attempt is settled"
+    );
 }
 
 #[gpui_kit::test]
@@ -1597,21 +1683,6 @@ fn the_selection_and_the_summary_survive_a_restart_and_the_verdict_is_chosen_aga
     let mut restarted = cx.new_app();
     let (handle, _view) = open(&mut restarted, &environment);
     open_pull_request(&mut restarted, handle);
-    show_draft(&mut restarted, handle);
-    restarted
-        .update_window(handle, |_, window, _| {
-            let rows = labels_of(window, Role::ListItem);
-            let first = rows.iter().find(|row| row.contains(FIRST)).unwrap();
-            let second = rows.iter().find(|row| row.contains(SECOND)).unwrap();
-            assert!(first.contains("Left out of the GitHub review"), "{first}");
-            assert!(second.contains("Selected for GitHub"), "{second}");
-            assert!(
-                label_of(window, "proofread-draft-heading")
-                    .unwrap()
-                    .contains("1 selected for GitHub")
-            );
-        })
-        .unwrap();
     begin_submission(&mut restarted, handle);
     restarted
         .update_window(handle, |_, window, _| {
@@ -1645,43 +1716,6 @@ fn a_review_is_selected_chosen_and_confirmed_from_the_keyboard_alone(cx: &mut Te
         ..
     } = reviewer(cx, github, None);
     write_line(cx, handle, FIRST);
-    press(cx, handle, "ctrl-alt-d");
-    // Leave it out with Tab and Enter, and put it back with Enter again.
-    cx.update_window(handle, |_, window, cx| {
-        tab_to(window, cx, "proofread-draft-select/finding-1");
-        window.press("enter", cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        let rows = labels_of(window, Role::ListItem);
-        assert!(
-            rows.iter()
-                .any(|row| row.contains(FIRST) && row.contains("Left out of the GitHub review")),
-            "{rows:?}"
-        );
-        window.press("enter", cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        let rows = labels_of(window, Role::ListItem);
-        assert!(
-            rows.iter()
-                .any(|row| row.contains(FIRST) && row.contains("Selected for GitHub")),
-            "{rows:?}"
-        );
-        // The focus is visible: the control that has it says so.
-        assert_eq!(
-            window.find("proofread-draft-select/finding-1").focused(),
-            Some(true)
-        );
-    })
-    .unwrap();
 
     // Open Finish review with its key and choose the verdict with its key.
     press(cx, handle, "s");
@@ -1925,10 +1959,11 @@ fn says(window: &gpui_kit::Window, part: &str) -> bool {
 }
 
 fn draft_row(window: &gpui_kit::Window, words: &str) -> String {
-    labels_of(window, Role::ListItem)
+    support::finding_rows(window)
         .into_iter()
+        .map(|(_, label)| label)
         .find(|row| row.contains(words))
-        .unwrap_or_else(|| panic!("a draft row about {words}"))
+        .unwrap_or_else(|| panic!("a row of the Findings tab about {words}"))
 }
 
 /// The publication history is a section of the Finish review panel: the
@@ -1983,19 +2018,23 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
         handle,
     } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
 
-    // At once: the finding says where it went, and the draft counts it.
+    // At once: the finding says where it went, and the tab counts it.
+    show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
-        assert!(row.contains("Sent to GitHub"), "{row}");
-        assert!(
-            row.contains("Not selected: already sent to GitHub"),
-            "a sent finding is not selected again: {row}"
+        assert!(row.contains("On GitHub since "), "{row}");
+        assert_eq!(
+            label_of(window, "proofread-findings-summary").as_deref(),
+            Some("1 not sent · 1 on GitHub")
         );
-        assert!(
-            label_of(window, "proofread-draft-heading")
-                .unwrap()
-                .contains("1 sent to GitHub")
-        );
+    })
+    .unwrap();
+    assert!(
+        is_held_back(cx, handle, "finding-1"),
+        "a sent finding is not selected again"
+    );
+    show_files(cx, handle);
+    cx.update_window(handle, |_, window, _| {
         assert!(
             window
                 .find_all_by_label("1 sent")
@@ -2020,24 +2059,15 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
     app.update_window(handle, |_, window, _| {
         let first = draft_row(window, FIRST);
         let second = draft_row(window, SECOND);
-        assert!(first.contains("Sent to GitHub on 20"), "{first}");
-        assert!(
-            first.contains(
-                "in a review with the verdict Approve, at head 9f8e7d6 (src/lib.rs, line 2)"
-            ),
-            "{first}"
-        );
+        assert!(first.contains("On GitHub since "), "{first}");
         assert!(
             first.contains("#pullrequestreview-7000"),
             "the link: {first}"
         );
-        assert!(
-            first.contains("Not selected: already sent to GitHub"),
-            "{first}"
-        );
-        assert!(second.contains("Private: never sent"), "{second}");
+        assert!(second.contains("Not sent"), "{second}");
     })
     .unwrap();
+    assert!(is_held_back(&mut app, handle, "finding-1"));
 
     // The history lists the submission exactly as sent.
     open_history(&mut app, handle);
@@ -2097,7 +2127,7 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
     } = first_of_two_sent(cx, GitHub::serving([pull_request()]));
     let (mut app, handle) = restart(cx, &environment);
     show_draft(&mut app, handle);
-    click(&mut app, handle, "proofread-draft-edit/finding-1");
+    click(&mut app, handle, "proofread-finding-edit/finding-1");
     app.update_window(handle, |_, window, cx| window.press("ctrl-a", cx))
         .unwrap();
     type_text(&mut app, handle, "FIRST, reworded after sending.");
@@ -2108,12 +2138,12 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, "reworded after sending");
         assert!(row.contains("Edited since it was sent"), "{row}");
-        assert!(
-            row.contains("Not selected: already sent to GitHub"),
-            "editing does not select it: {row}"
-        );
     })
     .unwrap();
+    assert!(
+        is_held_back(&mut app, handle, "finding-1"),
+        "editing does not select it"
+    );
     // On the finding itself, the published copy is read beside the new words.
     press(&mut app, handle, "escape");
     press(&mut app, handle, "[");
@@ -2150,8 +2180,7 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
     assert!(published.contains(FIRST) && !published.contains("reworded"));
 
     // Removing the original leaves the record.
-    show_draft(&mut app, handle);
-    click(&mut app, handle, "proofread-draft-remove/finding-1");
+    remove_from_card(&mut app, handle, "finding-1");
     open_history(&mut app, handle);
     app.update_window(handle, |_, window, _| {
         assert!(says(
@@ -2178,9 +2207,7 @@ fn selecting_a_sent_finding_again_on_purpose_warns_in_the_row_and_the_preview(
     put_back(&mut app, handle, "finding-1");
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
-        assert!(row.contains("Selected for GitHub"), "{row}");
-        assert!(row.contains("Already sent to GitHub on"), "{row}");
-        assert!(row.contains("posts a second copy"), "{row}");
+        assert!(row.contains("On GitHub since "), "{row}");
     })
     .unwrap();
     prepare(&mut app, handle, "comment", Some("Again, on purpose."));
@@ -2214,16 +2241,13 @@ fn selecting_a_sent_finding_again_on_purpose_warns_in_the_row_and_the_preview(
     close_dialog(&mut app, handle);
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
-        assert!(
-            row.contains("Sent to GitHub 2 times"),
-            "listed each time: {row}"
-        );
-        assert!(
-            row.contains("Not selected: already sent to GitHub"),
-            "putting it in was for that submission only: {row}"
-        );
+        assert!(row.contains("Sent 2 times"), "listed each time: {row}");
     })
     .unwrap();
+    assert!(
+        is_held_back(&mut app, handle, "finding-1"),
+        "putting it in was for that submission only"
+    );
 }
 
 #[gpui_kit::test]
@@ -2290,13 +2314,14 @@ fn a_review_github_refused_is_remembered_as_not_submitted_and_never_as_sent(
     show_draft(&mut app, handle);
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
-        assert!(row.contains("Private: never sent"), "{row}");
-        assert!(
-            row.contains("Selected for GitHub"),
-            "the selection is kept: {row}"
-        );
+        assert!(row.contains("Not sent"), "{row}");
     })
     .unwrap();
+    assert_eq!(
+        is_ticked(&mut app, handle, "finding-1"),
+        Some(true),
+        "the selection is kept"
+    );
 }
 
 /// A review whose answer never came: the finding was selected, the connection
@@ -2342,16 +2367,11 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
     show_draft(&mut app, handle);
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
-        assert!(row.contains("Not confirmed:"), "{row}");
-        assert!(
-            row.contains("Not selected: an earlier attempt may have reached GitHub"),
-            "{row}"
-        );
-        assert!(!row.contains("Sent to GitHub on"), "{row}");
-        assert!(
-            label_of(window, "proofread-draft-heading")
-                .unwrap()
-                .contains("0 sent to GitHub")
+        assert!(row.contains("Not confirmed"), "{row}");
+        assert!(!row.contains("On GitHub since"), "{row}");
+        assert_eq!(
+            label_of(window, "proofread-findings-summary").as_deref(),
+            Some("1 not confirmed")
         );
         // The card says the same in its own words.
         assert_eq!(
@@ -2367,9 +2387,8 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
         );
     })
     .unwrap();
-    // Submitting again is the reviewer's choice, and says so in the dialog and
-    // in the preview.
-    put_back(&mut app, handle, "finding-1");
+    // Submitting again waits for the reviewer's check, and the panel says so in
+    // its note and beside the finding.
     prepare(&mut app, handle, "comment", Some("Trying again."));
     app.update_window(handle, |_, window, _| {
         let uncertain = label_of(window, "proofread-finish-uncertain").unwrap();
@@ -2409,13 +2428,13 @@ fn a_review_with_no_answer_is_remembered_as_not_confirmed_and_resubmitting_warns
     close_history(&mut app, handle);
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
-        assert!(row.contains("Sent to GitHub"), "{row}");
-        assert!(
-            row.contains("Not selected: already sent to GitHub"),
-            "out of the selection: {row}"
-        );
+        assert!(row.contains("On GitHub since "), "{row}");
     })
     .unwrap();
+    assert!(
+        is_held_back(&mut app, handle, "finding-1"),
+        "out of the selection"
+    );
 }
 
 #[gpui_kit::test]
@@ -2458,10 +2477,10 @@ fn a_not_confirmed_review_is_read_and_settled_as_not_on_github_from_the_keyboard
     show_draft(&mut app, handle);
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
-        assert!(row.contains("Private: never sent"), "{row}");
-        assert!(row.contains("Selected for GitHub"), "{row}");
+        assert!(row.contains("Not sent"), "{row}");
     })
     .unwrap();
+    assert_eq!(is_ticked(&mut app, handle, "finding-1"), Some(true));
 }
 
 #[gpui_kit::test]
@@ -2531,7 +2550,7 @@ fn an_application_that_ended_while_github_held_the_answer_reopens_with_it_not_co
     app.update_window(handle, |_, window, _| {
         let row = draft_row(window, FIRST);
         assert!(
-            row.contains("Not confirmed:") && !row.contains("Sent to GitHub on"),
+            row.contains("Not confirmed") && !row.contains("On GitHub since"),
             "{row}"
         );
     })
@@ -2556,11 +2575,7 @@ fn after_a_review_update_the_record_keeps_the_old_head_and_the_finding_still_say
             row.contains("moved from line 2"),
             "carried to the new comparison: {row}"
         );
-        assert!(row.contains("Sent to GitHub"), "{row}");
-        assert!(
-            row.contains("at head 9f8e7d6 (src/lib.rs, line 2)"),
-            "as sent: {row}"
-        );
+        assert!(row.contains("On GitHub since "), "{row}");
     })
     .unwrap();
     open_history(cx, handle);
@@ -2642,11 +2657,6 @@ fn the_panel_with_its_history_fits_the_window_at_the_common_and_the_smallest_siz
 ) {
     let reviewer = first_of_two_sent(cx, GitHub::serving([pull_request()]));
     let handle = reviewer.handle();
-    // The draft panel is not part of what is measured.
-    click(cx, handle, "proofread-draft-toggle");
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-draft-panel").is_none()
-    });
     for (width, height) in [(1366., 768.), (640., 480.)] {
         cx.simulate_window_resize(
             handle,
@@ -2742,9 +2752,14 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     assert!(second_change.contains('2'), "{second_change}");
 
     // The first finding goes to GitHub, the second to a handoff.
-    show_draft(cx, handle);
     leave_out(cx, handle, "finding-2");
-    click(cx, handle, "proofread-draft-handoff/finding-1");
+    support::run_command_via(cx, handle, "Agent handoff");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-finish-handoff-tick/finding-1")
+            .is_some()
+    });
+    click(cx, handle, "proofread-finish-handoff-tick/finding-1");
     prepare(cx, handle, "comment", Some("One question."));
     preview(cx, handle);
     confirm(cx, handle);
@@ -2792,7 +2807,7 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     connect_account(&mut app, &view);
     settle_until(&mut app, reopened, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-draft-toggle").is_some()
+            && window.try_find("proofread-finding-menu").is_some()
     });
 
     // The reading position and coverage are as they were left.
@@ -2814,19 +2829,14 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     app.update_window(reopened, |_, window, _| {
         let first = draft_row(window, FIRST);
         let second = draft_row(window, SECOND);
-        assert!(first.contains("Sent to GitHub on 20"), "{first}");
-        assert!(
-            first.contains("at head 9f8e7d6 (src/lib.rs, line 2)"),
-            "{first}"
-        );
-        assert!(
-            first.contains("Not selected: already sent to GitHub"),
-            "the sent finding is no longer selected for the forge: {first}"
-        );
-        assert!(second.contains("Private: never sent"), "{second}");
-        assert!(second.contains("Selected for the handoff"), "{second}");
+        assert!(first.contains("On GitHub since "), "{first}");
+        assert!(second.contains("Not sent"), "{second}");
     })
     .unwrap();
+    assert!(
+        is_held_back(&mut app, reopened, "finding-1"),
+        "the sent finding is no longer selected for the forge"
+    );
     let on_disk = draft_text(&environment);
     for words in [FIRST, SECOND] {
         assert!(on_disk.contains(words), "{words} is kept word for word");

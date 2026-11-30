@@ -548,7 +548,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-draft-toggle").is_some()
+            && window.try_find("proofread-finding-menu").is_some()
     });
 }
 
@@ -573,17 +573,6 @@ fn open_analyzers(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 fn run(cx: &mut TestAppContext, handle: AnyWindowHandle, analyzer: &str) {
     open_analyzers(cx, handle);
     click(cx, handle, &format!("proofread-analyzer-run/{analyzer}"));
-}
-
-/// Go back to the Files tab, where the changed files are listed.
-fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.within("proofread-list-tabs").click(0usize, cx);
-        window.render_frame(cx);
-    })
-    .expect("open the Files tab");
-    cx.run_until_parked();
 }
 
 fn status(window: &Window) -> Option<String> {
@@ -619,27 +608,97 @@ fn wait_for_status(cx: &mut TestAppContext, handle: AnyWindowHandle, part: &'sta
     show_files(cx, handle);
 }
 
+/// Show the findings: open the Findings tab, as a reviewer does.
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    let shown = cx
-        .update_window(handle, |_, window, _| {
-            window.try_find("proofread-draft-panel").is_some()
-        })
+    cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
         .unwrap();
-    if !shown {
-        press(cx, handle, "ctrl-alt-d");
-    }
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-draft-panel").is_some()
+        window.try_find("proofread-findings-tab").is_some()
     });
 }
 
-fn draft_rows(window: &Window) -> Vec<String> {
-    window
-        .find_all_by_role(Role::ListItem)
+/// Open the Files tab, where the coverage total and the file rows are.
+fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| support::show_files_tab(window, cx))
+        .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-list").is_some()
+            || window.try_find("proofread-files-coverage").is_some()
+    });
+}
+
+/// Tick or untick a finding in Finish review's GitHub list, opening the panel to
+/// do it and closing it again.
+fn leave_out_of_github(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find(format!("proofread-finish-tick/{id}"))
+            .is_some()
+    });
+    click(cx, handle, &format!("proofread-finish-tick/{id}"));
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+}
+
+/// Tick or untick a finding in the handoff, opening Finish review on that side
+/// to do it and closing it again.
+fn leave_out_of_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    support::run_command_via(cx, handle, "Agent handoff");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find(format!("proofread-finish-handoff-tick/{id}"))
+            .is_some()
+    });
+    click(cx, handle, &format!("proofread-finish-handoff-tick/{id}"));
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+}
+
+/// How many findings Finish review has ticked on its open side, of how many.
+fn ticked(window: &Window, prefix: &str) -> (usize, usize) {
+    let ticks: Vec<_> = window
+        .find_all_by_role(Role::CheckBox)
         .into_iter()
-        .filter(|element| element.visible())
-        .filter_map(|element| element.label().map(str::to_owned))
-        .filter(|label| label.contains("Written against"))
+        .filter(|tick| {
+            tick.path()
+                .last()
+                .is_some_and(|id| id.to_string().starts_with(prefix))
+        })
+        .collect();
+    (
+        ticks
+            .iter()
+            .filter(|tick| tick.checked() == Some(true))
+            .count(),
+        ticks.len(),
+    )
+}
+
+/// Remove a finding as a reviewer does: bring its card into view from the
+/// Findings tab and choose Remove in the card's menu.
+fn remove_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    click(cx, handle, &format!("proofread-finding-row/{id}"));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("proofread-finding-more/{id}"), cx);
+        window.render_frame(cx);
+        window.within("popup-menu").click(0usize, cx);
+    })
+    .expect("remove from the card's menu");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+fn draft_rows(window: &Window) -> Vec<String> {
+    support::finding_rows(window)
+        .into_iter()
+        .map(|(_, label)| label)
         .collect()
 }
 
@@ -694,6 +753,7 @@ fn click_element(window: &mut Window, element: &ElementSnapshot, cx: &mut gpui_k
 
 /// Select the file `path` as a reviewer clicks its row.
 fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &str) {
+    show_files(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let row = row_of(window, path)
@@ -739,11 +799,14 @@ fn a_run_adds_attributed_private_findings_and_named_coverage_in_the_background(
         assert_eq!(rows.len(), 3, "{rows:#?}");
         for row in &rows {
             assert!(
-                row.contains("From Example analyzer (plugin) · run 1"),
+                row.contains("Finding from Example analyzer (plugin, run 1)"),
                 "attributed to the analyzer, not the reviewer: {row}"
             );
-            assert!(row.contains("Selected for the handoff"), "{row}");
         }
+    })
+    .unwrap();
+    show_files(cx, handle);
+    cx.update_window(handle, |_, window, _| {
         assert!(
             total(window).is_some_and(|text| text.contains("2 by Example analyzer")),
             "{:?}",
@@ -751,6 +814,16 @@ fn a_run_adds_attributed_private_findings_and_named_coverage_in_the_background(
         );
     })
     .unwrap();
+    // Like any other finding, they are in the handoff.
+    support::run_command_via(cx, handle, "Agent handoff");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish-handoff-format").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(ticked(window, "proofread-finish-handoff-tick/"), (3, 3));
+    })
+    .unwrap();
+    press(cx, handle, "escape");
 }
 
 /// Press the example analyzer's own control, which toggles whether it holds
@@ -836,13 +909,13 @@ fn the_reviewer_keeps_reading_and_writing_while_a_run_is_in_the_background(
             .collect();
         assert_eq!(own.len(), 1);
         assert!(
-            !own[0].contains("From Example analyzer"),
+            !own[0].contains("Finding from Example analyzer"),
             "the reviewer's own finding is not attributed to the analyzer: {}",
             own[0]
         );
         assert_eq!(
             rows.iter()
-                .filter(|row| row.contains("From Example analyzer (plugin) · run 1"))
+                .filter(|row| row.contains("Finding from Example analyzer (plugin, run 1)"))
                 .count(),
             3
         );
@@ -1093,7 +1166,7 @@ fn update_review(
 }
 
 fn draft_count(window: &Window) -> String {
-    label_of(window, "proofread-draft-toggle").unwrap_or_default()
+    support::findings_tab_label(window).unwrap_or_default()
 }
 
 fn assert_nothing_written(world: &World, window: &Window) {
@@ -1138,7 +1211,7 @@ fn a_result_that_arrives_after_update_review_writes_nothing_and_says_so(cx: &mut
                  Nothing was written."
             )
         );
-        assert_eq!(draft_count(window), "Private draft, 0 private findings");
+        assert_eq!(draft_count(window), "Findings · 0");
         assert_nothing_written(&world, window);
     })
     .unwrap();
@@ -1214,7 +1287,7 @@ fn a_result_that_arrives_after_another_review_was_opened_writes_nothing_into_it(
             said.as_deref(),
             Some("Example analyzer: result discarded: another review was opened. Nothing was written.")
         );
-        assert_eq!(draft_count(window), "Private draft, 0 private findings", "the other review's draft");
+        assert_eq!(draft_count(window), "Findings · 0", "the other review's draft");
         assert_nothing_written(&world, window);
     })
     .unwrap();
@@ -1292,7 +1365,7 @@ fn disabling_the_plugin_while_a_result_is_pending_drops_it_and_keeps_the_draft(
         );
         assert_eq!(
             draft_count(window),
-            "Private draft, 1 private finding",
+            "Findings · 1",
             "the reviewer's finding stays"
         );
     })
@@ -1347,7 +1420,7 @@ fn an_analyzer_that_fails_says_so_and_costs_the_review_nothing(cx: &mut TestAppC
     .unwrap();
     show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(draft_count(window), "Private draft, 1 private finding");
+        assert_eq!(draft_count(window), "Findings · 1");
         assert!(total(window).is_some_and(|text| text.starts_with("0 of 5")));
     })
     .unwrap();
@@ -1372,7 +1445,7 @@ fn an_answer_that_breaks_the_contract_as_a_whole_is_refused_and_says_why(cx: &mu
             ),
             "{text}"
         );
-        assert_eq!(draft_count(window), "Private draft, 0 private findings");
+        assert_eq!(draft_count(window), "Findings · 0");
     })
     .unwrap();
 }
@@ -1474,6 +1547,10 @@ fn one_analyzer_failing_leaves_another_analyzers_work_and_the_draft(cx: &mut Tes
     show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(draft_rows(window).len(), 3);
+    })
+    .unwrap();
+    show_files(cx, handle);
+    cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
             Some("2 of 5 reviewed · 2 by Example analyzer")
@@ -1504,17 +1581,20 @@ fn two_analyzers_each_name_their_own_findings_and_marks(cx: &mut TestAppContext)
     );
     show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let heading = label_of(window, "proofread-draft-heading").unwrap();
-        assert!(heading.contains("6 private findings"), "{heading}");
-        // The panel scrolls; the rows on screen name their own plugin.
+        assert_eq!(draft_count(window), "Findings · 6");
+        // The rows on screen name their own plugin.
         let rows = draft_rows(window);
         for title in ["Example analyzer", "Second analyzer"] {
             assert!(
                 rows.iter()
-                    .any(|row| row.contains(&format!("From {title} (plugin) · run "))),
+                    .any(|row| row.contains(&format!("Finding from {title} (plugin, run "))),
                 "{rows:#?}"
             );
         }
+    })
+    .unwrap();
+    show_files(cx, handle);
+    cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
             Some("2 of 5 reviewed · 2 by Example analyzer"),
@@ -1655,47 +1735,40 @@ fn a_rerun_does_not_duplicate_what_the_analyzer_already_contributed(cx: &mut Tes
                  are · 2 files were already covered"
             )
         );
-        let heading = label_of(window, "proofread-draft-heading").unwrap();
-        assert!(heading.contains("3 private findings"), "{heading}");
+        assert_eq!(draft_count(window), "Findings · 3");
+    })
+    .unwrap();
+    show_files(cx, handle);
+    cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
             Some("2 of 5 reviewed · 2 by Example analyzer")
         );
     })
     .unwrap();
+    show_draft(cx, handle);
     // A finding the reviewer removed is not brought back by the next run.
-    click(cx, handle, "proofread-draft-remove/finding-1");
+    remove_finding(cx, handle, "finding-1");
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "nothing to add");
     cx.update_window(handle, |_, window, _| {
-        let heading = label_of(window, "proofread-draft-heading").unwrap();
-        assert!(heading.contains("2 private findings"), "{heading}");
+        assert_eq!(draft_count(window), "Findings · 2");
     })
     .unwrap();
 }
 
-/// The id of the draft finding whose row holds `words`.
+/// The id of the draft finding whose row in the Findings tab holds `words`.
 fn finding_with(window: &Window, words: &str) -> String {
-    let row = window
-        .find_all_by_role(Role::ListItem)
+    support::finding_rows(window)
         .into_iter()
-        .find(|row| {
-            row.visible()
-                && row
-                    .label()
-                    .is_some_and(|label| label.contains("Written against") && label.contains(words))
-        })
+        .find(|(_, label)| label.contains(words))
+        .map(|(id, _)| id)
         .unwrap_or_else(|| {
             panic!(
-                "a draft row holding {words:?}: {:#?}",
+                "a row of the Findings tab holding {words:?}: {:#?}",
                 visible_labels(window)
             )
-        });
-    row.path()
-        .last()
-        .map(ToString::to_string)
-        .and_then(|id| id.strip_prefix("proofread-draft-row/").map(str::to_owned))
-        .expect("a draft row's identity")
+        })
 }
 
 #[gpui_kit::test]
@@ -1714,7 +1787,8 @@ fn editing_an_analyzers_finding_keeps_its_attribution_and_says_the_reviewer_edit
             finding_with(window, "still has a FIXME")
         })
         .unwrap();
-    click(cx, handle, &format!("proofread-draft-edit/{id}"));
+    click(cx, handle, &format!("proofread-finding-row/{id}"));
+    click(cx, handle, &format!("proofread-finding-edit/{id}"));
     // The composer is drawn once the diff has scrolled to its place.
     settle_until(cx, handle, |window| {
         window.try_find("proofread-composer").is_some()
@@ -1737,7 +1811,7 @@ fn editing_an_analyzers_finding_keeps_its_attribution_and_says_the_reviewer_edit
             .find(|row| row.contains("I will write this guide myself."))
             .unwrap();
         assert!(
-            row.starts_with("From Example analyzer (plugin) · run 1:"),
+            row.starts_with("Finding from Example analyzer (plugin, run 1)"),
             "the original attribution stays: {row}"
         );
         assert!(
@@ -1832,9 +1906,14 @@ fn findings_attribution_marks_and_the_run_record_survive_a_restart(cx: &mut Test
             assert_eq!(rows.len(), 3);
             assert!(
                 rows.iter()
-                    .all(|row| row.starts_with("From Example analyzer (plugin) · run 1:")),
+                    .all(|row| row.starts_with("Finding from Example analyzer (plugin, run 1)")),
                 "{rows:#?}"
             );
+        })
+        .unwrap();
+    show_files(&mut restarted, reopened);
+    restarted
+        .update_window(reopened, |_, window, _| {
             assert_eq!(
                 total(window).as_deref(),
                 Some("2 of 5 reviewed · 2 by Example analyzer")
@@ -1911,22 +1990,19 @@ fn the_keyboard_alone_runs_an_analyzer_and_reaches_its_findings(cx: &mut TestApp
     press(cx, handle, "enter");
     wait_for_status(cx, handle, "added 3 findings, marked 2 files reviewed");
 
-    press(cx, handle, "ctrl-alt-d");
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-draft-panel").is_some()
-    });
+    show_draft(cx, handle);
     let id = cx
         .update_window(handle, |_, window, _| {
             finding_with(window, "A TODO was added")
         })
         .unwrap();
     cx.update_window(handle, |_, window, cx| {
-        tab_to(window, cx, &format!("proofread-draft-go/{id}"));
+        tab_to(window, cx, &format!("proofread-finding-row/{id}"));
         window.press("enter", cx);
     })
     .unwrap();
     settle_until(cx, handle, |window| {
-        row_of(window, LIB).is_some_and(|row| row.selected() == Some(true))
+        label_of(window, "proofread-selected-path").as_deref() == Some("src/lib.rs")
     });
 }
 
@@ -2107,26 +2183,41 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
         assert_eq!(rows.len(), 2, "{rows:#?}");
         for row in &rows {
             assert!(
-                row.contains("From Example analyzer (plugin) · run 1"),
+                row.contains("Finding from Example analyzer (plugin, run 1)"),
                 "{row}"
             );
-            assert!(
-                row.contains("Selected for GitHub") && row.contains("Selected for the handoff"),
-                "a contributed finding is in both selections like any other: {row}"
-            );
         }
-        let heading = label_of(window, "proofread-draft-heading").unwrap();
-        assert!(
-            heading.contains("2 selected for GitHub")
-                && heading.contains("2 selected for the handoff"),
-            "{heading}"
-        );
+    })
+    .unwrap();
+    show_files(cx, handle);
+    cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
             Some("1 of 2 reviewed · 1 by Example analyzer")
         );
     })
     .unwrap();
+    // A contributed finding is in both selections like any other.
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(ticked(window, "proofread-finish-tick/"), (2, 2));
+    })
+    .unwrap();
+    support::run_command_via(cx, handle, "Agent handoff");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish-handoff-format").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(ticked(window, "proofread-finish-handoff-tick/"), (2, 2));
+    })
+    .unwrap();
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
 
     // Finish review has no verdict chosen, though the findings are in and
     // ticked.
@@ -2203,30 +2294,25 @@ fn findings_from_an_analyzer_are_in_the_selection_like_any_other_and_the_reviewe
             finding_with(window, "A TODO was added")
         })
         .unwrap();
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_some()
+    });
     cx.update_window(handle, |_, window, _| {
-        let row = draft_rows(window)
-            .into_iter()
-            .find(|row| row.contains("A TODO was added"))
-            .unwrap();
-        assert!(row.contains("Selected for GitHub"), "{row}");
-        assert!(
-            label_of(window, "proofread-draft-heading")
-                .unwrap()
-                .contains("2 selected for GitHub")
+        assert_eq!(
+            ticked(window, "proofread-finish-tick/"),
+            (2, 2),
+            "in the selection like any other"
         );
     })
     .unwrap();
-    click(cx, handle, &format!("proofread-draft-select/{id}"));
+    click(cx, handle, &format!("proofread-finish-tick/{id}"));
     cx.update_window(handle, |_, window, _| {
-        let row = draft_rows(window)
-            .into_iter()
-            .find(|row| row.contains("A TODO was added"))
-            .unwrap();
-        assert!(row.contains("Left out of the GitHub review"), "{row}");
-        assert!(
-            label_of(window, "proofread-draft-heading")
-                .unwrap()
-                .contains("1 selected for GitHub")
+        assert_eq!(ticked(window, "proofread-finish-tick/"), (1, 2));
+        assert_eq!(
+            window.find(format!("proofread-finish-tick/{id}")).checked(),
+            Some(false),
+            "left out"
         );
     })
     .unwrap();
@@ -2263,7 +2349,7 @@ fn a_run_nothing_answers_ends_as_failed_and_a_later_answer_writes_nothing(cx: &m
     let said = status_line(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(said.clone().unwrap().contains("did not answer"));
-        assert_eq!(draft_count(window), "Private draft, 0 private findings");
+        assert_eq!(draft_count(window), "Findings · 0");
     })
     .unwrap();
 }
@@ -2336,7 +2422,9 @@ fn undo_run(cx: &mut TestAppContext, handle: AnyWindowHandle, number: u64) {
 }
 
 fn edit_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, words: &str) {
-    click(cx, handle, &format!("proofread-draft-edit/{id}"));
+    // The tab brings the card into view; the card's Edit control opens it.
+    click(cx, handle, &format!("proofread-finding-row/{id}"));
+    click(cx, handle, &format!("proofread-finding-edit/{id}"));
     // The composer is drawn once the diff has scrolled to its place.
     settle_until(cx, handle, |window| {
         window.try_find("proofread-composer").is_some()
@@ -2383,7 +2471,7 @@ fn a_later_run_updates_and_withdraws_its_own_untouched_findings_and_may_contribu
     cx.update_window(handle, |_, window, _| {
         let note = row_with(window, "Round 1").expect("the first round's note");
         assert!(
-            note.contains("From Example analyzer (plugin) · run 1"),
+            note.contains("Finding from Example analyzer (plugin, run 1)"),
             "{note}"
         );
         assert!(row_with(window, "Temporary note, round 1.").is_some());
@@ -2395,7 +2483,7 @@ fn a_later_run_updates_and_withdraws_its_own_untouched_findings_and_may_contribu
     cx.update_window(handle, |_, window, _| {
         let note = row_with(window, "Round 2").expect("the updated note");
         assert!(
-            note.contains("From Example analyzer (plugin) · run 2"),
+            note.contains("Finding from Example analyzer (plugin, run 2)"),
             "attribution shows the newer run: {note}"
         );
         assert!(row_with(window, "Round 1").is_none());
@@ -2407,7 +2495,7 @@ fn a_later_run_updates_and_withdraws_its_own_untouched_findings_and_may_contribu
             row_with(window, "My own note").is_some(),
             "never the reviewer's"
         );
-        assert_eq!(draft_count(window), "Private draft, 2 private findings");
+        assert_eq!(draft_count(window), "Findings · 2");
     })
     .unwrap();
 
@@ -2417,7 +2505,7 @@ fn a_later_run_updates_and_withdraws_its_own_untouched_findings_and_may_contribu
     cx.update_window(handle, |_, window, _| {
         assert!(row_with(window, "Temporary note, round 3.").is_some());
         assert!(row_with(window, "Round 3").is_some());
-        assert_eq!(draft_count(window), "Private draft, 3 private findings");
+        assert_eq!(draft_count(window), "Findings · 3");
     })
     .unwrap();
 }
@@ -2438,7 +2526,7 @@ fn a_finding_the_reviewer_edited_is_not_overwritten_or_withdrawn_but_leaving_one
     edit_finding(cx, handle, &note, "My own words about this.");
     // Leaving a finding out of a destination is not touching it: the run may
     // still withdraw it.
-    click(cx, handle, &format!("proofread-draft-handoff/{temp}"));
+    leave_out_of_handoff(cx, handle, &temp);
 
     run(cx, handle, ANALYZER);
     wait_for_status(
@@ -2453,7 +2541,7 @@ fn a_finding_the_reviewer_edited_is_not_overwritten_or_withdrawn_but_leaving_one
             row_with(window, "Temporary note, round 1.").is_none(),
             "withdrawn although the reviewer had left it out of the handoff"
         );
-        assert_eq!(draft_count(window), "Private draft, 1 private finding");
+        assert_eq!(draft_count(window), "Findings · 1");
     })
     .unwrap();
 
@@ -2480,8 +2568,8 @@ fn a_finding_the_reviewer_edited_is_not_overwritten_or_withdrawn_but_leaving_one
     .unwrap();
     // The reviewer removes it: it stays removed, and a withdrawal of it is
     // already done.
-    show_files(cx, handle);
-    click(cx, handle, &format!("proofread-draft-remove/{note}"));
+    show_draft(cx, handle);
+    remove_finding(cx, handle, &note);
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "Example analyzer: ");
     settle_frames(cx, handle);
@@ -2508,7 +2596,7 @@ fn a_finding_that_was_sent_is_not_overwritten_and_inspect_says_where_and_when(
     show_draft(cx, handle);
     let temp = id_of(cx, handle, "Temporary note");
     // Only the first goes to GitHub; the run may still withdraw the other.
-    click(cx, handle, &format!("proofread-draft-select/{temp}"));
+    leave_out_of_github(cx, handle, &temp);
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()
@@ -2584,7 +2672,7 @@ fn a_withdrawal_of_a_key_it_never_contributed_or_another_plugins_is_refused_and_
             text.contains("never contributed a finding with that key"),
             "{text}"
         );
-        assert_eq!(draft_count(window), "Private draft, 3 private findings");
+        assert_eq!(draft_count(window), "Findings · 3");
         assert!(row_with(window, "Temporary note, round 1.").is_some());
     })
     .unwrap();
@@ -2592,7 +2680,7 @@ fn a_withdrawal_of_a_key_it_never_contributed_or_another_plugins_is_refused_and_
     run(cx, handle, "third-analyzer");
     wait_for_status(cx, handle, "failed");
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(draft_count(window), "Private draft, 3 private findings");
+        assert_eq!(draft_count(window), "Findings · 3");
     })
     .unwrap();
 }
@@ -2752,8 +2840,8 @@ fn inspect_says_where_each_effect_of_a_run_stands_now(cx: &mut TestAppContext) {
     let summary = id_of(cx, handle, "Read ");
     edit_finding(cx, handle, &fixme, "I will write this guide myself.");
     // Leaving it out of the handoff is not touching it.
-    click(cx, handle, &format!("proofread-draft-handoff/{todo}"));
-    click(cx, handle, &format!("proofread-draft-remove/{summary}"));
+    leave_out_of_handoff(cx, handle, &todo);
+    remove_finding(cx, handle, &summary);
     open_file(cx, handle, CLEAN);
     press(cx, handle, "u");
     open_file(cx, handle, UTIL);
@@ -2937,10 +3025,15 @@ fn undo_run_reverses_what_is_still_the_runs_and_keeps_what_the_reviewer_touched_
     .unwrap();
     show_files(cx, handle);
     let said = status_line(cx, handle);
+    show_draft(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(row_with(window, "I will write this guide myself.").is_some());
         assert!(row_with(window, "A TODO was added").is_none());
-        assert_eq!(draft_count(window), "Private draft, 1 private finding");
+        assert_eq!(draft_count(window), "Findings · 1");
+    })
+    .unwrap();
+    show_files(cx, handle);
+    cx.update_window(handle, |_, window, _| {
         let total = total(window).unwrap();
         assert_eq!(total, "1 of 5 reviewed · 1 by you", "{total}");
         assert!(said.clone().unwrap().starts_with(
@@ -3006,7 +3099,7 @@ fn undoing_a_run_reverses_its_update_and_its_withdrawal_and_leaves_other_runs_al
     cx.update_window(handle, |_, window, _| {
         let note = row_with(window, "Round 1").expect("the earlier words are back");
         assert!(
-            note.contains("From Example analyzer (plugin) · run 1"),
+            note.contains("Finding from Example analyzer (plugin, run 1)"),
             "{note}"
         );
         assert!(row_with(window, "Round 2").is_none());
@@ -3019,7 +3112,7 @@ fn undoing_a_run_reverses_its_update_and_its_withdrawal_and_leaves_other_runs_al
     // The restored findings are run 1's again, so run 1 can now take them.
     undo_run(cx, handle, 1);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(draft_count(window), "Private draft, 0 private findings");
+        assert_eq!(draft_count(window), "Findings · 0");
     })
     .unwrap();
 }
@@ -3040,13 +3133,17 @@ fn undoing_one_runs_effects_leaves_another_analyzers_alone(cx: &mut TestAppConte
     show_draft(cx, handle);
     undo_run(cx, handle, 1);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(draft_count(window), "Private draft, 3 private findings");
+        assert_eq!(draft_count(window), "Findings · 3");
         assert!(row_with(window, "Round 1").is_none());
         assert!(
             draft_rows(window)
                 .iter()
-                .all(|row| row.contains("From Second analyzer"))
+                .all(|row| row.contains("Finding from Second analyzer"))
         );
+    })
+    .unwrap();
+    show_files(cx, handle);
+    cx.update_window(handle, |_, window, _| {
         assert!(total(window).unwrap().contains("2 by Second analyzer"));
     })
     .unwrap();
@@ -3143,6 +3240,7 @@ fn undoing_with_coverage_off_removes_the_runs_marks_and_says_exactly_that(cx: &m
     world.prefer("manual");
     let (mut on, handle) = world.restart(cx);
     let cx = &mut on;
+    show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
             total(window).is_some_and(|t| t.starts_with("0 of 5 reviewed")),
@@ -3165,7 +3263,7 @@ fn a_sent_finding_is_kept_by_an_undo_which_changes_nothing_on_github(cx: &mut Te
     show_draft(cx, handle);
     // Only the TODO goes to GitHub; the other finding stays private.
     let read = id_of(cx, handle, "Read ");
-    click(cx, handle, &format!("proofread-draft-select/{read}"));
+    leave_out_of_github(cx, handle, &read);
     press(cx, handle, "s");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish").is_some()
@@ -3281,11 +3379,7 @@ fn the_keyboard_alone_opens_the_runs_inspects_one_and_undoes_it(cx: &mut TestApp
             .is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            draft_count(window),
-            "Private draft, 3 private findings",
-            "nothing undone"
-        );
+        assert_eq!(draft_count(window), "Findings · 3", "nothing undone");
     })
     .unwrap();
     press(cx, handle, "enter");
@@ -3297,7 +3391,7 @@ fn the_keyboard_alone_opens_the_runs_inspects_one_and_undoes_it(cx: &mut TestApp
         window.try_find("proofread-inspect-undone/0").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(draft_count(window), "Private draft, 0 private findings");
+        assert_eq!(draft_count(window), "Findings · 0");
     })
     .unwrap();
 }

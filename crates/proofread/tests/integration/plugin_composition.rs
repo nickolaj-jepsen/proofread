@@ -121,12 +121,10 @@ fn three_distinct_packages_serve_one_review(cx: &mut TestAppContext) {
             label_of(window, "proofread-plugin-comparison-provider").as_deref(),
             Some("Provided by the plugin Example text viewer")
         );
-        // The private finding is in the draft, in both selections.
-        let row = row_with(window, FINDING);
-        assert!(row.contains("Selected for the handoff"), "{row}");
-        assert!(row.contains("Selected for GitHub"), "{row}");
     })
     .unwrap();
+    // The private finding is in the draft, in both selections.
+    assert_eq!(ticks_of(cx, handle, "finding-1"), (Some(true), Some(true)));
 
     // The formatter package produced the export of that finding from this
     // review, and the viewer's result is still on screen.
@@ -253,14 +251,11 @@ fn disabling_the_formatter_says_no_format_is_available_and_keeps_the_rest(cx: &m
     .unwrap();
     press(cx, handle, "escape");
     assert_viewer_shows(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        let row = row_with(window, FINDING);
-        assert!(
-            row.contains("Selected for the handoff"),
-            "the selection is kept: {row}"
-        );
-    })
-    .unwrap();
+    assert_eq!(
+        ticks_of(cx, handle, "finding-1").1,
+        Some(true),
+        "the selection is kept"
+    );
     assert_eq!(environment.review_files(), before);
 
     load_in_sheet(cx, handle, MARKDOWN_ID);
@@ -321,11 +316,7 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
     });
     assert_viewer_shows(cx, handle);
     show_draft(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        let row = row_with(window, FINDING);
-        assert!(row.contains("Selected for the handoff"), "{row}");
-    })
-    .unwrap();
+    assert_eq!(ticks_of(cx, handle, "finding-1").1, Some(true));
     assert_handoff_exports(cx, handle);
     assert_eq!(environment.review_files(), before);
     assert!(github.writes().is_empty());
@@ -376,7 +367,6 @@ fn a_viewer_that_throws_fails_alone(cx: &mut TestAppContext) {
 
     // The built-in comparison is one click away, and reads the same file.
     click(cx, handle, "proofread-comparison-tool-text");
-    press(cx, handle, "ctrl-alt-d");
     cx.update_window(handle, |_, window, _| {
         assert!(visible_label(window, "fn two_reader() {}"));
     })
@@ -424,11 +414,7 @@ fn a_formatter_that_answers_badly_fails_alone(cx: &mut TestAppContext) {
 
     assert_viewer_shows(cx, handle);
     assert_review_readable(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        let row = row_with(window, FINDING);
-        assert!(row.contains("Selected for the handoff"), "{row}");
-    })
-    .unwrap();
+    assert_eq!(ticks_of(cx, handle, "finding-1").1, Some(true));
     assert_eq!(environment.review_files(), before);
 }
 
@@ -487,13 +473,12 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
     // Everything else works: a private finding, and the handoff of it.
     write_line(cx, handle, EXAMPLE_FINDING);
     show_draft(cx, handle);
+    press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            label_of(window, "proofread-draft-submit-unavailable").as_deref(),
-            Some(
-                "Example forge does not take reviews from Proofread, so there is no way to \
-                 submit this one from here."
-            )
+        let why = label_of(window, "proofread-finish-destination-reason").expect("a reason");
+        assert!(
+            why.starts_with("Example forge does not take reviews from Proofread"),
+            "{why}"
         );
     })
     .unwrap();
@@ -612,24 +597,6 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
 
     write_line(cx, handle, FINDING);
     show_draft(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        // Submit: where the reviewer looks for the command.
-        let why = "GitHub does not take reviews from Proofread, so there is no way to submit \
-                   this one from here.";
-        assert_eq!(
-            label_of(window, "proofread-draft-submit-unavailable").as_deref(),
-            Some(why)
-        );
-        assert!(
-            window
-                .find("proofread-draft-submit")
-                .label()
-                .unwrap()
-                .contains(why)
-        );
-    })
-    .unwrap();
-
     // The commands themselves ask nothing of the plugin and say the same.
     press(cx, handle, "ctrl-alt-u");
     press(cx, handle, "s");
@@ -979,28 +946,26 @@ fn a_review_from_another_provider_is_described_with_that_providers_title(cx: &mu
     connect_account(cx, &view, "github");
     open_pull_request(cx, handle);
 
-    // The selection chip on a finding, and the draft's own heading.
+    // Finish review names the provider by the title it declares, never GitHub.
     write_line(cx, handle, FINDING);
-    show_draft(cx, handle);
+    press(cx, handle, "s");
+    settle_until(cx, handle, |window| visible(window, "proofread-finish"));
     cx.update_window(handle, |_, window, _| {
-        let row = row_with(window, FINDING);
+        let account = label_of(window, "proofread-finish-account").expect("the account line");
+        assert!(account.contains(RETITLED_PROVIDER), "{account}");
+        assert!(!account.contains("GitHub"), "{account}");
+        let send = window
+            .find("proofread-finish-send")
+            .label()
+            .unwrap()
+            .to_owned();
         assert!(
-            row.contains(&format!("Selected for {RETITLED_PROVIDER}")),
-            "{row}"
+            send.contains(RETITLED_PROVIDER) || !send.contains("GitHub"),
+            "{send}"
         );
-        let heading = label_of(window, "proofread-draft-heading").expect("the draft heading");
-        assert!(
-            heading.contains(&format!("1 selected for {RETITLED_PROVIDER}")),
-            "{heading}"
-        );
-        for text in [row, heading] {
-            assert!(!text.contains("GitHub"), "{text}");
-        }
-        let button = window.find("proofread-draft-submit");
-        let submit = button.label().unwrap();
-        assert!(submit.contains(RETITLED_PROVIDER) && !submit.contains("GitHub"));
     })
     .unwrap();
+    press(cx, handle, "escape");
 
     // The revision notice after a push.
     let mut pushed = pull_request();

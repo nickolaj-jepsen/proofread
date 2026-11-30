@@ -543,7 +543,7 @@ fn open_pull_request(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && window.try_find("proofread-draft-toggle").is_some()
+            && window.try_find("proofread-finding-menu").is_some()
     });
 }
 
@@ -555,27 +555,38 @@ fn connect_account(cx: &mut TestAppContext, view: &gpui_kit::Entity<proofread::P
     .expect("keep the account");
 }
 
+/// Show the findings: open the Findings tab, as a reviewer does.
 fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    let shown = cx
+    // A window too narrow for the list column has no tab to open.
+    let tabs = cx
         .update_window(handle, |_, window, _| {
-            window.try_find("proofread-draft-panel").is_some()
+            !window.find_all_by_role(Role::Tab).is_empty()
         })
         .unwrap();
-    if !shown {
-        press(cx, handle, "ctrl-alt-d");
+    if !tabs {
+        return;
     }
+    cx.update_window(handle, |_, window, cx| support::show_findings(window, cx))
+        .unwrap();
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-draft-panel").is_some()
+        window.try_find("proofread-findings-tab").is_some()
+    });
+}
+
+/// Open the Files tab, where the file filter and the file rows are.
+fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| support::show_files_tab(window, cx))
+        .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-file-list").is_some()
+            || window.try_find("proofread-files-coverage").is_some()
     });
 }
 
 fn draft_rows(window: &Window) -> Vec<String> {
-    window
-        .find_all_by_role(Role::ListItem)
+    support::finding_rows(window)
         .into_iter()
-        .filter(|element| element.visible())
-        .filter_map(|element| element.label().map(str::to_owned))
-        .filter(|label| label.contains("Written against"))
+        .map(|(_, label)| label)
         .collect()
 }
 
@@ -637,7 +648,7 @@ fn update_review(
 }
 
 fn draft_count(window: &Window) -> String {
-    label_of(window, "proofread-draft-toggle").unwrap_or_default()
+    support::findings_tab_label(window).unwrap_or_default()
 }
 
 fn reachable(window: &Window, id: &str) -> bool {
@@ -715,6 +726,7 @@ fn filter_note(window: &Window) -> Option<String> {
 
 /// Open the filter chooser from the keyboard and choose by typing its name.
 fn choose_filter_by_keyboard(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
+    show_files(cx, handle);
     press(cx, handle, "ctrl-alt-j");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-picker").is_some()
@@ -1006,7 +1018,7 @@ fn disabling_the_plugin_with_its_filter_active_restores_every_file_and_keeps_the
         );
         assert_eq!(total(window).as_deref(), Some("1 of 5 reviewed · 1 by you"));
         assert!(
-            draft_count(window).contains("1 private finding"),
+            draft_count(window).contains("Findings · 1"),
             "{}",
             draft_count(window)
         );
@@ -1151,7 +1163,7 @@ fn updating_the_review_with_a_filter_active_recomputes_it_and_the_notice_still_a
             "{}",
             file_row(window, API)
         );
-        assert!(draft_count(window).contains("1 private finding"));
+        assert!(draft_count(window).contains("Findings · 1"));
     })
     .unwrap();
     assert!(
@@ -1646,35 +1658,33 @@ fn the_title_bar_has_no_command_buttons_in_a_wide_window(cx: &mut TestAppContext
 // Finding actions
 // ---------------------------------------------------------------------------
 
-const NIT: &str = "mark-as-nit";
-const TODO: &str = "copy-as-todo";
 const ANALYZER: &str = "example-analyzer";
 
-fn action_key(plugin: &str, action: &str) -> String {
-    format!("{plugin}/{action}")
-}
-
+/// The identity of the finding whose row in the Findings tab holds `words`, or
+/// whose card on screen does where the tab is not.
 fn finding_with(window: &Window, words: &str) -> String {
-    let row = window
-        .find_all_by_role(Role::ListItem)
+    support::finding_rows(window)
         .into_iter()
-        .find(|row| {
-            row.visible()
-                && row
-                    .label()
-                    .is_some_and(|label| label.contains("Written against") && label.contains(words))
+        .find(|(_, label)| label.contains(words))
+        .map(|(id, _)| id)
+        .or_else(|| {
+            window
+                .find_all_by_role(Role::Group)
+                .into_iter()
+                .filter(|card| card.label().is_some_and(|label| label.contains(words)))
+                .find_map(|card| {
+                    card.path()
+                        .last()
+                        .map(ToString::to_string)
+                        .and_then(|id| id.strip_prefix("proofread-finding/").map(str::to_owned))
+                })
         })
         .unwrap_or_else(|| {
             panic!(
-                "a draft row holding {words:?}: {:#?}",
+                "a row of the Findings tab holding {words:?}: {:#?}",
                 visible_labels(window)
             )
-        });
-    row.path()
-        .last()
-        .map(ToString::to_string)
-        .and_then(|id| id.strip_prefix("proofread-draft-row/").map(str::to_owned))
-        .expect("a draft row's identity")
+        })
 }
 
 /// What a finding action is called in the menu of a card: its name and where it
@@ -1711,9 +1721,70 @@ fn choose_menu_entry(window: &mut Window, cx: &mut gpui_kit::App, label: &str) {
     window.render_frame(cx);
 }
 
-/// The button of an action on a finding's row in the draft.
-fn draft_action(id: &str, plugin: &str, action: &str) -> String {
-    format!("proofread-draft-action/{id}/{}", action_key(plugin, action))
+/// Run an action on a finding the way a reviewer does: the Findings tab brings
+/// the finding's card into view, and the menu on the card names the action with
+/// its provider.
+fn run_card_action(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, title: &str) {
+    show_draft(cx, handle);
+    click(cx, handle, &format!("proofread-finding-row/{id}"));
+    cx.update_window(handle, |_, window, cx| {
+        open_card_menu(window, cx, id);
+        choose_menu_entry(window, cx, &menu_entry(title));
+    })
+    .expect("run the action from the card's menu");
+}
+
+/// Tick or untick a finding in the handoff, with Finish review opened on that
+/// side and closed again.
+fn toggle_handoff_tick(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    support::run_command_via(cx, handle, "Agent handoff");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find(format!("proofread-finish-handoff-tick/{id}"))
+            .is_some()
+    });
+    click(cx, handle, &format!("proofread-finish-handoff-tick/{id}"));
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+}
+
+/// Whether a finding is ticked for GitHub and for the handoff, as Finish review
+/// shows it, opened to look and closed again.
+fn selection_of(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> (bool, bool) {
+    begin_submission(cx, handle);
+    let github = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .try_find(format!("proofread-finish-tick/{id}"))
+                .and_then(|tick| tick.checked())
+                == Some(true)
+        })
+        .unwrap();
+    let handoff = handoff_ticked(cx, handle, id) == Some(true);
+    (github, handoff)
+}
+
+/// Whether the handoff has the finding ticked, with Finish review opened to look
+/// and closed again.
+fn handoff_ticked(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> Option<bool> {
+    support::run_command_via(cx, handle, "Agent handoff");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish-handoff-format").is_some()
+    });
+    let ticked = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .try_find(format!("proofread-finish-handoff-tick/{id}"))
+                .and_then(|tick| tick.checked())
+        })
+        .unwrap();
+    press(cx, handle, "escape");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-finish").is_none()
+    });
+    ticked
 }
 
 /// Write a private finding on the file on show, and show the draft.
@@ -1746,7 +1817,7 @@ fn draft_row_with(window: &Window, words: &str) -> String {
 }
 
 #[gpui_kit::test]
-fn a_finding_action_is_listed_by_name_and_provider_on_the_card_the_draft_row_and_the_chooser(
+fn a_finding_action_is_listed_by_name_and_provider_on_the_card_and_the_chooser(
     cx: &mut TestAppContext,
 ) {
     let repository = Repository::new();
@@ -1771,19 +1842,6 @@ fn a_finding_action_is_listed_by_name_and_provider_on_the_card_the_draft_row_and
         }
         window.press("escape", cx);
         window.render_frame(cx);
-        // On the draft row they are still buttons.
-        for (action, title) in [(NIT, "Mark as nit"), (TODO, "Copy as TODO")] {
-            let wanted = format!(
-                "{title}: a finding action from {TOOLS_NAME} (plugin), on this private finding"
-            );
-            let button = draft_action(&id, TOOLS_PLUGIN, action);
-            assert_eq!(
-                label_of(window, &button).as_deref(),
-                Some(wanted.as_str()),
-                "{button}: {:#?}",
-                visible_labels(window)
-            );
-        }
     })
     .unwrap();
 
@@ -1820,14 +1878,6 @@ fn an_unapproved_manual_plugin_offers_no_finding_action_until_it_is_approved(
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
     let id = write_file_finding(cx, handle, "A finding.");
-    cx.update_window(handle, |_, window, _| {
-        assert!(
-            window
-                .try_find(draft_action(&id, TOOLS_PLUGIN, NIT))
-                .is_none()
-        );
-    })
-    .unwrap();
     cx.update_window(handle, |_, window, cx| {
         open_card_menu(window, cx, &id);
         assert!(menu_offers(window, "Remove"));
@@ -1843,12 +1893,11 @@ fn an_unapproved_manual_plugin_offers_no_finding_action_until_it_is_approved(
     })
     .unwrap();
     approve(cx, handle, TOOLS_PLUGIN);
-    cx.update_window(handle, |_, window, _| {
-        assert!(
-            window
-                .try_find(draft_action(&id, TOOLS_PLUGIN, NIT))
-                .is_some()
-        );
+    cx.update_window(handle, |_, window, cx| {
+        open_card_menu(window, cx, &id);
+        assert!(menu_offers(window, &menu_entry("Mark as nit")));
+        window.press("escape", cx);
+        window.render_frame(cx);
     })
     .unwrap();
 }
@@ -1911,7 +1960,9 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
         assert!(
             draft_rows(window)
                 .iter()
-                .any(|row| row.contains("Rename this module."))
+                .any(|row| row.contains("Rename this module.")),
+            "{:#?}",
+            visible_labels(window)
         );
         assert!(!draft_rows(window).iter().any(|row| row.contains("nit: ")));
     })
@@ -1919,7 +1970,7 @@ fn suggesting_text_is_invoked_by_keyboard_cancel_changes_nothing_and_save_edits_
     assert_eq!(world.draft_text(), before, "discarding changed nothing");
 
     // From the draft row, and saved: an ordinary edit of the reviewer's own words.
-    click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, NIT));
+    run_card_action(cx, handle, &id, "Mark as nit");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-composer").is_some()
     });
@@ -1964,7 +2015,7 @@ fn saving_a_suggestion_on_an_analyzers_finding_makes_it_edited_by_you(cx: &mut T
         })
         .unwrap();
 
-    click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, NIT));
+    run_card_action(cx, handle, &id, "Mark as nit");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-composer").is_some()
     });
@@ -1984,7 +2035,7 @@ fn saving_a_suggestion_on_an_analyzers_finding_makes_it_edited_by_you(cx: &mut T
     cx.update_window(handle, |_, window, _| {
         let row = draft_row_with(window, "nit: docs/guide.md still has a FIXME.");
         assert!(
-            row.starts_with("From Example analyzer (plugin) · run 1:"),
+            row.starts_with("Finding from Example analyzer (plugin, run 1)"),
             "{row}"
         );
         assert!(
@@ -2043,7 +2094,7 @@ fn a_failing_action_says_so_and_changes_nothing(cx: &mut TestAppContext) {
     review_topic(cx, handle, &repository);
     let id = write_file_finding(cx, handle, "Rename this module.");
     let before = world.draft_text();
-    click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, NIT));
+    run_card_action(cx, handle, &id, "Mark as nit");
     settle_until(cx, handle, |window| {
         notice_of(window).is_some_and(|text| text.contains("did not work"))
     });
@@ -2071,7 +2122,7 @@ fn an_effect_outside_the_closed_set_is_refused_and_nothing_is_selected_or_change
     review_topic(cx, handle, &repository);
     let id = write_file_finding(cx, handle, "Rename this module.");
     let before = world.draft_text();
-    click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, TODO));
+    run_card_action(cx, handle, &id, "Copy as TODO");
     settle_until(cx, handle, |window| {
         notice_of(window).is_some_and(|text| text.contains("did not work"))
     });
@@ -2085,12 +2136,13 @@ fn an_effect_outside_the_closed_set_is_refused_and_nothing_is_selected_or_change
             notice.contains("the effects are `suggest-text` and `copy-text`"),
             "{notice}"
         );
-        assert!(
-            draft_row_with(window, "Rename this module.").contains("Selected for the handoff"),
-            "the selection is as it was"
-        );
     })
     .unwrap();
+    assert_eq!(
+        handoff_ticked(cx, handle, &id),
+        Some(true),
+        "the selection is as it was"
+    );
     assert_eq!(world.draft_text(), before, "no selection changed");
 }
 
@@ -2101,11 +2153,11 @@ fn an_answer_for_a_finding_that_changed_meanwhile_is_dropped_and_says_so(cx: &mu
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
     let id = write_file_finding(cx, handle, "Rename this module.");
-    click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, NIT));
+    run_card_action(cx, handle, &id, "Mark as nit");
     settle_frames(cx, handle);
 
     // The reviewer edits the finding while the plugin is still working.
-    click(cx, handle, &format!("proofread-draft-edit/{id}"));
+    click(cx, handle, &format!("proofread-finding-edit/{id}"));
     settle_until(cx, handle, |window| {
         window.try_find("proofread-composer").is_some()
     });
@@ -2148,7 +2200,7 @@ fn disabling_the_plugin_while_an_action_is_pending_drops_it_and_keeps_the_draft(
     review_topic(cx, handle, &repository);
     let id = write_file_finding(cx, handle, "Rename this module.");
     let before = world.draft_text();
-    click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, NIT));
+    run_card_action(cx, handle, &id, "Mark as nit");
     settle_frames(cx, handle);
 
     disable(cx, handle, TOOLS_PLUGIN);
@@ -2157,11 +2209,6 @@ fn disabling_the_plugin_while_an_action_is_pending_drops_it_and_keeps_the_draft(
         assert!(
             notice.contains("its plugin was disabled or unloaded before it answered"),
             "{notice}"
-        );
-        assert!(
-            window
-                .try_find(draft_action(&id, TOOLS_PLUGIN, NIT))
-                .is_none()
         );
         assert!(window.try_find("proofread-composer").is_none());
     })
@@ -2213,29 +2260,24 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     open_pull_request(cx, handle);
     let id = write_file_finding(cx, handle, "Rename this module.");
     choose_filter_by_keyboard(cx, handle, "Docs only");
-    let selection = |window: &Window| {
-        let row = draft_row_with(window, "Rename this module.");
-        (
-            row.contains("Selected for GitHub"),
-            row.contains("Selected for the handoff"),
-        )
-    };
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(selection(window), (true, true), "in both selections");
-    })
-    .unwrap();
+    assert_eq!(
+        selection_of(cx, handle, &id),
+        (true, true),
+        "in both selections"
+    );
 
     // Using the plugin's actions changes no selection and sends nothing.
-    click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, TODO));
+    run_card_action(cx, handle, &id, "Copy as TODO");
     settle_until(cx, handle, |window| {
         notice_of(window).is_some_and(|text| text.starts_with("Copied the text from"))
     });
+    assert_eq!(
+        selection_of(cx, handle, &id),
+        (true, true),
+        "still private, and in both selections as before"
+    );
+    show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            selection(window),
-            (true, true),
-            "still private, and in both selections as before"
-        );
         assert_eq!(listed_paths(window), [DOCS], "the filter is still on");
     })
     .unwrap();
@@ -2243,11 +2285,8 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
 
     // The reviewer's own controls still decide what is shared: leaving the
     // finding out of the handoff is theirs to do, and leaves GitHub's alone.
-    click(cx, handle, &format!("proofread-draft-handoff/{id}"));
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(selection(window), (true, false));
-    })
-    .unwrap();
+    toggle_handoff_tick(cx, handle, &id);
+    assert_eq!(selection_of(cx, handle, &id), (true, false));
     begin_submission(cx, handle);
     press(cx, handle, "ctrl-shift-enter");
     settle_frames(cx, handle);
@@ -2290,7 +2329,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     // A suggestion saved on a finding that was sent edits the working copy only.
     let published = publication_text(&world);
     assert!(published.contains("Rename this module."), "{published}");
-    click(cx, handle, &draft_action(&id, TOOLS_PLUGIN, NIT));
+    run_card_action(cx, handle, &id, "Mark as nit");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-composer").is_some()
     });
@@ -2309,11 +2348,12 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
 
     // The handoff is still copied or saved only when the reviewer says so.
     cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into())));
-    click(cx, handle, &format!("proofread-draft-handoff/{id}"));
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(selection(window), (false, true), "put back for the handoff");
-    })
-    .unwrap();
+    toggle_handoff_tick(cx, handle, &id);
+    assert_eq!(
+        selection_of(cx, handle, &id),
+        (false, true),
+        "put back for the handoff"
+    );
     support::run_command_via(cx, handle, "Agent handoff");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-copy").is_some()
@@ -2348,6 +2388,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     settle_until(cx, handle, |window| {
         window.try_find("proofread-revision-notice").is_some()
     });
+    show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             listed_paths(window),
@@ -2367,6 +2408,10 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(listed_paths(window), [DOCS]);
+    })
+    .unwrap();
+    show_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
         assert!(draft_row_with(window, "nit: Rename this module.").contains("Rename this module."));
     })
     .unwrap();
@@ -2418,6 +2463,7 @@ fn assert_that_plugin_controls_fit(
     if wide {
         // A long name: the control shortens what it says, the full name stays in
         // its accessible name, and the summary wraps rather than overflowing.
+        show_files(cx, handle);
         press(cx, handle, "ctrl-alt-j");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-picker").is_some()
@@ -2457,15 +2503,13 @@ fn assert_that_plugin_controls_fit(
             let summary = filter_summary(window).unwrap();
             assert!(summary.contains(LONG_TITLE), "{summary}");
         }
-        // The finding's action buttons wrap inside the card and stay on screen.
-        for action in [NIT, TODO] {
-            let button = draft_action(&id, TOOLS_PLUGIN, action);
-            let bounds = window.find(button.clone()).bounds();
-            assert!(
-                bounds.origin.x >= gpui_kit::px(0.) && bounds.right() <= viewport.width,
-                "{button} {bounds:?} in {viewport:?}"
-            );
-        }
+        // The finding's menu button sits inside the card and stays on screen.
+        let button = format!("proofread-finding-more/{id}");
+        let bounds = window.find(button.clone()).bounds();
+        assert!(
+            bounds.origin.x >= gpui_kit::px(0.) && bounds.right() <= viewport.width,
+            "{button} {bounds:?} in {viewport:?}"
+        );
     })
     .unwrap();
 }

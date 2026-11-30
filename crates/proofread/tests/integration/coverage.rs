@@ -542,6 +542,18 @@ fn click_id(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
         .expect("render");
 }
 
+/// Open the list column's tab `index` (0 Files, 1 Findings), as a reviewer
+/// clicks it.
+fn open_tab(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
+    cx.update_window(handle, |_, window, cx| {
+        support::open_list_tab(window, cx, index)
+    })
+    .expect("open the tab");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
 #[gpui_kit::test]
 fn a_reviewed_file_is_unmarked_without_moving_and_marking_twice_adds_nothing(
     cx: &mut TestAppContext,
@@ -760,9 +772,9 @@ fn scrolling_to_a_finding_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
     })
     .expect("collapsed");
 
-    // The draft leads to the finding where it was written.
-    press(cx, handle, "ctrl-alt-d");
-    click_id(cx, handle, "proofread-draft-go/finding-1");
+    // The Findings tab leads to the finding where it was written.
+    open_tab(cx, handle, 1);
+    click_id(cx, handle, "proofread-finding-row/finding-1");
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -773,6 +785,10 @@ fn scrolling_to_a_finding_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
             sees_part(window, "A line of the library"),
             "and the finding is on screen"
         );
+    })
+    .expect("opened");
+    open_tab(cx, handle, 0);
+    cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
             Some("1 of 3 reviewed · 1 by you"),
@@ -947,9 +963,9 @@ fn reading_stepping_and_writing_findings_never_mark_a_file(cx: &mut TestAppConte
         press(cx, handle, key);
     }
     write_finding(cx, handle, "A question about this file.");
-    for key in ["ctrl-alt-d", "escape"] {
-        press(cx, handle, key);
-    }
+    // Looking through the findings and back changes nothing.
+    open_tab(cx, handle, 1);
+    open_tab(cx, handle, 0);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
         assert!(sees_part(window, "A question about this file."));
@@ -2592,9 +2608,9 @@ fn reading_writing_and_opening_panels_never_mark_by_themselves(
         press(cx, handle, key);
     }
     write_finding(cx, handle, "A question about the short file.");
-    for key in ["ctrl-alt-d", "escape"] {
-        press(cx, handle, key);
-    }
+    // Looking through the findings and back changes nothing.
+    open_tab(cx, handle, 1);
+    open_tab(cx, handle, 0);
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
