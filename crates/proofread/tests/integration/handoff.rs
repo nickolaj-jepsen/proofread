@@ -1088,12 +1088,11 @@ fn open_local_review(cx: &mut TestAppContext, state: &Path, local: &Local) -> An
         window.click("proofread-repository-open", cx);
     })
     .unwrap();
-    settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
-    });
-    click(cx, handle, "proofread-sidebar-compare-branches");
+    settle_until(cx, handle, |window| support::can_compare(window));
+    cx.update_window(handle, |_, window, cx| {
+        support::start_comparison(window, cx)
+    })
+    .expect("start a comparison");
     for row in [
         "proofread-branch-target/refs/heads/main",
         "proofread-branch-feature/refs/heads/topic",

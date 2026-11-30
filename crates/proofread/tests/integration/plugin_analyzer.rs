@@ -480,16 +480,15 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, repository:
         window.click("proofread-repository-open", cx);
     })
     .expect("open the repository");
-    settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
-    });
+    settle_until(cx, handle, |window| support::can_compare(window));
 }
 
 /// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
-    click(cx, handle, "proofread-sidebar-compare-branches");
+    cx.update_window(handle, |_, window, cx| {
+        support::start_comparison(window, cx)
+    })
+    .expect("start a comparison");
     for row in [
         format!("proofread-branch-target/refs/heads/{target}"),
         format!("proofread-branch-feature/refs/heads/{feature}"),
@@ -1675,9 +1674,7 @@ fn findings_attribution_marks_and_the_run_record_survive_a_restart(cx: &mut Test
     let mut restarted = cx.new_app();
     let reopened = world.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
+        support::can_compare(window)
     });
     compare(&mut restarted, reopened, "main", "topic");
     show_draft(&mut restarted, reopened);
@@ -2477,9 +2474,7 @@ fn a_file_the_reviewer_unreviewed_stays_unreviewed_until_allowed_and_the_hold_su
     let mut restarted = cx.new_app();
     let reopened = world.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
+        support::can_compare(window)
     });
     compare(&mut restarted, reopened, "main", "topic");
     run(&mut restarted, reopened, ANALYZER);
@@ -2656,9 +2651,7 @@ fn a_run_recorded_without_details_loads_and_says_so_and_is_still_undone_by_attri
     let mut restarted = cx.new_app();
     let reopened = world.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
+        support::can_compare(window)
     });
     compare(&mut restarted, reopened, "main", "topic");
     show_draft(&mut restarted, reopened);
@@ -2915,9 +2908,7 @@ fn undo_works_after_an_update_a_restart_and_with_the_plugin_disabled(cx: &mut Te
     let mut restarted = cx.new_app();
     let reopened = world.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
+        support::can_compare(window)
     });
     compare(&mut restarted, reopened, "main", "topic");
     show_draft(&mut restarted, reopened);
@@ -3260,8 +3251,14 @@ fn plugin_views_leave_the_diff_its_room_at(
             slot.bottom() <= pane.bottom() + gpui_kit::px(1.),
             "{slot:?} {pane:?}"
         );
+        // The views together keep to the slot's bound whatever the window, and
+        // the diff keeps half the pane's body (above). The bound used to be
+        // checked as a third of the pane, which held only while the pane had the
+        // height the review header now takes.
         assert!(
-            slot.size.height * 3. <= pane.size.height,
+            slot.size.height
+                <= proofread_extensions::PLUGIN_SLOT_HEIGHT.to_pixels(window.rem_size())
+                    + gpui_kit::px(1.),
             "the plugin views together keep to a bounded share at {size:?}: {slot:?} of {pane:?}"
         );
         for (id, name) in [

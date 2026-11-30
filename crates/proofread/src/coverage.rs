@@ -477,6 +477,11 @@ impl Default for Coverage {
 }
 
 impl Coverage {
+    /// Where this device keeps the marks, when it keeps any.
+    pub(crate) fn store(&self) -> Option<CoverageStore> {
+        self.store.clone()
+    }
+
     pub(crate) fn with_store(store: Option<CoverageStore>) -> Self {
         let mode = store
             .as_ref()

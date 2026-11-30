@@ -13,8 +13,7 @@ use gpui_kit::component::{
     button::{Button, ButtonGroup, ButtonVariants as _},
 };
 use gpui_kit::{
-    AnyElement, base::Selectable as _, base::StyledExt as _,
-    component::scroll::ScrollableElement as _, rems,
+    AnyElement, base::Selectable as _, component::scroll::ScrollableElement as _, rems,
 };
 use gpui_kit::{
     ClickEvent, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
@@ -227,6 +226,48 @@ fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>) -> AnyElem
         .into_any_element()
 }
 
+/// What the review header says of a branch review: its title, and the two
+/// branches with the revisions the review is pinned to. The feature's revision
+/// is the pinned head.
+pub(crate) fn header_identity(
+    review: &BranchReview,
+    cx: &mut Context<Proofread>,
+) -> (String, Vec<AnyElement>) {
+    let request = review.request();
+    let title = format!("{} into {}", request.head().name(), request.base().name());
+    let facts = vec![
+        fact(
+            "proofread-branch-target",
+            format!(
+                "Target {} · {}",
+                request.base().name(),
+                request.base().short_id()
+            ),
+            Some(format!(
+                "Target {}: {}",
+                request.base().name(),
+                request.base().id()
+            )),
+            cx,
+        ),
+        fact(
+            "proofread-branch-feature",
+            format!(
+                "Feature {} · {}",
+                request.head().name(),
+                request.head().short_id()
+            ),
+            Some(format!(
+                "Feature {}: {}",
+                request.head().name(),
+                request.head().id()
+            )),
+            cx,
+        ),
+    ];
+    (title, facts)
+}
+
 /// The band above a branch comparison.
 ///
 /// It names what is being read — both resolved revisions, the merge base and
@@ -312,20 +353,7 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .child(
-                    div()
-                        .id("proofread-branch-title")
-                        .role(Role::Heading)
-                        .test_support()
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .aria_label(title.clone())
-                        .text_sm()
-                        .font_medium()
-                        .text_color(theme.foreground)
-                        .child(title),
-                )
+                .child(div().flex_1().min_w_0())
                 .child(check)
                 .when_some(commit_count, |this, count| {
                     this.child(
@@ -368,34 +396,6 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                 .flex()
                 .flex_wrap()
                 .gap_x_3()
-                .child(fact(
-                    "proofread-branch-target",
-                    format!(
-                        "Target {} · {}",
-                        request.base().name(),
-                        request.base().short_id()
-                    ),
-                    Some(format!(
-                        "Target {}: {}",
-                        request.base().name(),
-                        request.base().id()
-                    )),
-                    cx,
-                ))
-                .child(fact(
-                    "proofread-branch-feature",
-                    format!(
-                        "Feature {} · {}",
-                        request.head().name(),
-                        request.head().short_id()
-                    ),
-                    Some(format!(
-                        "Feature {}: {}",
-                        request.head().name(),
-                        request.head().id()
-                    )),
-                    cx,
-                ))
                 .when_some(merge_base, |this, text| {
                     this.child(fact(
                         "proofread-branch-merge-base",

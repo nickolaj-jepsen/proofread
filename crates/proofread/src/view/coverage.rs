@@ -47,6 +47,7 @@ impl Proofread {
         let view = self.review.coverage.view(selected.as_ref());
         self.detail
             .update(cx, |detail, cx| detail.set_coverage(view, cx));
+        self.keep_review_record(cx);
         cx.notify();
     }
 

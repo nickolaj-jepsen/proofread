@@ -288,10 +288,7 @@ fn open_repository_until(
     })
     .expect("open the repository");
     settle_until(cx, handle, |window, _| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
-            && ready(window)
+        support::can_compare(window) && ready(window)
     });
     handle
 }
@@ -306,7 +303,7 @@ fn review_branches(
 ) -> AnyWindowHandle {
     let handle = open_repository(cx, fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-sidebar-compare-branches", cx);
+        support::start_comparison(window, cx);
         window.render_frame(cx);
     })
     .expect("open the target picker");
@@ -561,9 +558,12 @@ fn at_the_minimum_window_and_zoom_the_diff_keeps_the_window_and_every_control_is
             window.render_frame(cx);
             let viewport = window.viewport_size();
             let diff = window.find("proofread-main-area").bounds();
-            let sidebar = window.find("proofread-sidebar").bounds();
+            // A review collapses the sidebar, so the diff has the whole window.
+            let sidebar = window
+                .try_find("proofread-sidebar")
+                .map_or(px(0.), |sidebar| sidebar.bounds().size.width);
             assert!(
-                diff.size.width >= viewport.width - sidebar.size.width - px(2.),
+                diff.size.width >= viewport.width - sidebar - px(2.),
                 "at {base_font}px the diff keeps the whole window the sidebar leaves: {diff:?} beside {sidebar:?} in {viewport:?}"
             );
             assert!(
@@ -855,6 +855,10 @@ fn a_long_path_cannot_crowd_out_the_diff_and_the_list_and_diff_scroll_apart(
     // Zoomed in, the list keeps its column only while the diff keeps its width;
     // past that the diff takes the window.
     let default_font = cx.update(|cx| gpui_kit::component::Theme::global(cx).font_size);
+    // The cut-off is measured with the sidebar beside the list, as a reviewer
+    // who keeps it shown has it; a review collapses it by default.
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-b", cx))
+        .expect("show the sidebar");
     for (base_font, list_stays) in [(16., true), (20., false), (24., false)] {
         cx.update(|cx| {
             gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(base_font))
@@ -1134,6 +1138,11 @@ fn a_checkout_finishing_during_a_branch_review_leaves_the_review_where_it_was(
 ) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
+    // The checkout's branch is named in the sidebar, which a review collapses.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-b", cx);
+    })
+    .expect("show the sidebar");
 
     // Read the renamed file with edits, so there is a position to keep.
     cx.update_window(handle, |_, window, cx| {
@@ -1845,7 +1854,7 @@ fn with_no_repository_compare_says_why_and_leads_to_opening_one(cx: &mut TestApp
         assert!(support::picker_input(window).is_none());
 
         // So does the button.
-        window.click("proofread-sidebar-compare-branches", cx);
+        support::start_comparison(window, cx);
         window.render_frame(cx);
         assert!(label_of(window, "proofread-compare-needs-repository").is_some());
         assert!(support::picker_input(window).is_some());
@@ -2606,6 +2615,11 @@ fn the_title_bar_names_the_repository_and_the_sidebar_keeps_the_branch_name_read
 ) {
     let fixture = reader_repo();
     let handle = review_reader_repo(cx, &fixture);
+    // Reading a review collapses the sidebar; the branch status is in it.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-b", cx);
+    })
+    .expect("show the sidebar");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(
@@ -2690,10 +2704,7 @@ fn pressing_enter_after_typing_a_repository_path_opens_it(cx: &mut TestAppContex
     })
     .expect("type the path and press Enter");
     settle_until(cx, handle, |window, _| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
-            && window.find_all_by_role(Role::ListItem).len() >= 2
+        support::can_compare(window) && window.find_all_by_role(Role::ListItem).len() >= 2
     });
 }
 

@@ -337,8 +337,6 @@ pub(crate) fn plan_update(
 #[derive(Default)]
 pub(crate) struct Revisions {
     behind: Option<Behind>,
-    /// The gap the reviewer said "Not now" to.
-    dismissed: Option<Behind>,
     pub(crate) check: Progress,
     pub(crate) update: Progress,
     /// A plain refusal of the last update command, such as unsaved words.
@@ -352,41 +350,16 @@ pub(crate) struct Revisions {
 }
 
 impl Revisions {
-    /// The gap found, whether or not the reviewer has put it aside.
+    /// The gap found. It is announced for as long as it stands: it is closed by
+    /// updating the review, or by the branch or pull request moving back.
     pub(crate) fn behind(&self) -> Option<&Behind> {
         self.behind.as_ref()
     }
 
-    /// The gap the notice announces: found and not put aside.
-    pub(crate) fn announced(&self) -> Option<&Behind> {
-        self.behind
-            .as_ref()
-            .filter(|behind| self.dismissed.as_ref() != Some(*behind))
-    }
-
-    /// Whether the reviewer put the gap aside.
-    pub(crate) fn is_dismissed(&self) -> bool {
-        self.behind.is_some() && self.behind == self.dismissed
-    }
-
-    /// Record what a check found: a gap, or none. A gap that differs from the
-    /// one put aside is announced again.
+    /// Record what a check found: a gap, or none.
     pub(crate) fn found(&mut self, behind: Option<Behind>) {
         self.behind = behind;
         self.check = Progress::Idle;
-        if self.behind.is_none() {
-            self.dismissed = None;
-        }
-    }
-
-    /// Put the current gap aside until it changes.
-    pub(crate) fn dismiss(&mut self) {
-        self.dismissed = self.behind.clone();
-    }
-
-    /// Bring a put-aside gap back into the notice.
-    pub(crate) fn restore(&mut self) {
-        self.dismissed = None;
     }
 
     /// Forget everything about the review that was on screen.
@@ -397,7 +370,6 @@ impl Revisions {
     /// An update has been applied: the gap is closed.
     pub(crate) fn updated(&mut self, applied: Applied) {
         self.behind = None;
-        self.dismissed = None;
         self.update = Progress::Idle;
         self.check = Progress::Idle;
         self.refused = None;
@@ -579,25 +551,24 @@ mod tests {
     }
 
     #[test]
-    fn putting_a_gap_aside_lasts_until_it_changes() {
+    fn a_gap_is_announced_for_as_long_as_it_stands() {
         let mut revisions = Revisions::default();
         let first = Behind {
             origin: Origin::Local,
             moves: vec![moved("feature branch", MoveKind::Commits(1))],
         };
         revisions.found(Some(first.clone()));
-        assert!(revisions.announced().is_some());
-        revisions.dismiss();
-        assert!(revisions.announced().is_none());
-        assert!(revisions.is_dismissed());
-        // The same gap found again stays put aside.
+        assert_eq!(revisions.behind(), Some(&first));
+        // The same gap found again, and a further move, are both announced.
         revisions.found(Some(first));
-        assert!(revisions.announced().is_none());
-        // A further move is announced again.
+        assert!(revisions.behind().is_some());
         revisions.found(Some(Behind {
             origin: Origin::Local,
             moves: vec![moved("feature branch", MoveKind::Commits(2))],
         }));
-        assert!(revisions.announced().is_some());
+        assert!(revisions.behind().is_some());
+        // The branch moving back closes it.
+        revisions.found(None);
+        assert!(revisions.behind().is_none());
     }
 }

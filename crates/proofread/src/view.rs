@@ -13,7 +13,7 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     command::{Command, CommandItem, CommandState},
     dialog::{Dialog, DialogEntrance},
@@ -76,10 +76,12 @@ mod publications;
 mod pull_request;
 mod reading;
 mod resume;
+mod review_header;
 mod revisions;
 mod runs;
 mod sidebar;
 mod submission;
+mod switcher;
 use crate::{
     APP_NAME, CloseDraft, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE,
     DETAIL_KEY_CONTEXT, DETAIL_MIN_WIDTH, FILES_KEY_CONTEXT, FILES_PANE_MIN_VIEWPORT,
@@ -94,6 +96,7 @@ use discussion::DiscussionState;
 use open_review::OpenReview;
 use pull_request::AccountDialog;
 use sidebar::SidebarState;
+use switcher::ReviewsState;
 
 /// The workspace context shown while no review source is open.
 const NO_REPOSITORY: &str = "No repository";
@@ -180,6 +183,8 @@ enum PickerKind {
     FindingAction,
     /// The address of a pull request to review without a local clone.
     PullRequest,
+    /// The reviews in progress on this device.
+    Reviews,
 }
 
 impl PickerKind {
@@ -196,6 +201,7 @@ impl PickerKind {
             Self::Commands => "Commands",
             Self::FindingAction => "Finding actions",
             Self::PullRequest => "Review pull request",
+            Self::Reviews => "Reviews in progress",
         }
     }
 
@@ -212,6 +218,7 @@ impl PickerKind {
             Self::Commands => "Type a command",
             Self::FindingAction => "Search the finding actions by name, plugin or finding",
             Self::PullRequest => "Paste the link to a pull request",
+            Self::Reviews => "Search the reviews in progress",
         }
     }
 }
@@ -268,6 +275,8 @@ enum PickerChoice {
     Filter(Option<String>),
     /// Run a command of the palette.
     Command(commands::CommandChoice),
+    /// Replace the window's review with this one, by its identity.
+    Review(String),
     /// Ask a plugin's action about one finding.
     FindingAction {
         finding: proofread_review::FindingId,
@@ -477,6 +486,8 @@ pub struct Proofread {
     /// Whether the checkout that is being reopened must leave a resumed pull
     /// request on screen when it arrives.
     keep_forge_through_restore: bool,
+    /// The reviews this device holds work for, and the one the title bar names.
+    reviews: ReviewsState,
     /// How many slow-clock ticks have passed.
     revision_ticks: u32,
     /// The slow clock that looks for newer revisions.
@@ -721,6 +732,7 @@ impl Proofread {
             state_write: None,
             close_guard: Some(close_guard),
             keep_forge_through_restore: false,
+            reviews: ReviewsState::default(),
             revision_ticks: 0,
             _revision_clock: revision_clock,
             _activation: activation,
@@ -755,6 +767,7 @@ impl Proofread {
         self.review.findings = Findings::with_store(Some(DraftStore::beside(&store)), journal);
         self.review.discussion = DiscussionState::with_store(Some(DraftStore::beside(&store)));
         self.review.coverage = Coverage::with_store(Some(CoverageStore::beside(&store)));
+        self.open_review_records(&store);
         self.state_store = Some(store);
         let recents: Vec<KnownRepository> = saved
             .recents()
@@ -778,6 +791,7 @@ impl Proofread {
             self.sidebar.saved_width_rem = Some(width);
             self.sidebar.width_rem = width;
         }
+        self.sidebar.review_open = saved.review().is_some();
         if let Some(review) = saved.review().cloned() {
             self.begin_resume(
                 review,
@@ -3044,6 +3058,7 @@ impl Proofread {
             PickerKind::Commands => self.command_rows(cx),
             PickerKind::FindingAction => self.finding_action_rows(cx),
             PickerKind::PullRequest => Vec::new(),
+            PickerKind::Reviews => self.review_rows(cx),
             PickerKind::Repository => local
                 .repositories()
                 .iter()
@@ -3263,6 +3278,7 @@ impl Proofread {
             PickerChoice::File { id, .. } => self.choose_file(&id, window, cx),
             PickerChoice::Filter(key) => self.choose_file_filter(key, cx),
             PickerChoice::Command(command) => self.run_command_choice(command.target, window, cx),
+            PickerChoice::Review(id) => self.switch_review(&id, window, cx),
             PickerChoice::FindingAction { finding, key } => {
                 self.run_finding_action(&finding, &key, cx)
             }
@@ -3364,6 +3380,7 @@ impl Proofread {
                     PickerChoice::File { search, .. } => search.clone(),
                     PickerChoice::Filter(_)
                     | PickerChoice::Command(_)
+                    | PickerChoice::Review(_)
                     | PickerChoice::FindingAction { .. } => label.clone(),
                 };
                 CommandItem::new()
@@ -3420,6 +3437,10 @@ impl Proofread {
             PickerKind::Filter => "No file filter matches.".to_owned(),
             PickerKind::Commands => "No command matches.".to_owned(),
             PickerKind::FindingAction => "No finding action matches.".to_owned(),
+            PickerKind::Reviews => {
+                "No review in progress matches. A review is listed once it has a finding or a mark."
+                    .to_owned()
+            }
             PickerKind::Repository => {
                 "No visited repository matches. Type a path and choose Open.".to_owned()
             }
@@ -3773,6 +3794,7 @@ impl Proofread {
         let show_title = !is_local;
         let sidebar_toggle = self.render_sidebar_toggle(cx);
         let commands = self.render_commands_control(cx);
+        let switcher = self.render_review_switcher(cx);
         let theme = cx.theme();
         let (context, provenance) = self.source_identity(cx);
         let notice = match provenance {
@@ -3853,6 +3875,7 @@ impl Proofread {
             // The room between the repository and the commands is the review
             // switcher's.
             .child(div().flex_1().min_w_0())
+            .children(switcher)
             .child(commands)
     }
 
@@ -4443,7 +4466,6 @@ impl Proofread {
                 .min_h_0()
                 .children(self.render_resume_notice(cx))
                 .child(self.render_metadata(&entry, cx))
-                .children(self.render_revision_notices(cx))
                 .children(self.render_finding_notice(cx))
                 .children(self.render_analyzer_status(cx))
                 .children(self.render_draft_panel(window, cx))
@@ -4748,13 +4770,20 @@ impl Proofread {
                         .forge_file_problem(comparison.id(), &file)
                 });
                 let commits = self.review.description_open.then(|| self.commits_view(cx));
+                // A single review's identity is in the header above the regions;
+                // a source that lists several keeps it in this band.
+                let identity =
+                    (!self.files_navigator(cx)).then(|| forge_header_identity(review, cx));
                 render_forge_metadata(
                     review,
                     comparison,
-                    self.review.description_open,
-                    commits,
-                    unsupported.as_deref(),
-                    file_problem,
+                    ForgeBandState {
+                        identity,
+                        description_open: self.review.description_open,
+                        commits,
+                        check_unsupported_by: unsupported.as_deref(),
+                        file_problem,
+                    },
                     cx,
                 )
             }
@@ -4762,7 +4791,8 @@ impl Proofread {
                 let state = self.band_state(cx);
                 let totals = self.detail.read(cx).change_totals();
                 let copied = self.copied_commit.as_deref() == Some(description.metadata().id());
-                render_commit_metadata(description, &state, totals, copied, cx)
+                let continues = self.continuing_review(cx).is_some();
+                render_commit_metadata(description, &state, totals, copied, continues, cx)
             }
             SelectedEntry::Branch => match &self.review.branch {
                 Some(branch) => branch::render_branch_band(branch, cx),
@@ -5063,6 +5093,7 @@ impl Render for Proofread {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.render_chrome(window, cx))
+            .children(self.render_review_header(window, cx))
             .child(self.render_workspace(window, cx))
     }
 }
@@ -5102,15 +5133,106 @@ pub(crate) const MODES_UNKNOWN: &str =
 /// This is the common detail band for extension-supplied reviews: the review's
 /// identity, context, and the explicit snapshot pair are displayed, and the
 /// comparison below them is drawn by the same detail region as any other.
+/// What the review header says of a pull request: its title, then its number,
+/// its context and the revisions it is pinned to (the pinned head among them).
+fn forge_header_identity(
+    review: &ReviewMetadata,
+    cx: &mut Context<Proofread>,
+) -> (String, Vec<AnyElement>) {
+    let theme = cx.theme();
+    let mut facts = vec![
+        div()
+            .id("proofread-review-id")
+            .test_support()
+            .flex_shrink_0()
+            .aria_label(review.id().as_str().to_owned())
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(review.id().as_str().to_owned())
+            .into_any_element(),
+        div()
+            .id("proofread-review-context")
+            .role(Role::Label)
+            .test_support()
+            .aria_label(review.context().to_owned())
+            .min_w_0()
+            .truncate()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(review.context().to_owned())
+            .into_any_element(),
+    ];
+    if !review.revisions().is_empty() {
+        facts.push(
+            div()
+                .id("proofread-review-revisions")
+                .role(Role::Group)
+                .test_support()
+                .aria_label("Revisions")
+                .flex()
+                .min_w_0()
+                .gap_x_3()
+                .children(review.revisions().iter().map(|revision| {
+                    let slug = revision.role().to_ascii_lowercase().replace(' ', "-");
+                    let full = format!(
+                        "{} {} · {}",
+                        revision.role(),
+                        revision.revision().name(),
+                        revision.revision().id()
+                    );
+                    let shown = format!(
+                        "{} {} · {}",
+                        revision.role(),
+                        revision.revision().name(),
+                        revision.revision().short_id()
+                    );
+                    let tip = full.clone();
+                    div()
+                        .id(format!("proofread-review-revision/{slug}"))
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(full)
+                        .min_w_0()
+                        .truncate()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
+                        })
+                        .child(shown)
+                }))
+                .into_any_element(),
+        );
+    }
+    (review.title().to_owned(), facts)
+}
+
+/// What the bar of a pull request says beyond the review and its comparison.
+struct ForgeBandState<'a> {
+    /// The review's identity, when the band carries it: a source that lists
+    /// several reviews has no header row above the regions.
+    identity: Option<(String, Vec<AnyElement>)>,
+    description_open: bool,
+    commits: Option<commits::CommitsView>,
+    check_unsupported_by: Option<&'a str>,
+    file_problem: Option<String>,
+}
+
 fn render_forge_metadata(
     review: &ReviewMetadata,
     comparison: &Comparison,
-    description_open: bool,
-    commits: Option<commits::CommitsView>,
-    check_unsupported_by: Option<&str>,
-    file_problem: Option<String>,
+    state: ForgeBandState<'_>,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
+    let ForgeBandState {
+        identity,
+        description_open,
+        commits,
+        check_unsupported_by,
+        file_problem,
+    } = state;
     let check = check_button(check_unsupported_by, cx);
     let theme = cx.theme();
     let target = format!(
@@ -5134,7 +5256,35 @@ fn render_forge_metadata(
         .py_1()
         .border_b_1()
         .border_color(theme.border)
+        .when_some(identity, |this, (title, facts)| {
+            this.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("proofread-review-title")
+                            .role(Role::Heading)
+                            .test_support()
+                            .aria_label(title.clone())
+                            .min_w_0()
+                            .flex_1()
+                            .flex_basis(px(0.))
+                            .line_clamp(2)
+                            .text_sm()
+                            .font_medium()
+                            .text_color(theme.foreground)
+                            .child(title),
+                    )
+                    .children(facts),
+            )
+        })
         .child(
+            // What the review compares, with the commands that belong to the
+            // bar. Who and what it is lies in the header above, or in the row
+            // above when the source lists several reviews.
             div()
                 .flex()
                 .items_center()
@@ -5142,40 +5292,16 @@ fn render_forge_metadata(
                 .min_w_0()
                 .child(
                     div()
-                        .id("proofread-review-title")
-                        .role(Role::Heading)
-                        .test_support()
-                        .aria_label(review.title().to_owned())
-                        .min_w_0()
-                        .flex_1()
-                        .flex_basis(px(0.))
-                        .line_clamp(2)
-                        .text_sm()
-                        .font_medium()
-                        .text_color(theme.foreground)
-                        .child(review.title().to_owned()),
-                )
-                .child(
-                    div()
-                        .id("proofread-review-id")
-                        .test_support()
-                        .flex_shrink_0()
-                        .aria_label(review.id().as_str().to_owned())
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(review.id().as_str().to_owned()),
-                )
-                .child(
-                    div()
-                        .id("proofread-review-context")
+                        .id("proofread-comparison-target")
                         .role(Role::Label)
                         .test_support()
-                        .aria_label(review.context().to_owned())
+                        .aria_label(target.clone())
                         .min_w_0()
+                        .flex_1()
                         .truncate()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(review.context().to_owned()),
+                        .child(target),
                 )
                 .child(check)
                 .child(
@@ -5199,71 +5325,6 @@ fn render_forge_metadata(
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.toggle_review_context(cx)
                         })),
-                ),
-        )
-        .child(
-            // The revisions and the comparison they make share one line: the
-            // diff below is the work, and this is only what it is about. Each
-            // revision shows its short id; the whole identity is its accessible
-            // name and its tooltip, so what is read is exactly what it names.
-            div()
-                .flex()
-                .items_center()
-                .gap_x_3()
-                .min_w_0()
-                .when(!review.revisions().is_empty(), |this| {
-                    this.child(
-                        div()
-                            .id("proofread-review-revisions")
-                            .role(Role::Group)
-                            .test_support()
-                            .aria_label("Revisions")
-                            .flex()
-                            .flex_shrink_0()
-                            .gap_x_3()
-                            .children(review.revisions().iter().map(|revision| {
-                                let slug = revision.role().to_ascii_lowercase().replace(' ', "-");
-                                let full = format!(
-                                    "{} {} · {}",
-                                    revision.role(),
-                                    revision.revision().name(),
-                                    revision.revision().id()
-                                );
-                                let shown = format!(
-                                    "{} {} · {}",
-                                    revision.role(),
-                                    revision.revision().name(),
-                                    revision.revision().short_id()
-                                );
-                                let tip = full.clone();
-                                div()
-                                    .id(format!("proofread-review-revision/{slug}"))
-                                    .role(Role::Label)
-                                    .test_support()
-                                    .aria_label(full)
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                            .build(window, cx)
-                                    })
-                                    .child(shown)
-                            })),
-                    )
-                })
-                .child(
-                    div()
-                        .id("proofread-comparison-target")
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(target.clone())
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(target),
                 ),
         )
         .when_some(file_problem, |this, problem| {
@@ -5558,6 +5619,7 @@ fn render_commit_metadata(
     state: &LocalBandState,
     totals: Option<ChangeTotals>,
     copied: bool,
+    continues: bool,
     cx: &mut Context<Proofread>,
 ) -> AnyElement {
     let metadata = description.metadata();
@@ -5695,6 +5757,24 @@ fn render_commit_metadata(
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child("Copied"),
+                    )
+                })
+                // The commit's own command: a commit on a branch that has a
+                // review in progress leads back into that review.
+                .when(continues, |this| {
+                    this.child(div().flex_1()).child(
+                        Button::new("proofread-continue-review")
+                            .small()
+                            .primary()
+                            .flex_shrink_0()
+                            .label("Continue review")
+                            .tooltip(
+                                "Return to the review in progress of the branch this commit is on, at \
+                                 the revisions it was pinned to",
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.run_command("continue-review", window, cx);
+                            })),
                     )
                 }),
         )

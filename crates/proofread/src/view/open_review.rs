@@ -133,6 +133,22 @@ impl OpenReview {
         }
     }
 
+    /// Put a review that has nothing of the previous one in its place.
+    ///
+    /// Every way of switching the window to another review goes through here,
+    /// so a field added to [`OpenReview`] is reset by construction and nothing
+    /// (the selection, the editor, a dialog's state, a notice, a pending update,
+    /// the outline) can be left over. Only what belongs to the window, not to a
+    /// review, is carried across: where this device keeps drafts, replies,
+    /// marks and the history of what was sent, and the reviewer's coverage mode.
+    pub(super) fn replace(&mut self, cx: &mut Context<Proofread>) {
+        let journal = self.findings.ledger().journal().clone();
+        let mut next = Self::new(Findings::with_store(self.findings.store(), journal), cx);
+        next.discussion = DiscussionState::with_store(self.discussion.store());
+        next.coverage = Coverage::with_store(self.coverage.store());
+        *self = next;
+    }
+
     /// Forget what the source being left showed: the description, the branch
     /// comparison with its pinned revisions and update, and the outline's
     /// selection. The private draft, coverage and threads are kept by review

@@ -21,6 +21,30 @@ pub fn run_command(window: &mut Window, cx: &mut App, name: &str) {
     window.press("enter", cx);
 }
 
+/// Start choosing the two branches of a review: the sidebar's button, or the
+/// palette's command when a review is open and has collapsed the sidebar.
+#[allow(dead_code)]
+pub fn start_comparison(window: &mut Window, cx: &mut App) {
+    if window
+        .try_find("proofread-sidebar-compare-branches")
+        .is_some()
+    {
+        window.click("proofread-sidebar-compare-branches", cx);
+    } else {
+        run_command(window, cx, "compare branches");
+    }
+}
+
+/// Whether a repository is open and a comparison can be started: the sidebar's
+/// button, or, when a resumed review has collapsed the sidebar, the review.
+#[allow(dead_code)]
+pub fn can_compare(window: &Window) -> bool {
+    window
+        .try_find("proofread-sidebar-compare-branches")
+        .is_some()
+        || window.try_find("proofread-branch-review").is_some()
+}
+
 /// The accessible name of the palette's row `id` once `query` is typed, or
 /// `None` when the palette does not list it. The palette is opened and closed
 /// again, so what was focused is focused after.

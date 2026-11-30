@@ -1660,6 +1660,10 @@ impl Proofread {
 }
 
 impl DiscussionState {
+    pub(super) fn store(&self) -> Option<crate::drafts::DraftStore> {
+        self.replies.store()
+    }
+
     pub(super) fn with_store(store: Option<crate::drafts::DraftStore>) -> Self {
         Self {
             replies: Replies::with_store(store),

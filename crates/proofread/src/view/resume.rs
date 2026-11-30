@@ -23,6 +23,7 @@ use proofread_review::{ReviewId, ReviewKey, ReviewSourceId};
 use super::*;
 use crate::detail::DetailPosition;
 use crate::findings::{ReviewScope, branch_draft_key};
+use crate::review_index::KnownReview;
 use crate::revisions::Applied;
 use crate::state::{
     SavedBranch, SavedPlace, SavedPullRequest, SavedReview, SavedRevision, SavedSubject,
@@ -242,11 +243,28 @@ impl Proofread {
     /// so a session that is killed comes back to where it was.
     pub(super) fn note_review(&mut self, cx: &mut Context<Self>) {
         let current = self.current_saved_review(cx);
+        self.follow_review_with_sidebar(current.is_some(), cx);
         if current == self.review.committed_review {
             return;
         }
         self.review.committed_review = current;
         self.persist_workspace(cx);
+        self.keep_review_record(cx);
+    }
+
+    /// Collapse the sidebar when a review opens and show it again when the
+    /// window returns to the repository. Only the change of view does this:
+    /// within a view the sidebar is the reviewer's, and Ctrl+B is how.
+    fn follow_review_with_sidebar(&mut self, reviewing: bool, cx: &mut Context<Self>) {
+        if self.sidebar.review_open == reviewing {
+            return;
+        }
+        self.sidebar.review_open = reviewing;
+        if self.sidebar.collapsed != reviewing {
+            self.sidebar.collapsed = reviewing;
+            self.persist_workspace(cx);
+        }
+        cx.notify();
     }
 
     /// Make the destination of the next presentation the saved place.
@@ -329,6 +347,7 @@ impl Proofread {
         if same {
             let review = resume.review.clone();
             self.review.resume = None;
+            self.reviews.reopened(&KnownReview::key_of(&review));
             self.restore_update_record(&review, cx);
             // The branch may have moved while the application was closed.
             self.check_for_revisions(false, cx);
@@ -459,6 +478,7 @@ impl Proofread {
             .map(|resume| resume.review.clone());
         if let Some(review) = review {
             self.review.resume = None;
+            self.reviews.reopened(&KnownReview::key_of(&review));
             self.restore_update_record(&review, cx);
             // The pull request may have moved while the application was closed.
             self.check_for_revisions(false, cx);
@@ -470,6 +490,8 @@ impl Proofread {
         let Some(resume) = self.review.resume.as_mut() else {
             return;
         };
+        self.reviews
+            .fail(KnownReview::key_of(&resume.review), reason.clone());
         resume.phase = Phase::Failed { reason, account };
         // The draft belongs to the review, not to the comparison: it is opened
         // from the record, its panel is shown, and nothing in it is touched.

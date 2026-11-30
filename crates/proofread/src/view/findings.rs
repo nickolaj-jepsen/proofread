@@ -126,6 +126,7 @@ impl Proofread {
             detail.set_marks(marks, cx);
         });
         self.sync_finding_actions(cx);
+        self.keep_review_record(cx);
         cx.notify();
     }
 

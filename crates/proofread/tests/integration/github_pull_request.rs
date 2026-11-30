@@ -3949,3 +3949,114 @@ fn a_not_confirmed_reply_can_be_discarded(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// The review's header
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let header = window.find("proofread-review-header").bounds();
+        assert_eq!(
+            window.find("proofread-review-title").label(),
+            Some("Add the pull request reader")
+        );
+        assert!(
+            window
+                .find("proofread-review-id")
+                .label()
+                .is_some_and(|number| !number.is_empty()),
+            "the pull request's number"
+        );
+        assert_eq!(
+            window.find("proofread-review-revision/base").label(),
+            Some(format!("Base main · {BASE_SHA}").as_str()),
+            "the target branch"
+        );
+        assert_eq!(
+            window.find("proofread-review-revision/head").label(),
+            Some(format!("Head pr-reader · {HEAD_SHA}").as_str()),
+            "the feature branch and the pinned head"
+        );
+        assert_eq!(
+            window.find("proofread-finish-review").label(),
+            Some("Finish review…")
+        );
+        // One row: every part sits inside the header, on the title's line.
+        let line = window
+            .find("proofread-review-title")
+            .bounds()
+            .center()
+            .y
+            .as_f32();
+        for id in [
+            "proofread-review-id",
+            "proofread-review-revision/head",
+            "proofread-revision-update",
+            "proofread-finish-review",
+        ] {
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.origin.y >= header.origin.y && bounds.bottom() <= header.bottom(),
+                "{id} is in the header row"
+            );
+            assert!(
+                (bounds.center().y.as_f32() - line).abs() < 2.,
+                "{id} is on the title's line"
+            );
+        }
+        assert_eq!(
+            window.find("proofread-revision-update").disabled(),
+            Some(true),
+            "the pull request has not moved"
+        );
+        // "Finish review…" opens today's submission flow.
+        window.click("proofread-finish-review", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-submission").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_check_that_could_not_be_made_is_said_in_the_header_row(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-title").is_some()
+    });
+    drop(github);
+    press(cx, handle, "ctrl-alt-u");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-revision-check-failed").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let header = window.find("proofread-review-header").bounds();
+        let said = window.find("proofread-revision-check-failed").bounds();
+        assert!(
+            said.origin.y >= header.origin.y && said.bottom() <= header.bottom(),
+            "the failed check is said in the header row, not in a strip above the diff"
+        );
+        assert!(window.try_find("proofread-revision-retry").is_some());
+    })
+    .unwrap();
+}

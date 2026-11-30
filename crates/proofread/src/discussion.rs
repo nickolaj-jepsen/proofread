@@ -600,6 +600,10 @@ pub(crate) struct Replies {
 }
 
 impl Replies {
+    pub(crate) fn store(&self) -> Option<DraftStore> {
+        self.store.clone()
+    }
+
     pub(crate) fn with_store(store: Option<DraftStore>) -> Self {
         Self {
             store,

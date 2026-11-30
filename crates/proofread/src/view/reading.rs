@@ -228,6 +228,8 @@ impl Proofread {
                     .child(list)
                     .into_any_element()
             })
+            // What the last update did, in the column's footer.
+            .children(self.render_revision_summary(cx))
             .child(
                 // The keys a keyboard-only reviewer needs, where they are looking:
                 // nothing here depends on hovering a control to learn them.

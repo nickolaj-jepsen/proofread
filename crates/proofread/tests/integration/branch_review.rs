@@ -308,7 +308,7 @@ fn open_and_settle(cx: &mut TestAppContext, fixture: &Diverged) -> AnyWindowHand
 /// Choose the target, then the feature, through the two pickers by pointer.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-sidebar-compare-branches", cx);
+        support::start_comparison(window, cx);
         window.render_frame(cx);
     })
     .expect("open the target picker");
@@ -869,7 +869,11 @@ fn a_deleted_branch_is_said_and_offers_no_update(cx: &mut TestAppContext) {
         notice(window).as_deref() == Some(expected.as_str())
     });
     cx.update_window(handle, |_, window, cx| {
-        assert!(window.try_find("proofread-revision-update").is_none());
+        assert_eq!(
+            window.find("proofread-revision-update").disabled(),
+            Some(true),
+            "there is nothing to update to"
+        );
         window.press("ctrl-shift-u", cx);
         window.render_frame(cx);
         assert_eq!(
@@ -887,7 +891,9 @@ fn a_deleted_branch_is_said_and_offers_no_update(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn not_now_hides_the_notice_until_the_branch_moves_again(cx: &mut TestAppContext) {
+fn a_newer_revision_stays_announced_in_the_header_until_the_review_is_updated(
+    cx: &mut TestAppContext,
+) {
     let fixture = diverged();
     let handle = reviewing_topic(cx, &fixture);
     let first = commit_to(
@@ -903,22 +909,26 @@ fn not_now_hides_the_notice_until_the_branch_moves_again(cx: &mut TestAppContext
     tick(cx, handle);
     settle_until(cx, handle, |window, _| notice(window).is_some());
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-revision-dismiss", cx);
-        window.render_frame(cx);
-        assert!(notice(window).is_none(), "Not now hides the notice");
-        assert_eq!(
-            label_of(window, "proofread-revision-behind").as_deref(),
-            Some("This review is behind: a newer revision exists."),
-            "a quiet indication stays"
+        assert!(
+            window.try_find("proofread-revision-dismiss").is_none(),
+            "the announcement cannot be put aside"
         );
+        assert!(
+            window.try_find("proofread-revision-behind").is_none(),
+            "there is no quiet indication standing in for it"
+        );
+        // Nothing the reviewer does but updating takes it away.
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
     })
-    .expect("dismissed");
-    // The same revision found again stays put aside.
+    .expect("announced");
     tick(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert!(notice(window).is_none());
+        assert!(notice(window).is_some(), "it stays across later checks");
     })
-    .expect("still dismissed");
+    .expect("still announced");
 
     let second = commit_to(
         &fixture,
@@ -939,10 +949,13 @@ fn not_now_hides_the_notice_until_the_branch_moves_again(cx: &mut TestAppContext
     settle_until(cx, handle, |window, _| {
         notice(window).as_deref() == Some(expected.as_str())
     });
-    cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-revision-behind").is_none());
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-revision-update", cx);
     })
-    .expect("announced again with the newest revision");
+    .expect("update the review");
+    settle_until(cx, handle, |window, _| {
+        notice(window).is_none() && window.try_find("proofread-update-summary").is_some()
+    });
 }
 
 #[gpui_kit::test]
@@ -1277,4 +1290,190 @@ fn an_update_in_tip_to_tip_mode_moves_both_sides_and_recomputes_what_it_compares
         );
     })
     .expect("updated");
+}
+
+// ---------------------------------------------------------------------------
+// The review view and the repository view
+// ---------------------------------------------------------------------------
+
+fn sidebar_shown(window: &mut gpui_kit::Window) -> bool {
+    window
+        .try_find("proofread-sidebar")
+        .is_some_and(|sidebar| sidebar.visible() && sidebar.bounds().size.width > gpui_kit::px(1.))
+}
+
+fn press_key(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
+    cx.update_window(handle, |_, window, cx| window.press(key, cx))
+        .expect("press");
+    render_settled(cx, handle);
+}
+
+#[gpui_kit::test]
+fn opening_a_review_collapses_the_sidebar_and_returning_to_the_repository_shows_it_again(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let handle = open_and_settle(cx, &fixture);
+    cx.update_window(handle, |_, window, _| {
+        assert!(sidebar_shown(window), "the repository view has its sidebar");
+    })
+    .expect("the repository view");
+
+    compare(cx, handle, "main", "topic");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 2")
+    });
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            !sidebar_shown(window),
+            "opening a review collapses the sidebar"
+        );
+    })
+    .expect("the review view");
+
+    // Ctrl+B still toggles it in the review view.
+    press_key(cx, handle, "ctrl-b");
+    cx.update_window(handle, |_, window, _| assert!(sidebar_shown(window)))
+        .expect("shown by Ctrl+B");
+    press_key(cx, handle, "ctrl-b");
+    cx.update_window(handle, |_, window, _| assert!(!sidebar_shown(window)))
+        .expect("hidden by Ctrl+B");
+
+    // Back on the repository the sidebar is shown again, and Ctrl+B still
+    // toggles it there.
+    cx.update_window(handle, |_, window, cx| {
+        support::run_command(window, cx, "back to the repository");
+    })
+    .expect("go back");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_none() && sidebar_shown(window)
+    });
+    press_key(cx, handle, "ctrl-b");
+    cx.update_window(handle, |_, window, _| assert!(!sidebar_shown(window)))
+        .expect("hidden in the repository view");
+    press_key(cx, handle, "ctrl-b");
+    cx.update_window(handle, |_, window, _| assert!(sidebar_shown(window)))
+        .expect("shown in the repository view");
+}
+
+// ---------------------------------------------------------------------------
+// The review's header
+// ---------------------------------------------------------------------------
+
+fn header_center_y(window: &gpui_kit::Window, id: &'static str) -> f32 {
+    window.find(id).bounds().center().y.as_f32()
+}
+
+#[gpui_kit::test]
+fn a_branch_review_has_one_header_row_with_its_branches_head_and_commands(cx: &mut TestAppContext) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let header = window.find("proofread-review-header").bounds();
+        assert_eq!(
+            label_of(window, "proofread-branch-title").as_deref(),
+            Some("topic into main"),
+            "the title names both branches"
+        );
+        assert_eq!(
+            label_of(window, "proofread-branch-feature").as_deref(),
+            Some(format!("Feature topic · {}", short(&fixture.topic_tip)).as_str()),
+            "the pinned head"
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-review").as_deref(),
+            Some("Finish review…")
+        );
+        // One row: each part sits inside the header, on one line.
+        let line = header_center_y(window, "proofread-branch-title");
+        for id in [
+            "proofread-branch-target",
+            "proofread-branch-feature",
+            "proofread-revision-update",
+            "proofread-finish-review",
+        ] {
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.origin.y >= header.origin.y && bounds.bottom() <= header.bottom(),
+                "{id} is in the header row"
+            );
+            assert!(
+                (header_center_y(window, id) - line).abs() < 2.,
+                "{id} is on the title's line"
+            );
+        }
+        // The regions start under the header, and the diff directly under its bar.
+        assert!(
+            window.find("proofread-main-area").bounds().origin.y >= header.bottom(),
+            "the header is above the regions"
+        );
+        assert_eq!(
+            window.find("proofread-revision-update").disabled(),
+            Some(true),
+            "there is nothing to update to yet"
+        );
+    })
+    .expect("the header");
+}
+
+#[gpui_kit::test]
+fn a_newer_revision_is_a_chip_in_the_header_and_nothing_else_on_screen_moves(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let handle = reviewing_topic(cx, &fixture);
+    render_settled(cx, handle);
+    let regions = [
+        "proofread-review-header",
+        "proofread-list-column",
+        "proofread-main-area",
+    ];
+    let before = cx
+        .update_window(handle, |_, window, _| {
+            regions.map(|id| window.find(id).bounds())
+        })
+        .expect("before");
+
+    commit_to(
+        &fixture,
+        "refs/heads/topic",
+        &[fixture.topic_tip],
+        &[
+            ("shared.txt", "one\nTWO\n"),
+            ("base.txt", "base\n"),
+            ("feature.txt", "v2\n"),
+        ],
+    );
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice(window).is_some());
+    render_settled(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        let header = window.find("proofread-review-header").bounds();
+        let chip = window.find("proofread-revision-notice").bounds();
+        assert!(
+            chip.origin.y >= header.origin.y && chip.bottom() <= header.bottom(),
+            "the announcement is in the header row"
+        );
+        let update = window.find("proofread-revision-update");
+        assert_ne!(
+            update.disabled(),
+            Some(true),
+            "Update review… is now offered"
+        );
+        assert!(
+            (update.bounds().center().y - chip.center().y)
+                .abs()
+                .as_f32()
+                < 2.,
+            "beside the chip"
+        );
+        let after = regions.map(|id| window.find(id).bounds());
+        assert_eq!(
+            after, before,
+            "the header, the list and the diff did not move"
+        );
+    })
+    .expect("announced");
 }

@@ -290,17 +290,13 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &F
         window.click("proofread-repository-open", cx);
     })
     .expect("open the repository");
-    settle_until(cx, handle, |window, _| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
-    });
+    settle_until(cx, handle, |window, _| support::can_compare(window));
 }
 
 /// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-sidebar-compare-branches", cx);
+        support::start_comparison(window, cx);
         window.render_frame(cx);
     })
     .expect("open the target picker");
@@ -520,9 +516,7 @@ fn a_saved_finding_is_there_when_a_fresh_workspace_opens_the_same_review(cx: &mu
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
+        support::can_compare(window)
     });
     compare(&mut restarted, reopened, "main", "topic");
     open_file(
@@ -1034,9 +1028,7 @@ fn drafts_of_two_reviews_stay_apart_and_a_corrupt_draft_loses_nothing_else(
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
     settle_until(&mut restarted, reopened, |window, _| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
+        support::can_compare(window)
     });
     compare(&mut restarted, reopened, "main", "topic");
     restarted

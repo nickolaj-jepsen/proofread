@@ -31,8 +31,13 @@ pub const SIDEBAR_ID: &str = "proofread-sidebar";
 
 /// What the sidebar remembers while the window lives, and what it saves.
 pub(super) struct SidebarState {
-    /// Hidden by the reviewer. Saved.
+    /// Hidden by the reviewer, or by a review opening. Saved.
     pub(super) collapsed: bool,
+    /// Whether the window was in its review view when the sidebar last followed
+    /// it: the sidebar collapses when a review opens and comes back when the
+    /// window returns to the repository, and in both views Ctrl+B is the
+    /// reviewer's.
+    pub(super) review_open: bool,
     /// The width the reviewer last chose, in rems, exactly as saved: a window
     /// too small for it leaves it alone, so a larger one brings it back.
     pub(super) saved_width_rem: Option<f32>,
@@ -50,6 +55,7 @@ impl SidebarState {
     pub(super) fn new(focus: FocusHandle) -> Self {
         Self {
             collapsed: false,
+            review_open: false,
             saved_width_rem: None,
             width_rem: crate::SIDEBAR_INITIAL_WIDTH.0,
             focus,
@@ -70,6 +76,8 @@ enum RowAction {
     Worktree { path: PathBuf, name: String },
     /// Open or close a remote's list of branches.
     Remote(String),
+    /// Replace the window's review with this one, by its identity.
+    Review(String),
 }
 
 #[derive(Clone)]
@@ -81,6 +89,11 @@ struct Row {
     indent: bool,
     expanded: Option<bool>,
     action: RowAction,
+    /// A second line, for a row that says more than a name.
+    second_line: Option<String>,
+    /// Whether the row offers to try again, as a review that could not be
+    /// reopened does.
+    retry: bool,
 }
 
 enum Entry {
@@ -164,6 +177,31 @@ impl Proofread {
         cx.notify();
     }
 
+    /// The reviews in progress, as the sidebar lists them: each with how far the
+    /// reviewer got and when, or why it could not be reopened.
+    fn sidebar_review_entries(&self, cx: &gpui_kit::App) -> Vec<Entry> {
+        let reviews = self.review_entries(cx);
+        if reviews.is_empty() {
+            return Vec::new();
+        }
+        let now = crate::clock::Clock::now(cx);
+        let mut entries = vec![Entry::Heading("Reviews in progress")];
+        entries.extend(reviews.into_iter().map(|review| {
+            Entry::Row(Row {
+                id: format!("proofread-sidebar-review/{}", review.id),
+                label: review.known.name(),
+                detail: None,
+                selected: review.on_screen,
+                indent: false,
+                expanded: None,
+                second_line: Some(review.detail(now)),
+                retry: review.failure.is_some(),
+                action: RowAction::Review(review.id),
+            })
+        }));
+        entries
+    }
+
     fn sidebar_entries(&self, cx: &gpui_kit::App) -> Vec<Entry> {
         let local = self.local.read(cx);
         let Some(summary) = local.summary() else {
@@ -171,11 +209,13 @@ impl Proofread {
                 LocalRepositoryState::Opening { .. } => "Opening the repository…".to_owned(),
                 _ => "Open a repository to see its history, branches and worktrees.".to_owned(),
             };
-            return vec![
+            let mut entries = self.sidebar_review_entries(cx);
+            entries.extend([
                 Entry::Starters,
                 Entry::Heading("Repository"),
                 Entry::Note("proofread-sidebar-note", note),
-            ];
+            ]);
+            return entries;
         };
         let inspected: Option<String> = self
             .inspected_ref()
@@ -185,7 +225,9 @@ impl Proofread {
             HeadState::Branch { name } => Some(format!("refs/heads/{name}")),
             _ => None,
         };
-        let mut entries = vec![
+        // "Waiting for your review" goes here, above the reviews in progress.
+        let mut entries = self.sidebar_review_entries(cx);
+        entries.extend([
             Entry::Starters,
             Entry::Heading("Repository"),
             Entry::Row(Row {
@@ -195,9 +237,11 @@ impl Proofread {
                 selected: inspected.is_none(),
                 indent: false,
                 expanded: None,
+                second_line: None,
+                retry: false,
                 action: RowAction::AllCommits,
             }),
-        ];
+        ]);
         let Some(catalog) = local.catalog() else {
             let note = local
                 .catalog_problem()
@@ -224,6 +268,8 @@ impl Proofread {
                 selected: inspected.as_deref() == Some(tip.name()),
                 indent: false,
                 expanded: None,
+                second_line: None,
+                retry: false,
                 action: RowAction::Branch(tip.clone()),
             }));
         }
@@ -266,6 +312,8 @@ impl Proofread {
                 selected: false,
                 indent: false,
                 expanded: Some(open),
+                second_line: None,
+                retry: false,
                 action: RowAction::Remote(remote.clone()),
             }));
             if open {
@@ -281,6 +329,8 @@ impl Proofread {
                         selected: inspected.as_deref() == Some(tip.name()),
                         indent: true,
                         expanded: None,
+                        second_line: None,
+                        retry: false,
                         action: RowAction::Branch(tip.clone()),
                     }));
                 }
@@ -308,6 +358,8 @@ impl Proofread {
                 selected: current,
                 indent: false,
                 expanded: None,
+                second_line: None,
+                retry: false,
                 action: RowAction::Worktree {
                     path: entry.path().to_path_buf(),
                     name: entry.name().to_owned(),
@@ -501,9 +553,15 @@ impl Proofread {
     fn render_sidebar_row(&self, row: Row, is_cursor: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let selected = row.selected;
-        let label = match &row.detail {
-            Some(detail) => format!("{} · {detail}", row.label),
-            None => row.label.clone(),
+        let label = match (&row.detail, &row.second_line) {
+            (Some(detail), _) => format!("{} · {detail}", row.label),
+            (None, Some(second)) => format!("{} · {second}", row.label),
+            (None, None) => row.label.clone(),
+        };
+        let two_lines = row.second_line.is_some();
+        let retry_id = match (&row.action, row.retry) {
+            (RowAction::Review(id), true) => Some(id.clone()),
+            _ => None,
         };
         let action = row.action.clone();
         let id = row.id.clone();
@@ -520,7 +578,8 @@ impl Proofread {
             .gap_2()
             .mx_1()
             .px_2()
-            .h_7()
+            .when(!two_lines, |this| this.h_7())
+            .when(two_lines, |this| this.min_h_7().py_1())
             .rounded(theme.radius)
             .border_1()
             .border_color(if is_cursor {
@@ -549,11 +608,44 @@ impl Proofread {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .when(selected, |this| this.font_medium())
-                    .child(row.label),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .when(selected, |this| this.font_medium())
+                            .child(row.label),
+                    )
+                    .when_some(row.second_line, |this, second| {
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(if retry_id.is_some() {
+                                    theme.danger
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(second),
+                        )
+                    }),
             )
+            .when_some(retry_id.clone(), |this, id| {
+                this.child(
+                    Button::new(format!("proofread-sidebar-review-retry/{id}"))
+                        .xsmall()
+                        .outline()
+                        .flex_shrink_0()
+                        .tab_stop(false)
+                        .label("Try again")
+                        .tooltip("Open this review again, at the revisions it was pinned to")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.switch_review(&id, window, cx);
+                        })),
+                )
+            })
             .when_some(row.detail, |this, detail| {
                 this.child(
                     div()
@@ -673,7 +765,6 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let _ = window;
         match action {
             RowAction::AllCommits => self.choose_ref(None, cx),
             RowAction::Branch(tip) => self.choose_ref(Some(tip.clone()), cx),
@@ -685,6 +776,7 @@ impl Proofread {
                     self.sidebar.opened_remotes.insert(remote.clone());
                 }
             }
+            RowAction::Review(id) => self.switch_review(id, window, cx),
         }
         cx.notify();
     }

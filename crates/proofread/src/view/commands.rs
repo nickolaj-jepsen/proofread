@@ -240,6 +240,11 @@ fn update_review(this: &Proofread, _: &App) -> Option<String> {
     }
 }
 
+/// Why the review cannot be updated now, for the header's own button.
+pub(super) fn update_review_unavailable(this: &Proofread, cx: &App) -> Option<String> {
+    update_review(this, cx)
+}
+
 fn check_for_revisions(this: &Proofread, cx: &App) -> Option<String> {
     (!this.reviewing_a_moving_source(cx))
         .then(|| "Only a branch review or a pull request can have newer revisions.".to_owned())
@@ -270,6 +275,29 @@ fn coverage_review(this: &Proofread, _: &App) -> Option<String> {
         .then(|| "Open a branch review or a pull request first.".to_owned())
 }
 
+fn needs_reviews_in_progress(this: &Proofread, cx: &App) -> Option<String> {
+    this.review_entries(cx)
+        .is_empty()
+        .then(|| "No review has a finding or a mark on this device yet.".to_owned())
+}
+
+fn in_a_review_beside_a_repository(this: &Proofread, cx: &App) -> Option<String> {
+    if !this.reviewing(cx) {
+        return Some("No review is on screen.".to_owned());
+    }
+    this.local
+        .read(cx)
+        .summary()
+        .is_none()
+        .then(|| "No repository is open to go back to.".to_owned())
+}
+
+fn continues_a_review(this: &Proofread, cx: &App) -> Option<String> {
+    this.continuing_review(cx)
+        .is_none()
+        .then(|| "The selected commit is not on a branch with a review in progress.".to_owned())
+}
+
 commands! {
     "open-repository", "Open repository…", [OpenRepository], ready,
         |this, window, cx| this.open_repository_dialog(window, cx);
@@ -295,6 +323,12 @@ commands! {
         |this, window, cx| this.open_sample(window, cx);
     "plugins", "Plugins…", [], ready,
         |this, window, cx| this.extensions.update(cx, |host, cx| host.open_catalog(window, cx));
+    "switch-review", "Switch review…", [], needs_reviews_in_progress,
+        |this, window, cx| this.open_picker(PickerKind::Reviews, window, cx);
+    "back-to-repository", "Back to the repository", [], in_a_review_beside_a_repository,
+        |this, window, cx| this.back_to_repository(window, cx);
+    "continue-review", "Continue the review of this commit's branch", [], continues_a_review,
+        |this, window, cx| this.continue_review(window, cx);
     "load-more-history", "Load more history", [LoadMoreHistory], more_history,
         |this, _, cx| {
             if this.active == Some(ActiveSource::Local) {
@@ -353,11 +387,11 @@ commands! {
         |this, window, cx| this.reply_to_thread(None, window, cx);
     "refresh-discussion", "Read the discussion again", [RefreshDiscussion], needs_a_pull_request,
         |this, _, cx| this.refresh_discussion(cx);
-    "update-review", "Update review", [UpdateReview], update_review,
+    "update-review", "Update review…", [UpdateReview], update_review,
         |this, _, cx| this.update_review(cx);
     "check-for-revisions", "Check for a newer revision", [CheckForNewRevisions], check_for_revisions,
         |this, _, cx| this.check_for_revisions(true, cx);
-    "submit-review", "Submit review…", [SubmitReview], submit,
+    "submit-review", "Finish review…", [SubmitReview], submit,
         |this, window, cx| this.open_submission(window, cx);
     "publication-history", "Show what was sent to GitHub", [ShowPublications], publications,
         |this, window, cx| this.open_publications(window, cx);

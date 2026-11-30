@@ -173,21 +173,14 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Put the gap aside until it changes.
+    /// Clear what the last check or update said that is not the gap itself: the
+    /// answer of a check that found nothing, and a failed update. The gap, when
+    /// there is one, stays announced until the review is updated.
     pub(super) fn dismiss_revision_notice(&mut self, cx: &mut Context<Self>) {
-        self.review.revisions.dismiss();
         self.review.revisions.checked = None;
-        // A failure the reviewer put aside is not shown again until the next
-        // attempt.
         if matches!(self.review.revisions.update, Progress::Failed(_)) {
             self.review.revisions.update = Progress::Idle;
         }
-        cx.notify();
-    }
-
-    /// Bring a put-aside gap back into the notice.
-    pub(super) fn restore_revision_notice(&mut self, cx: &mut Context<Self>) {
-        self.review.revisions.restore();
         cx.notify();
     }
 
@@ -419,15 +412,11 @@ impl Proofread {
             .map(|entry| entry.title().to_owned())
     }
 
-    pub(super) fn render_revision_notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        if let Some(applied) = &self.review.revisions.applied {
-            rows.push(self.render_applied(applied, cx));
-        }
-        if let Some(row) = self.render_gap(cx) {
-            rows.push(row);
-        }
-        rows
+    /// What the review says about the update it last made, as a note in the
+    /// list column's footer, with the way to clear its markers.
+    pub(super) fn render_revision_summary(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let applied = self.review.revisions.applied.as_ref()?;
+        Some(self.render_applied(applied, cx))
     }
 
     fn notice_row(
@@ -449,7 +438,7 @@ impl Proofread {
             .gap_2()
             .px_3()
             .py_0p5()
-            .border_b_1()
+            .border_t_1()
             .border_color(theme.border)
             .bg(theme.muted)
             .text_xs()
@@ -513,11 +502,63 @@ impl Proofread {
         .into_any_element()
     }
 
-    fn render_gap(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// One announcement in the review header: a chip that says what moved, or
+    /// what a check or an update could not do. It takes room in the row, never
+    /// above or below it, so nothing else on screen moves when it appears.
+    fn status_chip(
+        id: &'static str,
+        text: String,
+        full: Option<String>,
+        alert: bool,
+        cx: &App,
+    ) -> impl gpui_kit::ParentElement + gpui_kit::IntoElement + use<> {
+        let theme = cx.theme();
+        div()
+            .id(id)
+            .role(if alert { Role::Alert } else { Role::Status })
+            .test_support()
+            .aria_label(text.clone())
+            .min_w_0()
+            .flex_shrink_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_0p5()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if alert { theme.danger } else { theme.border })
+            .bg(theme.muted)
+            .text_xs()
+            .text_color(if alert {
+                theme.danger
+            } else {
+                theme.foreground
+            })
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-text")))
+                    .min_w_0()
+                    .truncate()
+                    .when_some(full, |this, full| {
+                        this.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                .build(window, cx)
+                        })
+                    })
+                    .child(text),
+            )
+    }
+
+    /// What the review header says about revisions: the announcement of a
+    /// newer revision, which stays until the review is updated, an update on
+    /// its way or one that could not be made, and a check that could not be
+    /// made.
+    pub(super) fn render_revision_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let revisions = &self.review.revisions;
         if self.review.pending_update.is_some() || revisions.update == Progress::Working {
             return Some(
-                Self::notice_row(
+                Self::status_chip(
                     "proofread-revision-notice",
                     "Updating the review… what you are reading stays until the new one is ready."
                         .to_owned(),
@@ -530,61 +571,33 @@ impl Proofread {
         }
         if let Progress::Failed(message) = &revisions.update {
             return Some(
-                Self::notice_row("proofread-revision-notice", message.clone(), None, true, cx)
-                    .child(self.update_button("Try again", cx))
-                    .child(self.dismiss_button(cx))
+                Self::status_chip("proofread-revision-notice", message.clone(), None, true, cx)
+                    .child(self.dismiss_button("Dismiss", cx))
                     .into_any_element(),
             );
         }
         if let Some(refused) = &revisions.refused {
             return Some(
-                Self::notice_row("proofread-revision-notice", refused.clone(), None, true, cx)
+                Self::status_chip("proofread-revision-notice", refused.clone(), None, true, cx)
                     .child(self.dismiss_refusal_button(cx))
                     .into_any_element(),
             );
         }
-        if let Some(behind) = revisions.announced() {
-            let row = Self::notice_row(
-                "proofread-revision-notice",
-                behind.text(&self.opened_provider_title(cx)),
-                Some(behind.full()),
-                false,
-                cx,
-            );
-            let row = if behind.is_updatable() {
-                row.child(self.update_button("Update review", cx))
-            } else {
-                row
-            };
-            return Some(row.child(self.dismiss_button(cx)).into_any_element());
-        }
-        if revisions.is_dismissed() {
-            let full = revisions.behind().map(Behind::full);
+        if let Some(behind) = revisions.behind() {
             return Some(
-                Self::notice_row(
-                    "proofread-revision-behind",
-                    "This review is behind: a newer revision exists.".to_owned(),
-                    full,
+                Self::status_chip(
+                    "proofread-revision-notice",
+                    behind.text(&self.opened_provider_title(cx)),
+                    Some(behind.full()),
                     false,
                     cx,
-                )
-                .child(
-                    Button::new("proofread-revision-show")
-                        .xsmall()
-                        .ghost()
-                        .flex_shrink_0()
-                        .label("Show")
-                        .accessibility_label("Show the notice about the newer revision")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.restore_revision_notice(cx)
-                        })),
                 )
                 .into_any_element(),
             );
         }
         if let Progress::Failed(message) = &revisions.check {
             return Some(
-                Self::notice_row(
+                Self::status_chip(
                     "proofread-revision-check-failed",
                     message.clone(),
                     None,
@@ -607,7 +620,7 @@ impl Proofread {
         }
         if let Some(title) = self.revision_check_unsupported_by(cx) {
             return Some(
-                Self::notice_row(
+                Self::status_chip(
                     "proofread-revision-unsupported",
                     format!(
                         "{title} cannot say whether this pull request moved, so Proofread does \
@@ -623,42 +636,60 @@ impl Proofread {
         }
         if let Some(checked) = &revisions.checked {
             return Some(
-                Self::notice_row(
+                Self::status_chip(
                     "proofread-revision-checked",
                     checked.clone(),
                     None,
                     false,
                     cx,
                 )
-                .child(self.dismiss_button(cx))
+                .child(self.dismiss_button("Dismiss", cx))
                 .into_any_element(),
             );
         }
         None
     }
 
-    fn update_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
+    /// The header's command to bring the review to the newer revision. It is
+    /// always there, so the row does not change shape when a revision arrives,
+    /// and it says why it cannot be used when there is nothing to update to.
+    pub(super) fn render_update_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let working = self.review.pending_update.is_some()
+            || self.review.revisions.update == Progress::Working;
+        let unavailable = if working {
+            Some("The review is being updated.".to_owned())
+        } else {
+            commands::update_review_unavailable(self, cx)
+        };
+        let tip = match &unavailable {
+            Some(why) => why.clone(),
+            None => {
+                "Replace this review with the newer revision. Your findings are kept.".to_owned()
+            }
+        };
         Button::new("proofread-revision-update")
-            .xsmall()
+            .small()
             .outline()
             .flex_shrink_0()
-            .label(label)
+            .label("Update review…")
+            .disabled(unavailable.is_some())
             .accessibility_label("Update review to the newer revision")
             .tooltip_with_action(
-                "Replace this review with the newer revision. Your findings are kept.",
+                tip,
                 &crate::UpdateReview,
                 Some(crate::WORKSPACE_KEY_CONTEXT),
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.update_review(cx)))
+            .into_any_element()
     }
 
-    fn dismiss_button(&self, cx: &mut Context<Self>) -> Button {
+    fn dismiss_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
         Button::new("proofread-revision-dismiss")
             .xsmall()
             .ghost()
             .flex_shrink_0()
-            .label("Not now")
-            .accessibility_label("Not now: hide this notice until the revision moves again")
+            .label(label)
+            .accessibility_label("Dismiss this message")
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss_revision_notice(cx)))
     }
 

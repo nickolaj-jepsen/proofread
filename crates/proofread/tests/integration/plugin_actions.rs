@@ -504,16 +504,15 @@ fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, repository:
         window.click("proofread-repository-open", cx);
     })
     .expect("open the repository");
-    settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-sidebar-compare-branches")
-            .is_some()
-    });
+    settle_until(cx, handle, |window| support::can_compare(window));
 }
 
 /// Choose `target` and `feature` and wait for the comparison's files.
 fn compare(cx: &mut TestAppContext, handle: AnyWindowHandle, target: &str, feature: &str) {
-    click(cx, handle, "proofread-sidebar-compare-branches");
+    cx.update_window(handle, |_, window, cx| {
+        support::start_comparison(window, cx)
+    })
+    .expect("start a comparison");
     for row in [
         format!("proofread-branch-target/refs/heads/{target}"),
         format!("proofread-branch-feature/refs/heads/{feature}"),
@@ -1634,7 +1633,12 @@ fn the_title_bar_has_no_command_buttons_in_a_wide_window(cx: &mut TestAppContext
         ] {
             assert!(window.try_find(id).is_none(), "{id}");
         }
-        // The two starting actions are the sidebar's.
+    })
+    .unwrap();
+    // The two starting actions are the sidebar's, which a review collapses.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-b", cx);
+        window.render_frame(cx);
         assert!(
             window
                 .find("proofread-sidebar-review-pull-request")

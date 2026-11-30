@@ -245,6 +245,11 @@ impl Findings {
         }
     }
 
+    /// Where this device keeps the drafts, when it keeps any.
+    pub(crate) fn store(&self) -> Option<DraftStore> {
+        self.store.clone()
+    }
+
     /// What an update took out of the forge selection, in the findings' own
     /// words, until the reviewer has seen or changed the selection.
     pub(crate) fn released_by_update(&self) -> &[String] {
