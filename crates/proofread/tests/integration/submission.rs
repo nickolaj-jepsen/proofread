@@ -10,7 +10,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, MouseButton, Role, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Entity, MouseButton, Role, TestAppContext, VisualTestContext,
+};
 use proofread_extensions::ExtensionSources;
 
 use crate::support;
@@ -692,8 +694,9 @@ fn a_finding_still_being_written_holds_back_sending_and_is_not_lost(cx: &mut Tes
     })
     .unwrap();
 
-    // The reviewer starts a finding while the panel is open: sending waits.
-    press(cx, handle, "c");
+    // The reviewer starts a finding while the panel is open (the keyboard is
+    // in the panel, so `c` is not the way in: the palette is): sending waits.
+    support::run_command_via(cx, handle, "finding on the selected line");
     type_text(cx, handle, "Half a thought");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-composer").is_some());
