@@ -4,8 +4,8 @@
 //! The colours live in `theme.json`, two themes in the Kit's own theme-file
 //! format, so no screen sets a colour of its own: every surface, border, text
 //! and state colour is read from the Kit's theme tokens. The same file carries
-//! the highlight tokens the Kit's syntax colouring resolves against, so a later
-//! change only has to switch colouring on.
+//! the highlight tokens the Kit's syntax colouring resolves against (the Kit's
+//! `syntect` feature is on); a test keeps each token readable on every line fill.
 //!
 //! The accent is a blue-leaning teal (hue near 195). The green of Reviewed and
 //! of added lines (`success`, hue near 140) is a true green, and the two are
@@ -92,5 +92,95 @@ mod tests {
             assert!(!theme.highlight_theme.appearance.is_dark());
             assert_eq!(theme.font_size, px(20.));
         });
+    }
+
+    /// A colour as red, green, blue and alpha, each 0 to 1.
+    fn parse(value: &str) -> [f64; 4] {
+        let hex = match value {
+            "white" => "#ffffff",
+            "neutral-950" => "#0a0a0a",
+            other => other,
+        }
+        .trim_start_matches('#');
+        let channel =
+            |at: usize| f64::from(u8::from_str_radix(&hex[at..at + 2], 16).unwrap()) / 255.;
+        let alpha = if hex.len() == 8 { channel(6) } else { 1. };
+        [channel(0), channel(2), channel(4), alpha]
+    }
+
+    fn over(top: [f64; 4], alpha: f64, below: [f64; 4]) -> [f64; 4] {
+        let alpha = top[3] * alpha;
+        let mix = |at: usize| top[at] * alpha + below[at] * (1. - alpha);
+        [mix(0), mix(1), mix(2), 1.]
+    }
+
+    fn luminance(colour: [f64; 4]) -> f64 {
+        let linear = |c: f64| {
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(colour[0]) + 0.7152 * linear(colour[1]) + 0.0722 * linear(colour[2])
+    }
+
+    fn contrast(a: [f64; 4], b: [f64; 4]) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// The least contrast syntax text keeps on a plain, an added and a removed
+    /// line (the WCAG level for body text).
+    const MIN_SYNTAX_CONTRAST: f64 = 4.5;
+
+    /// The least it keeps on the stronger fill that marks the words that differ,
+    /// where the fill is a deliberate emphasis (the WCAG level for large text
+    /// and interface components).
+    const MIN_MARKED_CONTRAST: f64 = 3.0;
+
+    #[test]
+    fn syntax_colours_keep_their_contrast_on_plain_added_and_removed_lines() {
+        let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
+        for theme in file["themes"].as_array().unwrap() {
+            let name = theme["name"].as_str().unwrap();
+            let colour = |key: &str| parse(theme["colors"][key].as_str().unwrap());
+            let plain = colour("background");
+            let (added, removed) = (colour("success.background"), colour("danger.background"));
+            // The diff draws a line's fill at 12% of its status colour and the
+            // changed words at 30% on top of that.
+            let surfaces = [
+                ("plain", plain, MIN_SYNTAX_CONTRAST),
+                ("added", over(added, 0.12, plain), MIN_SYNTAX_CONTRAST),
+                ("removed", over(removed, 0.12, plain), MIN_SYNTAX_CONTRAST),
+                (
+                    "added words",
+                    over(added, 0.3, over(added, 0.12, plain)),
+                    MIN_MARKED_CONTRAST,
+                ),
+                (
+                    "removed words",
+                    over(removed, 0.3, over(removed, 0.12, plain)),
+                    MIN_MARKED_CONTRAST,
+                ),
+            ];
+            let tokens = theme["highlight"]["syntax"].as_object().unwrap();
+            let mut coloured = 0;
+            for (token, style) in tokens {
+                let Some(text) = style["color"].as_str() else {
+                    continue;
+                };
+                coloured += 1;
+                for (surface, fill, minimum) in surfaces {
+                    let ratio = contrast(parse(text), fill);
+                    assert!(
+                        ratio >= minimum,
+                        "{name}: {token} ({text}) on {surface} lines has contrast {ratio:.2}, \
+                         below {minimum}"
+                    );
+                }
+            }
+            assert!(coloured >= 10, "{name} colours the common tokens");
+        }
     }
 }
