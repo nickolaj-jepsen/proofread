@@ -1,24 +1,15 @@
-//! Private findings in the workspace: which draft is open, how a finding is
-//! worded for a reader, and the cards that show one.
+//! Findings in the workspace: which draft is open, how a finding is worded for
+//! a reader, and where each one stands.
 //!
-//! The draft belongs to one reviewer and one review, and it stays on this
-//! device. Nothing here makes a request, submits anything, or marks a file
-//! read: writing a finding is not a verdict and not coverage. The words the
-//! interface uses say so where the reviewer writes and reads — a finding is
-//! "private" and "not sent", and it is never called an issue or a bug, because
-//! a finding may be a question, a note, or praise as well as a defect.
+//! The draft belongs to one reviewer and one review. Nothing here makes a
+//! request, submits anything, or marks a file read: writing a finding is not a
+//! verdict and not coverage. A finding is never called an issue or a bug,
+//! because it may be a question, a note, or praise as well as a defect. The
+//! card that shows one is in [`crate::finding_card`].
 
 use std::rc::Rc;
 
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-};
-use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, div, prelude::FluentBuilder as _,
-};
+use gpui_kit::{App, Window};
 use proofread_review::{
     Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, ComposerPlace, Delivered,
     Delivery, Destination, DraftError, FileId, Finding, FindingId, FindingOrigin, FindingTarget,
@@ -29,24 +20,23 @@ use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UND
 use crate::drafts::DraftStore;
 use crate::publications::{Journal, Ledger, Standing};
 
-/// What every private finding says first; what became of it follows.
-pub(crate) const PRIVATE_BASE: &str = "Private finding · on this device only";
-
-/// What the history says about one finding, ready to draw: where it stands in a
-/// phrase, and a line for each time it was sent, each attempt that is not
-/// confirmed, and an edit made since.
+/// Where one finding stands, ready to draw on its card: the first thing said,
+/// the link when it is on the forge, and what else the reviewer should read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Mark {
-    pub(crate) phrase: String,
+pub(crate) struct Stand {
+    /// "Not sent", "On GitHub since 26 Nov 2026", "Not confirmed".
+    pub(crate) words: String,
+    /// The address of the review the finding was sent in, when it was.
+    pub(crate) link: Option<String>,
+    /// The forge's name, for the link's label.
+    pub(crate) provider: Option<String>,
+    /// Further lines: edited since it was sent, an attempt not confirmed, words
+    /// kept for a new edit.
     pub(crate) notes: Vec<String>,
-    /// Whether a copy of the finding was sent, or may have been: the original
-    /// stays private on this device either way, and is called the original
-    /// wherever a copy is also spoken of.
-    pub(crate) has_copy: bool,
 }
 
-/// The marks of every finding of the open draft.
-pub(crate) type Marks = Rc<std::collections::BTreeMap<FindingId, Mark>>;
+/// The stands of every finding of the open draft.
+pub(crate) type Stands = Rc<std::collections::BTreeMap<FindingId, Stand>>;
 
 /// Which plugin run is contributing findings, and when.
 pub(crate) struct Contributor {
@@ -269,35 +259,66 @@ impl Findings {
         &mut self.ledger
     }
 
-    /// The marks of the open draft's findings, from what the history says.
-    pub(crate) fn marks(&self) -> Marks {
-        let marks = self
+    /// Where each finding of the open draft stands, from what the history says.
+    pub(crate) fn stands(&self) -> Stands {
+        let stands = self
             .draft
             .iter()
             .flat_map(|draft| draft.findings())
             .map(|finding| {
                 let standing = self.ledger.standing(finding.id());
-                let mut notes = standing.notes(finding.text());
+                let mut stand = Stand {
+                    words: "Not sent".to_owned(),
+                    ..Stand::default()
+                };
+                if let Some((record, _)) = standing.sent.first() {
+                    stand.words = format!(
+                        "On {} since {}",
+                        record.provider_title,
+                        crate::coverage::describe_date(record.at())
+                    );
+                    stand.link = Some(record.link().to_owned());
+                    stand.provider = Some(record.provider_title.clone());
+                    if standing.sent.len() > 1 {
+                        stand
+                            .notes
+                            .push(format!("Sent {} times.", standing.sent.len()));
+                    }
+                    if standing.edited_since(finding.text())
+                        && let Some((record, copy)) = standing.sent.last()
+                    {
+                        stand.notes.push(format!(
+                            "Edited since it was sent. The copy on {} still says: {}",
+                            record.provider_title,
+                            copy.text.replace('\n', " ")
+                        ));
+                    }
+                } else if !standing.uncertain.is_empty() {
+                    stand.words = "Not confirmed".to_owned();
+                }
+                for record in &standing.uncertain {
+                    stand.notes.push(format!(
+                        "An attempt on {} to send it to {} got no answer, so it may be on {}. \
+                         Check the pull request: {}",
+                        crate::coverage::describe_time(record.attempted_at),
+                        record.provider_title,
+                        record.provider_title,
+                        record.address
+                    ));
+                }
                 let waiting = ComposerPlace::Finding(finding.id().clone());
                 if self.unsaved(&waiting).is_some() {
-                    notes.push(
+                    stand.notes.push(
                         "New words for this finding are waiting: Edit offers them.".to_owned(),
                     );
                 }
-                (
-                    finding.id().clone(),
-                    Mark {
-                        phrase: standing.phrase(),
-                        notes,
-                        has_copy: standing.was_sent() || !standing.uncertain.is_empty(),
-                    },
-                )
+                (finding.id().clone(), stand)
             })
             .collect();
-        Rc::new(marks)
+        Rc::new(stands)
     }
 
-    /// How one finding stands: private, sent, edited since, or not confirmed.
+    /// How one finding stands: sent, edited since, or not confirmed.
     pub(crate) fn standing(&self, id: &FindingId) -> Standing {
         self.ledger.standing(id)
     }
@@ -1095,218 +1116,6 @@ pub(crate) struct ActionOffer {
     pub(crate) title: String,
     /// The name of the plugin that provides it.
     pub(crate) provider: String,
-}
-
-/// What each button of a finding's card does.
-#[derive(Clone)]
-pub(crate) struct CardHandlers {
-    pub(crate) edit: FindingHandler,
-    pub(crate) remove: FindingHandler,
-    /// Place an unmatched line finding on the line selected in the diff.
-    pub(crate) place: FindingHandler,
-    /// Keep an unmatched finding as it is.
-    pub(crate) keep: FindingHandler,
-    /// What the history says about each finding.
-    pub(crate) marks: Marks,
-    /// The actions loaded plugins offer on a finding, and what pressing one
-    /// asks for.
-    pub(crate) offers: Rc<Vec<ActionOffer>>,
-    pub(crate) run: ActionHandler,
-}
-
-/// One finding as a card: the note that it is private, where it is, the
-/// reviewer's words, and the things to do with it.
-///
-/// `scope` keeps the element identities of one place's cards distinct from
-/// another's: the same finding is shown in the diff and in the draft list.
-pub(crate) fn card(
-    scope: &'static str,
-    finding: &Finding,
-    handlers: &CardHandlers,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let mut label = match finding.origin() {
-        Some(origin) => format!(
-            "Finding from {} (plugin, run {}) on {}: {}",
-            origin.title(),
-            origin.run(),
-            place(finding),
-            finding.text()
-        ),
-        None => format!("Private finding on {}: {}", place(finding), finding.text()),
-    };
-    let mark = handlers
-        .marks
-        .get(finding.id())
-        .cloned()
-        .unwrap_or_else(|| Mark {
-            phrase: "never sent".to_owned(),
-            notes: Vec::new(),
-            has_copy: false,
-        });
-    let notes: Vec<String> = [
-        edited_note(finding),
-        update_note(finding),
-        written_on_note(finding),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(mark.notes.iter().cloned())
-    .collect();
-    if mark.has_copy && finding.origin().is_none() {
-        // The words below speak of a copy that was sent: this is its original.
-        label = label.replacen("Private finding on ", "Private original on ", 1);
-    }
-    for note in &notes {
-        label.push_str(&format!(". {note}"));
-    }
-    let unmatched = finding.is_unmatched();
-    let can_place = unmatched
-        && matches!(finding.target(), FindingTarget::Line(..))
-        && !finding.is_kept_unmatched();
-    let can_keep = unmatched && !finding.is_kept_unmatched();
-    let (edit, remove, place_here, keep) = (
-        handlers.edit.clone(),
-        handlers.remove.clone(),
-        handlers.place.clone(),
-        handlers.keep.clone(),
-    );
-    let ids = (
-        finding.id().clone(),
-        finding.id().clone(),
-        finding.id().clone(),
-        finding.id().clone(),
-    );
-    let button = |kind: &str, label: &'static str, name: &'static str| {
-        Button::new(ElementId::Name(
-            format!("proofread-{scope}-{kind}/{}", finding.id().as_str()).into(),
-        ))
-        .xsmall()
-        .ghost()
-        .label(label)
-        .accessibility_label(name)
-    };
-    div()
-        .id(ElementId::Name(
-            format!("proofread-{scope}/{}", finding.id().as_str()).into(),
-        ))
-        .role(Role::Group)
-        .test_support()
-        .aria_label(label)
-        .flex()
-        .flex_col()
-        .gap_1()
-        .min_w_0()
-        .mx_2()
-        .my_1()
-        .px_3()
-        .py_2()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(if unmatched {
-            theme.warning
-        } else {
-            theme.border
-        })
-        .bg(theme.muted)
-        .text_color(theme.foreground)
-        .text_sm()
-        .child(div().text_xs().text_color(theme.muted_foreground).child(
-            match attribution(finding) {
-                Some(from) if mark.has_copy => format!(
-                    "{from} · private original · stays on this device · its copy: {} · {}",
-                    mark.phrase,
-                    place(finding)
-                ),
-                Some(from) => format!(
-                    "{from} · private · on this device only · {} · {}",
-                    mark.phrase,
-                    place(finding)
-                ),
-                None if mark.has_copy => format!(
-                    "Private original · stays on this device · its copy: {} · {}",
-                    mark.phrase,
-                    place(finding)
-                ),
-                None => format!("{PRIVATE_BASE} · {} · {}", mark.phrase, place(finding)),
-            },
-        ))
-        .children(notes.into_iter().enumerate().map(|(index, note)| {
-            div()
-                .id(ElementId::Name(
-                    format!("proofread-{scope}-note{index}/{}", finding.id().as_str()).into(),
-                ))
-                .role(Role::Label)
-                .test_support()
-                .aria_label(note.clone())
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(note)
-        }))
-        .child(div().min_w_0().child(finding.text().to_owned()))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    button("edit", "Edit", "Edit this private finding")
-                        .on_click(move |_: &ClickEvent, window, cx| edit(&ids.0, window, cx)),
-                )
-                .child(
-                    button("remove", "Remove", "Remove this private finding")
-                        .on_click(move |_: &ClickEvent, window, cx| remove(&ids.1, window, cx)),
-                )
-                .when(can_place, |this| {
-                    this.child(
-                        button(
-                            "place",
-                            "Place on selected line",
-                            "Place this private finding on the line selected in the diff",
-                        )
-                        .on_click(move |_: &ClickEvent, window, cx| place_here(&ids.2, window, cx)),
-                    )
-                })
-                .when(can_keep, |this| {
-                    this.child(
-                        button(
-                            "keep",
-                            "Keep as it is",
-                            "Keep this private finding as it is, not placed on any line",
-                        )
-                        .on_click(move |_: &ClickEvent, window, cx| keep(&ids.3, window, cx)),
-                    )
-                })
-                // A plugin's actions are named with their provider, in the
-                // tooltip and the accessible name; core draws and orders them.
-                .children(handlers.offers.iter().map(|offer| {
-                    let (run, id, key) = (
-                        handlers.run.clone(),
-                        finding.id().clone(),
-                        offer.key.clone(),
-                    );
-                    Button::new(ElementId::Name(
-                        format!(
-                            "proofread-{scope}-action/{}/{}",
-                            finding.id().as_str(),
-                            offer.key
-                        )
-                        .into(),
-                    ))
-                    .xsmall()
-                    .ghost()
-                    .label(offer.title.clone())
-                    .accessibility_label(format!(
-                        "{}: a finding action from {} (plugin), on this private finding",
-                        offer.title, offer.provider
-                    ))
-                    .tooltip(crate::actions::provided(&offer.title, &offer.provider))
-                    .on_click(move |_: &ClickEvent, window, cx| run(&id, &key, window, cx))
-                })),
-        )
-        .into_any_element()
 }
 
 /// How many of `findings` are about `file`.

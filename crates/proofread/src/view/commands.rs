@@ -396,11 +396,13 @@ commands! {
         |this, window, cx| this.write_on_line(None, window, cx);
     "write-file-finding", "Write a finding on the file", [WriteFileFinding], needs_a_draft,
         |this, window, cx| this.write_on_file(window, cx);
+    "edit-finding", "Edit the finding on the selected line", [EditFinding], needs_a_draft,
+        |this, window, cx| this.edit_finding_under_cursor(window, cx);
     "write-comparison-finding", "Write a finding on the whole change", [], needs_a_draft,
         |this, window, cx| this.write_on_comparison(window, cx);
     "show-draft", "Show or hide the draft", [ToggleDraft], needs_a_draft,
         |this, window, cx| this.toggle_draft(window, cx);
-    "finding-action", "Run a plugin's action on a finding…", [OpenFindingActions], finding_actions,
+    "finding-action", "Run a plugin's action on a finding…", [], finding_actions,
         |this, window, cx| this.open_finding_action_picker(window, cx);
     "filter-files", "Filter the changed files…", [OpenFileFilter], file_filters,
         |this, window, cx| this.open_file_filter_picker(window, cx);

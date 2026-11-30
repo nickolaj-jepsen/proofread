@@ -295,8 +295,28 @@ pub(crate) fn now() -> u64 {
 
 /// A time as the reviewer reads it: UTC, to the minute.
 pub(crate) fn describe_time(seconds: u64) -> String {
-    let days = (seconds / 86_400) as i64;
+    let (year, month, day) = civil_date(seconds);
     let rest = seconds % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3_600,
+        rest % 3_600 / 60
+    )
+}
+
+/// A day as the reviewer reads it where the hour does not matter: "26 Nov 2026"
+/// (UTC).
+pub(crate) fn describe_date(seconds: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (year, month, day) = civil_date(seconds);
+    format!("{day} {} {year}", MONTHS[(month - 1) as usize])
+}
+
+/// The year, month and day of a time, in UTC.
+fn civil_date(seconds: u64) -> (i64, i64, i64) {
+    let days = (seconds / 86_400) as i64;
     // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
@@ -312,11 +332,7 @@ pub(crate) fn describe_time(seconds: u64) -> String {
         month_index - 9
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        rest / 3_600,
-        rest % 3_600 / 60
-    )
+    (year, month, day)
 }
 
 /// What the workspace knows of one file's coverage, for the row and the header.

@@ -29,6 +29,7 @@ use proofread_review::{
     Finding, FindingId, Placement, ReviewKey, Shown, Side, ThreadId,
 };
 
+mod cards;
 mod selection;
 
 use crate::DETAIL_KEY_CONTEXT;
@@ -36,6 +37,7 @@ use crate::composer::{self, ComposerView, Scope, Site};
 use crate::coverage::{CoverageView, FileMark};
 use crate::discussion::{self, ShownThread, ThreadHandler};
 use crate::files::FileEntry;
+use crate::finding_card::{self, CardHandlers, Frame};
 use crate::findings::{self, FindingHandler};
 use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
@@ -341,8 +343,8 @@ pub struct ReviewDetail {
     /// The private findings of the open draft, or `None` when no review draft
     /// is open (a commit, the sample) and findings are not offered.
     findings: Option<Vec<Finding>>,
-    /// What the publication history says about each of those findings.
-    marks: findings::Marks,
+    /// Where each of those findings stands.
+    stands: findings::Stands,
     /// The actions loaded plugins offer on a finding, for its card.
     actions: std::rc::Rc<Vec<findings::ActionOffer>>,
     /// The GitHub threads of the review on screen, placed on this comparison,
@@ -491,7 +493,7 @@ impl ReviewDetail {
             pending: None,
             error: None,
             findings: None,
-            marks: findings::Marks::default(),
+            stands: findings::Stands::default(),
             threads: None,
             card_focus: std::collections::HashMap::new(),
             thread_provider: String::new(),
@@ -591,9 +593,9 @@ impl ReviewDetail {
         }
     }
 
-    pub(crate) fn set_marks(&mut self, marks: findings::Marks, cx: &mut Context<Self>) {
-        if self.marks != marks {
-            self.marks = marks;
+    pub(crate) fn set_stands(&mut self, stands: findings::Stands, cx: &mut Context<Self>) {
+        if self.stands != stands {
+            self.stands = stands;
             cx.notify();
         }
     }
@@ -2173,8 +2175,6 @@ impl Render for ReviewDetail {
                 None => root,
             };
         }
-        let file_findings = self.render_file_findings(cx);
-        root = root.children(file_findings);
         let file_threads = self.render_file_threads(cx);
         root = root.children(file_threads);
         // The diff stays in the tree, so its scrolling and focus survive; a file
@@ -2228,9 +2228,9 @@ fn remove_handler(detail: &Entity<ReviewDetail>) -> FindingHandler {
 
 fn card_handlers(
     detail: &Entity<ReviewDetail>,
-    marks: findings::Marks,
+    stands: findings::Stands,
     offers: std::rc::Rc<Vec<findings::ActionOffer>>,
-) -> findings::CardHandlers {
+) -> CardHandlers {
     let emit = |detail: &Entity<ReviewDetail>, event: fn(FindingId) -> DetailEvent| {
         let detail = detail.clone();
         let handler: FindingHandler = std::rc::Rc::new(move |id, _, cx| {
@@ -2239,12 +2239,12 @@ fn card_handlers(
         });
         handler
     };
-    findings::CardHandlers {
+    CardHandlers {
         edit: edit_handler(detail),
         remove: remove_handler(detail),
         place: emit(detail, DetailEvent::PlaceUnmatched),
         keep: emit(detail, DetailEvent::KeepUnmatched),
-        marks,
+        stands,
         offers,
         run: {
             let detail = detail.clone();
@@ -2370,6 +2370,10 @@ struct HeaderInfo {
     /// Whether words for a finding on the whole file are waiting, with no
     /// composer open on them.
     draft_waiting: bool,
+    /// How many findings the file holds, said on its header while the file is
+    /// collapsed: its cards are folded away with it.
+    findings: usize,
+    collapsed: bool,
 }
 
 /// What a file's header says of its coverage.
@@ -2453,6 +2457,23 @@ fn file_header(
                         .child(Icon::new(IconName::CircleDot).size_3())
                         .child("Draft finding waiting")
                 }))
+                .children(
+                    info.filter(|info| info.collapsed && info.findings > 0)
+                        .map(|info| {
+                            let words = match info.findings {
+                                1 => "1 finding".to_owned(),
+                                count => format!("{count} findings"),
+                            };
+                            div()
+                                .id(format!("proofread-file-findings/{path}"))
+                                .role(Role::Status)
+                                .test_support()
+                                .aria_label(format!("{words} in this file, folded away with it"))
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(words)
+                        }),
+                )
                 .children(counts.then(|| {
                     div()
                         .id(format!("proofread-file-counts/{path}"))
@@ -2769,11 +2790,6 @@ fn select_handler(detail: &Entity<ReviewDetail>) -> ThreadHandler {
     })
 }
 
-/// The identity of the card a line finding is drawn in beneath its line.
-fn line_card_id(id: &FindingId) -> ElementId {
-    ElementId::Name(format!("proofread-finding/{}", id.as_str()).into())
-}
-
 impl ReviewDetail {
     /// The diff, with the private findings drawn at their lines.
     ///
@@ -2850,27 +2866,19 @@ impl ReviewDetail {
                     )
                     .into_any_element()
             });
-        let lines: Vec<Finding> = self
+        let cards_here: Vec<Finding> = self
             .findings
             .iter()
             .flatten()
-            .filter(|finding| matches!(finding.shown(), Shown::Line(..)))
+            .filter(|finding| {
+                matches!(
+                    finding.shown(),
+                    Shown::Line(..) | Shown::File(..) | Shown::Unmatched(Some(..))
+                )
+            })
             .cloned()
             .collect();
-        let mut annotations: Vec<DiffAnnotation> = lines
-            .iter()
-            .filter_map(|finding| match finding.shown() {
-                Shown::Line(file, line) => Some(DiffAnnotation::line(
-                    line_card_id(finding.id()),
-                    DiffLinePosition::new(
-                        file.path().to_owned(),
-                        diff_side(line.side()),
-                        line.line(),
-                    ),
-                )),
-                _ => None,
-            })
-            .collect();
+        let mut annotations: Vec<DiffAnnotation> = self.finding_annotations();
         let shown_threads: Vec<ShownThread> = self
             .threads
             .iter()
@@ -2939,12 +2947,12 @@ impl ReviewDetail {
         let detail = cx.entity();
         let adding = detail.clone();
         let focusing = detail.clone();
-        let cards = std::rc::Rc::new(lines.clone());
+        let cards = std::rc::Rc::new(cards_here);
         let thread_cards = std::rc::Rc::new(shown_threads);
         let reply = reply_handler(&detail);
         let choose = select_handler(&detail);
         let settle = settle_handler(&detail);
-        let handlers = card_handlers(&detail, self.marks.clone(), self.actions.clone());
+        let handlers = card_handlers(&detail, self.stands.clone(), self.actions.clone());
         let diff =
             diff.annotations(annotations)
                 .render_annotation(move |annotation, window, cx| {
@@ -2993,9 +3001,19 @@ impl ReviewDetail {
                     }
                     let found = cards
                         .iter()
-                        .find(|finding| &line_card_id(finding.id()) == annotation.id());
+                        .find(|finding| &finding_card::card_id(finding.id()) == annotation.id());
                     match found {
-                        Some(finding) => findings::card("finding", finding, &handlers, cx),
+                        Some(finding) => {
+                            let focus = cards::finding_focus(&focusing, finding.id(), window, cx);
+                            div()
+                                .id(ElementId::Name(
+                                    format!("proofread-finding-focus/{}", finding.id().as_str())
+                                        .into(),
+                                ))
+                                .track_focus(&focus)
+                                .child(finding_card::render(finding, Frame::InDiff, &handlers, cx))
+                                .into_any_element()
+                        }
                         None => div().into_any_element(),
                     }
                 });
@@ -3086,6 +3104,8 @@ impl ReviewDetail {
                         .then(|| reading(&file.file))
                         .flatten(),
                     coverage: self.header_coverage(index, file),
+                    findings: self.findings_in(&file.path),
+                    collapsed: self.scroll.is_collapsed(&file.path),
                     draft_waiting: self.waiting_on(&ComposerPlace::File {
                         path: file.path.clone(),
                     }) && !self
@@ -3429,7 +3449,7 @@ impl ReviewDetail {
         }
         let theme = cx.theme();
         let detail = cx.entity();
-        let handlers = card_handlers(&detail, self.marks.clone(), self.actions.clone());
+        let handlers = card_handlers(&detail, self.stands.clone(), self.actions.clone());
         let composer = composing.map(|view| {
             composer::render(
                 view,
@@ -3477,7 +3497,7 @@ impl ReviewDetail {
             .border_b_1()
             .border_color(theme.border);
         for finding in cards {
-            list = list.child(findings::card("comparison-finding", finding, &handlers, cx));
+            list = list.child(finding_card::render(finding, Frame::Pinned, &handlers, cx));
         }
         Some(
             list.children(waiting_row)
@@ -3539,42 +3559,6 @@ impl ReviewDetail {
                     }))
                 })
             })
-    }
-
-    /// The findings about the selected file as a whole, above its diff.
-    ///
-    /// They are drawn here rather than in the diff because a file with no text
-    /// diff (a rename, a binary file, one too large to load) has no diff to hold
-    /// them, and a finding about a file must be visible on every kind of file.
-    fn render_file_findings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let all = self.findings.as_ref()?;
-        let file = self.selected_file_id()?;
-        let here: Vec<&Finding> = all
-            .iter()
-            .filter(|finding| match finding.shown() {
-                Shown::File(context) | Shown::Unmatched(Some(context)) => context.file() == &file,
-                _ => false,
-            })
-            .collect();
-        if here.is_empty() {
-            return None;
-        }
-        let detail = cx.entity();
-        let mut list = div()
-            .id("proofread-file-findings")
-            .role(Role::Group)
-            .test_support()
-            .aria_label("Private findings about this file")
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .max_h(rems(14.))
-            .overflow_y_scrollbar();
-        let handlers = card_handlers(&detail, self.marks.clone(), self.actions.clone());
-        for finding in here {
-            list = list.child(findings::card("file-finding", finding, &handlers, cx));
-        }
-        Some(list.into_any_element())
     }
 
     /// The forge threads about the selected file as a whole, above its diff.
@@ -3827,6 +3811,7 @@ impl ReviewDetail {
             .child(div().text_color(theme.foreground).child(summary))
             .child("There is no text diff for this file. ] next file · [ previous file · Ctrl+G go to a file")
             .children(self.no_text_coverage(cx))
+            .children(self.notice_cards(cx))
     }
 
     /// Alone, a file with no text has no header in the diff: its Reviewed

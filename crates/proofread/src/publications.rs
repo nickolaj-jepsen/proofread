@@ -289,19 +289,6 @@ impl Standing {
         }
     }
 
-    /// Where the finding stands, as a phrase after "on this device only".
-    pub(crate) fn phrase(&self) -> String {
-        if self.sent.is_empty() && self.uncertain.is_empty() {
-            return "never sent".to_owned();
-        }
-        let headline = self.headline();
-        let mut letters = headline.chars();
-        match letters.next() {
-            Some(first) => first.to_lowercase().chain(letters).collect(),
-            None => headline,
-        }
-    }
-
     /// The first words of the marker: where the finding stands.
     pub(crate) fn headline(&self) -> String {
         if self.sent.is_empty() && self.uncertain.is_empty() {

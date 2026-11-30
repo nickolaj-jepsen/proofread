@@ -165,6 +165,55 @@ impl Proofread {
         self.rewrite_finding(id, None, None, window, cx);
     }
 
+    /// `e`: edit the finding under the cursor, which is the finding drawn under
+    /// the selected line.
+    ///
+    /// With no line selected, no finding on it, or more than one, nothing is
+    /// edited and the notice says why: a guess would put the reviewer's hands in
+    /// the wrong finding. On a commit, which has no findings, it does nothing.
+    pub(super) fn edit_finding_under_cursor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.review.findings.scope().is_none() {
+            return;
+        }
+        if self.composer_open() {
+            self.focus_composer(window, cx);
+            return;
+        }
+        let detail = self.detail.read(cx);
+        let line = detail.selected_line(cx);
+        let here = detail.findings_at_selected_line(cx);
+        let words = match (&line, here.as_slice()) {
+            (None, _) => Some(
+                "No line is selected. Move to a line with Up and Down: e edits the finding \
+                 under it."
+                    .to_owned(),
+            ),
+            (Some(_), []) => Some(
+                "There is no finding on the selected line. c writes one; a finding on the \
+                 file or the whole change is edited with its card's Edit control."
+                    .to_owned(),
+            ),
+            (Some(_), [only]) => {
+                let id = only.id().clone();
+                self.edit_finding(&id, window, cx);
+                return;
+            }
+            (Some(_), many) => Some(format!(
+                "{} findings are on the selected line. Use the Edit control on the card of \
+                 the one to change.",
+                many.len()
+            )),
+        };
+        if let Some(words) = words {
+            self.review.findings.say(words);
+            cx.notify();
+        }
+    }
+
     /// Open the composer on an existing finding's words (or `text`, which a
     /// plugin suggested, said so by `suggestion`).
     pub(super) fn rewrite_finding(

@@ -95,10 +95,10 @@ impl Proofread {
             .findings
             .draft()
             .map(|draft| draft.findings().to_vec());
-        let marks = self.review.findings.marks();
+        let stands = self.review.findings.stands();
         self.detail.update(cx, |detail, cx| {
             detail.set_findings(shown, cx);
-            detail.set_marks(marks, cx);
+            detail.set_stands(stands, cx);
         });
         self.sync_finding_actions(cx);
         self.push_waiting(cx);

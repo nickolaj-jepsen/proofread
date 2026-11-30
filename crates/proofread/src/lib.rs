@@ -16,6 +16,7 @@ mod discussion;
 mod drafts;
 mod files;
 mod filters;
+mod finding_card;
 mod findings;
 mod follow;
 mod graph;
@@ -157,6 +158,8 @@ gpui_kit::actions!(
         WriteLineFinding,
         /// Write a finding on the file the diff shows.
         WriteFileFinding,
+        /// Edit the finding under the selected line.
+        EditFinding,
         /// Show or hide the private draft and its findings.
         ToggleDraft,
         /// Close the private draft and return to the diff.
@@ -191,9 +194,6 @@ gpui_kit::actions!(
         /// Choose which changed files the list shows, from the filters that
         /// loaded plugins provide.
         OpenFileFilter,
-        /// Choose a finding action that loaded plugins provide, and the finding
-        /// to run it on.
-        OpenFindingActions,
         /// Send the review the Finish review panel has prepared, once.
         SendReview,
         /// Choose Comment as the verdict of the review being finished.
@@ -465,6 +465,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-c", WriteFileFinding, Some(DETAIL_SINGLE_KEYS)),
         KeyBinding::new("c", WriteLineFinding, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("shift-c", WriteFileFinding, Some(FILES_SINGLE_KEYS)),
+        KeyBinding::new("e", EditFinding, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("e", EditFinding, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("ctrl-alt-d", ToggleDraft, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("escape", CloseDraft, Some(DRAFT_KEY_CONTEXT)),
         // GitHub threads are other people's words, a different thing from a
@@ -505,13 +507,6 @@ pub fn init(cx: &mut App) {
         // A plugin's file filter narrows the changed-file list; it is chosen
         // here and "All files" is always the first choice.
         KeyBinding::new("ctrl-alt-j", OpenFileFilter, Some(WORKSPACE_KEY_CONTEXT)),
-        // A plugin's action on a private finding is chosen here; the same
-        // actions are buttons on every finding's card and in the draft.
-        KeyBinding::new(
-            "ctrl-alt-k",
-            OpenFindingActions,
-            Some(WORKSPACE_KEY_CONTEXT),
-        ),
         // Running a trusted analyzer is its own command: it starts background
         // work the reviewer chose, and never publishes anything.
         KeyBinding::new("ctrl-alt-a", OpenAnalyzers, Some(WORKSPACE_KEY_CONTEXT)),
