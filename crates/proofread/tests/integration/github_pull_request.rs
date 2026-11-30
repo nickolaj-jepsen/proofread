@@ -914,8 +914,19 @@ fn a_line_thread_is_shown_at_its_line_as_a_github_thread_not_a_private_finding(
         assert!(card.visible());
         let label = card.label().unwrap_or_default().to_string();
         assert!(
-            label.starts_with("GitHub thread on line 2 of src/lib.rs"),
+            label.starts_with("Thread on GitHub · 2 comments · line 2 of src/lib.rs"),
             "{label}"
+        );
+        assert_eq!(
+            label_of(window, "proofread-thread-heading/github/1001").as_deref(),
+            Some("Thread on GitHub · 2 comments"),
+            "the card says it is a thread on the forge and how many comments it holds"
+        );
+        assert!(
+            window
+                .try_find("proofread-finding-edit/github/1001")
+                .is_none(),
+            "a thread has no finding's Edit control"
         );
         assert!(label.contains("grace"), "{label}");
         assert!(label.contains("2026-01-02 03:04"), "{label}");
@@ -935,6 +946,17 @@ fn a_line_thread_is_shown_at_its_line_as_a_github_thread_not_a_private_finding(
         github.writes().is_empty(),
         "reading a discussion only reads"
     );
+}
+
+/// Open the Threads tab of the list column.
+fn open_threads_tab(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.within("proofread-list-tabs").click(2usize, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
 }
 
 /// The labels of every element of `role` that is on screen.
@@ -990,7 +1012,30 @@ fn the_threads_and_findings_tabs_carry_their_counts_and_open_in_the_column(
                 .map(|t| (t.label().map(str::to_owned), t.selected()))
                 .collect::<Vec<_>>()
         );
-        assert!(window.try_find("proofread-thread-list-heading").is_some());
+        // Every thread has a row with its place, its comment count and its first
+        // words; the ones that have no place in the diff are drawn in full.
+        let row = label_of(window, "proofread-thread-row/github/1001").unwrap();
+        assert!(
+            row.starts_with("Thread on GitHub · 2 comments · line 2 of src/lib.rs")
+                && row.contains("grace: Why two readers here? Please explain <b>this</b>."),
+            "{row}"
+        );
+        assert!(
+            label_of(window, "proofread-thread-row/github/1003")
+                .unwrap()
+                .contains("Thread on GitHub · 1 comment · file docs/notes.md"),
+        );
+        assert!(
+            window
+                .try_find("proofread-outdated-thread/github/1004")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("proofread-thread-row/github/1004")
+                .is_none(),
+            "a thread with no place in the diff is its own card in the tab, not a row"
+        );
         window.within("proofread-list-tabs").click(0usize, cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -1039,24 +1084,24 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
         );
 
         // The file-level thread is at its file's header.
-        assert!(window.try_find("proofread-file-thread/github/1003").is_none());
         window.press("]", cx);
         window.render_frame(cx);
         let label = window
-            .find("proofread-file-thread/github/1003")
+            .find("proofread-thread/github/1003")
             .label()
             .unwrap_or_default()
             .to_string();
         assert!(
-            label.starts_with("GitHub thread on file docs/notes.md (file-level)")
+            label.starts_with("Thread on GitHub · 1 comment · file docs/notes.md (file-level)")
                 && label.contains("linus")
                 && label.contains("Notes need an owner."),
             "{label}"
         );
 
         // The outdated thread, the conversation and the review summary are in
-        // the discussion, read-only.
-        window.press("ctrl-alt-t", cx);
+        // the Threads tab, read-only.
+        window.within("proofread-list-tabs").click(2usize, cx);
+        window.render_frame(cx);
         window.render_frame(cx);
         let outdated = window
             .find("proofread-outdated-thread/github/1004")
@@ -1065,7 +1110,7 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
             .to_string();
         assert!(
             outdated.starts_with(
-                "GitHub thread on outdated: line 7 of src/lib.rs (modified side), made on revision 1234567"
+                "Thread on GitHub · 1 comment · outdated: line 7 of src/lib.rs (modified side), made on revision 1234567"
             ) && outdated.contains("This old helper is wrong."),
             "{outdated}"
         );
@@ -1187,8 +1232,12 @@ fn a_discussion_cut_off_by_the_page_limit_says_so(cx: &mut TestAppContext) {
     })
     .unwrap();
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-discussion-truncated").is_some()
+        window.find_all_by_role(Role::Tab).iter().any(|tab| {
+            tab.label()
+                .is_some_and(|label| label.starts_with("Threads · ") && label != "Threads · 0")
+        })
     });
+    open_threads_tab(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let message = alert(window, "proofread-discussion-truncated");
         assert!(
@@ -1196,9 +1245,8 @@ fn a_discussion_cut_off_by_the_page_limit_says_so(cx: &mut TestAppContext) {
                 && message.contains("review-comment threads"),
             "{message}"
         );
-        assert_eq!(
-            window.find("proofread-discussion-toggle").label(),
-            Some("GitHub discussion, 5 GitHub threads"),
+        assert!(
+            !window.find_all_by_label("Threads · 5").is_empty(),
             "five pages of one thread were read, and the count is what was read"
         );
     })
@@ -1224,6 +1272,8 @@ fn a_discussion_that_cannot_be_loaded_leaves_the_diff_usable_and_can_be_retried(
         open_pull_request(window, cx, PR_URL)
     })
     .unwrap();
+    cx.run_until_parked();
+    open_threads_tab(cx, handle);
     settle_until(cx, handle, |window| {
         window.try_find("proofread-discussion-failed").is_some()
     });
@@ -1272,6 +1322,8 @@ fn a_provider_that_does_not_read_discussions_says_so_instead_of_showing_no_threa
         open_pull_request(window, cx, PR_URL)
     })
     .unwrap();
+    cx.run_until_parked();
+    open_threads_tab(cx, handle);
     settle_until(cx, handle, |window| {
         window
             .try_find("proofread-discussion-unsupported")
@@ -1346,7 +1398,7 @@ fn refreshing_reads_new_comments_and_a_late_answer_never_lands_in_another_review
         created_at: "2026-01-07T00:00:00Z",
     });
     github.set_discussion("octo", "proofread", 12, updated);
-    cx.update_window(handle, |_, window, cx| {
+    cx.update_window(handle, |_, window, _| {
         assert!(
             !window
                 .find("proofread-thread/github/1001")
@@ -1354,10 +1406,10 @@ fn refreshing_reads_new_comments_and_a_late_answer_never_lands_in_another_review
                 .unwrap_or_default()
                 .contains("Fair enough.")
         );
-        window.press("ctrl-alt-shift-t", cx);
-        window.render_frame(cx);
     })
     .unwrap();
+    // Reading again is a command in the palette.
+    support::run_command_via(cx, handle, "Read the threads again");
     settle_until(cx, handle, |window| {
         window
             .find("proofread-thread/github/1001")
@@ -1368,11 +1420,9 @@ fn refreshing_reads_new_comments_and_a_late_answer_never_lands_in_another_review
 
     // A slow answer for this review arrives after another review was opened.
     github.delay_discussion(12, std::time::Duration::from_millis(1200));
-    cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-alt-shift-t", cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
+    // And a control of the Threads tab.
+    open_threads_tab(cx, handle);
+    click_by_id(cx, handle, "proofread-threads-refresh");
     github.set_discussion(
         "octo",
         "proofread",
@@ -1470,16 +1520,27 @@ fn reviewer_with_account(
 
 /// Start a reply to the first thread from the keyboard and type `text`.
 fn start_reply(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
-    press(cx, handle, "ctrl-alt-n");
-    press(cx, handle, "ctrl-alt-r");
+    open_reply(cx, handle);
+    type_text(cx, handle, text);
+}
+
+/// Open the reply field under the first thread with its "Reply on GitHub…"
+/// button.
+fn open_reply(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    click_by_id(cx, handle, "proofread-thread-reply/github/1001");
     cx.update_window(handle, |_, window, _| {
         assert!(
             window.try_find("proofread-reply-editor").is_some(),
-            "the reply editor is open"
+            "the reply field is open under the thread"
         );
+        let field = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Reply text"))
+            .expect("the reply's text field");
+        assert_eq!(field.focused(), Some(true), "the keyboard is in the field");
     })
     .unwrap();
-    type_text(cx, handle, text);
 }
 
 #[gpui_kit::test]
@@ -1613,6 +1674,19 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
     });
 
     confirmation_for(cx, handle, REPLY);
+    // Esc goes back from what will be posted to the field, with the text.
+    press(cx, handle, "escape");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("proofread-reply-confirmation").is_none());
+        let field = window
+            .find_all_by_role(Role::MultilineTextInput)
+            .into_iter()
+            .find(|input| input.label() == Some("Reply text"))
+            .expect("back in the field");
+        assert_eq!(field.value(), Some(REPLY));
+    })
+    .unwrap();
+    // And Esc again closes the field, keeping the text.
     press(cx, handle, "escape");
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-reply-editor").is_none());
@@ -1648,7 +1722,7 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
     settle_until(&mut restarted, reopened, |window| {
         window.try_find("proofread-thread/github/1001").is_some()
     });
-    press(&mut restarted, reopened, "ctrl-alt-n");
+    press(&mut restarted, reopened, "t");
     restarted
         .update_window(reopened, |_, window, _| {
             let card = label_of(window, "proofread-thread/github/1001").unwrap();
@@ -1658,7 +1732,11 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
             );
         })
         .unwrap();
-    press(&mut restarted, reopened, "ctrl-alt-r");
+    click_by_id(
+        &mut restarted,
+        reopened,
+        "proofread-thread-reply/github/1001",
+    );
     restarted
         .update_window(reopened, |_, window, _| {
             let input = window
@@ -1681,7 +1759,9 @@ fn post_and_wait_for_problem(cx: &mut TestAppContext, handle: AnyWindowHandle) -
     });
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-reply-problem").is_some()
+        window
+            .try_find("proofread-reply-problem")
+            .is_some_and(|problem| problem.visible())
     });
     cx.update_window(handle, |_, window, _| {
         let problem = alert(window, "proofread-reply-problem");
@@ -1766,7 +1846,7 @@ fn a_reply_the_forge_refuses_is_never_shown_as_posted_and_can_be_tried_again(
 
     // The forge recovers: the same reply is posted on the next try.
     github.on_reply(ReplyBehavior::Accept);
-    press(cx, handle, "ctrl-alt-r");
+    click_by_id(cx, handle, "proofread-thread-reply/github/1001");
     press(cx, handle, "ctrl-enter");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
@@ -1796,7 +1876,9 @@ fn a_reply_to_an_unreachable_service_keeps_the_text_and_does_not_claim_it_was_se
     github.stop();
     press(cx, handle, "ctrl-shift-enter");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-reply-problem").is_some()
+        window
+            .try_find("proofread-reply-problem")
+            .is_some_and(|problem| problem.visible())
     });
     cx.update_window(handle, |_, window, _| {
         let problem = alert(window, "proofread-reply-problem");
@@ -1829,12 +1911,18 @@ fn a_reply_needs_an_account_and_connecting_one_returns_to_the_reply_with_its_tex
     start_reply(cx, handle, REPLY);
     let reads = github.received().len();
 
-    // Posting is done as an account, and there is none: the existing account
-    // connection opens.
-    press(cx, handle, "ctrl-enter");
+    // Posting is done as an account, and there is none: the field says so and
+    // links to the account dialog, and keeps the words.
+    cx.update_window(handle, |_, window, cx| {
+        let said = label_of(window, "proofread-reply-no-account").expect("the field says so");
+        assert!(said.contains("No GitHub account is connected"), "{said}");
+        assert!(window.try_find("proofread-account-token").is_none());
+        window.click("proofread-reply-connect", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
     cx.update_window(handle, |_, window, cx| {
         assert!(window.try_find("proofread-account-token").is_some());
-        assert!(window.try_find("proofread-reply-editor").is_none());
         window.input(TOKEN, cx);
         window.render_frame(cx);
         window.click("proofread-account-connect", cx);
@@ -1844,6 +1932,10 @@ fn a_reply_needs_an_account_and_connecting_one_returns_to_the_reply_with_its_tex
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        assert!(
+            window.try_find("proofread-reply-no-account").is_none(),
+            "an account is connected now"
+        );
         let input = window
             .find_all_by_role(Role::MultilineTextInput)
             .into_iter()
@@ -1918,13 +2010,10 @@ fn diff_height(cx: &mut TestAppContext, handle: AnyWindowHandle) -> gpui_kit::Pi
         gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(768.)),
     );
     settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-discussion-toggle")
-            .is_some_and(|button| {
-                button.label().is_some_and(|label| {
-                    label.starts_with("GitHub discussion, ") && !label.ends_with("loading")
-                })
-            })
+        window.find_all_by_role(Role::Tab).iter().any(|tab| {
+            tab.label()
+                .is_some_and(|label| label.starts_with("Threads · "))
+        })
     });
     cx.update_window(handle, |_, window, _| {
         window.find("diff-body").bounds().size.height
@@ -1933,9 +2022,7 @@ fn diff_height(cx: &mut TestAppContext, handle: AnyWindowHandle) -> gpui_kit::Pi
 }
 
 #[gpui_kit::test]
-fn the_discussion_adds_nothing_to_the_diffs_height_until_it_is_opened_and_then_stays_bounded(
-    cx: &mut TestAppContext,
-) {
+fn threads_add_nothing_to_the_diffs_height_and_t_steps_through_them(cx: &mut TestAppContext) {
     // Without any discussion: the height the diff has anyway.
     let github = GitHub::serving([pull_request()]);
     let environment = Environment::new(github.url());
@@ -1953,19 +2040,24 @@ fn the_discussion_adds_nothing_to_the_diffs_height_until_it_is_opened_and_then_s
         with, without,
         "a thread under its line and a count on its file cost the diff nothing"
     );
-    press(&mut second, handle, "ctrl-alt-n");
-    press(&mut second, handle, "ctrl-alt-n");
+    // `t` goes to the next thread, in reading order, and the thread says it is
+    // the one selected.
+    press(&mut second, handle, "t");
+    press(&mut second, handle, "t");
     settle_until(&mut second, handle, |window| {
-        window
-            .try_find("proofread-file-thread/github/1003")
-            .is_some()
+        window.try_find("proofread-thread/github/1003").is_some()
     });
     second
         .update_window(handle, |_, window, _| {
-            let card = label_of(window, "proofread-file-thread/github/1003").unwrap();
+            let card = label_of(window, "proofread-thread/github/1003").unwrap();
             assert!(
                 card.contains("Selected thread"),
                 "visible selection: {card}"
+            );
+            let notice = label_of(window, "proofread-thread-notice").unwrap();
+            assert!(
+                notice.starts_with("GitHub thread 2 of 3: file docs/notes.md"),
+                "{notice}"
             );
             let diff = window.find("diff-body").bounds();
             assert!(
@@ -1974,20 +2066,31 @@ fn the_discussion_adds_nothing_to_the_diffs_height_until_it_is_opened_and_then_s
             );
         })
         .unwrap();
-    // The discussion is read in a dialog over the window, so it takes no height
-    // from the diff and is closed with Escape.
-    press(&mut second, handle, "ctrl-alt-t");
+    // The third is the one that has no place in the diff: it is in the tab.
+    press(&mut second, handle, "t");
     second
         .update_window(handle, |_, window, _| {
-            assert!(window.try_find("proofread-discussion-panel").is_some());
-            let diff = window.find("diff-body").bounds();
-            assert!(diff.size.height >= gpui_kit::px(120.), "{diff:?}");
+            let notice = label_of(window, "proofread-thread-notice").unwrap();
+            assert!(
+                notice.contains("thread 3 of 3") || notice.contains("GitHub thread 3 of 3"),
+                "{notice}"
+            );
+            assert!(notice.contains("Threads tab"), "{notice}");
+            assert!(window.try_find("proofread-threads-tab").is_some());
         })
         .unwrap();
-    press(&mut second, handle, "escape");
+    // After the last it goes back to the first, and says so.
+    press(&mut second, handle, "t");
     second
         .update_window(handle, |_, window, _| {
-            assert!(window.try_find("proofread-discussion-panel").is_none());
+            let notice = label_of(window, "proofread-thread-notice").unwrap();
+            assert!(
+                notice.starts_with("GitHub thread 1 of 3")
+                    && notice.contains("Back at the first thread"),
+                "{notice}"
+            );
+            let diff = window.find("diff-body").bounds();
+            assert!(diff.size.height >= gpui_kit::px(120.), "{diff:?}");
         })
         .unwrap();
 }
@@ -2007,8 +2110,8 @@ fn a_provider_that_reads_but_does_not_reply_offers_no_reply(cx: &mut TestAppCont
     settle_until(cx, handle, |window| {
         window.try_find("proofread-thread/github/1001").is_some()
     });
-    press(cx, handle, "ctrl-alt-n");
-    press(cx, handle, "ctrl-alt-r");
+    press(cx, handle, "t");
+    support::run_command_via(cx, handle, "Reply on GitHub…");
     cx.update_window(handle, |_, window, _| {
         assert!(
             window
@@ -2016,9 +2119,15 @@ fn a_provider_that_reads_but_does_not_reply_offers_no_reply(cx: &mut TestAppCont
                 .is_none(),
             "no reply button on a thread that cannot be answered"
         );
+        assert!(
+            label_of(window, "proofread-thread-no-reply/github/1001")
+                .unwrap()
+                .contains("does not support replies"),
+            "the card says so"
+        );
         assert!(window.try_find("proofread-reply-editor").is_none());
         assert_eq!(
-            label_of(window, "proofread-discussion-notice").as_deref(),
+            label_of(window, "proofread-thread-notice").as_deref(),
             Some(
                 "GitHub does not support replies from Proofread, so there is nothing to reply \
                  with here. Your findings and the diff are unaffected."
@@ -2198,6 +2307,7 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
     // An unsent reply, and a private finding on the library's second line.
     confirmation_for(cx, handle, REPLY);
     press(cx, handle, "escape");
+    press(cx, handle, "escape");
     press(cx, handle, "c");
     type_text(cx, handle, "Why two readers?");
     press(cx, handle, "ctrl-enter");
@@ -2219,14 +2329,6 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
     settle_until(cx, handle, |window| {
         window.try_find("proofread-update-summary").is_some()
             && window.try_find("proofread-revision-notice").is_none()
-    });
-    // The thread was written on the old head, so the newer one lists it as
-    // outdated, in the discussion; its unsent reply is still with it.
-    press(cx, handle, "ctrl-alt-t");
-    settle_until(cx, handle, |window| {
-        window
-            .try_find("proofread-outdated-thread/github/1001")
-            .is_some()
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2260,6 +2362,17 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
                 .all(|row| !row.contains("docs/notes.md") || !row.contains("changed since")),
             "a file whose change is the same is not marked: {rows:?}"
         );
+    })
+    .unwrap();
+    // The thread was written on the old head, so the newer one lists it as
+    // outdated, in the Threads tab; its unsent reply is still with it.
+    open_threads_tab(cx, handle);
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-outdated-thread/github/1001")
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
         assert!(
             label_of(window, "proofread-outdated-thread/github/1001")
                 .unwrap()
@@ -3861,9 +3974,7 @@ fn click_by_id(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
 }
 
 #[gpui_kit::test]
-fn the_handoff_command_still_works_after_the_discussion_was_opened_and_closed_from_the_keyboard(
-    cx: &mut TestAppContext,
-) {
+fn the_handoff_command_still_works_after_the_threads_tab_was_used(cx: &mut TestAppContext) {
     let github =
         GitHub::serving([pull_request()]).with_discussion("octo", "proofread", 12, discussion());
     let environment = Environment::new(github.url());
@@ -3875,22 +3986,13 @@ fn the_handoff_command_still_works_after_the_discussion_was_opened_and_closed_fr
     settle_until(cx, handle, |window| {
         window.try_find("proofread-thread/github/1001").is_some()
     });
-    press(cx, handle, "ctrl-alt-t");
+    open_threads_tab(cx, handle);
     settle_until(cx, handle, |window| {
         window
             .try_find("proofread-outdated-thread/github/1004")
             .is_some()
     });
-    click_by_id(cx, handle, "proofread-discussion-close");
-    cx.update_window(handle, |_, window, _| {
-        assert!(
-            window
-                .try_find("proofread-outdated-thread/github/1004")
-                .is_none(),
-            "the discussion is closed"
-        );
-    })
-    .unwrap();
+    click_by_id(cx, handle, "proofread-thread-row/github/1003");
     support::run_command_via(cx, handle, "Agent handoff");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-copy").is_some()
@@ -3930,8 +4032,7 @@ fn a_reply_that_got_no_answer_stays_not_confirmed_after_a_restart_and_can_be_set
     assert_eq!(github.writes().len(), 1, "the restart sent nothing");
 
     // Sending it again shows the warning where the reviewer confirms.
-    press(&mut app, reopened, "ctrl-alt-n");
-    press(&mut app, reopened, "ctrl-alt-r");
+    click_by_id(&mut app, reopened, "proofread-thread-reply/github/1001");
     press(&mut app, reopened, "ctrl-enter");
     settle_until(&mut app, reopened, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
@@ -3945,6 +4046,7 @@ fn a_reply_that_got_no_answer_stays_not_confirmed_after_a_restart_and_can_be_set
         );
     })
     .unwrap();
+    press(&mut app, reopened, "escape");
     press(&mut app, reopened, "escape");
     assert_eq!(
         github.writes().len(),
@@ -4006,9 +4108,8 @@ fn a_not_confirmed_reply_that_is_not_there_becomes_an_ordinary_unsent_reply_agai
         );
     })
     .unwrap();
-    // Posting it now needs no duplicate warning. Pressing the card's button
-    // chose its thread.
-    press(&mut app, reopened, "ctrl-alt-r");
+    // Posting it now needs no duplicate warning.
+    click_by_id(&mut app, reopened, "proofread-thread-reply/github/1001");
     press(&mut app, reopened, "ctrl-enter");
     settle_until(&mut app, reopened, |window| {
         window.try_find("proofread-reply-confirmation").is_some()
@@ -4718,4 +4819,294 @@ fn the_pull_request_picker_offers_what_waits_and_still_takes_a_typed_address(
             .try_find("proofread-review-title")
             .is_some_and(|title| title.label() == Some("Not waiting for the reviewer"))
     });
+}
+
+// ---------------------------------------------------------------------------
+// Threads in the diff and in the Threads tab
+// ---------------------------------------------------------------------------
+
+mod threads_in_place {
+    use super::*;
+
+    /// One thread on the library's second line with five comments.
+    fn long_thread() -> Discussion {
+        let comment =
+            |id: u64, reply: Option<u64>, author: &'static str, body: &'static str| ReviewComment {
+                id,
+                in_reply_to: reply,
+                path: "src/lib.rs",
+                line: Some(2),
+                original_line: 2,
+                side: "RIGHT",
+                commit: HEAD_SHA,
+                original_commit: HEAD_SHA,
+                subject: "line",
+                author,
+                body,
+                created_at: "2026-01-02T03:04:05Z",
+            };
+        Discussion {
+            review_comments: vec![
+                comment(1001, None, "grace", "First words."),
+                comment(1002, Some(1001), "ada", "Second words."),
+                comment(1003, Some(1001), "linus", "Third words."),
+                comment(1004, Some(1001), "ada", "Fourth words."),
+                comment(1005, Some(1001), "grace", "Fifth words."),
+            ],
+            ..Discussion::default()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_long_thread_is_folded_to_its_first_and_last_comments_and_can_be_opened(
+        cx: &mut TestAppContext,
+    ) {
+        let github = GitHub::serving([pull_request()]).with_discussion(
+            "octo",
+            "proofread",
+            12,
+            long_thread(),
+        );
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        cx.update_window(handle, |_, window, cx| {
+            open_pull_request(window, cx, PR_URL)
+        })
+        .unwrap();
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-thread/github/1001").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-thread-heading/github/1001").as_deref(),
+                Some("Thread on GitHub · 5 comments")
+            );
+            assert!(
+                window
+                    .try_find("proofread-thread-comment/github/1001/1001")
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find("proofread-thread-comment/github/1001/1005")
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find("proofread-thread-comment/github/1001/1003")
+                    .is_none(),
+                "the comments between are folded away"
+            );
+            assert_eq!(
+                window.find("proofread-thread-fold/github/1001").label(),
+                Some("Show the 3 comments between the first and the last")
+            );
+        })
+        .unwrap();
+        click_by_id(cx, handle, "proofread-thread-fold/github/1001");
+        cx.update_window(handle, |_, window, _| {
+            for comment in 1001..=1005 {
+                assert!(
+                    window
+                        .try_find(format!("proofread-thread-comment/github/1001/{comment}"))
+                        .is_some(),
+                    "{comment}"
+                );
+            }
+            assert_eq!(
+                window.find("proofread-thread-fold/github/1001").label(),
+                Some("Fold this thread to its first and last comments")
+            );
+        })
+        .unwrap();
+        click_by_id(cx, handle, "proofread-thread-fold/github/1001");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window
+                    .try_find("proofread-thread-comment/github/1001/1003")
+                    .is_none()
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_thread_in_a_reviewed_file_is_counted_on_its_header_and_t_opens_the_file_keeping_the_mark(
+        cx: &mut TestAppContext,
+    ) {
+        let (_github, _environment, handle, _view) = open_with_discussion(cx);
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-thread/github/1001").is_some()
+                && label_of(window, "proofread-files-coverage").is_some()
+        });
+        // Mark the first file Reviewed: it collapses to its header.
+        press(cx, handle, "r");
+        // The next file is at the top now; go back to see the collapsed header.
+        press(cx, handle, "[");
+        settle_until(cx, handle, |window| {
+            window
+                .try_find("proofread-file-threads/src/lib.rs")
+                .is_some()
+        });
+        let coverage = cx
+            .update_window(handle, |_, window, _| {
+                assert!(
+                    window.try_find("proofread-thread/github/1001").is_none(),
+                    "a collapsed file draws no cards"
+                );
+                assert_eq!(
+                    label_of(window, "proofread-file-threads/src/lib.rs").as_deref(),
+                    Some("1 thread in this file, folded away with it")
+                );
+                label_of(window, "proofread-files-coverage").unwrap()
+            })
+            .unwrap();
+        // `t` goes to the thread: its file opens, and keeps its mark.
+        press(cx, handle, "t");
+        settle_until(cx, handle, |window| {
+            window
+                .try_find("proofread-thread/github/1001")
+                .is_some_and(|card| card.visible())
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                label_of(window, "proofread-files-coverage").as_deref(),
+                Some(coverage.as_str()),
+                "reading a thread marks nothing and unmarks nothing"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_thread_with_no_place_in_the_diff_is_read_and_replied_to_in_the_threads_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let (github, _environment, handle, _view) = reviewer_with_account(cx);
+        open_threads_tab(cx, handle);
+        settle_until(cx, handle, |window| {
+            window
+                .try_find("proofread-outdated-thread-reply/github/1004")
+                .is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            let card = label_of(window, "proofread-outdated-thread/github/1004").unwrap();
+            assert!(
+                card.contains("made on revision 1234567")
+                    && card.contains("This old helper is wrong."),
+                "the tab says what it was written on: {card}"
+            );
+        })
+        .unwrap();
+        click_by_id(cx, handle, "proofread-outdated-thread-reply/github/1004");
+        type_text(cx, handle, REPLY);
+        press(cx, handle, "ctrl-enter");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-reply-confirmation").is_some()
+        });
+        press(cx, handle, "ctrl-shift-enter");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-reply-editor").is_none()
+                && label_of(window, "proofread-outdated-thread/github/1004")
+                    .unwrap_or_default()
+                    .contains("Reply sent to GitHub")
+        });
+        let writes = github.writes();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        assert_eq!(
+            writes[0].target,
+            "/repos/octo/proofread/pulls/12/comments/1004/replies"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_confirmation_takes_the_send_chord_and_the_finish_panel_sends_no_review(
+        cx: &mut TestAppContext,
+    ) {
+        let (github, _environment, handle, _view) = reviewer_with_account(cx);
+        // A window wide enough for the list, the diff and the panel together.
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(1900.), gpui_kit::px(1000.)),
+        );
+        // The Finish review panel is open beside the diff; its own send waits
+        // while a reply is open.
+        click_by_id(cx, handle, "proofread-finish-review");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-finish").is_some()
+        });
+        for _ in 0..5 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        // The reply is written and confirmed under its thread; the keyboard is in
+        // what will be posted.
+        confirmation_for(cx, handle, REPLY);
+        // A click on what will be posted keeps the keyboard in it.
+        click_by_id(cx, handle, "proofread-reply-confirm-text");
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        press(cx, handle, "ctrl-shift-enter");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-reply-editor").is_none()
+        });
+        let writes = github.writes();
+        assert_eq!(writes.len(), 1, "one request: {writes:?}");
+        assert_eq!(writes[0].target, THREAD_PATH, "the reply, and no review");
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-finish").is_some(),
+                "the panel stays open: nothing was sent from it"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn choosing_a_thread_in_the_tab_goes_to_it_in_the_diff(cx: &mut TestAppContext) {
+        let (_github, _environment, handle, _view) = open_with_discussion(cx);
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-thread/github/1001").is_some()
+        });
+        open_threads_tab(cx, handle);
+        click_by_id(cx, handle, "proofread-thread-row/github/1003");
+        settle_until(cx, handle, |window| {
+            window
+                .try_find("proofread-thread/github/1003")
+                .is_some_and(|card| card.visible())
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                label_of(window, "proofread-thread/github/1003")
+                    .unwrap()
+                    .contains("Selected thread"),
+                "the thread chosen in the tab is the selected one"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn t_is_a_letter_in_the_reply_field(cx: &mut TestAppContext) {
+        let (_github, _environment, handle, _view) = reviewer_with_account(cx);
+        start_reply(cx, handle, "t at the start, then t t");
+        cx.update_window(handle, |_, window, _| {
+            let field = window
+                .find_all_by_role(Role::MultilineTextInput)
+                .into_iter()
+                .find(|input| input.label() == Some("Reply text"))
+                .expect("the reply's text field");
+            assert_eq!(field.value(), Some("t at the start, then t t"));
+            assert!(
+                window.try_find("proofread-thread-notice").is_none(),
+                "typing `t` did not step to a thread"
+            );
+        })
+        .unwrap();
+    }
 }

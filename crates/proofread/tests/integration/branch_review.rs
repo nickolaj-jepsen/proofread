@@ -350,20 +350,41 @@ fn a_local_branch_review_has_no_github_thread_interface(cx: &mut TestAppContext)
     render_settled(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         for id in [
-            "proofread-discussion-toggle",
             "proofread-discussion-loading",
             "proofread-discussion-unsupported",
             "proofread-discussion-failed",
         ] {
             assert!(window.try_find(id).is_none(), "{id}");
         }
-        // The thread commands have nothing to act on and open nothing.
-        for key in ["ctrl-alt-t", "ctrl-alt-n", "ctrl-alt-r"] {
-            window.press(key, cx);
-            window.render_frame(cx);
-        }
-        assert!(window.try_find("proofread-discussion-panel").is_none());
+        // `t` has no thread to go to, says nothing and opens nothing.
+        window.press("t", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-thread-notice").is_none());
         assert!(window.try_find("proofread-reply-editor").is_none());
+        // The Threads tab says why it is empty.
+        window.within("proofread-list-tabs").click(2usize, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-threads-none").is_some());
+        assert!(window.try_find("proofread-threads-refresh").is_none());
+        // The palette says why the thread commands cannot run here.
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        window.input("thread", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        for row in ["next-thread", "refresh-discussion"] {
+            let label = window
+                .find(format!("proofread-command/{row}"))
+                .label()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                label.contains("Unavailable: A branch review and a commit have no threads"),
+                "{row}: {label}"
+            );
+        }
+        window.press("escape", cx);
     })
     .expect("a branch review has no discussion");
 }

@@ -447,7 +447,11 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
     load_in_sheet(cx, handle, "dev.proofread.example.forge");
     open_review_at(cx, handle, EXAMPLE_FORGE_URL);
 
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
+        // Threads are said in the Threads tab.
+        window.within("proofread-list-tabs").click(2usize, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         assert_eq!(
             label_of(window, "proofread-review-title").as_deref(),
             Some("Fix the widget label")
@@ -554,13 +558,26 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
 
     settle_until(cx, handle, |window| {
         window
+            .try_find("proofread-review-title".to_owned())
+            .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.within("proofread-list-tabs").click(2usize, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window
             .try_find("proofread-discussion-unsupported".to_owned())
             .is_some()
     });
 
-    // Threads: said in words, with the provider named; not an empty list, a
-    // spinner or a failure.
-    cx.update_window(handle, |_, window, _| {
+    // Threads: said in words in the Threads tab, with the provider named; not an
+    // empty list, a spinner or a failure.
+    cx.update_window(handle, |_, window, cx| {
+        window.within("proofread-list-tabs").click(2usize, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         assert_eq!(
             label_of(window, "proofread-discussion-unsupported").as_deref(),
             Some(
@@ -568,8 +585,12 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
                  shown. The diff is unaffected."
             )
         );
-        let toggle = window.find("proofread-discussion-toggle");
-        assert_eq!(toggle.label(), Some("Discussion, not supported by GitHub"));
+        assert!(
+            gpui_kit::test::TestQueryExt::find_all_by_role(window, gpui_kit::Role::Tab)
+                .iter()
+                .any(|tab| tab.label() == Some("Threads")),
+            "the tab has no count: not knowing is not the same as zero"
+        );
         assert!(!visible(window, "proofread-discussion-loading"));
         assert!(!visible(window, "proofread-discussion-failed"));
         // Revisions: where the reviewer looks for the update check.
@@ -695,12 +716,12 @@ fn a_provider_with_threads_but_no_reply_says_so_on_the_thread(cx: &mut TestAppCo
         assert!(!visible(window, "proofread-thread-reply/github/1001"));
     })
     .unwrap();
-    press(cx, handle, "ctrl-alt-n");
-    press(cx, handle, "ctrl-alt-r");
+    press(cx, handle, "t");
+    support::run_command_via(cx, handle, "Reply on GitHub…");
     cx.update_window(handle, |_, window, _| {
         assert!(!visible(window, "proofread-reply-editor"));
         assert_eq!(
-            label_of(window, "proofread-discussion-notice").as_deref(),
+            label_of(window, "proofread-thread-notice").as_deref(),
             Some(
                 "GitHub does not support replies from Proofread, so there is nothing to reply \
                  with here. Your findings and the diff are unaffected."

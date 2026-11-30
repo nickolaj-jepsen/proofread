@@ -364,7 +364,6 @@ fn a_listed_forge_review_has_no_github_discussion_to_claim_or_deny(cx: &mut Test
         // The discussion belongs to a pull request opened from its address; a
         // provider's list of reviews has none, and says nothing about one.
         for id in [
-            "proofread-discussion-toggle",
             "proofread-discussion-unsupported",
             "proofread-discussion-failed",
         ] {
