@@ -604,7 +604,7 @@ fn file_row(window: &Window, path: &str) -> String {
 }
 
 fn total(window: &Window) -> Option<String> {
-    label_of(window, "proofread-coverage-total")
+    label_of(window, "proofread-files-coverage")
 }
 
 /// The slow clock the window runs while it is open.
@@ -739,7 +739,7 @@ fn a_plugin_filter_is_chosen_by_keyboard_and_the_list_says_what_it_hides(cx: &mu
                 .is_some_and(|name| name.starts_with("Show: all.") && name.contains("Now: All files")),
             "the list's header offers the filter control, reading `Show: all` and named with what it shows now"
         );
-        assert_eq!(total(window).as_deref(), Some("0 of 5 files reviewed"));
+        assert_eq!(total(window).as_deref(), Some("0 of 5 reviewed"));
     })
     .unwrap();
 
@@ -757,7 +757,7 @@ fn a_plugin_filter_is_chosen_by_keyboard_and_the_list_says_what_it_hides(cx: &mu
         assert!(summary.contains("Hidden: 3 not reviewed."), "{summary}");
         assert_eq!(
             total(window).as_deref(),
-            Some("0 of 5 files reviewed"),
+            Some("0 of 5 reviewed"),
             "the coverage total still counts every file"
         );
         let note = filter_note(window).unwrap();
@@ -934,10 +934,7 @@ fn next_unreviewed_stays_inside_the_listed_files_and_says_when_unreviewed_files_
             [API, EXTRA],
             "it did not leave the filter"
         );
-        assert_eq!(
-            total(window).as_deref(),
-            Some("2 of 5 files reviewed (2 by you, manually)")
-        );
+        assert_eq!(total(window).as_deref(), Some("2 of 5 reviewed · 2 by you"));
         let summary = filter_summary(window).unwrap();
         assert!(
             summary.contains("Showing 2 of 5 files") && summary.contains("Hidden: 3 not reviewed."),
@@ -1005,10 +1002,7 @@ fn disabling_the_plugin_with_its_filter_active_restores_every_file_and_keeps_the
             !filter_is_offered(window),
             "a disabled plugin offers no filter"
         );
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 5 files reviewed (1 by you, manually)")
-        );
+        assert_eq!(total(window).as_deref(), Some("1 of 5 reviewed · 1 by you"));
         assert!(
             draft_count(window).contains("1 private finding"),
             "{}",

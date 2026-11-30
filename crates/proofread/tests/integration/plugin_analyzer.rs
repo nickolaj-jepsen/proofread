@@ -326,6 +326,29 @@ impl World {
         self.open_view(cx).0
     }
 
+    /// Write the reviewer's preferences document, as they do by hand: the next
+    /// window opened on this world reads the coverage mode from it.
+    fn prefer(&self, mode: &str) {
+        let directory = self.dir.path().join("state");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("preferences.json"),
+            format!("{{\"version\": 1, \"coverage\": \"{mode}\"}}"),
+        )
+        .unwrap();
+    }
+
+    /// A restart on the same state, reviewing `topic` into `main` again.
+    fn restart(&self, cx: &mut TestAppContext) -> (TestAppContext, AnyWindowHandle) {
+        let mut restarted = cx.new_app();
+        let reopened = self.open(&mut restarted);
+        settle_until(&mut restarted, reopened, |window| {
+            support::can_compare(window)
+        });
+        compare(&mut restarted, reopened, "main", "topic");
+        (restarted, reopened)
+    }
+
     fn open_view(
         &self,
         cx: &mut TestAppContext,
@@ -644,7 +667,7 @@ fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &str) {
 }
 
 fn total(window: &Window) -> Option<String> {
-    label_of(window, "proofread-coverage-total")
+    label_of(window, "proofread-files-coverage")
 }
 
 // ---------------------------------------------------------------------------
@@ -806,14 +829,15 @@ fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
     let before = world.coverage_bytes();
     assert_eq!(before.len(), 1);
 
-    press(cx, handle, "ctrl-alt-m");
-    cx.update_window(handle, |_, window, _| {
+    world.prefer("off");
+    let (mut off, handle) = world.restart(cx);
+    off.update_window(handle, |_, window, _| {
         assert!(total(window).is_none(), "Off hides the counters");
     })
     .unwrap();
-    run(cx, handle, ANALYZER);
-    wait_for_status(cx, handle, "added 3 findings");
-    cx.update_window(handle, |_, window, _| {
+    run(&mut off, handle, ANALYZER);
+    wait_for_status(&mut off, handle, "added 3 findings");
+    off.update_window(handle, |_, window, _| {
         let text = status(window).unwrap();
         assert_eq!(
             text,
@@ -830,12 +854,10 @@ fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
 
     // Turning coverage back on shows the reviewer's mark and none of the
     // analyzer's.
-    press(cx, handle, "ctrl-alt-m");
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 5 files reviewed (1 by you, manually)")
-        );
+    world.prefer("manual");
+    let (mut on, handle) = world.restart(&mut off);
+    on.update_window(handle, |_, window, _| {
+        assert_eq!(total(window).as_deref(), Some("1 of 5 reviewed · 1 by you"));
         assert!(
             !file_row(window, CLEAN).contains("reviewed"),
             "{}",
@@ -846,9 +868,9 @@ fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
 
     // A later run, with coverage on, marks them; its findings are not added
     // twice.
-    run(cx, handle, ANALYZER);
-    wait_for_status(cx, handle, "marked 2 files reviewed");
-    cx.update_window(handle, |_, window, _| {
+    run(&mut on, handle, ANALYZER);
+    wait_for_status(&mut on, handle, "marked 2 files reviewed");
+    on.update_window(handle, |_, window, _| {
         let text = status(window).unwrap();
         assert!(
             text.contains("3 it contributed earlier were left as they are"),
@@ -856,12 +878,6 @@ fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
         );
         assert_eq!(
             total(window).as_deref(),
-            Some("3 of 5 files reviewed (1 by you, manually · 2 by Example analyzer)")
-        );
-        // The Files tab's footer says the same, in the column's words, with
-        // whose marks they are.
-        assert_eq!(
-            label_of(window, "proofread-files-coverage").as_deref(),
             Some("3 of 5 reviewed · 1 by you · 2 by Example analyzer")
         );
     })
@@ -872,15 +888,15 @@ fn off_prevents_analyzer_coverage_writes_and_turning_it_back_on_conjures_none(
 fn automatic_coverage_leaves_the_plugin_marks_in_the_same_total(cx: &mut TestAppContext) {
     let repository = Repository::new();
     let world = World::bundled();
+    world.prefer("automatic");
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
-    click(cx, handle, "proofread-coverage-automatic");
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "marked 2 files reviewed");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 5 files reviewed (2 by Example analyzer)")
+            Some("2 of 5 reviewed · 2 by Example analyzer")
         );
         assert_eq!(
             label_of(window, "proofread-files-coverage").as_deref(),
@@ -899,7 +915,7 @@ fn automatic_coverage_leaves_the_plugin_marks_in_the_same_total(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn a_plugin_mark_is_named_in_the_row_the_strip_and_the_total_and_never_replaces_another_mark(
+fn a_plugin_mark_is_named_in_the_row_the_header_and_the_total_and_never_replaces_another_mark(
     cx: &mut TestAppContext,
 ) {
     let repository = Repository::new();
@@ -917,7 +933,7 @@ fn a_plugin_mark_is_named_in_the_row_the_strip_and_the_total_and_never_replaces_
         assert!(text.contains("1 file was already covered"), "{text}");
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 5 files reviewed (1 by you, manually · 1 by Example analyzer)")
+            Some("2 of 5 reviewed · 1 by you · 1 by Example analyzer")
         );
         assert_eq!(
             file_row(window, UTIL),
@@ -937,13 +953,31 @@ fn a_plugin_mark_is_named_in_the_row_the_strip_and_the_total_and_never_replaces_
     })
     .unwrap();
 
-    // The strip's line for the selected file says who and when.
+    // The file's header says who and when.
     open_file(cx, handle, CLEAN);
     cx.update_window(handle, |_, window, _| {
-        let line = label_of(window, "proofread-coverage-file").unwrap();
+        let line = label_of(window, "proofread-file-mark/src/clean.rs").unwrap();
         assert!(
             line.starts_with("Reviewed by plugin Example analyzer (plugin, run 1) · 20"),
             "{line}"
+        );
+        // In words, on the collapsed header, as for a mark of the reviewer's.
+        assert!(
+            window
+                .find_all_by_label("Expand src/clean.rs")
+                .iter()
+                .any(|chevron| chevron.visible()),
+            "the analyzer's mark collapses the file"
+        );
+        assert!(
+            window
+                .find_all_by_role(Role::Status)
+                .iter()
+                .any(|status| status.visible()
+                    && status.label().is_some_and(
+                        |label| label.starts_with("Reviewed by plugin Example analyzer")
+                    )),
+            "and the header says who marked it"
         );
     })
     .unwrap();
@@ -951,10 +985,7 @@ fn a_plugin_mark_is_named_in_the_row_the_strip_and_the_total_and_never_replaces_
     // `u` reverses an analyzer's mark like any other.
     press(cx, handle, "u");
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 5 files reviewed (1 by you, manually)")
-        );
+        assert_eq!(total(window).as_deref(), Some("1 of 5 reviewed · 1 by you"));
         assert_eq!(file_row(window, CLEAN), "Added: src/clean.rs");
     })
     .unwrap();
@@ -974,7 +1005,7 @@ fn the_reviewer_reading_a_file_the_analyzer_marked_makes_the_mark_theirs(cx: &mu
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 5 files reviewed (1 by you, manually · 1 by Example analyzer)")
+            Some("2 of 5 reviewed · 1 by you · 1 by Example analyzer")
         );
         assert_eq!(file_row(window, UTIL), "Modified: src/util.rs, reviewed");
     })
@@ -1375,7 +1406,7 @@ fn one_analyzer_failing_leaves_another_analyzers_work_and_the_draft(cx: &mut Tes
         assert_eq!(draft_rows(window).len(), 3);
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 5 files reviewed (2 by Example analyzer)")
+            Some("2 of 5 reviewed · 2 by Example analyzer")
         );
     })
     .unwrap();
@@ -1416,7 +1447,7 @@ fn two_analyzers_each_name_their_own_findings_and_marks(cx: &mut TestAppContext)
         }
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 5 files reviewed (2 by Example analyzer)"),
+            Some("2 of 5 reviewed · 2 by Example analyzer"),
             "a mark another source made is not replaced or doubled"
         );
     })
@@ -1554,7 +1585,7 @@ fn a_rerun_does_not_duplicate_what_the_analyzer_already_contributed(cx: &mut Tes
         assert!(heading.contains("3 private findings"), "{heading}");
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 5 files reviewed (2 by Example analyzer)")
+            Some("2 of 5 reviewed · 2 by Example analyzer")
         );
     })
     .unwrap();
@@ -1707,7 +1738,7 @@ fn findings_attribution_marks_and_the_run_record_survive_a_restart(cx: &mut Test
             );
             assert_eq!(
                 total(window).as_deref(),
-                Some("2 of 5 files reviewed (2 by Example analyzer)")
+                Some("2 of 5 reviewed · 2 by Example analyzer")
             );
             assert!(file_row(window, CLEAN).ends_with(", reviewed by the plugin Example analyzer"));
         })
@@ -1744,7 +1775,7 @@ fn marks_follow_the_update_rules_an_identical_change_stays_and_a_changed_one_nee
         );
         assert_eq!(
             total(window).as_deref(),
-            Some("1 of 5 files reviewed (1 by Example analyzer) · 1 needs another look")
+            Some("1 of 5 reviewed · 1 by Example analyzer · 1 needs another look")
         );
     })
     .unwrap();
@@ -1754,7 +1785,7 @@ fn marks_follow_the_update_rules_an_identical_change_stays_and_a_changed_one_nee
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 5 files reviewed (2 by Example analyzer)")
+            Some("2 of 5 reviewed · 2 by Example analyzer")
         );
     })
     .unwrap();
@@ -1993,7 +2024,7 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
         );
         assert_eq!(
             total(window).as_deref(),
-            Some("1 of 2 files reviewed (1 by Example analyzer)")
+            Some("1 of 2 reviewed · 1 by Example analyzer")
         );
     })
     .unwrap();
@@ -2790,10 +2821,7 @@ fn undo_run_reverses_what_is_still_the_runs_and_keeps_what_the_reviewer_touched_
         assert!(row_with(window, "A TODO was added").is_none());
         assert_eq!(draft_count(window), "Private draft, 1 private finding");
         let total = total(window).unwrap();
-        assert_eq!(
-            total, "1 of 5 files reviewed (1 by you, manually)",
-            "{total}"
-        );
+        assert_eq!(total, "1 of 5 reviewed · 1 by you", "{total}");
         assert!(status(window).unwrap().starts_with(
             "Undid run 1 of Example analyzer: removed 2 findings, removed 1 coverage mark"
         ));
@@ -2963,7 +2991,9 @@ fn undoing_with_coverage_off_removes_the_runs_marks_and_says_exactly_that(cx: &m
     let handle = world.open(cx);
     review_topic(cx, handle, &repository);
     mixed_run(cx, handle);
-    press(cx, handle, "ctrl-alt-m");
+    world.prefer("off");
+    let (mut off, handle) = world.restart(cx);
+    let cx = &mut off;
     inspect(cx, handle, 1);
     preview_undo(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -2989,10 +3019,12 @@ fn undoing_with_coverage_off_removes_the_runs_marks_and_says_exactly_that(cx: &m
     })
     .unwrap();
     press(cx, handle, "escape");
-    press(cx, handle, "ctrl-alt-m");
+    world.prefer("manual");
+    let (mut on, handle) = world.restart(cx);
+    let cx = &mut on;
     cx.update_window(handle, |_, window, _| {
         assert!(
-            total(window).is_some_and(|t| t.starts_with("0 of 5 files reviewed")),
+            total(window).is_some_and(|t| t.starts_with("0 of 5 reviewed")),
             "{:?}",
             total(window)
         );
@@ -3243,7 +3275,6 @@ fn plugin_views_leave_the_diff_its_room_at(
     cx.update_window(handle, |_, window, _| {
         let pane = window.find("proofread-main-area").bounds();
         let slot = window.find("proofread-plugin-slot").bounds();
-        let strip = window.find("proofread-coverage-strip").bounds();
         let diff = window.find("proofread-comparison-region").bounds();
         let body = pane.size.height
             - window
@@ -3258,8 +3289,8 @@ fn plugin_views_leave_the_diff_its_room_at(
             body
         );
         assert!(
-            strip.bottom() <= slot.top() && strip.bottom() <= pane.bottom(),
-            "nothing overlaps the coverage strip at {size:?}: strip {strip:?}, slot {slot:?}"
+            window.try_find("proofread-coverage-strip").is_none(),
+            "no coverage strip takes the diff's room"
         );
         assert!(
             slot.top() >= diff.bottom() - gpui_kit::px(1.),
@@ -3288,10 +3319,8 @@ fn plugin_views_leave_the_diff_its_room_at(
                 .bounds();
             assert!(
                 header.top() >= slot.top() - gpui_kit::px(1.)
-                    && header.bottom() <= slot.bottom() + gpui_kit::px(1.)
-                    && header.top() >= strip.bottom(),
-                "{name}'s header is inside its slot and clear of the coverage strip: \
-                 {header:?} {slot:?} {strip:?}"
+                    && header.bottom() <= slot.bottom() + gpui_kit::px(1.),
+                "{name}'s header is inside its slot: {header:?} {slot:?}"
             );
         }
     })

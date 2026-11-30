@@ -1003,8 +1003,8 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
             "writing a finding does not mark anything reviewed"
         );
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("0 of 3 files reviewed")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("0 of 3 reviewed")
         );
     })
     .expect("the draft");

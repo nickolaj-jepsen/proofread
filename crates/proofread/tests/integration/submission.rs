@@ -443,7 +443,7 @@ fn only_the_selection_is_submitted_at_the_pinned_head_with_its_verdict(cx: &mut 
     } = reviewer(cx, github, None);
     let coverage = cx
         .update_window(handle, |_, window, _| {
-            label_of(window, "proofread-coverage-total")
+            label_of(window, "proofread-files-coverage")
         })
         .unwrap();
 
@@ -608,7 +608,7 @@ fn only_the_selection_is_submitted_at_the_pinned_head_with_its_verdict(cx: &mut 
             Some("Private draft, 2 private findings")
         );
         assert_eq!(
-            label_of(window, "proofread-coverage-total"),
+            label_of(window, "proofread-files-coverage"),
             coverage,
             "submitting changes no coverage mark"
         );
@@ -693,7 +693,7 @@ fn each_verdict_is_submitted_on_its_own_and_comment_and_request_changes_need_a_s
     } = reviewer(cx, github, None);
     let coverage = cx
         .update_window(handle, |_, window, _| {
-            label_of(window, "proofread-coverage-total")
+            label_of(window, "proofread-files-coverage")
         })
         .unwrap();
 
@@ -789,7 +789,7 @@ fn each_verdict_is_submitted_on_its_own_and_comment_and_request_changes_need_a_s
     assert_eq!(github.writes().len(), 3);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-coverage-total"),
+            label_of(window, "proofread-files-coverage"),
             coverage,
             "a verdict marks no file reviewed and unmarks none"
         );
@@ -2567,12 +2567,12 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     let (coverage, position) = cx
         .update_window(handle, |_, window, _| {
             (
-                label_of(window, "proofread-coverage-total").expect("coverage is shown"),
+                label_of(window, "proofread-files-coverage").expect("coverage is shown"),
                 reading_position(window),
             )
         })
         .unwrap();
-    assert!(coverage.contains("1 by you, manually"), "{coverage}");
+    assert!(coverage.contains("1 by you"), "{coverage}");
     assert_eq!(position.0.as_deref(), Some("File 2 of 2"), "{position:?}");
     let second_change = position.1.clone().expect("a change position");
     assert!(second_change.contains('2'), "{second_change}");
@@ -2639,7 +2639,7 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
             "the same file and change"
         );
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
+            label_of(window, "proofread-files-coverage").as_deref(),
             Some(coverage.as_str())
         );
     })

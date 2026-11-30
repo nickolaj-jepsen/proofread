@@ -21,6 +21,26 @@ use gpui_kit::{
 use proofread::{ExtensionSources, StateStore};
 use tempfile::TempDir;
 
+/// Run a scenario twice, once reading one file at a time and once in the one
+/// scroll of every file: the rules the two share are tested in both.
+macro_rules! in_both_scrolls {
+    ($scenario:ident) => {
+        mod $scenario {
+            use super::*;
+
+            #[gpui_kit::test]
+            fn one_file_at_a_time(cx: &mut TestAppContext) {
+                $scenario(cx, Scroll::Single);
+            }
+
+            #[gpui_kit::test]
+            fn in_one_scroll(cx: &mut TestAppContext) {
+                $scenario(cx, Scroll::Continuous);
+            }
+        }
+    };
+}
+
 const LIB_BEFORE: &str = "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\nfn five() {}\n";
 const LIB_AFTER: &str =
     "fn one() {}\nfn two() {}\nfn three() -> u8 { 3 }\nfn four() {}\nfn five() {}\nfn six() {}\n";
@@ -153,6 +173,26 @@ impl Data {
         Self {
             dir: TempDir::new().expect("a temporary state directory"),
         }
+    }
+
+    /// A state directory whose preferences document says how coverage is
+    /// collected, as a reviewer writes it by hand before opening the window.
+    fn preferring(mode: &str) -> Self {
+        let data = Self::new();
+        data.prefer(mode);
+        data
+    }
+
+    /// Write the preferences document: the next window opened on this directory
+    /// reads it.
+    fn prefer(&self, mode: &str) {
+        let directory = self.dir.path().join("state");
+        std::fs::create_dir_all(&directory).expect("the state directory");
+        std::fs::write(
+            directory.join("preferences.json"),
+            format!("{{\"version\": 1, \"coverage\": \"{mode}\"}}"),
+        )
+        .expect("write the preferences document");
     }
 
     fn open(&self, cx: &mut TestAppContext) -> AnyWindowHandle {
@@ -390,20 +430,102 @@ fn a_reviewer_marks_a_file_reviewed_and_moves_on_with_one_key(cx: &mut TestAppCo
             Some(RENAMED),
             "the next file is on show"
         );
-        assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("1 of 3 files reviewed (1 by you, manually)")
-        );
+        assert_eq!(total(window).as_deref(), Some("1 of 3 reviewed · 1 by you"));
     })
     .expect("observe");
 }
 
-fn total(window: &Window) -> Option<String> {
-    label_of(window, "proofread-coverage-total")
+/// Scroll the diff by the wheel: positive reads on, negative goes back.
+fn wheel(cx: &mut TestAppContext, handle: AnyWindowHandle, pixels: f32) {
+    cx.update_window(handle, |_, window, cx| {
+        window.scroll(
+            "diff-body",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-pixels))),
+            cx,
+        );
+    })
+    .expect("scroll the diff");
+    settle_frames(cx, handle);
 }
 
-fn file_state(window: &Window) -> Option<String> {
-    label_of(window, "proofread-coverage-file")
+/// The top edge of the diff's scroll.
+fn scroll_top(window: &Window) -> gpui_kit::Pixels {
+    window.find("diff-body").bounds().top()
+}
+
+/// The top edge of the header of the file at `path`, whether it is open or
+/// collapsed.
+fn header_top(window: &Window, path: &str) -> Option<gpui_kit::Pixels> {
+    [format!("Collapse {path}"), format!("Expand {path}")]
+        .iter()
+        .find_map(|label| {
+            window
+                .find_all_by_label(label)
+                .first()
+                .map(|h| h.bounds().top())
+        })
+}
+
+#[gpui_kit::test]
+fn marking_a_file_collapses_it_in_the_scroll_and_brings_the_next_unreviewed_file_to_the_top(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, LIB);
+    cx.update_window(handle, |_, window, _| {
+        assert!(is_open(window, "src/lib.rs"), "a file to read is open");
+    })
+    .expect("open before it is marked");
+    // The list's order is the diff's: assets first, then the rename, then lib.
+    open_file(cx, handle, BINARY);
+
+    press(cx, handle, "r");
+    settle_frames(cx, handle);
+
+    cx.update_window(handle, |_, window, _| {
+        assert!(is_open(window, "src/lib.rs"), "the others are still open");
+        let top = header_top(window, "moved.txt").expect("the next file's header");
+        assert!(
+            (top - scroll_top(window)).abs() < gpui_kit::px(16.),
+            "the next file that is not reviewed is at the top: {top:?} in {:?}",
+            window.find("diff-body").bounds()
+        );
+    })
+    .expect("moved on");
+    // Looking back up, the marked file is its header alone and the scroll is
+    // shorter by what it held.
+    wheel(cx, handle, -40.);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            is_collapsed(window, "assets/logo.bin"),
+            "the marked file is its header alone"
+        );
+    })
+    .expect("collapsed");
+}
+
+fn total(window: &Window) -> Option<String> {
+    label_of(window, "proofread-files-coverage")
+}
+
+/// What the header of the file at `path` says of its mark, in full.
+fn file_state(window: &Window, path: &str) -> Option<String> {
+    window
+        .try_find(format!("proofread-file-mark/{path}"))
+        .and_then(|element| element.label().map(str::to_owned))
+}
+
+/// Whether the diff shows the file at `path` as its header alone.
+fn is_collapsed(window: &Window, path: &str) -> bool {
+    sees(window, &format!("Expand {path}"))
+}
+
+/// Whether the diff shows the file at `path` open.
+fn is_open(window: &Window, path: &str) -> bool {
+    sees(window, &format!("Collapse {path}"))
 }
 
 /// Mark `row` reviewed with the keyboard from the list, then come back to it.
@@ -428,52 +550,105 @@ fn a_reviewed_file_is_unmarked_without_moving_and_marking_twice_adds_nothing(
     let data = Data::new();
     let handle = data.open(cx);
     review_topic(cx, handle, &fixture);
-    mark_row(cx, handle, BINARY);
+    mark_row(cx, handle, LIB);
     // Back on the file that was marked: marking it again adds nothing, and the
     // reviewer is moved on as before.
-    open_file(cx, handle, &reviewed(BINARY));
+    open_file(cx, handle, &reviewed(LIB));
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 3 files reviewed (1 by you, manually)")
-        );
-        assert_eq!(selected_row(window).as_deref(), Some(RENAMED));
+        assert_eq!(total(window).as_deref(), Some("1 of 3 reviewed · 1 by you"));
+        assert!(is_collapsed(window, "src/lib.rs"));
     })
     .expect("marking twice");
 
-    open_file(cx, handle, &reviewed(BINARY));
+    open_file(cx, handle, &reviewed(LIB));
     press(cx, handle, "u");
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(total(window).as_deref(), Some("0 of 3 files reviewed"));
+        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
         assert_eq!(
             selected_row(window).as_deref(),
-            Some(BINARY),
+            Some(LIB),
             "unmarking does not move"
         );
-        assert!(!sees(window, &reviewed(BINARY)));
+        assert!(!sees(window, &reviewed(LIB)));
+        assert!(
+            is_open(window, "src/lib.rs"),
+            "an unreviewed file is open to read again"
+        );
     })
     .expect("unmarked");
 }
 
 #[gpui_kit::test]
-fn the_pointer_marks_and_unmarks_from_the_coverage_strip(cx: &mut TestAppContext) {
+fn the_pointer_marks_with_the_reviewed_control_of_a_header_and_a_collapsed_header_opens_without_unmarking(
+    cx: &mut TestAppContext,
+) {
     let fixture = fixture();
     let data = Data::new();
     let handle = data.open(cx);
     review_topic(cx, handle, &fixture);
-    open_file(cx, handle, BINARY);
-    click_id(cx, handle, "proofread-mark-reviewed");
     cx.update_window(handle, |_, window, _| {
-        assert!(sees(window, &reviewed(BINARY)));
-        assert_eq!(selected_row(window).as_deref(), Some(RENAMED));
+        let control = window.find("proofread-file-reviewed/src/lib.rs");
+        assert_eq!(control.label(), Some("Reviewed"));
+        assert_eq!(control.checked(), Some(false));
     })
-    .expect("marked by pointer");
-    open_file(cx, handle, &reviewed(BINARY));
-    click_id(cx, handle, "proofread-unmark-reviewed");
+    .expect("each header has the control");
+    click_id(cx, handle, "proofread-file-reviewed/src/lib.rs");
+    settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert!(!sees(window, &reviewed(BINARY)));
-        assert_eq!(selected_row(window).as_deref(), Some(BINARY));
+        assert!(sees(window, &reviewed(LIB)), "marked by pointer");
+        assert!(is_collapsed(window, "src/lib.rs"));
+        assert_eq!(
+            window.find("proofread-file-reviewed/src/lib.rs").checked(),
+            Some(true)
+        );
+        assert_eq!(
+            window
+                .find("proofread-file-mark/src/lib.rs")
+                .label()
+                .map(|l| l.starts_with("Reviewed by you")),
+            Some(true),
+            "the collapsed header says who marked it"
+        );
+        assert_eq!(
+            window.find("proofread-file-path/src/lib.rs").label(),
+            Some("src/lib.rs"),
+            "and still has its path"
+        );
+        assert!(
+            window
+                .try_find("proofread-file-counts/src/lib.rs")
+                .is_some(),
+            "and its counts"
+        );
+    })
+    .expect("collapsed with its mark");
+
+    // Opening it again, with the header's own chevron, keeps the mark.
+    cx.update_window(handle, |_, window, cx| {
+        let chevron = window
+            .find_all_by_label("Expand src/lib.rs")
+            .into_iter()
+            .find(|element| element.visible())
+            .expect("the header's own control");
+        click_element(window, &chevron, cx);
+    })
+    .expect("open it");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(is_open(window, "src/lib.rs"), "opened by hand");
+        assert!(sees(window, &reviewed(LIB)), "the mark stays");
+        assert_eq!(total(window).as_deref(), Some("1 of 3 reviewed · 1 by you"));
+    })
+    .expect("opened without unmarking");
+
+    // The control unmarks it.
+    click_id(cx, handle, "proofread-file-reviewed/src/lib.rs");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(!sees(window, &reviewed(LIB)));
+        assert!(is_open(window, "src/lib.rs"));
+        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
     })
     .expect("unmarked by pointer");
 }
@@ -489,13 +664,10 @@ fn the_key_works_from_the_diff_and_the_commands_are_named_where_a_reviewer_looks
     open_file(cx, handle, LIB);
     press(cx, handle, "enter");
     cx.update_window(handle, |_, window, _| {
-        let button = window.find("proofread-mark-reviewed");
-        assert_eq!(
-            button.label(),
-            Some("Mark this file reviewed and go to the next file")
-        );
+        let control = window.find("proofread-file-reviewed/src/lib.rs");
+        assert_eq!(control.label(), Some("Reviewed"));
     })
-    .expect("the commands are named");
+    .expect("the command is named in the header");
     // LIB is the last file: the diff holds the keyboard, the mark is made, the
     // list is not wrapped, and the reviewer is told.
     press(cx, handle, "r");
@@ -509,8 +681,111 @@ fn the_key_works_from_the_diff_and_the_commands_are_named_where_a_reviewer_looks
                 && notice.contains("does not wrap"),
             "{notice}"
         );
+        assert!(
+            is_collapsed(window, "src/lib.rs"),
+            "the last file collapses too, and the notice is at its header"
+        );
     })
     .expect("the end of the list is stated");
+}
+
+#[gpui_kit::test]
+fn a_collapsed_last_file_still_has_the_room_that_lets_it_reach_the_top(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    mark_row(cx, handle, LIB);
+    settle_frames(cx, handle);
+    // The reviewer is on the last file, which is now its header alone.
+    cx.update_window(handle, |_, window, _| {
+        assert!(is_collapsed(window, "src/lib.rs"));
+        assert!(
+            sees(window, "End of the review"),
+            "the room under the last file is still there, and says what it is"
+        );
+        let header = header_top(window, "src/lib.rs").expect("the last file's header");
+        assert!(
+            (header - scroll_top(window)).abs() < gpui_kit::px(16.),
+            "the last file is at the top of the scroll: {header:?} in {:?}",
+            window.find("diff-body").bounds()
+        );
+    })
+    .expect("a collapsed last file at the top");
+    // Opened by hand, it is the same: the end of its diff and the room under it.
+    cx.update_window(handle, |_, window, cx| {
+        let chevron = window
+            .find_all_by_label("Expand src/lib.rs")
+            .into_iter()
+            .find(|element| element.visible())
+            .expect("the header's own control");
+        click_element(window, &chevron, cx);
+    })
+    .expect("open it");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(is_open(window, "src/lib.rs"));
+        assert!(sees(window, "End of the diff of src/lib.rs"));
+        assert!(sees(window, "End of the review"));
+    })
+    .expect("open again");
+}
+
+#[gpui_kit::test]
+fn scrolling_to_a_finding_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, LIB);
+    press(cx, handle, "enter");
+    press(cx, handle, "ctrl-alt-l");
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-alt-l", cx);
+    })
+    .expect("open the editor");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("A line of the library", cx);
+        window.press("ctrl-enter", cx);
+    })
+    .expect("save the finding");
+    settle_frames(cx, handle);
+    open_file(cx, handle, "Modified: src/lib.rs, 1 private finding");
+    press(cx, handle, "r");
+    cx.update_window(handle, |_, window, _| {
+        assert!(is_collapsed(window, "src/lib.rs"), "marked, so collapsed");
+    })
+    .expect("collapsed");
+
+    // The draft leads to the finding where it was written.
+    press(cx, handle, "ctrl-alt-d");
+    click_id(cx, handle, "proofread-draft-go/finding-1");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            sees(window, "End of the diff of src/lib.rs") && !is_collapsed(window, "src/lib.rs"),
+            "the file opened, its lines on screen"
+        );
+        assert!(
+            sees_part(window, "A line of the library"),
+            "and the finding is on screen"
+        );
+        assert_eq!(
+            total(window).as_deref(),
+            Some("1 of 3 reviewed · 1 by you"),
+            "the mark stays"
+        );
+        assert!(
+            sees(window, "Modified: src/lib.rs, 1 private finding, reviewed"),
+            "{:#?}",
+            rows(window)
+        );
+    })
+    .expect("opened, still reviewed");
 }
 
 #[gpui_kit::test]
@@ -541,10 +816,18 @@ fn who_marked_a_file_and_when_can_be_read_without_a_pointer(cx: &mut TestAppCont
     mark_row(cx, handle, BINARY);
     open_file(cx, handle, &reviewed(BINARY));
     cx.update_window(handle, |_, window, _| {
-        let state = file_state(window).expect("the selected file says its state");
+        let state =
+            file_state(window, "assets/logo.bin").expect("the file's header says its state");
         assert!(
             state.starts_with("Reviewed by you, manually · 20") && state.ends_with(" UTC"),
             "{state}"
+        );
+        assert_eq!(
+            window
+                .find("proofread-file-mark/assets/logo.bin")
+                .label()
+                .map(|label| label.starts_with("Reviewed by you")),
+            Some(true)
         );
         let labels = visible_labels(window);
         assert!(
@@ -569,8 +852,6 @@ fn who_marked_a_file_and_when_can_be_read_without_a_pointer(cx: &mut TestAppCont
                 "{label}"
             );
         }
-        let label = label_of(window, "proofread-coverage-label").unwrap_or_default();
-        assert!(label.contains("not approval"), "{label}");
     })
     .expect("attribution");
 }
@@ -592,9 +873,7 @@ fn write_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) 
 }
 
 #[gpui_kit::test]
-fn the_files_footer_totals_the_reviewed_files_with_who_marked_them_and_is_gone_when_off(
-    cx: &mut TestAppContext,
-) {
+fn the_files_footer_totals_the_reviewed_files_with_who_marked_them(cx: &mut TestAppContext) {
     let fixture = fixture();
     let data = Data::new();
     let handle = data.open(cx);
@@ -603,6 +882,10 @@ fn the_files_footer_totals_the_reviewed_files_with_who_marked_them_and_is_gone_w
         assert_eq!(
             label_of(window, "proofread-files-coverage").as_deref(),
             Some("0 of 3 reviewed")
+        );
+        assert!(
+            window.try_find("proofread-coverage-strip").is_none(),
+            "the diff starts under the header: no strip with a second total"
         );
     })
     .expect("nothing reviewed yet");
@@ -618,18 +901,6 @@ fn the_files_footer_totals_the_reviewed_files_with_who_marked_them_and_is_gone_w
         );
     })
     .expect("the footer after a mark");
-    click_id(cx, handle, "proofread-coverage-off");
-    cx.update_window(handle, |_, window, _| {
-        assert!(
-            window.try_find("proofread-files-coverage").is_none(),
-            "with coverage Off there is no footer"
-        );
-        assert!(
-            !sees_part(window, "Reviewed by you, manually") && !sees_part(window, "Not reviewed"),
-            "and no marks"
-        );
-    })
-    .expect("the footer with coverage off");
 }
 
 #[gpui_kit::test]
@@ -645,11 +916,11 @@ fn reading_stepping_and_writing_findings_never_mark_a_file(cx: &mut TestAppConte
         press(cx, handle, key);
     }
     write_finding(cx, handle, "A question about this file.");
-    for key in ["ctrl-alt-d", "escape", "ctrl-alt-m", "ctrl-alt-m"] {
+    for key in ["ctrl-alt-d", "escape"] {
         press(cx, handle, key);
     }
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(total(window).as_deref(), Some("0 of 3 files reviewed"));
+        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
         assert!(sees_part(window, "A question about this file."));
         assert!(
             !visible_labels(window)
@@ -665,86 +936,7 @@ fn reading_stepping_and_writing_findings_never_mark_a_file(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn off_hides_coverage_keeps_every_mark_and_finding_and_collects_nothing(cx: &mut TestAppContext) {
-    let fixture = fixture();
-    let data = Data::new();
-    let handle = data.open(cx);
-    review_topic(cx, handle, &fixture);
-    mark_row(cx, handle, BINARY);
-    open_file(cx, handle, LIB);
-    write_finding(cx, handle, "Keep me.");
-    let lib = "Modified: src/lib.rs, 1 private finding";
-    let first_state = {
-        open_file(cx, handle, &reviewed(BINARY));
-        cx.update_window(handle, |_, window, _| file_state(window))
-            .expect("state")
-    };
-
-    click_id(cx, handle, "proofread-coverage-off");
-    cx.update_window(handle, |_, window, _| {
-        assert!(total(window).is_none(), "no counter");
-        assert!(window.try_find("proofread-mark-reviewed").is_none());
-        assert!(window.try_find("proofread-unmark-reviewed").is_none());
-        assert!(
-            window
-                .try_find("proofread-file-coverage/assets/logo.bin")
-                .is_none(),
-            "no row marks"
-        );
-        assert!(!sees(window, &reviewed(BINARY)));
-        assert!(label_of(window, "proofread-coverage-off-note").is_some());
-        let keys = label_of(window, "proofread-keys-hint").unwrap_or_default();
-        assert!(
-            !keys.contains("mark reviewed") && !keys.contains("unmark"),
-            "{keys}"
-        );
-        let list = label_of(window, "proofread-files-hint").unwrap_or_default();
-        assert!(!list.contains("mark reviewed"), "{list}");
-    })
-    .expect("off hides coverage");
-
-    // The keys do nothing while it is off, wherever the keyboard is.
-    open_file(cx, handle, lib);
-    let before = cx
-        .update_window(handle, |_, window, _| selected_row(window))
-        .expect("row");
-    press(cx, handle, "r");
-    press(cx, handle, "u");
-    press(cx, handle, "enter");
-    press(cx, handle, "r");
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(selected_row(window), before, "r does not move on while off");
-    })
-    .expect("r does nothing");
-
-    assert_eq!(data.drafts().len(), 1, "the finding is still on disk");
-    assert_eq!(data.coverage_files().len(), 1, "and so is the mark");
-    click_id(cx, handle, "proofread-coverage-manual");
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 3 files reviewed (1 by you, manually)")
-        );
-        assert!(sees(window, &reviewed(BINARY)), "the earlier mark is back");
-        assert!(
-            sees_part(window, "Keep me."),
-            "the finding was never touched"
-        );
-    })
-    .expect("manual again");
-    open_file(cx, handle, &reviewed(BINARY));
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            file_state(window),
-            first_state,
-            "who and when are as they were"
-        );
-    })
-    .expect("attribution unchanged");
-}
-
-#[gpui_kit::test]
-fn marks_and_the_mode_are_there_after_a_restart_and_the_mode_follows_the_reviewer(
+fn off_shows_no_mark_total_control_or_collapse_offers_no_keys_and_erases_nothing(
     cx: &mut TestAppContext,
 ) {
     let fixture = fixture();
@@ -752,28 +944,132 @@ fn marks_and_the_mode_are_there_after_a_restart_and_the_mode_follows_the_reviewe
     let handle = data.open(cx);
     review_topic(cx, handle, &fixture);
     mark_row(cx, handle, BINARY);
-    mark_row(cx, handle, RENAMED);
+    mark_row(cx, handle, LIB);
+    open_file(cx, handle, RENAMED);
+    write_finding(cx, handle, "Keep me.");
+    let first_state = {
+        open_file(cx, handle, &reviewed(BINARY));
+        cx.update_window(handle, |_, window, _| file_state(window, "assets/logo.bin"))
+            .expect("state")
+    };
+    cx.update_window(handle, |_, window, _| {
+        assert!(is_collapsed(window, "src/lib.rs"), "reviewed, so collapsed");
+    })
+    .expect("collapsed while Manual");
+
+    // The reviewer sets Off in the preferences document and starts again.
+    data.prefer("off");
+    let (mut off, reopened) = reopen_topic(cx, &data);
+    off.update_window(reopened, |_, window, _| {
+        assert!(total(window).is_none(), "no total");
+        assert!(
+            window
+                .try_find("proofread-file-reviewed/src/lib.rs")
+                .is_none()
+                && window.try_find("proofread-file-mark/src/lib.rs").is_none(),
+            "no Reviewed control or mark in a header"
+        );
+        assert!(!sees(window, &reviewed(BINARY)), "no row marks");
+        assert!(!sees_part(window, "Not reviewed"));
+        assert!(
+            is_open(window, "src/lib.rs") && is_open(window, "moved.txt"),
+            "nothing is collapsed"
+        );
+        assert!(window.try_find("proofread-coverage-strip").is_none());
+    })
+    .expect("off hides coverage");
+
+    // The keys are not offered and do nothing, wherever the keyboard is.
+    off.update_window(reopened, |_, window, cx| {
+        for key in ["mark-reviewed", "unreview"] {
+            let label = support::command_label(window, cx, "reviewed", key);
+            assert!(
+                label
+                    .as_deref()
+                    .is_none_or(|label| label.contains("Coverage is off")),
+                "{key} is not offered: {label:?}"
+            );
+        }
+    })
+    .expect("the commands say why");
+    open_file(&mut off, reopened, LIB);
+    let before = off
+        .update_window(reopened, |_, window, _| selected_row(window))
+        .expect("row");
+    press(&mut off, reopened, "r");
+    press(&mut off, reopened, "u");
+    press(&mut off, reopened, "enter");
+    press(&mut off, reopened, "r");
+    off.update_window(reopened, |_, window, _| {
+        assert_eq!(selected_row(window), before, "r does not move on while off");
+        assert!(is_open(window, "src/lib.rs"));
+    })
+    .expect("r does nothing");
+    assert_eq!(data.drafts().len(), 1, "the finding is still on disk");
+    assert_eq!(data.coverage_files().len(), 1, "and so is the mark");
+    let marks = coverage_text(&data);
+
+    // Back to Manual: the marks were never erased, and they collapse again.
+    data.prefer("manual");
+    let (mut manual, again) = reopen_topic(&mut off, &data);
+    manual
+        .update_window(again, |_, window, _| {
+            assert_eq!(total(window).as_deref(), Some("2 of 3 reviewed · 2 by you"));
+            assert!(sees(window, &reviewed(BINARY)), "the earlier mark is back");
+            assert!(is_collapsed(window, "src/lib.rs"), "and it is collapsed");
+        })
+        .expect("manual again");
+    wheel(&mut manual, again, -400.);
+    manual
+        .update_window(again, |_, window, _| {
+            assert!(
+                sees_part(window, "private finding"),
+                "the finding was never touched"
+            );
+            assert_eq!(
+                file_state(window, "assets/logo.bin"),
+                first_state,
+                "who and when are as they were"
+            );
+        })
+        .expect("the earlier marks, as they were");
+    assert_eq!(coverage_text(&data), marks, "nothing was rewritten");
+}
+
+#[gpui_kit::test]
+fn marks_are_there_after_a_restart_collapsed_and_the_mode_is_the_documents(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    mark_row(cx, handle, BINARY);
+    mark_row(cx, handle, LIB);
     assert_eq!(data.coverage_files().len(), 1);
 
-    let mut restarted = cx.new_app();
-    let reopened = data.open(&mut restarted);
-    settle_until(&mut restarted, reopened, |window, _| {
-        support::can_compare(window)
-    });
-    compare(&mut restarted, reopened, "main", "topic");
+    let (mut restarted, reopened) = reopen_topic(cx, &data);
     restarted
         .update_window(reopened, |_, window, _| {
             assert!(sees(window, &reviewed(BINARY)));
-            assert!(sees(window, &reviewed(RENAMED)));
-            assert_eq!(
-                total(window).as_deref(),
-                Some("2 of 3 files reviewed (2 by you, manually)")
+            assert!(sees(window, &reviewed(LIB)));
+            assert_eq!(total(window).as_deref(), Some("2 of 3 reviewed · 2 by you"));
+            assert!(
+                is_collapsed(window, "src/lib.rs"),
+                "what was reviewed is collapsed again, where the reviewer was"
             );
         })
         .expect("the marks are restored");
-    // Off, chosen here, applies to a different review of the same repository
-    // after another restart.
-    click_id(&mut restarted, reopened, "proofread-coverage-off");
+    wheel(&mut restarted, reopened, -400.);
+    restarted
+        .update_window(reopened, |_, window, _| {
+            assert!(is_collapsed(window, "assets/logo.bin"));
+            assert!(is_open(window, "moved.txt"), "and what is not is open");
+        })
+        .expect("the marks are restored");
+    // Off, written in the document, applies to a different review of the same
+    // repository.
+    data.prefer("off");
     let mut third = restarted.new_app();
     let again = data.open(&mut third);
     settle_until(&mut third, again, |window, _| support::can_compare(window));
@@ -781,15 +1077,18 @@ fn marks_and_the_mode_are_there_after_a_restart_and_the_mode_follows_the_reviewe
     third
         .update_window(again, |_, window, _| {
             assert!(total(window).is_none(), "Off applies to another review too");
-            assert!(label_of(window, "proofread-coverage-off-note").is_some());
         })
-        .expect("mode survives");
-    click_id(&mut third, again, "proofread-coverage-manual");
-    third
-        .update_window(again, |_, window, _| {
+        .expect("mode follows the document");
+    data.prefer("manual");
+    let mut fourth = third.new_app();
+    let last = data.open(&mut fourth);
+    settle_until(&mut fourth, last, |window, _| support::can_compare(window));
+    compare(&mut fourth, last, "main", "extra");
+    fourth
+        .update_window(last, |_, window, _| {
             assert_eq!(
                 total(window).as_deref(),
-                Some("0 of 1 file reviewed"),
+                Some("0 of 1 reviewed"),
                 "a different review has its own marks"
             );
         })
@@ -797,23 +1096,132 @@ fn marks_and_the_mode_are_there_after_a_restart_and_the_mode_follows_the_reviewe
 }
 
 #[gpui_kit::test]
-fn manual_is_the_default_when_nothing_was_chosen(cx: &mut TestAppContext) {
+fn manual_is_the_default_when_nothing_was_chosen_and_the_review_has_no_mode_control(
+    cx: &mut TestAppContext,
+) {
     let fixture = fixture();
     let data = Data::new();
     let handle = data.open(cx);
     review_topic(cx, handle, &fixture);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-coverage-manual").label(),
-            Some("Coverage is Manual: you mark each file reviewed yourself")
+        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
+        assert!(
+            window
+                .try_find("proofread-file-reviewed/src/lib.rs")
+                .is_some(),
+            "marks are collected by hand"
         );
-        assert_eq!(
-            window.find("proofread-coverage-off").label(),
-            Some("Switch coverage off")
-        );
-        assert_eq!(total(window).as_deref(), Some("0 of 3 files reviewed"));
+        for id in [
+            "proofread-coverage-manual",
+            "proofread-coverage-automatic",
+            "proofread-coverage-off",
+            "proofread-coverage-strip",
+        ] {
+            assert!(
+                window.try_find(id).is_none(),
+                "{id} is gone from the review"
+            );
+        }
     })
     .expect("manual");
+    // Manual does not mark by reading: scrolling to the end of everything
+    // leaves every file as it was.
+    press(cx, handle, "end");
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
+    })
+    .expect("nothing is marked by reading");
+}
+
+#[gpui_kit::test]
+fn r_and_u_are_letters_in_a_text_field_and_keys_everywhere_else(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    open_file(cx, handle, LIB);
+    // In the name filter, `r` and `u` are the letters typed.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-file-name-filter", cx);
+        window.input("ruru", cx);
+        window.render_frame(cx);
+    })
+    .expect("type in the name filter");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            total(window).as_deref(),
+            Some("0 of 3 reviewed"),
+            "nothing was marked by typing"
+        );
+        assert!(is_open(window, "src/lib.rs"));
+        let field = window.find("proofread-file-name-filter");
+        assert!(
+            field.value().is_some_and(|text| text == "ruru"),
+            "the letters went into the field: {:?}",
+            field.value()
+        );
+    })
+    .expect("letters in the field");
+    // The same letters, from the diff, are the commands.
+    cx.update_window(handle, |_, window, cx| {
+        for _ in 0..4 {
+            window.press("backspace", cx);
+        }
+        window.render_frame(cx);
+    })
+    .expect("clear the filter");
+    cx.run_until_parked();
+    open_file(cx, handle, LIB);
+    press(cx, handle, "enter");
+    press(cx, handle, "r");
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees(window, &reviewed(LIB)), "r marks from the diff");
+        assert!(is_collapsed(window, "src/lib.rs"));
+    })
+    .expect("marked from the diff");
+    press(cx, handle, "u");
+    cx.update_window(handle, |_, window, _| {
+        assert!(!sees(window, &reviewed(LIB)), "u unmarks from the diff");
+        assert!(is_open(window, "src/lib.rs"));
+    })
+    .expect("unmarked from the diff");
+}
+
+#[gpui_kit::test]
+fn the_old_toggle_key_does_nothing_and_no_command_switches_coverage(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let data = Data::new();
+    let handle = data.open(cx);
+    review_topic(cx, handle, &fixture);
+    mark_row(cx, handle, LIB);
+    for _ in 0..2 {
+        press(cx, handle, "ctrl-alt-m");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                total(window).as_deref(),
+                Some("1 of 3 reviewed · 1 by you"),
+                "coverage is neither switched off nor changed"
+            );
+            assert!(sees(window, &reviewed(LIB)));
+            assert!(
+                window
+                    .try_find("proofread-file-reviewed/src/lib.rs")
+                    .is_some(),
+                "the controls are still there"
+            );
+        })
+        .expect("the key did nothing");
+    }
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            support::command_label(window, cx, "switch coverage", "switch-coverage").is_none(),
+            "the palette has no row that switches coverage"
+        );
+    })
+    .expect("the registry has no such command");
 }
 
 /// Commit on `topic`, on top of what it has, with `lib` as the library file.
@@ -858,6 +1266,7 @@ fn reopen_topic(cx: &mut TestAppContext, data: &Data) -> (TestAppContext, AnyWin
         support::can_compare(window)
     });
     compare(&mut restarted, handle, "main", "topic");
+    settle_frames(&mut restarted, handle);
     (restarted, handle)
 }
 
@@ -877,10 +1286,7 @@ fn a_new_commit_with_the_same_changes_keeps_every_mark(cx: &mut TestAppContext) 
     let (mut restarted, reopened) = reopen_topic(cx, &data);
     restarted
         .update_window(reopened, |_, window, _| {
-            assert_eq!(
-                total(window).as_deref(),
-                Some("3 of 3 files reviewed (3 by you, manually)")
-            );
+            assert_eq!(total(window).as_deref(), Some("3 of 3 reviewed · 3 by you"));
         })
         .expect("marks carried by identical changes");
 }
@@ -903,7 +1309,7 @@ fn a_mark_never_covers_a_change_that_differs_and_is_not_deleted(cx: &mut TestApp
         .update_window(reopened, |_, window, _| {
             assert_eq!(
                 total(window).as_deref(),
-                Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look")
+                Some("2 of 3 reviewed · 2 by you · 1 needs another look")
             );
             assert!(
                 sees(window, &earlier),
@@ -931,10 +1337,7 @@ fn a_mark_never_covers_a_change_that_differs_and_is_not_deleted(cx: &mut TestApp
     press(&mut restarted, reopened, "r");
     restarted
         .update_window(reopened, |_, window, _| {
-            assert_eq!(
-                total(window).as_deref(),
-                Some("3 of 3 files reviewed (3 by you, manually)")
-            );
+            assert_eq!(total(window).as_deref(), Some("3 of 3 reviewed · 3 by you"));
         })
         .expect("marked again");
     assert_eq!(
@@ -959,7 +1362,7 @@ fn the_same_branch_names_in_two_repositories_have_separate_marks(cx: &mut TestAp
     compare(&mut restarted, reopened, "main", "topic");
     restarted
         .update_window(reopened, |_, window, _| {
-            assert_eq!(total(window).as_deref(), Some("0 of 3 files reviewed"));
+            assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
         })
         .expect("the other repository's review has no marks");
     assert_eq!(data.coverage_files().len(), 1);
@@ -980,7 +1383,7 @@ fn a_mark_that_cannot_be_saved_says_so_and_is_not_shown_as_kept(cx: &mut TestApp
         let notice = label_of(window, "proofread-coverage-notice").unwrap_or_default();
         assert!(notice.contains("could not be saved"), "{notice}");
         assert!(!sees(window, &reviewed(BINARY)));
-        assert_eq!(total(window).as_deref(), Some("0 of 3 files reviewed"));
+        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
         assert_eq!(
             selected_row(window).as_deref(),
             Some(BINARY),
@@ -1002,27 +1405,25 @@ fn the_coverage_commands_are_reachable_at_the_smallest_window_and_by_tab(cx: &mu
         window.render_frame(cx);
         window.render_frame(cx);
         let viewport = window.viewport_size();
-        for id in [
-            "proofread-coverage-manual",
-            "proofread-coverage-off",
-            "proofread-mark-reviewed",
-        ] {
-            let bounds = window.find(id).bounds();
-            assert!(
-                bounds.right() <= viewport.width && bounds.bottom() <= viewport.height,
-                "{id} is inside the minimum window: {bounds:?}"
-            );
-        }
-        tab_to(window, cx, "proofread-mark-reviewed");
-        window.press("enter", cx);
+        let id = "proofread-file-reviewed/assets/logo.bin";
+        let bounds = window.find(id).bounds();
+        assert!(
+            bounds.right() <= viewport.width && bounds.bottom() <= viewport.height,
+            "{id} is inside the minimum window: {bounds:?}"
+        );
+        tab_to(window, cx, "proofread-file-reviewed/assets/logo.bin");
+        window.press("space", cx);
     })
     .expect("reach the control with the keyboard");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 3 files reviewed (1 by you, manually)")
+        // The list is not beside the diff at this width, so the total is not
+        // on screen; the notice at the next file's header says what was done.
+        let notice = label_of(window, "proofread-coverage-notice").unwrap_or_default();
+        assert!(
+            notice.starts_with("Marked assets/logo.bin reviewed."),
+            "{notice}"
         );
     })
     .expect("the keyboard marked it");
@@ -1103,10 +1504,7 @@ fn coverage_of_a_pull_request_is_private_and_comes_back_after_a_restart(cx: &mut
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
         assert!(sees(window, &reviewed(LIB)));
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 1 file reviewed (1 by you, manually)")
-        );
+        assert_eq!(total(window).as_deref(), Some("1 of 1 reviewed · 1 by you"));
     })
     .expect("marked");
     assert_eq!(
@@ -1127,10 +1525,7 @@ fn coverage_of_a_pull_request_is_private_and_comes_back_after_a_restart(cx: &mut
     restarted
         .update_window(reopened, |_, window, _| {
             assert!(sees(window, &reviewed(LIB)));
-            assert_eq!(
-                total(window).as_deref(),
-                Some("1 of 1 file reviewed (1 by you, manually)")
-            );
+            assert_eq!(total(window).as_deref(), Some("1 of 1 reviewed · 1 by you"));
         })
         .expect("the pull request's marks");
     assert!(
@@ -1271,12 +1666,11 @@ fn automatically(row: &str) -> String {
     format!("{row}, reviewed automatically")
 }
 
-/// Open the auto fixture's review with Automatic chosen.
+/// Open the auto fixture's review in a window whose preferences say Automatic,
+/// reading one file at a time: there the rule is that a file whose end was on
+/// screen is marked on leaving it.
 fn review_automatically(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &Fixture) {
     review_topic(cx, handle, fixture);
-    click_id(cx, handle, "proofread-coverage-automatic");
-    // Automatic coverage in one file at a time keeps its rule: a file whose end
-    // was on screen is marked on leaving it.
     click_id(cx, handle, "proofread-files-view-single");
     settle_frames(cx, handle);
 }
@@ -1298,17 +1692,17 @@ fn rows(window: &Window) -> Vec<String> {
         .collect()
 }
 
-#[gpui_kit::test]
 fn a_short_file_is_marked_automatically_when_the_reviewer_moves_on_without_scrolling(
     cx: &mut TestAppContext,
+    scroll: Scroll,
 ) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
-    review_automatically(cx, handle, &fixture);
+    review_reading(cx, handle, &fixture, scroll);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(selected_row(window).as_deref(), Some(SHORT_A));
-        assert_eq!(total(window).as_deref(), Some("0 of 7 files reviewed"));
+        assert_eq!(total(window).as_deref(), Some("0 of 7 reviewed"));
     })
     .expect("opened in Automatic");
 
@@ -1323,11 +1717,12 @@ fn a_short_file_is_marked_automatically_when_the_reviewer_moves_on_without_scrol
         );
         assert_eq!(
             total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 automatically)")
+            Some("1 of 7 reviewed · 1 automatically")
         );
     })
     .expect("marked");
 }
+in_both_scrolls!(a_short_file_is_marked_automatically_when_the_reviewer_moves_on_without_scrolling);
 
 /// Scroll the diff of the selected file to its end, as a reviewer reading does.
 fn read_to_the_end(cx: &mut TestAppContext, handle: AnyWindowHandle) {
@@ -1335,6 +1730,33 @@ fn read_to_the_end(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     press(cx, handle, "enter");
     press(cx, handle, "end");
     settle_frames(cx, handle);
+}
+
+/// Read the file on show to its end, so that its end has been on screen but it
+/// has not scrolled out of the top: by the keys in a single file's diff, and by
+/// the wheel in the one scroll.
+fn read_file_to_its_end(cx: &mut TestAppContext, handle: AnyWindowHandle, scroll: Scroll) {
+    match scroll {
+        Scroll::Single => read_to_the_end(cx, handle),
+        Scroll::Continuous => {
+            for _ in 0..60 {
+                let seen = cx
+                    .update_window(handle, |_, window, _| {
+                        visible_labels(window)
+                            .iter()
+                            .any(|label| label.starts_with("End of the diff of "))
+                    })
+                    .expect("look for the end");
+                if seen {
+                    // A little further, so the whole of the end is in view.
+                    wheel(cx, handle, 60.);
+                    return;
+                }
+                wheel(cx, handle, 300.);
+            }
+            panic!("the end of the file never came on screen");
+        }
+    }
 }
 
 fn rule(window: &Window) -> Option<String> {
@@ -1346,7 +1768,7 @@ fn a_long_file_left_before_its_end_is_not_marked_and_one_read_to_the_end_is(
     cx: &mut TestAppContext,
 ) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
     review_automatically(cx, handle, &fixture);
     // Moving off the first short file, whose end is on screen, marks it; that
@@ -1365,7 +1787,7 @@ fn a_long_file_left_before_its_end_is_not_marked_and_one_read_to_the_end_is(
         assert_eq!(selected_row(window).as_deref(), Some(LONG_C));
         assert_eq!(
             total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 automatically)")
+            Some("1 of 7 reviewed · 1 automatically")
         );
         assert!(!sees(window, &automatically(LONG_B)));
     })
@@ -1373,10 +1795,6 @@ fn a_long_file_left_before_its_end_is_not_marked_and_one_read_to_the_end_is(
 
     // Read all of the next one, scroll back up, and move on: marked.
     read_to_the_end(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(rule(window).as_deref(), Some("End shown: marks on leaving"));
-    })
-    .expect("the end was shown");
     press(cx, handle, "home");
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
@@ -1394,16 +1812,202 @@ fn a_long_file_left_before_its_end_is_not_marked_and_one_read_to_the_end_is(
         assert!(!sees(window, &automatically(LONG_B)));
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 7 files reviewed (2 automatically)")
+            Some("2 of 7 reviewed · 2 automatically")
         );
     })
     .expect("marked on leaving");
 }
 
+/// Scroll on, a little at a time, until `done` holds, or fail.
+fn scroll_until(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    step: f32,
+    what: &str,
+    mut done: impl FnMut(&Window) -> bool,
+) {
+    for _ in 0..80 {
+        if cx
+            .update_window(handle, |_, window, _| done(window))
+            .expect("look")
+        {
+            return;
+        }
+        wheel(cx, handle, step);
+    }
+    panic!("scrolling on never reached: {what}");
+}
+
+#[gpui_kit::test]
+fn in_one_scroll_a_file_is_marked_once_its_end_was_on_screen_and_its_last_line_has_scrolled_out_of_the_top(
+    cx: &mut TestAppContext,
+) {
+    let fixture = auto_fixture();
+    let data = Data::preferring("automatic");
+    let handle = data.open(cx);
+    review_reading(cx, handle, &fixture, Scroll::Continuous);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            visible_labels(window).contains(&"End of the diff of a-short.txt".to_owned()),
+            "the first short file's end is on screen from the start"
+        );
+        assert_eq!(
+            total(window).as_deref(),
+            Some("0 of 7 reviewed"),
+            "an end on screen is not enough while its last line is below the top"
+        );
+        assert_eq!(rule(window).as_deref(), Some("End shown: marks on leaving"));
+    })
+    .expect("end seen, not marked");
+
+    // Scrolling on a little at a time: the file is marked at the moment the next
+    // file is the one at the top, and not a step before.
+    let mut before: Option<String> = None;
+    scroll_until(
+        cx,
+        handle,
+        20.,
+        "the second short file at the top",
+        |window| {
+            let top = selected_row(window);
+            if top.as_deref() == Some(SHORT_A2) {
+                return true;
+            }
+            before = total(window);
+            assert_eq!(
+                before.as_deref(),
+                Some("0 of 7 reviewed"),
+                "nothing is marked while the first file is still at the top"
+            );
+            false
+        },
+    );
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees(window, &automatically(SHORT_A)), "{:#?}", rows(window));
+        assert_eq!(
+            total(window).as_deref(),
+            Some("1 of 7 reviewed · 1 automatically"),
+            "only the file that scrolled out is marked"
+        );
+    })
+    .expect("marked once it scrolled out");
+}
+
+#[gpui_kit::test]
+fn in_one_scroll_a_file_read_to_its_end_is_marked_once_the_next_is_at_the_top(
+    cx: &mut TestAppContext,
+) {
+    let fixture = auto_fixture();
+    let data = Data::preferring("automatic");
+    let handle = data.open(cx);
+    review_reading(cx, handle, &fixture, Scroll::Continuous);
+    // The two short files at the top were on screen with their ends; going to
+    // the long file leaves them behind, marked.
+    open_file(cx, handle, LONG_B);
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 7 reviewed · 2 automatically")
+        );
+        assert!(
+            !sees(window, &automatically(LONG_B)),
+            "the file at the top is not marked"
+        );
+    })
+    .expect("the short files");
+
+    // Read the long file to its end: with its last line still on screen or
+    // below the top, it is not marked.
+    scroll_until(cx, handle, 400., "the end of the long file", |window| {
+        visible_labels(window).contains(&"End of the diff of b-long.txt".to_owned())
+    });
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(!sees(window, &automatically(LONG_B)), "{:#?}", rows(window));
+    })
+    .expect("its end is on screen but it has not left");
+    // Scrolling back up does not take the end back, and on again past it marks.
+    wheel(cx, handle, -200.);
+    scroll_until(cx, handle, 200., "the next file at the top", |window| {
+        selected_row(window).as_deref() == Some(LONG_C)
+    });
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees(window, &automatically(LONG_B)), "{:#?}", rows(window));
+        assert!(!sees(window, &automatically(LONG_C)));
+        assert_eq!(
+            total(window).as_deref(),
+            Some("3 of 7 reviewed · 3 automatically")
+        );
+    })
+    .expect("marked as it scrolled out");
+}
+
+#[gpui_kit::test]
+fn in_one_scroll_jumping_past_a_file_whose_end_was_never_on_screen_marks_nothing(
+    cx: &mut TestAppContext,
+) {
+    let fixture = auto_fixture();
+    let data = Data::preferring("automatic");
+    let handle = data.open(cx);
+    review_reading(cx, handle, &fixture, Scroll::Continuous);
+    open_file(cx, handle, LONG_B);
+    settle_frames(cx, handle);
+    // The long file is at the top and its end is far below: jump past it.
+    open_file(cx, handle, SHORT_F);
+    settle_frames(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(selected_row(window).as_deref(), Some(SHORT_F));
+        assert!(
+            sees(window, LONG_B) && sees(window, LONG_C),
+            "the files whose end never came on screen are not reviewed: {:#?}",
+            rows(window)
+        );
+        assert!(!sees(window, &automatically(BIN_D)));
+        assert_eq!(
+            total(window).as_deref(),
+            Some("2 of 7 reviewed · 2 automatically"),
+            "only the two short files that were on screen are marked"
+        );
+    })
+    .expect("nothing was marked by the jump");
+    assert!(
+        !coverage_text(&data).contains("b-long.txt") && !coverage_text(&data).contains("c-mid.txt"),
+        "nothing is kept for the files jumped over"
+    );
+}
+
+#[gpui_kit::test]
+fn manual_and_off_mark_nothing_by_scrolling_past_files(cx: &mut TestAppContext) {
+    let fixture = auto_fixture();
+    for mode in ["manual", "off"] {
+        let data = Data::preferring(mode);
+        let mut app = cx.new_app();
+        let handle = data.open(&mut app);
+        review_reading(&mut app, handle, &fixture, Scroll::Continuous);
+        open_file(&mut app, handle, LONG_B);
+        settle_frames(&mut app, handle);
+        open_file(&mut app, handle, SHORT_F);
+        settle_frames(&mut app, handle);
+        app.update_window(handle, |_, window, _| {
+            assert_eq!(
+                total(window).as_deref(),
+                (mode == "manual").then_some("0 of 7 reviewed"),
+                "{mode}"
+            );
+            assert!(!sees_part(window, "reviewed automatically"), "{mode}");
+        })
+        .expect("nothing marked by passing files");
+        assert!(data.coverage_files().is_empty(), "{mode}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_file_passed_over_before_a_frame_drew_it_is_not_marked(cx: &mut TestAppContext) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
     review_automatically(cx, handle, &fixture);
     // The first short file is on screen with its end. Down twice with no frame
@@ -1422,20 +2026,20 @@ fn a_file_passed_over_before_a_frame_drew_it_is_not_marked(cx: &mut TestAppConte
         assert!(sees(window, SHORT_A2), "it is still not reviewed");
         assert_eq!(
             total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 automatically)")
+            Some("1 of 7 reviewed · 1 automatically")
         );
     })
     .expect("only the drawn file counts");
 }
 
-#[gpui_kit::test]
 fn files_without_a_displayed_diff_need_an_explicit_mark_which_stays_manual(
     cx: &mut TestAppContext,
+    scroll: Scroll,
 ) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
-    review_automatically(cx, handle, &fixture);
+    review_reading(cx, handle, &fixture, scroll);
     for row in [BIN_D, MOVED_E] {
         open_file(cx, handle, row);
         settle_frames(cx, handle);
@@ -1456,7 +2060,11 @@ fn files_without_a_displayed_diff_need_an_explicit_mark_which_stays_manual(
         assert_eq!(selected_row(window).as_deref(), Some(SHORT_F));
         assert!(
             total(window).as_deref().is_some_and(|total| {
-                total.starts_with("0 of 7") || total.starts_with("1 of 7")
+                // Passing the two short files at the top marked them in the one
+                // scroll, as their ends had been on screen.
+                total.starts_with("0 of 7")
+                    || total.starts_with("1 of 7")
+                    || (scroll == Scroll::Continuous && total.starts_with("2 of 7"))
             }),
             "{:?}",
             total(window)
@@ -1471,15 +2079,16 @@ fn files_without_a_displayed_diff_need_an_explicit_mark_which_stays_manual(
     open_file(cx, handle, &reviewed(BIN_D));
     cx.update_window(handle, |_, window, _| {
         assert!(
-            file_state(window)
+            file_state(window, "d.bin")
                 .unwrap_or_default()
                 .starts_with("Reviewed by you, manually"),
             "attributed to the reviewer: {:?}",
-            file_state(window)
+            file_state(window, "d.bin")
         );
     })
     .expect("explicit mark");
 }
+in_both_scrolls!(files_without_a_displayed_diff_need_an_explicit_mark_which_stays_manual);
 
 /// Every coverage file's text, for what was written to disk.
 fn coverage_text(data: &Data) -> String {
@@ -1579,7 +2188,7 @@ fn ways_off_a_file() -> Vec<Way> {
 fn every_way_of_moving_off_a_file_marks_it_after_its_end_was_shown(cx: &mut TestAppContext) {
     let fixture = auto_fixture();
     for way in ways_off_a_file() {
-        let data = Data::new();
+        let data = Data::preferring("automatic");
         let mut app = cx.new_app();
         let handle = data.open(&mut app);
         review_automatically(&mut app, handle, &fixture);
@@ -1608,7 +2217,7 @@ fn leaving_the_review_by_the_reviewers_action_marks_the_file_it_was_on_in_that_r
     cx: &mut TestAppContext,
 ) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
     review_automatically(cx, handle, &fixture);
     compare(cx, handle, "main", "extra");
@@ -1616,7 +2225,7 @@ fn leaving_the_review_by_the_reviewers_action_marks_the_file_it_was_on_in_that_r
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("0 of 1 file reviewed"),
+            Some("0 of 1 reviewed"),
             "the other review has marks of its own: {:#?}",
             rows(window)
         );
@@ -1628,20 +2237,20 @@ fn leaving_the_review_by_the_reviewers_action_marks_the_file_it_was_on_in_that_r
         assert!(sees(window, &automatically(SHORT_A)), "{:#?}", rows(window));
         assert_eq!(
             total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 automatically)")
+            Some("1 of 7 reviewed · 1 automatically")
         );
     })
     .expect("the first review kept the mark made as it was left");
 }
 
-#[gpui_kit::test]
 fn quitting_with_a_file_on_screen_marks_nothing_and_the_file_can_still_be_left_later(
     cx: &mut TestAppContext,
+    scroll: Scroll,
 ) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
-    review_automatically(cx, handle, &fixture);
+    review_reading(cx, handle, &fixture, scroll);
     // The window goes away with the first short file's end on screen.
     let mut restarted = cx.new_app();
     let reopened = data.open(&mut restarted);
@@ -1652,12 +2261,7 @@ fn quitting_with_a_file_on_screen_marks_nothing_and_the_file_can_still_be_left_l
     settle_frames(&mut restarted, reopened);
     restarted
         .update_window(reopened, |_, window, _| {
-            assert_eq!(total(window).as_deref(), Some("0 of 7 files reviewed"));
-            assert_eq!(
-                window.find("proofread-coverage-automatic").label(),
-                Some("Coverage is Automatic: moving on from a file whose end you saw marks it reviewed"),
-                "the mode came back"
-            );
+            assert_eq!(total(window).as_deref(), Some("0 of 7 reviewed"));
         })
         .expect("nothing was marked by quitting");
     assert!(!coverage_text(&data).contains("automatic"));
@@ -1669,20 +2273,21 @@ fn quitting_with_a_file_on_screen_marks_nothing_and_the_file_can_still_be_left_l
         })
         .expect("marked in the new run");
 }
+in_both_scrolls!(quitting_with_a_file_on_screen_marks_nothing_and_the_file_can_still_be_left_later);
 
-#[gpui_kit::test]
 fn an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_again_on_leaving(
     cx: &mut TestAppContext,
+    scroll: Scroll,
 ) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
-    review_automatically(cx, handle, &fixture);
+    review_reading(cx, handle, &fixture, scroll);
     press(cx, handle, "down");
     open_file(cx, handle, &automatically(SHORT_A));
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        let state = file_state(window).unwrap_or_default();
+        let state = file_state(window, "a-short.txt").unwrap_or_default();
         assert!(
             state.starts_with("Reviewed automatically, after its end was shown · 20")
                 && state.ends_with(" UTC"),
@@ -1691,20 +2296,37 @@ fn an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_agai
         let lane = label_of_text(window, &state);
         assert!(lane, "the row's lane says the same in words");
         assert_eq!(
-            window.find("proofread-unmark-reviewed").label(),
-            Some("Unmark this file: it is no longer reviewed")
+            window.find("proofread-file-reviewed/a-short.txt").checked(),
+            Some(true),
+            "the header's control says it is Reviewed, and unmarks it"
+        );
+        assert!(
+            is_collapsed(window, "a-short.txt"),
+            "an automatic mark collapses the file like any other"
+        );
+        assert!(
+            visible_labels(window)
+                .iter()
+                .any(|label| label.starts_with("Reviewed automatically, after its end was shown")),
+            "and the header says so in words"
         );
     })
     .expect("attribution");
 
-    // (Clicking back on the first file left the second, whose end was on
-    // screen, so that one is marked too.)
+    // One file at a time, clicking back on the first file left the second,
+    // whose end was on screen, so that one is marked too. In the one scroll
+    // the second has not scrolled out of the top, so it is not.
+    let others = usize::from(scroll == Scroll::Single);
+    let counted = |marked: usize| {
+        if marked == 0 {
+            "0 of 7 reviewed".to_owned()
+        } else {
+            format!("{marked} of 7 reviewed · {marked} automatically")
+        }
+    };
     press(cx, handle, "u");
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 automatically)")
-        );
+        assert_eq!(total(window).as_deref(), Some(counted(others).as_str()));
         assert_eq!(selected_row(window).as_deref(), Some(SHORT_A));
         assert_eq!(rule(window).as_deref(), Some("Unmarked: not re-marked"));
     })
@@ -1714,19 +2336,18 @@ fn an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_agai
     settle_frames(cx, handle);
     press(cx, handle, "down");
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            selected_row(window).as_deref(),
-            Some(&*automatically(SHORT_A2))
-        );
+        let second = if scroll == Scroll::Single {
+            automatically(SHORT_A2)
+        } else {
+            SHORT_A2.to_owned()
+        };
+        assert_eq!(selected_row(window).as_deref(), Some(second.as_str()));
         assert!(
             !sees(window, &automatically(SHORT_A)),
             "{:#?}",
             rows(window)
         );
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 automatically)")
-        );
+        assert_eq!(total(window).as_deref(), Some(counted(others).as_str()));
     })
     .expect("not marked again");
     // A new visit that shows the end again is a new reading, and counts.
@@ -1735,13 +2356,13 @@ fn an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_agai
     press(cx, handle, "down");
     cx.update_window(handle, |_, window, _| {
         assert!(sees(window, &automatically(SHORT_A)), "{:#?}", rows(window));
-        assert_eq!(
-            total(window).as_deref(),
-            Some("2 of 7 files reviewed (2 automatically)")
-        );
+        assert_eq!(total(window).as_deref(), Some(counted(others + 1).as_str()));
     })
     .expect("a later visit marks it again");
 }
+in_both_scrolls!(
+    an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_again_on_leaving
+);
 
 fn label_of_text(window: &Window, state: &str) -> bool {
     window
@@ -1750,18 +2371,55 @@ fn label_of_text(window: &Window, state: &str) -> bool {
         .any(|element| element.label() == Some(state))
 }
 
-#[gpui_kit::test]
-fn switching_modes_changes_only_what_is_marked_from_then_on(cx: &mut TestAppContext) {
+/// How the diff is read in a test: the one scroll of every file, or one file at
+/// a time. The Automatic rule differs between the two; the other rules do not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scroll {
+    Continuous,
+    Single,
+}
+
+/// Choose how the diff is read, as the diff bar's switch does.
+fn read_as(cx: &mut TestAppContext, handle: AnyWindowHandle, scroll: Scroll) {
+    let id = match scroll {
+        Scroll::Continuous => "proofread-files-view-continuous",
+        Scroll::Single => "proofread-files-view-single",
+    };
+    click_id(cx, handle, id);
+    settle_frames(cx, handle);
+}
+
+/// Open the auto fixture's review and read it as `scroll` says.
+fn review_reading(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    fixture: &Fixture,
+    scroll: Scroll,
+) {
+    review_topic(cx, handle, fixture);
+    read_as(cx, handle, scroll);
+}
+
+/// A restart of the auto fixture's review under the preferences as they now are.
+fn restart_auto(cx: &mut TestAppContext, data: &Data) -> (TestAppContext, AnyWindowHandle) {
+    let (mut restarted, reopened) = reopen_topic(cx, data);
+    settle_frames(&mut restarted, reopened);
+    (restarted, reopened)
+}
+
+fn switching_modes(cx: &mut TestAppContext, scroll: Scroll) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("manual");
     let handle = data.open(cx);
-    review_topic(cx, handle, &fixture);
+    review_reading(cx, handle, &fixture, scroll);
 
     // Manual never marks by moving on, however much of a file was in view.
     open_file(cx, handle, SHORT_A2);
     settle_frames(cx, handle);
+    open_file(cx, handle, LONG_B);
+    settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(total(window).as_deref(), Some("0 of 7 files reviewed"));
+        assert_eq!(total(window).as_deref(), Some("0 of 7 reviewed"));
         assert!(
             window.try_find("proofread-coverage-rule").is_none(),
             "Manual has no rule to tell"
@@ -1770,89 +2428,109 @@ fn switching_modes_changes_only_what_is_marked_from_then_on(cx: &mut TestAppCont
     .expect("Manual marks nothing by moving on");
 
     // Manual -> Automatic: the earlier visit is not counted after the fact.
-    click_id(cx, handle, "proofread-coverage-automatic");
-    settle_frames(cx, handle);
-    open_file(cx, handle, LONG_B);
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 automatically)")
-        );
-        assert!(sees(window, &automatically(SHORT_A2)));
-        assert!(
-            sees(window, SHORT_A),
-            "the file seen under Manual is not marked"
-        );
-    })
-    .expect("only the visit under Automatic counts");
+    data.prefer("automatic");
+    let (mut automatic, window) = restart_auto(cx, &data);
+    open_file(&mut automatic, window, SHORT_A2);
+    settle_frames(&mut automatic, window);
+    open_file(&mut automatic, window, LONG_B);
+    settle_frames(&mut automatic, window);
+    automatic
+        .update_window(window, |_, window, _| {
+            assert_eq!(
+                total(window).as_deref(),
+                Some("1 of 7 reviewed · 1 automatically"),
+                "{scroll:?}"
+            );
+            assert!(sees(window, &automatically(SHORT_A2)));
+            assert!(
+                sees(window, SHORT_A),
+                "the file seen under Manual is not marked"
+            );
+        })
+        .expect("only the visit under Automatic counts");
 
     // Automatic -> Manual: the automatic mark and its source stay; no new ones.
-    click_id(cx, handle, "proofread-coverage-manual");
-    open_file(cx, handle, &automatically(SHORT_A2));
-    open_file(cx, handle, SHORT_A);
-    open_file(cx, handle, &automatically(SHORT_A2));
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 automatically)")
-        );
-        assert!(sees(window, SHORT_A), "no new automatic mark under Manual");
-        assert!(
-            file_state(window)
-                .unwrap_or_default()
-                .starts_with("Reviewed automatically")
-        );
-    })
-    .expect("Manual keeps what Automatic made");
+    data.prefer("manual");
+    let (mut manual, window) = restart_auto(&mut automatic, &data);
+    open_file(&mut manual, window, &automatically(SHORT_A2));
+    open_file(&mut manual, window, SHORT_A);
+    open_file(&mut manual, window, &automatically(SHORT_A2));
+    settle_frames(&mut manual, window);
+    manual
+        .update_window(window, |_, window, _| {
+            assert_eq!(
+                total(window).as_deref(),
+                Some("1 of 7 reviewed · 1 automatically")
+            );
+            assert!(sees(window, SHORT_A), "no new automatic mark under Manual");
+            assert!(
+                file_state(window, "a2-short.txt")
+                    .unwrap_or_default()
+                    .starts_with("Reviewed automatically")
+            );
+        })
+        .expect("Manual keeps what Automatic made");
 
     // Automatic -> Off: nothing shown, nothing collected, and what was in view
     // while Off is not held against the reviewer afterwards.
-    click_id(cx, handle, "proofread-coverage-automatic");
-    open_file(cx, handle, SHORT_A);
-    settle_frames(cx, handle);
-    click_id(cx, handle, "proofread-coverage-off");
-    cx.update_window(handle, |_, window, _| {
+    data.prefer("off");
+    let (mut off, window) = restart_auto(&mut manual, &data);
+    open_file(&mut off, window, SHORT_A);
+    settle_frames(&mut off, window);
+    open_file(&mut off, window, SHORT_A2);
+    settle_frames(&mut off, window);
+    open_file(&mut off, window, LONG_B);
+    settle_frames(&mut off, window);
+    off.update_window(window, |_, window, _| {
         assert!(total(window).is_none(), "Off shows no counter");
         assert!(window.try_find("proofread-coverage-rule").is_none());
-        assert!(label_of(window, "proofread-coverage-off-note").is_some());
+        assert!(!sees_part(window, "reviewed automatically"), "no marks");
     })
     .expect("Off hides");
-    open_file(cx, handle, SHORT_A2);
-    settle_frames(cx, handle);
+
     // Off -> Automatic: earlier marks are back exactly, and nothing new.
-    click_id(cx, handle, "proofread-coverage-automatic");
-    settle_frames(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 automatically)")
-        );
-        assert!(sees(window, &automatically(SHORT_A2)));
-        assert!(sees(window, SHORT_A), "seen while Off, never marked");
-    })
-    .expect("Off collected nothing");
-    open_file(cx, handle, LONG_B);
-    cx.update_window(handle, |_, window, _| {
-        assert!(sees(window, SHORT_A));
-    })
-    .expect("and still nothing after moving on");
+    data.prefer("automatic");
+    let (mut again, window) = restart_auto(&mut off, &data);
+    open_file(&mut again, window, LONG_B);
+    settle_frames(&mut again, window);
+    again
+        .update_window(window, |_, window, _| {
+            assert_eq!(
+                total(window).as_deref(),
+                Some("1 of 7 reviewed · 1 automatically")
+            );
+            assert!(sees(window, &automatically(SHORT_A2)));
+            assert!(sees(window, SHORT_A), "seen while Off, never marked");
+        })
+        .expect("Off collected nothing");
 }
 
 #[gpui_kit::test]
-fn r_in_automatic_marks_by_the_reviewer_and_the_total_names_both_sources(cx: &mut TestAppContext) {
+fn switching_modes_changes_only_what_is_marked_from_then_on_in_one_file_at_a_time(
+    cx: &mut TestAppContext,
+) {
+    switching_modes(cx, Scroll::Single);
+}
+
+#[gpui_kit::test]
+fn switching_modes_changes_only_what_is_marked_from_then_on_in_one_scroll(cx: &mut TestAppContext) {
+    switching_modes(cx, Scroll::Continuous);
+}
+
+fn r_in_automatic_marks_by_the_reviewer_and_the_total_names_both_sources(
+    cx: &mut TestAppContext,
+    scroll: Scroll,
+) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
-    review_automatically(cx, handle, &fixture);
+    review_reading(cx, handle, &fixture, scroll);
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
         assert!(sees(window, &reviewed(SHORT_A)), "{:#?}", rows(window));
         assert!(!sees(window, &automatically(SHORT_A)));
         assert_eq!(selected_row(window).as_deref(), Some(SHORT_A2));
-        assert_eq!(
-            total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 by you, manually)")
-        );
+        assert_eq!(total(window).as_deref(), Some("1 of 7 reviewed · 1 by you"));
     })
     .expect("a manual mark, whatever the end showed");
     settle_frames(cx, handle);
@@ -1860,7 +2538,7 @@ fn r_in_automatic_marks_by_the_reviewer_and_the_total_names_both_sources(cx: &mu
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 7 files reviewed (1 by you, manually · 1 automatically)")
+            Some("2 of 7 reviewed · 1 by you · 1 automatically")
         );
         assert!(
             sees(window, &reviewed(SHORT_A)),
@@ -1869,13 +2547,16 @@ fn r_in_automatic_marks_by_the_reviewer_and_the_total_names_both_sources(cx: &mu
     })
     .expect("both sources are counted and named");
 }
+in_both_scrolls!(r_in_automatic_marks_by_the_reviewer_and_the_total_names_both_sources);
 
-#[gpui_kit::test]
-fn reading_writing_and_opening_panels_never_mark_by_themselves(cx: &mut TestAppContext) {
+fn reading_writing_and_opening_panels_never_mark_by_themselves(
+    cx: &mut TestAppContext,
+    scroll: Scroll,
+) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
-    review_automatically(cx, handle, &fixture);
+    review_reading(cx, handle, &fixture, scroll);
     for key in ["enter", "?", "?", "escape"] {
         press(cx, handle, key);
     }
@@ -1889,7 +2570,7 @@ fn reading_writing_and_opening_panels_never_mark_by_themselves(cx: &mut TestAppC
             selected_row(window).as_deref(),
             Some(&*format!("{SHORT_A}, 1 private finding"))
         );
-        assert_eq!(total(window).as_deref(), Some("0 of 7 files reviewed"));
+        assert_eq!(total(window).as_deref(), Some("0 of 7 reviewed"));
         assert_eq!(rule(window).as_deref(), Some("End shown: marks on leaving"));
     })
     .expect("nothing was marked yet");
@@ -1898,18 +2579,21 @@ fn reading_writing_and_opening_panels_never_mark_by_themselves(cx: &mut TestAppC
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("1 of 7 files reviewed (1 automatically)")
+            Some("1 of 7 reviewed · 1 automatically")
         );
     })
     .expect("only moving on marks");
 }
+in_both_scrolls!(reading_writing_and_opening_panels_never_mark_by_themselves);
 
-#[gpui_kit::test]
-fn automatic_marks_and_both_sources_are_there_after_a_restart(cx: &mut TestAppContext) {
+fn automatic_marks_and_both_sources_are_there_after_a_restart(
+    cx: &mut TestAppContext,
+    scroll: Scroll,
+) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
-    review_automatically(cx, handle, &fixture);
+    review_reading(cx, handle, &fixture, scroll);
     press(cx, handle, "down");
     press(cx, handle, "r");
     let before = cx
@@ -1919,7 +2603,7 @@ fn automatic_marks_and_both_sources_are_there_after_a_restart(cx: &mut TestAppCo
     open_file(cx, handle, &automatically(SHORT_A));
     let marked_at = cx
         .update_window(handle, |_, window, _| {
-            file_state(window).unwrap_or_default()
+            file_state(window, "a-short.txt").unwrap_or_default()
         })
         .expect("when");
 
@@ -1934,7 +2618,7 @@ fn automatic_marks_and_both_sources_are_there_after_a_restart(cx: &mut TestAppCo
         .update_window(reopened, |_, window, _| {
             assert_eq!(
                 total(window).as_deref(),
-                Some("2 of 7 files reviewed (1 by you, manually · 1 automatically)")
+                Some("2 of 7 reviewed · 1 by you · 1 automatically")
             );
             assert!(sees(window, &automatically(SHORT_A)), "{:#?}", rows(window));
             assert!(sees(window, &reviewed(SHORT_A2)));
@@ -1943,43 +2627,23 @@ fn automatic_marks_and_both_sources_are_there_after_a_restart(cx: &mut TestAppCo
     open_file(&mut restarted, reopened, &automatically(SHORT_A));
     restarted
         .update_window(reopened, |_, window, _| {
-            assert_eq!(file_state(window).as_deref(), Some(marked_at.as_str()));
+            assert_eq!(
+                file_state(window, "a-short.txt").as_deref(),
+                Some(marked_at.as_str())
+            );
         })
         .expect("the time is as it was");
 }
+in_both_scrolls!(automatic_marks_and_both_sources_are_there_after_a_restart);
 
 fn open_state(window: &Window) -> Option<String> {
     total(window)
 }
 
 #[gpui_kit::test]
-fn ctrl_alt_m_turns_coverage_off_and_back_on_in_the_mode_it_had(cx: &mut TestAppContext) {
+fn the_diff_keeps_at_least_half_the_window_in_automatic(cx: &mut TestAppContext) {
     let fixture = auto_fixture();
-    let data = Data::new();
-    let handle = data.open(cx);
-    review_automatically(cx, handle, &fixture);
-    press(cx, handle, "ctrl-alt-m");
-    cx.update_window(handle, |_, window, _| {
-        assert!(total(window).is_none());
-        assert!(label_of(window, "proofread-coverage-off-note").is_some());
-    })
-    .expect("off");
-    press(cx, handle, "ctrl-alt-m");
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-coverage-automatic").label(),
-            Some(
-                "Coverage is Automatic: moving on from a file whose end you saw marks it reviewed"
-            )
-        );
-    })
-    .expect("back to automatic");
-}
-
-#[gpui_kit::test]
-fn the_automatic_strip_keeps_the_diff_at_least_half_the_window(cx: &mut TestAppContext) {
-    let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
     cx.simulate_window_resize(
         handle,
@@ -1993,10 +2657,9 @@ fn the_automatic_strip_keeps_the_diff_at_least_half_the_window(cx: &mut TestAppC
             let half = window.viewport_size().height / 2.;
             let body = window.find("diff-body").bounds();
             assert!(body.size.height >= half, "{row}: {body:?}");
-            let strip = window.find("proofread-coverage-strip").bounds();
             assert!(
-                strip.size.height <= gpui_kit::px(40.),
-                "{row}: the strip stays one line: {strip:?}"
+                window.try_find("proofread-coverage-strip").is_none(),
+                "no strip takes the diff's room"
             );
         })
         .expect("measure");
@@ -2020,14 +2683,13 @@ fn automatic_coverage_of_a_pull_request_is_private_and_comes_back_after_a_restar
     cx: &mut TestAppContext,
 ) {
     let github = GitHub::serving([two_file_pull_request()]);
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open_with(pull_request_sources(&data, &github.url()), cx);
     cx.simulate_window_resize(
         handle,
         gpui_kit::size(gpui_kit::px(1104.), gpui_kit::px(900.)),
     );
     open_pull_request(cx, handle);
-    click_id(cx, handle, "proofread-coverage-automatic");
     settle_frames(cx, handle);
     let opened = github.received().len();
     open_file(cx, handle, "Modified: src/main.rs");
@@ -2035,7 +2697,7 @@ fn automatic_coverage_of_a_pull_request_is_private_and_comes_back_after_a_restar
         assert!(sees(window, &automatically(LIB)), "{:#?}", rows(window));
         assert_eq!(
             total(window).as_deref(),
-            Some("1 of 2 files reviewed (1 automatically)")
+            Some("1 of 2 reviewed · 1 automatically")
         );
     })
     .expect("marked on leaving");
@@ -2065,7 +2727,7 @@ fn automatic_coverage_of_a_pull_request_is_private_and_comes_back_after_a_restar
             assert!(sees(window, &reviewed("Modified: src/main.rs")));
             assert_eq!(
                 total(window).as_deref(),
-                Some("2 of 2 files reviewed (1 by you, manually · 1 automatically)")
+                Some("2 of 2 reviewed · 1 by you · 1 automatically")
             );
         })
         .expect("the pull request's marks with their sources");
@@ -2075,39 +2737,6 @@ fn automatic_coverage_of_a_pull_request_is_private_and_comes_back_after_a_restar
             .iter()
             .all(|request| request.method == "GET")
     );
-}
-
-#[gpui_kit::test]
-fn automatic_is_reachable_with_the_keyboard_at_the_smallest_window(cx: &mut TestAppContext) {
-    let fixture = auto_fixture();
-    let data = Data::new();
-    let handle = data.open(cx);
-    review_topic(cx, handle, &fixture);
-    let minimum = cx.update(|cx| proofread::min_window_size(cx));
-    cx.simulate_window_resize(handle, minimum);
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.render_frame(cx);
-        let bounds = window.find("proofread-coverage-automatic").bounds();
-        let viewport = window.viewport_size();
-        assert!(
-            bounds.right() <= viewport.width && bounds.bottom() <= viewport.height,
-            "inside the minimum window: {bounds:?}"
-        );
-        tab_to(window, cx, "proofread-coverage-automatic");
-        window.press("enter", cx);
-    })
-    .expect("choose Automatic by keyboard");
-    settle_frames(cx, handle);
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            window.find("proofread-coverage-automatic").label(),
-            Some(
-                "Coverage is Automatic: moving on from a file whose end you saw marks it reviewed"
-            )
-        );
-    })
-    .expect("chosen");
 }
 
 // ---------------------------------------------------------------------------
@@ -2283,7 +2912,7 @@ fn a_content_identical_rebase_onto_a_moved_target_carries_every_mark_and_flags_n
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("3 of 3 files reviewed (3 by you, manually)"),
+            Some("3 of 3 reviewed · 3 by you"),
             "no word about files needing another look"
         );
         for row in [BINARY, RENAMED, LIB] {
@@ -2322,7 +2951,7 @@ fn an_unrelated_push_flags_only_the_covered_file_it_touched(cx: &mut TestAppCont
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 4 files reviewed (2 by you, manually) · 1 needs another look")
+            Some("2 of 4 reviewed · 2 by you · 1 needs another look")
         );
         assert!(sees(window, &reviewed(BINARY)));
         assert!(sees(window, &reviewed(RENAMED)));
@@ -2364,7 +2993,7 @@ fn an_unrelated_push_flags_only_the_covered_file_it_touched(cx: &mut TestAppCont
         ));
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 4 files reviewed (2 by you, manually) · 1 needs another look")
+            Some("2 of 4 reviewed · 2 by you · 1 needs another look")
         );
     })
     .expect("still flagged without the update's markers");
@@ -2372,7 +3001,7 @@ fn an_unrelated_push_flags_only_the_covered_file_it_touched(cx: &mut TestAppCont
     // The file's own state says who marked it before, when, and why it differs.
     open_file(cx, handle, &format!("{LIB}, {flagged}"));
     cx.update_window(handle, |_, window, _| {
-        let state = file_state(window).expect("the file's state");
+        let state = file_state(window, "src/lib.rs").expect("the file's state");
         assert!(
             state.starts_with(&format!("Needs another look: {FINAL_CONTENT}.")),
             "{state}"
@@ -2404,10 +3033,7 @@ fn an_unrelated_push_flags_only_the_covered_file_it_touched(cx: &mut TestAppCont
     press(cx, handle, "u");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(row_starting(window, "Modified: src/lib.rs"), LIB);
-        assert_eq!(
-            total(window).as_deref(),
-            Some("3 of 4 files reviewed (3 by you, manually)")
-        );
+        assert_eq!(total(window).as_deref(), Some("3 of 4 reviewed · 3 by you"));
     })
     .expect("unmarked");
     assert_eq!(stored_coverage(&data).matches("\"by\"").count(), 3);
@@ -2441,7 +3067,7 @@ fn a_change_that_returns_to_what_was_marked_counts_again(cx: &mut TestAppContext
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look")
+            Some("2 of 3 reviewed · 2 by you · 1 needs another look")
         );
     })
     .expect("flagged");
@@ -2455,10 +3081,7 @@ fn a_change_that_returns_to_what_was_marked_counts_again(cx: &mut TestAppContext
     );
     update_review(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            total(window).as_deref(),
-            Some("3 of 3 files reviewed (3 by you, manually)")
-        );
+        assert_eq!(total(window).as_deref(), Some("3 of 3 reviewed · 3 by you"));
         assert!(
             row_starting(window, "Modified: src/lib.rs").ends_with(", reviewed"),
             "{:#?}",
@@ -2506,7 +3129,7 @@ fn a_changed_baseline_with_an_identical_final_file_is_flagged_and_says_so(cx: &m
         assert!(sees(window, &reviewed(RENAMED)));
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look")
+            Some("2 of 3 reviewed · 2 by you · 1 needs another look")
         );
         assert!(
             summary(window).contains("1 file you had reviewed changed and needs another look"),
@@ -2521,7 +3144,7 @@ fn a_changed_baseline_with_an_identical_final_file_is_flagged_and_says_so(cx: &m
         &format!("{LIB}, changed since your last read, {flagged}"),
     );
     cx.update_window(handle, |_, window, _| {
-        let state = file_state(window).expect("state");
+        let state = file_state(window, "src/lib.rs").expect("state");
         assert!(state.contains("the final file is identical"), "{state}");
     })
     .expect("said plainly");
@@ -2538,10 +3161,7 @@ fn tip_to_tip_flags_a_changed_target_tip_under_an_identical_final_file(cx: &mut 
     });
     mark_all(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(
-            total(window).as_deref(),
-            Some("3 of 3 files reviewed (3 by you, manually)")
-        );
+        assert_eq!(total(window).as_deref(), Some("3 of 3 reviewed · 3 by you"));
     })
     .expect("marked at the tips");
 
@@ -2566,7 +3186,7 @@ fn tip_to_tip_flags_a_changed_target_tip_under_an_identical_final_file(cx: &mut 
         );
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look")
+            Some("2 of 3 reviewed · 2 by you · 1 needs another look")
         );
     })
     .expect("flagged in tip-to-tip");
@@ -2598,7 +3218,7 @@ fn a_renamed_covered_file_is_flagged_on_its_new_row_and_the_old_mark_is_not_coun
         );
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look"),
+            Some("2 of 3 reviewed · 2 by you · 1 needs another look"),
             "the old mark is not counted"
         );
         let text = summary(window);
@@ -2660,7 +3280,7 @@ fn a_covered_file_that_left_the_review_is_named_not_flagged_and_its_mark_is_kept
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 2 files reviewed (2 by you, manually)"),
+            Some("2 of 2 reviewed · 2 by you"),
             "a file that left is counted in no total"
         );
         let text = summary(window);
@@ -2687,7 +3307,8 @@ fn off_during_an_update_shows_nothing_erases_nothing_and_turning_on_shows_the_tr
     let (data, handle) = open_data(cx, &fixture);
     mark_all(cx, handle);
     let before = stored_coverage(&data);
-    press(cx, handle, "ctrl-alt-m");
+    data.prefer("off");
+    let (mut off, handle) = reopen_topic(cx, &data);
 
     commit_on(
         &fixture,
@@ -2696,8 +3317,8 @@ fn off_during_an_update_shows_nothing_erases_nothing_and_turning_on_shows_the_tr
         &topic_files("fn rewritten() {}\n"),
         "Rewrite the library",
     );
-    update_review(cx, handle);
-    cx.update_window(handle, |_, window, _| {
+    update_review(&mut off, handle);
+    off.update_window(handle, |_, window, _| {
         assert!(total(window).is_none());
         let everything = visible_labels(window).join("\n");
         for word in ["another look", "Look again", "reviewed"] {
@@ -2719,11 +3340,15 @@ fn off_during_an_update_shows_nothing_erases_nothing_and_turning_on_shows_the_tr
         "nothing was erased or added"
     );
 
-    press(cx, handle, "ctrl-alt-m");
-    cx.update_window(handle, |_, window, _| {
+    data.prefer("manual");
+    let mut on = off.new_app();
+    let again = data.open(&mut on);
+    settle_until(&mut on, again, |window, _| total(window).is_some());
+    settle_frames(&mut on, again);
+    on.update_window(again, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("2 of 3 files reviewed (2 by you, manually) · 1 needs another look")
+            Some("2 of 3 reviewed · 2 by you · 1 needs another look")
         );
         assert!(
             row_starting(window, "Modified: src/lib.rs").contains("needs another look"),
@@ -2731,9 +3356,12 @@ fn off_during_an_update_shows_nothing_erases_nothing_and_turning_on_shows_the_tr
             rows(window)
         );
         assert!(
-            summary(window).contains("1 file you had reviewed changed and needs another look"),
-            "{}",
-            summary(window)
+            sees(window, "fn rewritten() {}") && !is_collapsed(window, "src/lib.rs"),
+            "the file that needs another look is open, its lines on screen"
+        );
+        assert!(
+            sees_part(window, "Needs another look: its final content changed"),
+            "and it says why"
         );
     })
     .expect("the truth once coverage is back");
@@ -2756,16 +3384,18 @@ fn auto_topic(b_long: &str, a_short: &'static [u8]) -> Files<'static> {
     ]
 }
 
-#[gpui_kit::test]
-fn an_end_seen_before_an_update_never_marks_what_the_update_changed(cx: &mut TestAppContext) {
+fn an_end_seen_before_an_update_never_marks_what_the_update_changed(
+    cx: &mut TestAppContext,
+    scroll: Scroll,
+) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
-    review_automatically(cx, handle, &fixture);
+    review_reading(cx, handle, &fixture, scroll);
     // Leaving the first short file marks it automatically; then the reviewer
     // reads the long file to its end and stays on it.
     open_file(cx, handle, LONG_B);
-    read_to_the_end(cx, handle);
+    read_file_to_its_end(cx, handle, scroll);
 
     // The update edits the long file and the short one the reviewer left.
     commit_on(
@@ -2807,17 +3437,18 @@ fn an_end_seen_before_an_update_never_marks_what_the_update_changed(cx: &mut Tes
         "no mark of any kind for the file the update changed"
     );
 }
+in_both_scrolls!(an_end_seen_before_an_update_never_marks_what_the_update_changed);
 
-#[gpui_kit::test]
 fn an_end_seen_before_an_update_still_counts_for_a_file_the_update_left_identical(
     cx: &mut TestAppContext,
+    scroll: Scroll,
 ) {
     let fixture = auto_fixture();
-    let data = Data::new();
+    let data = Data::preferring("automatic");
     let handle = data.open(cx);
-    review_automatically(cx, handle, &fixture);
+    review_reading(cx, handle, &fixture, scroll);
     open_file(cx, handle, LONG_C);
-    read_to_the_end(cx, handle);
+    read_file_to_its_end(cx, handle, scroll);
 
     // Only the other long file changes.
     commit_on(
@@ -2848,6 +3479,7 @@ fn an_end_seen_before_an_update_still_counts_for_a_file_the_update_left_identica
     })
     .expect("an identical change keeps the end that was seen");
 }
+in_both_scrolls!(an_end_seen_before_an_update_still_counts_for_a_file_the_update_left_identical);
 
 #[gpui_kit::test]
 fn in_one_scroll_the_file_and_change_are_kept_across_an_update_that_left_the_file_identical(

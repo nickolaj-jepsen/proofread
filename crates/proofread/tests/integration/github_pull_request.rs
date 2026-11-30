@@ -1487,7 +1487,7 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
     let (github, _environment, handle, _view) = reviewer_with_account(cx);
     let coverage = cx
         .update_window(handle, |_, window, _| {
-            label_of(window, "proofread-coverage-total")
+            label_of(window, "proofread-files-coverage")
         })
         .unwrap();
     assert!(coverage.is_some(), "coverage is shown for a pull request");
@@ -1577,7 +1577,7 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
             "a reply is not a finding"
         );
         assert_eq!(
-            label_of(window, "proofread-coverage-total"),
+            label_of(window, "proofread-files-coverage"),
             coverage,
             "a reply is not coverage"
         );
@@ -2482,15 +2482,15 @@ fn open_and_cover_everything(
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
     });
     // The first file is on show: mark it and the next.
     press(cx, handle, "r");
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("2 of 2 files reviewed (2 by you, manually)")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("2 of 2 reviewed · 2 by you")
         );
     })
     .unwrap();
@@ -2536,8 +2536,8 @@ fn an_unrelated_push_to_a_pull_request_carries_every_mark_of_the_files_it_left_a
     update_pull_request(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("2 of 3 files reviewed (2 by you, manually)")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("2 of 3 reviewed · 2 by you")
         );
         for path in ["src/lib.rs", "docs/notes.md"] {
             let row = file_row(window, path);
@@ -2557,8 +2557,8 @@ fn a_pull_request_file_whose_head_content_changed_needs_another_look(cx: &mut Te
     update_pull_request(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("1 of 2 files reviewed (1 by you, manually) · 1 needs another look")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 2 reviewed · 1 by you · 1 needs another look")
         );
         let row = file_row(window, "src/lib.rs");
         assert!(
@@ -2603,8 +2603,8 @@ fn a_moved_base_with_an_identical_head_file_needs_another_look_and_says_why(
         );
         assert!(file_row(window, "docs/notes.md").ends_with("reviewed"));
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("1 of 2 files reviewed (1 by you, manually) · 1 needs another look")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 2 reviewed · 1 by you · 1 needs another look")
         );
     })
     .unwrap();
@@ -2633,8 +2633,8 @@ fn a_pull_request_file_the_new_head_renames_needs_another_look_on_its_new_row(
             "{row}"
         );
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("1 of 2 files reviewed (1 by you, manually) · 1 needs another look")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 2 reviewed · 1 by you · 1 needs another look")
         );
     })
     .unwrap();
@@ -2672,7 +2672,7 @@ fn open_and_wait(
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
     });
     (environment, handle, view)
 }
@@ -2737,8 +2737,8 @@ fn a_mark_does_not_carry_across_an_update_that_changed_the_files_mode(cx: &mut T
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("2 of 2 files reviewed (2 by you, manually)")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("2 of 2 reviewed · 2 by you")
         );
     })
     .unwrap();
@@ -2756,8 +2756,8 @@ fn a_mark_does_not_carry_across_an_update_that_changed_the_files_mode(cx: &mut T
         );
         assert!(file_row(window, "docs/notes.md").ends_with("reviewed"));
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("1 of 2 files reviewed (1 by you, manually) · 1 needs another look")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 2 reviewed · 1 by you · 1 needs another look")
         );
     })
     .unwrap();
@@ -2821,8 +2821,8 @@ fn marks_carry_on_paths_and_contents_when_modes_are_not_known_and_the_update_say
     update_pull_request(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("2 of 2 files reviewed (2 by you, manually)")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("2 of 2 reviewed · 2 by you")
         );
         let summary = label_of(window, "proofread-update-summary").unwrap();
         assert!(
@@ -2856,8 +2856,8 @@ fn a_mark_made_while_modes_were_known_carries_when_the_update_cannot_read_them(
     update_pull_request(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("2 of 2 files reviewed (2 by you, manually)"),
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("2 of 2 reviewed · 2 by you"),
             "the marks carry on paths and contents, not claiming a mode changed"
         );
         let summary = label_of(window, "proofread-update-summary").unwrap();
@@ -3706,15 +3706,27 @@ fn a_file_whose_content_cannot_be_read_stays_listed_and_says_why(cx: &mut TestAp
         .iter()
         .filter(|target| target.contains("/contents/"))
         .count();
+    let asked = |path: &str| {
+        targets(&github)
+            .iter()
+            .filter(|target| target.contains(&format!("/contents/{path}?")))
+            .count()
+    };
+    let first_asked = asked("src/d00/file000.rs");
     press(cx, handle, "]");
     press(cx, handle, "[");
     assert_eq!(
+        asked("src/d00/file000.rs"),
+        first_asked,
+        "the file that could not be read is not asked for again"
+    );
+    assert!(
         targets(&github)
             .iter()
             .filter(|target| target.contains("/contents/"))
-            .count(),
-        reads + 2,
-        "the file that could not be read is not asked for again; the next one is"
+            .count()
+            > reads,
+        "the next one is"
     );
 }
 
@@ -4626,7 +4638,7 @@ fn a_pull_request_with_a_review_in_progress_is_listed_once(cx: &mut TestAppConte
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
     });
     // Reading it makes it a review in progress.
     press(cx, handle, "r");

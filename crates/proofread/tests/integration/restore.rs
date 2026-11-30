@@ -2654,8 +2654,8 @@ fn a_restart_resumes_the_review_with_the_files_the_reviewer_marked_reviewed(
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("1 of 2 files reviewed (1 by you, manually)")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 2 reviewed · 1 by you")
         );
     })
     .expect("one file is marked");
@@ -2665,13 +2665,13 @@ fn a_restart_resumes_the_review_with_the_files_the_reviewer_marked_reviewed(
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
         window.try_find("proofread-branch-review").is_some()
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
     });
     restarted
         .update_window(handle, |_, window, _| {
             assert_eq!(
-                label_of(window, "proofread-coverage-total").as_deref(),
-                Some("1 of 2 files reviewed (1 by you, manually)"),
+                label_of(window, "proofread-files-coverage").as_deref(),
+                Some("1 of 2 reviewed · 1 by you"),
                 "the resumed review shows the same total"
             );
             assert!(sees(window, "Modified: src/lib.rs, reviewed"));
@@ -3486,14 +3486,11 @@ fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mu
             assert!(sees(window, "Added: src/extra.rs, reviewed"));
             (
                 label_of(window, "proofread-update-summary").expect("the summary"),
-                label_of(window, "proofread-coverage-total").expect("the total"),
+                label_of(window, "proofread-files-coverage").expect("the total"),
             )
         })
         .expect("flagged after the update");
-    assert_eq!(
-        total,
-        "1 of 2 files reviewed (1 by you, manually) · 1 needs another look"
-    );
+    assert_eq!(total, "1 of 2 reviewed · 1 by you · 1 needs another look");
     assert!(
         summary.contains("1 file you had reviewed changed and needs another look"),
         "{summary}"
@@ -3504,7 +3501,7 @@ fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mu
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
         window.try_find("proofread-branch-review").is_some()
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
             && label_of(window, "proofread-update-summary").is_some()
     });
     restarted
@@ -3512,7 +3509,7 @@ fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mu
             assert!(sees(window, flagged), "the same row states");
             assert!(sees(window, "Added: src/extra.rs, reviewed"));
             assert_eq!(
-                label_of(window, "proofread-coverage-total").as_deref(),
+                label_of(window, "proofread-files-coverage").as_deref(),
                 Some(total.as_str())
             );
             assert_eq!(
@@ -3622,14 +3619,14 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-branch-feature")
             .is_some_and(|label| label == format!("Feature topic · {}", short(&reading.topic_tip)))
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
     });
 
     cx.update_window(handle, |_, window, _| {
         assert_ne!(short(&moved), short(&reading.topic_tip));
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("1 of 2 files reviewed (1 by you, manually)"),
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 2 reviewed · 1 by you"),
             "the first review's own marks"
         );
         assert!(list_has(window, "Added: src/extra.rs, reviewed"));
@@ -3684,7 +3681,7 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
     })
     .expect("choose the first review");
     settle_until(cx, handle, |window| {
-        label_of(window, "proofread-coverage-total").is_some()
+        label_of(window, "proofread-files-coverage").is_some()
             && label_of(window, "proofread-branch-feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
     });
@@ -3694,7 +3691,7 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
     let (mut restarted, handle) = restart(cx, &root);
     set_clock(&mut restarted, NOW);
     settle_until(&mut restarted, handle, |window| {
-        label_of(window, "proofread-coverage-total").is_some()
+        label_of(window, "proofread-files-coverage").is_some()
             && label_of(window, "proofread-branch-feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
     });
@@ -3768,13 +3765,13 @@ fn the_title_bar_names_the_open_review_and_its_total_in_every_view_and_returns_t
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-branch-feature")
             .is_some_and(|label| label == format!("Feature topic · {}", short(&reading.topic_tip)))
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-sidebar").is_none());
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("1 of 2 files reviewed (1 by you, manually)")
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 2 reviewed · 1 by you")
         );
     })
     .expect("back in the review");
@@ -3819,7 +3816,7 @@ fn the_title_bar_switcher_lists_the_reviews_in_progress_and_choosing_one_replace
     .expect("open the switcher");
     settle_until(cx, handle, |window| {
         label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review topic into main · 1 of 2")
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
             && label_of(window, "proofread-branch-feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
     });
@@ -3900,12 +3897,12 @@ fn a_commit_on_a_branch_with_a_review_in_progress_offers_to_continue_that_review
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-branch-feature")
             .is_some_and(|label| label == format!("Feature topic · {}", short(&reading.topic_tip)))
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("1 of 2 files reviewed (1 by you, manually)"),
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 2 reviewed · 1 by you"),
             "the review is the one that was in progress"
         );
     })
@@ -4046,7 +4043,7 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
     .expect("choose the branch review");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-branch-feature").is_some()
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
     });
     drop(github);
     let row = pull_request_row_id(cx, handle);
@@ -4092,8 +4089,8 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find(retry.clone()).is_none());
         assert_eq!(
-            label_of(window, "proofread-coverage-total").as_deref(),
-            Some("1 of 1 file reviewed (1 by you, manually)"),
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 1 reviewed · 1 by you"),
             "the pull request's own marks"
         );
     })
@@ -4162,7 +4159,7 @@ fn a_pull_request_is_left_for_the_repository_and_returned_to_from_the_title_bar(
     .expect("choose it in the title bar");
     settle_until(cx, handle, |window| {
         label_of(window, "proofread-review-title").as_deref() == Some("Add the pull request reader")
-            && label_of(window, "proofread-coverage-total").is_some()
+            && label_of(window, "proofread-files-coverage").is_some()
     });
     cx.update_window(handle, |_, window, _| {
         assert!(window.try_find("proofread-sidebar").is_none());
