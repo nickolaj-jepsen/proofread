@@ -184,6 +184,15 @@ impl CoverageSource {
         }
     }
 
+    /// How many files this source covered, in the fewest words.
+    pub fn brief(&self, files: usize) -> String {
+        match self {
+            Self::Reviewer => format!("{files} by you"),
+            Self::Automatic => format!("{files} automatically"),
+            Self::Plugin { title, .. } => format!("{files} by {title}"),
+        }
+    }
+
     /// What the total groups marks by: every run of one plugin is one source.
     fn group(&self) -> String {
         match self {
@@ -497,6 +506,8 @@ pub struct SourceCount {
     pub files: usize,
     /// The count said with who made the marks ("2 automatically").
     pub tally: String,
+    /// The same count in the fewest words ("2 by you", "1 by Test gaps").
+    pub brief: String,
 }
 
 /// A change the reviewer explicitly unreviewed, which analyzers may not mark
@@ -845,6 +856,7 @@ impl ReviewCoverage {
                             who: mark.source.who(),
                             files: 1,
                             tally: String::new(),
+                            brief: String::new(),
                         },
                     )),
                 }
@@ -855,6 +867,7 @@ impl ReviewCoverage {
             .into_iter()
             .map(|(_, source, mut count)| {
                 count.tally = source.tally(count.files);
+                count.brief = source.brief(count.files);
                 count
             })
             .collect();
@@ -1116,7 +1129,8 @@ mod tests {
             vec![SourceCount {
                 who: "you, manually".to_owned(),
                 files: 2,
-                tally: "2 by you, manually".to_owned()
+                tally: "2 by you, manually".to_owned(),
+                brief: "2 by you".to_owned()
             }]
         );
     }
@@ -1150,6 +1164,8 @@ mod tests {
         assert_eq!(covered, 3);
         let tallies: Vec<&str> = by.iter().map(|count| count.tally.as_str()).collect();
         assert_eq!(tallies, ["1 by you, manually", "2 automatically"]);
+        let briefs: Vec<&str> = by.iter().map(|count| count.brief.as_str()).collect();
+        assert_eq!(briefs, ["1 by you", "2 automatically"]);
     }
 
     #[test]
