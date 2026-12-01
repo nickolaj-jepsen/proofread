@@ -30,7 +30,7 @@ use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffMode, DiffState}
 use gpui_kit::{
     App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    canvas, div, px,
+    canvas, div, px, rems,
 };
 
 /// How the diff holds the files.
@@ -60,13 +60,19 @@ pub(crate) struct ReadFile {
 /// How far below the top of the viewport a header's own content may start and
 /// still be the file at the top: the header's shell keeps a border and padding
 /// above its content.
-const HEADER_SLACK: Pixels = px(12.);
+///
+/// Read from the window where it is painted, so it follows the interface's zoom.
+fn header_slack(window: &Window) -> Pixels {
+    rems(0.75).to_pixels(window.rem_size())
+}
 
 /// What a header or an end marker reported while it was painted.
 #[derive(Default)]
 struct Frame {
     /// The top of the area the diff paints in, when anything painted.
     viewport_top: Option<Pixels>,
+    /// [`header_slack`] at that paint.
+    header_slack: Pixels,
     /// The headers that were painted, with where each one starts.
     headers: Vec<(String, Pixels)>,
     /// The rows of a file's body that were painted, with where each one starts:
@@ -496,7 +502,7 @@ impl ReadingScroll {
         let top = match (&self.held, painted.first(), frame.viewport_top) {
             (Held::One(index), ..) => Some(*index),
             (Held::Everything, Some((y, file, true)), Some(viewport_top)) => {
-                if *y <= viewport_top + HEADER_SLACK {
+                if *y <= viewport_top + frame.header_slack {
                     Some(*file)
                 } else {
                     Some(file.saturating_sub(1))
@@ -551,6 +557,7 @@ impl Sentinels {
             move |bounds, (), window, _| {
                 let mut frame = frame.borrow_mut();
                 frame.viewport_top = Some(window.content_mask().bounds.top());
+                frame.header_slack = header_slack(window);
                 frame.headers.push((path.clone(), bounds.top()));
             },
         )
@@ -570,6 +577,7 @@ impl Sentinels {
             move |bounds, (), window, _| {
                 let mut frame = frame.borrow_mut();
                 frame.viewport_top = Some(window.content_mask().bounds.top());
+                frame.header_slack = header_slack(window);
                 frame.bodies.push((path.clone(), bounds.top()));
             },
         )
