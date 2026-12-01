@@ -3619,9 +3619,10 @@ fn the_more_menu_shows_a_run_that_is_going_and_a_result_not_yet_seen(cx: &mut Te
             Some("More: commits, plugin runs. 1 plugin run running"),
             "the menu says in words that a run is going"
         );
-        assert!(
-            window.try_find("proofread-list-more-mark").is_some(),
-            "and carries a mark"
+        assert_eq!(
+            label_of(window, "proofread-list-more-mark").as_deref(),
+            Some("1 · 1 plugin run running"),
+            "and carries a count, with the words in its name"
         );
         assert!(
             window.try_find("proofread-analyzer-status").is_none(),
@@ -3635,8 +3636,23 @@ fn the_more_menu_shows_a_run_that_is_going_and_a_result_not_yet_seen(cx: &mut Te
         label_of(window, "proofread-list-more").as_deref()
             == Some("More: commits, plugin runs. 1 plugin run result not seen")
     });
-    cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-list-more-mark").is_some());
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            label_of(window, "proofread-list-more-mark").as_deref(),
+            Some("1 · 1 plugin run result not seen")
+        );
+        // The menu's own entry carries the same count.
+        window.click("proofread-list-more", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .find_all_by_label("Plugin runs · 1")
+                .iter()
+                .any(|entry| entry.visible()),
+            "the Plugin runs entry says how many"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
     })
     .unwrap();
 

@@ -121,21 +121,33 @@ impl Proofread {
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 
-    /// The mark on the "more" menu's button while runs need the reviewer's eye.
+    /// How many plugin runs need the reviewer's eye: those going and the
+    /// results not yet seen.
+    pub(super) fn plugin_runs_count(&self) -> usize {
+        let (running, unseen) = self.review.analyzers.activity();
+        running + unseen
+    }
+
+    /// The count on the "more" menu's button while runs need the reviewer's
+    /// eye, with the words in its accessible name.
     pub(super) fn plugin_runs_mark(&self, cx: &App) -> Option<AnyElement> {
         let words = self.plugin_runs_activity()?;
+        let theme = cx.theme();
         Some(
             div()
                 .id(ElementId::Name("proofread-list-more-mark".into()))
                 .role(Role::Status)
                 .test_support()
-                .aria_label(words)
+                .aria_label(format!("{} · {words}", self.plugin_runs_count()))
                 .absolute()
                 .top_0()
                 .right_0()
-                .size_2()
+                .px_1()
                 .rounded_full()
-                .bg(cx.theme().ring)
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+                .text_xs()
+                .child(self.plugin_runs_count().to_string())
                 .into_any_element(),
         )
     }

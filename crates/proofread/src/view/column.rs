@@ -248,6 +248,7 @@ impl Proofread {
                 }
             }));
         let view = cx.entity();
+        let runs_count = self.plugin_runs_count();
         let more = self.more_entries();
         let more_names = more
             .iter()
@@ -270,8 +271,14 @@ impl Proofread {
                 more.iter().fold(menu, |menu, entry| {
                     let tab = entry.tab;
                     let view = view.clone();
+                    let name = match tab {
+                        ColumnTab::PluginRuns if runs_count > 0 => {
+                            format!("{} · {runs_count}", tab.name())
+                        }
+                        _ => tab.name().to_owned(),
+                    };
                     menu.item(
-                        PopupMenuItem::new(tab.name())
+                        PopupMenuItem::new(name)
                             .checked(tab == open)
                             .on_click(move |_, window, cx| {
                                 view.update(cx, |this, cx| this.select_column_tab(tab, window, cx));
