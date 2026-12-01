@@ -20,7 +20,7 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use gpui_kit::base::{Selectable as _, StyledExt as _};
+use gpui_kit::base::StyledExt as _;
 
 use crate::detail::LinePick;
 
@@ -114,12 +114,10 @@ pub(crate) fn render(
                 } else {
                     label.clone()
                 };
-                Button::new(id)
-                    .xsmall()
+                crate::chosen::chosen(Button::new(id).xsmall(), switch.scope == scope, theme)
                     .label(label)
                     .accessibility_label(name)
                     .disabled(!available)
-                    .selected(switch.scope == scope)
                     .on_click(move |_: &ClickEvent, window, cx| (handlers.scope)(scope, window, cx))
             };
         let waits = |scope: Scope| view.waiting.contains(&scope);
@@ -131,7 +129,6 @@ pub(crate) fn render(
             .child(
                 ButtonGroup::new("proofread-composer-scope-group")
                     .compact()
-                    .outline()
                     .child(segment(
                         "proofread-composer-scope-line",
                         Scope::Line,

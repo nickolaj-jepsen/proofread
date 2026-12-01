@@ -1952,6 +1952,7 @@ impl ReviewDetail {
                         std::rc::Rc::new(cx.listener(|this, single: &bool, _, cx| {
                             this.choose_files_view(*single, cx)
                         })),
+                        theme,
                     )
                 }))
                 .children(narrow.is_none().then(|| {
@@ -1969,6 +1970,7 @@ impl ReviewDetail {
                         std::rc::Rc::new(cx.listener(|this, split: &bool, _, cx| {
                             this.choose_diff_layout(*split, cx)
                         })),
+                        theme,
                     )
                 }));
         div()
@@ -2042,14 +2044,20 @@ struct SwitchSpec {
 }
 
 impl ReviewDetail {
-    fn render_switch(&self, spec: SwitchSpec, choose: Chosen) -> impl IntoElement {
+    fn render_switch(
+        &self,
+        spec: SwitchSpec,
+        choose: Chosen,
+        theme: &gpui_kit::component::Theme,
+    ) -> impl IntoElement {
         let option = |(id, label): (&'static str, &'static str), second: bool| {
             let choose = choose.clone();
-            Button::new(id)
-                .xsmall()
-                .label(label)
-                .selected(spec.second_chosen == second)
-                .on_click(move |_, window, cx| choose(&second, window, cx))
+            crate::chosen::chosen(
+                Button::new(id).xsmall().label(label),
+                spec.second_chosen == second,
+                theme,
+            )
+            .on_click(move |_, window, cx| choose(&second, window, cx))
         };
         let key = gpui_kit::Keystroke::parse(spec.key).ok();
         let first = option(spec.first, false);
@@ -2066,7 +2074,6 @@ impl ReviewDetail {
             .child(
                 gpui_kit::component::button::ButtonGroup::new((spec.id, 1usize))
                     .compact()
-                    .outline()
                     .child(first)
                     .child(second),
             )

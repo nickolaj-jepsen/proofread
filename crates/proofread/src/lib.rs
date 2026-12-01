@@ -7,6 +7,7 @@
 mod actions;
 mod analyzers;
 mod branch;
+mod chosen;
 mod clock;
 mod close_guard;
 mod composer;

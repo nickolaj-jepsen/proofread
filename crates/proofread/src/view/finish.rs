@@ -1055,10 +1055,7 @@ impl Proofread {
         let choice = |id: &'static str, words: String, chosen: FinishDestination| {
             let on = destination == chosen;
             let unavailable = chosen == FinishDestination::GitHub && github_unavailable.is_some();
-            Button::new(id)
-                .small()
-                .outline()
-                .selected(on)
+            crate::chosen::chosen(Button::new(id).small(), on, &theme)
                 .disabled(unavailable)
                 .label(words.clone())
                 .accessibility_label(format!(
@@ -1366,12 +1363,14 @@ impl Proofread {
         let choices = Verdict::ALL.map(|choice| {
             let chosen = verdict == Some(choice);
             let available = supported.contains(&choice);
-            Button::new(ElementId::Name(
-                format!("proofread-finish-verdict/{}", choice.token()).into(),
-            ))
-            .small()
-            .outline()
-            .selected(chosen)
+            crate::chosen::chosen(
+                Button::new(ElementId::Name(
+                    format!("proofread-finish-verdict/{}", choice.token()).into(),
+                ))
+                .small(),
+                chosen,
+                &theme,
+            )
             .disabled(!available || sending)
             .label(if available {
                 choice.words().to_owned()

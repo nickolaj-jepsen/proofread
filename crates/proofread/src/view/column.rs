@@ -216,8 +216,9 @@ impl Proofread {
             .position(|entry| entry.tab == open)
             .unwrap_or(usize::MAX);
         let tabs: Vec<ColumnTab> = entries.iter().map(|entry| entry.tab).collect();
+        // The open tab is a filled pill, which reads at a glance in both themes.
         let strip = TabBar::new("proofread-list-tabs")
-            .underline()
+            .pill()
             .xsmall()
             .selected_index(selected)
             .children(entries.iter().map(|entry| {
