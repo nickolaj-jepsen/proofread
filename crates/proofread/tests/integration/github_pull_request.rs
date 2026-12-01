@@ -1811,7 +1811,7 @@ fn a_reply_the_forge_refuses_is_never_shown_as_posted_and_can_be_tried_again(
     assert!(
         problem.starts_with("Reply NOT confirmed.")
             && problem.contains("not known whether")
-            && problem.contains("Refresh the discussion"),
+            && problem.contains("Read the threads again"),
         "{problem}"
     );
     let attempts = github.writes();
