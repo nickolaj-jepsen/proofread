@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use gpui_kit::component::Icon;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -498,6 +499,8 @@ impl Proofread {
                     .xsmall()
                     .outline()
                     .flex_shrink_0()
+                    .icon(Icon::new(IconName::Plus))
+                    .dropdown_caret(true)
                     .label("Finding")
                     .accessibility_label("Write a finding")
                     .tooltip(

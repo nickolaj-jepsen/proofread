@@ -130,8 +130,12 @@ impl Proofread {
                             .id("proofread-review-header-state")
                             .test_support()
                             .flex()
+                            // Wrapping, so the update chip is given its words
+                            // on a line of its own, not a stub of them.
+                            .flex_wrap()
                             .items_center()
-                            .gap_3()
+                            .gap_x_3()
+                            .gap_y_1()
                             .min_w_0()
                             .overflow_hidden()
                             .children(facts)

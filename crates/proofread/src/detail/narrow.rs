@@ -221,8 +221,25 @@ impl ReviewDetail {
                 }
                 if !details.is_empty() {
                     menu = menu.separator();
-                    for line in &details {
-                        menu = menu.item(PopupMenuItem::label(line.clone()));
+                    for (index, line) in details.iter().enumerate() {
+                        // A fact is one line, cut at the menu's width with its
+                        // whole text in a tooltip, never run past the edge.
+                        let line = line.clone();
+                        menu = menu.item(PopupMenuItem::element(move |_, _| {
+                            let tip = line.clone();
+                            div()
+                                .id(format!("proofread-narrow-detail/{index}"))
+                                .role(Role::MenuItem)
+                                .test_support()
+                                .aria_label(line.clone())
+                                .max_w(rems(22.))
+                                .truncate()
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                        .build(window, cx)
+                                })
+                                .child(line.clone())
+                        }));
                     }
                 }
                 menu

@@ -3584,6 +3584,8 @@ impl ReviewDetail {
             .xsmall()
             .outline()
             .flex_shrink_0()
+            .icon(Icon::new(IconName::Plus))
+            .dropdown_caret(true)
             .label("Finding")
             .accessibility_label("Finding")
             .tooltip(
