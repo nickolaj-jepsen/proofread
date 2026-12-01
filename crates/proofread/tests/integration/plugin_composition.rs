@@ -112,10 +112,15 @@ fn three_distinct_packages_serve_one_review(cx: &mut TestAppContext) {
     compose(cx, handle);
 
     // The forge package supplied the review, and the window names it.
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
         let title = label_of(window, "proofread-review-title").unwrap_or_default();
         assert!(title.contains("Add the pull request reader"), "{title}");
-        assert_eq!(window.find("proofread-context").label(), Some("GitHub"));
+        // The source is named in the palette, not in the title bar.
+        assert!(window.try_find("proofread-context").is_none());
+        assert_eq!(
+            support::command_label(window, cx, "source: github", "source/github").as_deref(),
+            Some("Source: GitHub")
+        );
         // The viewer package computed its result, and names itself.
         assert_eq!(
             label_of(window, "proofread-plugin-comparison-provider").as_deref(),
@@ -442,9 +447,11 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
             label_of(window, "proofread-review-title").as_deref(),
             Some("Fix the widget label")
         );
+        assert!(window.try_find("proofread-context").is_none());
         assert_eq!(
-            window.find("proofread-context").label(),
-            Some("Example forge")
+            support::command_label(window, cx, "source: example", "source/example-forge")
+                .as_deref(),
+            Some("Source: Example forge")
         );
         // Nothing failed: the provider was never asked for what it did not
         // declare (it throws if it is).

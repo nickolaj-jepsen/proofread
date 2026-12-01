@@ -3854,7 +3854,14 @@ impl Proofread {
         let switcher = self.render_review_switcher(cx);
         let theme = cx.theme();
         let (context, provenance) = self.source_identity(cx);
+        // A pull request that is open is named by the review switcher and its
+        // own header. The source's name and "Extension data" are leftovers of
+        // the source selector: the palette's "Source: …" rows still name the
+        // source on screen.
+        let in_forge_review =
+            matches!(self.active, Some(ActiveSource::Forge { .. })) && self.files_navigator(cx);
         let notice = match provenance {
+            _ if in_forge_review => None,
             Some(SourceProvenance::Sample) => Some(("proofread-sample-notice", SAMPLE_NOTICE)),
             Some(SourceProvenance::Extension) => {
                 Some(("proofread-extension-notice", EXTENSION_NOTICE))
@@ -3890,7 +3897,7 @@ impl Proofread {
                 )
             })
             .when_some(local_context, |this, context| this.child(context))
-            .when(!is_local, |this| {
+            .when(!is_local && !in_forge_review, |this| {
                 this.child(
                     div()
                         .id("proofread-context")
