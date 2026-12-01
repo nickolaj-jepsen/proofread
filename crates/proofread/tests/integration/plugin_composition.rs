@@ -611,8 +611,21 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
 
     write_line(cx, handle, FINDING);
     show_draft(cx, handle);
-    // The commands themselves ask nothing of the plugin and say the same.
+    // The commands themselves ask nothing of the plugin and say the same. The
+    // check is unavailable, so choosing its row does nothing and the palette
+    // stays open until Esc closes it.
     support::run_command_via(cx, handle, "Check for a newer revision");
+    for _ in 0..3 {
+        let open = cx
+            .update_window(handle, |_, window, _| {
+                window.try_find("proofread-picker").is_some()
+            })
+            .unwrap();
+        if !open {
+            break;
+        }
+        press(cx, handle, "escape");
+    }
     press(cx, handle, "s");
     cx.update_window(handle, |_, window, _| {
         // The panel opens on the handoff side, with GitHub's shown disabled and
