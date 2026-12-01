@@ -1,7 +1,7 @@
 //! The publication history: what this device sent to GitHub, and where. It is
 //! the last section of the Finish review panel, below what is about to be sent.
 //!
-//! The history is read-only evidence kept apart from the private originals: a
+//! The history is readonly evidence kept apart from the private originals: a
 //! record is the review as it was sent, so editing or removing a finding
 //! changes none of it. Nothing here retracts, edits or deletes anything on
 //! GitHub, and removing a record is not offered at all.
