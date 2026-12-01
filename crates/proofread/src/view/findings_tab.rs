@@ -12,10 +12,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use gpui_kit::component::Icon;
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::{FocusHandle, Keystroke, ScrollHandle};
+use gpui_kit::{FocusHandle, ScrollHandle};
 use proofread_review::{ComposerPlace, Finding, FindingId, FindingTarget, Shown};
 
 use super::*;
@@ -585,7 +584,7 @@ impl Proofread {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(Kbd::new(Keystroke::parse("f").expect("a key")))
+                    .children(crate::keys::key_cap(&crate::ShowNextFinding, cx))
                     .child("next finding"),
             )
             .into_any_element()

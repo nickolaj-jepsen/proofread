@@ -646,11 +646,11 @@ impl Proofread {
             }));
         }
         if self.writing_is_open() {
-            return Some(blocked(
-                "A finding or a reply is still open in its editor. Save it (Ctrl+Enter) or \
-                 cancel it first; nothing is lost either way."
-                    .to_owned(),
-            ));
+            return Some(blocked(format!(
+                "A finding or a reply is still open in its editor. Save it ({}) or \
+                     cancel it first; nothing is lost either way.",
+                crate::keys::save_text(cx)
+            )));
         }
         if self.review.handoff.typing_pending {
             return Some(blocked(

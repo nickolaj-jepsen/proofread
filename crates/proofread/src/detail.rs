@@ -45,10 +45,14 @@ use crate::discussion::{self, ShownThread, ThreadHandler};
 use crate::files::FileEntry;
 use crate::finding_card::{self, CardHandlers, Frame};
 use crate::findings::{self, FindingHandler};
+use crate::keys::key_text;
 use crate::presentation::{ComparisonPresentation, ShownFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
 use crate::thread_card::ReplyView;
-use crate::{GoToFile, SwitchDiffLayout, SwitchFilesView};
+use crate::{
+    GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange, ShowPreviousFile, SwitchDiffLayout,
+    SwitchFilesView,
+};
 use gpui_kit::Action as _;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
@@ -1849,7 +1853,11 @@ impl ReviewDetail {
                         .flex_shrink_0()
                         .label("Files…")
                         .accessibility_label("Go to file")
-                        .tooltip("Go to a changed file by name · press Ctrl+G")
+                        .tooltip_with_action(
+                            "Go to a changed file by name",
+                            &GoToFile,
+                            Some(crate::WORKSPACE_KEY_CONTEXT),
+                        )
                         .on_click(|_, window, cx| {
                             window.dispatch_action(GoToFile.boxed_clone(), cx);
                         })
@@ -1859,7 +1867,7 @@ impl ReviewDetail {
                         "proofread-previous-file",
                         IconName::ChevronLeft,
                         "Previous file",
-                        "[",
+                        &ShowPreviousFile,
                         has_previous_file,
                         cx.listener(|this, _, _, cx| this.show_previous_file(cx)),
                     )
@@ -1869,7 +1877,7 @@ impl ReviewDetail {
                         "proofread-next-file",
                         IconName::ChevronRight,
                         "Next file",
-                        "]",
+                        &ShowNextFile,
                         has_next_file,
                         cx.listener(|this, _, _, cx| this.show_next_file(cx)),
                     )
@@ -1929,7 +1937,7 @@ impl ReviewDetail {
                     "proofread-previous-change",
                     IconName::ChevronUp,
                     "Previous change",
-                    "p",
+                    &ShowPreviousChange,
                     has_previous_change,
                     cx.listener(|this, _, _, cx| this.show_previous_change(cx)),
                 ))
@@ -1937,7 +1945,7 @@ impl ReviewDetail {
                     "proofread-next-change",
                     IconName::ChevronDown,
                     "Next change",
-                    "n",
+                    &ShowNextChange,
                     has_next_change,
                     cx.listener(|this, _, _, cx| this.show_next_change(cx)),
                 ))
@@ -1948,7 +1956,6 @@ impl ReviewDetail {
                         SwitchSpec {
                             id: "proofread-files-view",
                             name: "How files are shown",
-                            key: "o",
                             action: &SwitchFilesView,
                             first: ("proofread-files-view-continuous", "Continuous"),
                             second: ("proofread-files-view-single", "Single file"),
@@ -1959,6 +1966,7 @@ impl ReviewDetail {
                             this.choose_files_view(*single, cx)
                         })),
                         theme,
+                        cx,
                     )
                 }))
                 .children(narrow.is_none().then(|| {
@@ -1966,7 +1974,6 @@ impl ReviewDetail {
                         SwitchSpec {
                             id: "proofread-diff-layout",
                             name: "Diff layout",
-                            key: "v",
                             action: &SwitchDiffLayout,
                             first: ("proofread-diff-layout-unified", "Unified"),
                             second: ("proofread-diff-layout-split", "Split"),
@@ -1977,6 +1984,7 @@ impl ReviewDetail {
                             this.choose_diff_layout(*split, cx)
                         })),
                         theme,
+                        cx,
                     )
                 }))
                 // Which tool shows the changes, where more than one is offered.
@@ -2043,7 +2051,6 @@ type Chosen = std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 struct SwitchSpec {
     id: &'static str,
     name: &'static str,
-    key: &'static str,
     action: &'static dyn gpui_kit::Action,
     first: (&'static str, &'static str),
     second: (&'static str, &'static str),
@@ -2057,6 +2064,7 @@ impl ReviewDetail {
         spec: SwitchSpec,
         choose: Chosen,
         theme: &gpui_kit::component::Theme,
+        cx: &App,
     ) -> impl IntoElement {
         let option = |(id, label): (&'static str, &'static str), second: bool| {
             let choose = choose.clone();
@@ -2067,7 +2075,7 @@ impl ReviewDetail {
             )
             .on_click(move |_, window, cx| choose(&second, window, cx))
         };
-        let key = gpui_kit::Keystroke::parse(spec.key).ok();
+        let key = crate::keys::bound_key(spec.action, cx);
         let first = option(spec.first, false);
         let second = option(spec.second, true);
         div()
@@ -2090,7 +2098,10 @@ impl ReviewDetail {
                     .id(format!("{}-key", spec.id))
                     .role(Role::Label)
                     .test_support()
-                    .aria_label(format!("Key: {}", spec.key))
+                    .aria_label(format!(
+                        "Key: {}",
+                        gpui_kit::component::kbd::Kbd::format(&key)
+                    ))
                     .child(gpui_kit::component::kbd::Kbd::new(key))
             }))
             .tooltip(move |window, cx| {
@@ -2168,18 +2179,16 @@ fn nav_button(
     id: &'static str,
     icon: IconName,
     label: &'static str,
-    key: &'static str,
+    action: &'static dyn gpui_kit::Action,
     enabled: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    // The tooltip names the key as it is typed: the Kit's own key chip shows a
-    // capital letter, which reads as Shift.
     Button::new(id)
         .icon(Icon::new(icon))
         .xsmall()
         .ghost()
         .accessibility_label(label)
-        .tooltip(format!("{label} · press {key}"))
+        .tooltip_with_action(label, action, Some(DETAIL_KEY_CONTEXT))
         .disabled(!enabled)
         .on_click(on_click)
 }
@@ -2797,21 +2806,24 @@ fn change_controls(
     detail: &Entity<ReviewDetail>,
 ) -> impl IntoElement {
     let label = format!("Change {} of {}", info.current + 1, info.changes);
-    let step =
-        |id: &'static str, icon: IconName, name: &'static str, key: &'static str, delta: isize| {
-            let detail = detail.clone();
-            let path = path.to_owned();
-            Button::new(ElementId::Name(format!("{id}/{path}").into()))
-                .icon(Icon::new(icon))
-                .xsmall()
-                .ghost()
-                .accessibility_label(format!("{name} in {path}"))
-                .tooltip(format!("{name} · press {key}"))
-                .on_click(move |_, _, cx| {
-                    let path = path.clone();
-                    detail.update(cx, |detail, cx| detail.step_in_file(&path, delta, cx));
-                })
-        };
+    let step = |id: &'static str,
+                icon: IconName,
+                name: &'static str,
+                action: &'static dyn gpui_kit::Action,
+                delta: isize| {
+        let detail = detail.clone();
+        let path = path.to_owned();
+        Button::new(ElementId::Name(format!("{id}/{path}").into()))
+            .icon(Icon::new(icon))
+            .xsmall()
+            .ghost()
+            .accessibility_label(format!("{name} in {path}"))
+            .tooltip_with_action(name, action, Some(DETAIL_KEY_CONTEXT))
+            .on_click(move |_, _, cx| {
+                let path = path.clone();
+                detail.update(cx, |detail, cx| detail.step_in_file(&path, delta, cx));
+            })
+    };
     div()
         .flex()
         .items_center()
@@ -2829,14 +2841,14 @@ fn change_controls(
             "proofread-file-previous-change",
             IconName::ChevronUp,
             "Previous change",
-            "p",
+            &ShowPreviousChange,
             -1,
         ))
         .child(step(
             "proofread-file-next-change",
             IconName::ChevronDown,
             "Next change",
-            "n",
+            &ShowNextChange,
             1,
         ))
 }
@@ -3648,7 +3660,12 @@ impl ReviewDetail {
             .text_sm()
             .text_color(theme.muted_foreground)
             .child(div().text_color(theme.foreground).child(summary))
-            .child("There is no text diff for this file. ] next file · [ previous file · Ctrl+G go to a file")
+            .child(format!(
+                "There is no text diff for this file. {} next file · {} previous file · {} go to a file",
+                key_text(&ShowNextFile, cx).unwrap_or_default(),
+                key_text(&ShowPreviousFile, cx).unwrap_or_default(),
+                key_text(&GoToFile, cx).unwrap_or_default(),
+            ))
             .children(self.no_text_coverage(cx))
             .children(self.notice_cards(cx))
             .children(self.notice_threads(cx))

@@ -1703,12 +1703,12 @@ fn the_keys_are_shown_on_the_controls_they_belong_to_and_no_line_of_hints_remain
         }
         assert_eq!(
             label_of(window, "proofread-files-view-key").as_deref(),
-            Some("Key: o"),
+            Some("Key: O"),
             "the switch between Continuous and Single file shows its key"
         );
         assert_eq!(
             label_of(window, "proofread-diff-layout-key").as_deref(),
-            Some("Key: v"),
+            Some("Key: V"),
             "the switch between Unified and Split shows its key"
         );
         // `?` no longer opens a line of hints.

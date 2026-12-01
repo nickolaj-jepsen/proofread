@@ -12,10 +12,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     input::{Escape, IndentInline, OutdentInline, Textarea, TextareaState},
-    kbd::Kbd,
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _, Keystroke,
+    AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     Window, div, prelude::FluentBuilder as _, rems,
 };
@@ -152,7 +151,7 @@ pub(crate) fn render(
                     )),
             )
     });
-    let save_key = Keystroke::parse("ctrl-enter").ok();
+    let save_key = crate::keys::save_cap(cx);
     let (save, discard, close) = (
         handlers.save.clone(),
         handlers.discard.clone(),
@@ -266,7 +265,7 @@ pub(crate) fn render(
                         .gap_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(Kbd::new(Keystroke::parse("escape").expect("a key")))
+                        .children(crate::keys::escape_cap(cx))
                         .child("closes and keeps this text"),
                 )
                 .child(div().flex_1())
@@ -285,7 +284,7 @@ pub(crate) fn render(
                         .label("Save finding")
                         .accessibility_label("Save finding")
                         .when_some(save_key, |button, key| {
-                            button.child(div().ml_1().child(Kbd::new(key)))
+                            button.child(div().ml_1().child(key))
                         })
                         .on_click(move |_: &ClickEvent, window, cx| save(window, cx)),
                 ),

@@ -30,6 +30,7 @@ use gpui_kit::{
 
 use super::{ActiveSource, PickerKind, Proofread, SourceKind};
 use crate::close_guard;
+use crate::keys::bound_key;
 use crate::{OpenCommandPalette, WORKSPACE_KEY_CONTEXT};
 
 /// What the registry knows about one command.
@@ -494,20 +495,6 @@ pub(crate) fn open_palette_in_active_window(cx: &mut App) {
             })
             .ok();
     });
-}
-
-/// The first keystroke the keymap binds `action` to, whichever context it is
-/// bound in.
-fn bound_key(action: &dyn Action, cx: &App) -> Option<Keystroke> {
-    let keymap = cx.key_bindings();
-    let keymap = keymap.borrow();
-    let binding = keymap.bindings_for_action(action).next_back()?;
-    let stroke = binding.keystrokes().first()?;
-    Some(Keystroke {
-        modifiers: *stroke.modifiers(),
-        key: stroke.key().into(),
-        key_char: None,
-    })
 }
 
 impl Proofread {

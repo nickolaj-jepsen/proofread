@@ -14,11 +14,10 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
-    kbd::Kbd,
     menu::{DropdownMenu as _, PopupMenuItem},
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement as _, Keystroke,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     Window, div, prelude::FluentBuilder as _,
 };
@@ -191,11 +190,14 @@ pub(crate) fn render(
                         .outline()
                         .label("Edit")
                         .accessibility_label("Edit this finding")
-                        .tooltip("Edit this finding · press e")
-                        .child(
-                            div()
-                                .ml_1()
-                                .child(Kbd::new(Keystroke::parse("e").expect("a key"))),
+                        .tooltip_with_action(
+                            "Edit this finding",
+                            &crate::EditFinding,
+                            Some(crate::DETAIL_KEY_CONTEXT),
+                        )
+                        .when_some(
+                            crate::keys::key_cap(&crate::EditFinding, cx),
+                            |button, key| button.child(div().ml_1().child(key)),
                         )
                         .on_click(edit),
                 )

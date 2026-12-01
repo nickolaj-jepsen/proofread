@@ -17,13 +17,12 @@ use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{Escape, Textarea, TextareaState},
-    kbd::Kbd,
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement as _, Keystroke, ParentElement as _, Role, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
+    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use proofread_review::ThreadId;
 
@@ -32,6 +31,7 @@ use crate::discussion::{
     ReplyOutcome, ReplySettle, SettleHandler, ShownThread, ThreadHandler, comment_line,
     epoch_seconds, heading, time_words,
 };
+use crate::keys::key_text;
 
 /// A thread longer than this is folded to its first and last comments until the
 /// reviewer opens it.
@@ -487,30 +487,31 @@ fn reply_area(
             .text_sm()
             .child(text)
     };
-    let content = match &reply.stage {
-        ReplyStage::Working(words) => div()
-            .id("proofread-reply-working")
-            .role(Role::Status)
-            .test_support()
-            .aria_label(words.clone())
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .child(words.clone())
-            .into_any_element(),
-        ReplyStage::Confirm(confirmation) => {
-            let (back, post) = (handlers.back.clone(), handlers.post.clone());
-            let (back_thread, post_thread) = (thread.clone(), thread.clone());
-            let (key_back_thread, key_post_thread) = (thread.clone(), thread.clone());
-            let (key_back, key_post) = (handlers.back.clone(), handlers.post.clone());
-            let account = if confirmation.account.is_empty() {
-                "Posted as: the account connected on this device".to_owned()
-            } else {
-                format!(
-                    "Posted as: {} (the account connected on this device)",
-                    confirmation.account
-                )
-            };
-            div()
+    let content =
+        match &reply.stage {
+            ReplyStage::Working(words) => div()
+                .id("proofread-reply-working")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(words.clone())
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(words.clone())
+                .into_any_element(),
+            ReplyStage::Confirm(confirmation) => {
+                let (back, post) = (handlers.back.clone(), handlers.post.clone());
+                let (back_thread, post_thread) = (thread.clone(), thread.clone());
+                let (key_back_thread, key_post_thread) = (thread.clone(), thread.clone());
+                let (key_back, key_post) = (handlers.back.clone(), handlers.post.clone());
+                let account = if confirmation.account.is_empty() {
+                    "Posted as: the account connected on this device".to_owned()
+                } else {
+                    format!(
+                        "Posted as: {} (the account connected on this device)",
+                        confirmation.account
+                    )
+                };
+                div()
                 .id("proofread-reply-confirmation")
                 .role(Role::Group)
                 .test_support()
@@ -538,10 +539,12 @@ fn reply_area(
                 .flex_col()
                 .gap_2()
                 .min_w_0()
-                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
                     "Nothing has been sent yet. Posting is public to the pull request's \
-                     participants. Ctrl+Shift+Enter posts · Esc goes back and keeps your text.",
-                ))
+                     participants. {} posts · {} goes back and keeps your text.",
+                    key_text(&crate::PostReply, cx).unwrap_or_default(),
+                    key_text(&crate::BackToReply, cx).unwrap_or_default(),
+                )))
                 .child(line(
                     "proofread-reply-confirm-destination",
                     format!("Posting to {provider}: {}", reply.destination),
@@ -615,7 +618,8 @@ fn reply_area(
                                 .primary()
                                 .label(format!("Post reply on {provider}"))
                                 .accessibility_label(format!(
-                                    "Post this reply on {provider}. Ctrl+Shift+Enter"
+                                    "Post this reply on {provider}. {}",
+                                    key_text(&crate::PostReply, cx).unwrap_or_default()
                                 ))
                                 .on_click(move |_: &ClickEvent, window, cx| {
                                     post(&post_thread, window, cx)
@@ -623,17 +627,17 @@ fn reply_area(
                         ),
                 )
                 .into_any_element()
-        }
-        ReplyStage::Writing { problem } => {
-            let (review, close, connect) = (
-                handlers.review.clone(),
-                handlers.close.clone(),
-                handlers.connect.clone(),
-            );
-            let (review_thread, close_thread, connect_thread) =
-                (thread.clone(), thread.clone(), thread.clone());
-            let ctrl_enter = Keystroke::parse("ctrl-enter").ok();
-            div()
+            }
+            ReplyStage::Writing { problem } => {
+                let (review, close, connect) = (
+                    handlers.review.clone(),
+                    handlers.close.clone(),
+                    handlers.connect.clone(),
+                );
+                let (review_thread, close_thread, connect_thread) =
+                    (thread.clone(), thread.clone(), thread.clone());
+                let ctrl_enter = crate::keys::save_cap(cx);
+                div()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -728,18 +732,20 @@ fn reply_area(
                                 .id("proofread-reply-keep")
                                 .role(Role::Label)
                                 .test_support()
-                                .aria_label(
-                                    "Ctrl+Enter shows what will be posted. Esc closes and keeps \
-                                     this text",
-                                )
+                                .aria_label(format!(
+                                    "{} shows what will be posted. {} closes and keeps this text",
+                                    crate::keys::save_text(cx),
+                                    crate::keys::escape_text(cx)
+                                ))
                                 .flex_1()
                                 .min_w_0()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(
-                                    "Ctrl+Enter shows what will be posted · Esc closes and keeps \
-                                     your text",
-                                ),
+                                .child(format!(
+                                    "{} shows what will be posted · {} closes and keeps your text",
+                                    crate::keys::save_text(cx),
+                                    crate::keys::escape_text(cx)
+                                )),
                         )
                         .child(
                             Button::new("proofread-reply-cancel")
@@ -760,7 +766,7 @@ fn reply_area(
                                     "Review this reply before posting it on {provider}"
                                 ))
                                 .when_some(ctrl_enter, |button, key| {
-                                    button.child(div().ml_1().child(Kbd::new(key)))
+                                    button.child(div().ml_1().child(key))
                                 })
                                 .on_click(move |_: &ClickEvent, window, cx| {
                                     review(&review_thread, window, cx)
@@ -768,8 +774,8 @@ fn reply_area(
                         ),
                 )
                 .into_any_element()
-        }
-    };
+            }
+        };
     let close = handlers.close.clone();
     let closing = reply.thread.clone();
     div()

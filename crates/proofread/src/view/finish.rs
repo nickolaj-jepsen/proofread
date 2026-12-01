@@ -50,8 +50,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    Keystroke, ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div, rems,
+    ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, rems,
 };
 use proofread_extensions::{
     ForgeFailureKind, ForgeSubmission, PreparedSubmission, SentReview, SubmitRefusal,
@@ -64,6 +64,7 @@ use proofread_review::{
 use super::*;
 use crate::coverage::describe_time;
 use crate::findings::ReviewScope;
+use crate::keys::{bound_key, key_cap, key_text};
 use crate::publications::Outcome;
 
 /// How long the summary must stay still before the request is prepared again.
@@ -572,11 +573,12 @@ impl Proofread {
             return Some(problem.to_owned());
         }
         if self.writing_is_open() {
-            return Some(
-                "A finding or a reply is still open. Save it (Ctrl+Enter), or close it (Esc \
-                 keeps what you typed), then finish the review."
-                    .to_owned(),
-            );
+            return Some(format!(
+                "A finding or a reply is still open. Save it ({}), or close it ({} \
+                     keeps what you typed), then finish the review.",
+                crate::keys::save_text(cx),
+                crate::keys::escape_text(cx)
+            ));
         }
         match self.stage(cx) {
             Stage::NoAccount => Some(format!(
@@ -862,17 +864,21 @@ impl Proofread {
                 }
                 format!(
                     "The pull request moved since you started reading it ({}). Nothing was sent. \
-                     Update the review (Ctrl+Shift+U), then send again; your summary, verdict \
+                     Update the review ({}), then send again; your summary, verdict \
                      and ticks are kept.",
-                    changed.join("; ")
+                    changed.join("; "),
+                    key_text(&crate::UpdateReview, cx).unwrap_or_default()
                 )
             }
             ForgeSubmission::Failed(failure) => {
                 let next = match failure.kind() {
                     ForgeFailureKind::AccountRequired | ForgeFailureKind::AccountRejected => {
-                        " Connect the account again (Ctrl+Shift+P)."
+                        format!(
+                            " Connect the account again ({}).",
+                            key_text(&crate::OpenPullRequest, cx).unwrap_or_default()
+                        )
                     }
-                    _ => "",
+                    _ => String::new(),
                 };
                 format!(
                     "The request could not be prepared, and nothing was sent. {}{next} Your \
@@ -1121,7 +1127,11 @@ impl Proofread {
                                 .accessibility_label(
                                     "Close; the verdict, the summary and the ticks are kept",
                                 )
-                                .tooltip("Close · Esc")
+                                .tooltip_with_action(
+                                    "Close",
+                                    &crate::CloseFinishReview,
+                                    Some(crate::FINISH_KEY_CONTEXT),
+                                )
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.close_submission(window, cx)
                                 })),
@@ -1364,6 +1374,11 @@ impl Proofread {
         let choices = Verdict::ALL.map(|choice| {
             let chosen = verdict == Some(choice);
             let available = supported.contains(&choice);
+            let action: Box<dyn gpui_kit::Action> = match choice {
+                Verdict::Comment => Box::new(crate::ChooseCommentVerdict),
+                Verdict::Approve => Box::new(crate::ChooseApproveVerdict),
+                Verdict::RequestChanges => Box::new(crate::ChooseRequestChangesVerdict),
+            };
             crate::chosen::chosen(
                 Button::new(ElementId::Name(
                     format!("proofread-finish-verdict/{}", choice.token()).into(),
@@ -1389,10 +1404,25 @@ impl Proofread {
                     "not offered by this provider"
                 }
             ))
-            .tooltip(match choice {
-                Verdict::Comment => "Comment, no decision · press 1",
-                Verdict::Approve => "Approve the change · press 2",
-                Verdict::RequestChanges => "Request changes · press 3",
+            .tooltip_with_action(
+                match choice {
+                    Verdict::Comment => "Comment, no decision",
+                    Verdict::Approve => "Approve the change",
+                    Verdict::RequestChanges => "Request changes",
+                },
+                action.as_ref(),
+                Some(crate::WORKSPACE_KEY_CONTEXT),
+            )
+            .when_some(bound_key(action.as_ref(), cx), |button, key| {
+                button.child(
+                    div()
+                        .id(format!("proofread-finish-verdict-key/{}", choice.token()))
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(format!("Key: {}", Kbd::format(&key)))
+                        .ml_1()
+                        .child(Kbd::new(key)),
+                )
             })
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.choose_verdict(choice, cx)),
@@ -1730,7 +1760,7 @@ impl Proofread {
                 plural(count, "finding", "findings")
             ),
         };
-        let key = Keystroke::parse("ctrl-shift-enter").ok();
+        let key = key_cap(&crate::SendReview, cx);
         // The row wraps: the three controls and the send button's key are wider
         // than a narrow panel, and a button cut off at the panel's edge cannot
         // be read or pressed.
@@ -1780,9 +1810,7 @@ impl Proofread {
                             &crate::SendReview,
                             Some(crate::WORKSPACE_KEY_CONTEXT),
                         )
-                        .when_some(key, |button, key| {
-                            button.child(div().ml_1().child(Kbd::new(key)))
-                        })
+                        .when_some(key, |button, key| button.child(div().ml_1().child(key)))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_review(cx))),
                 ),
         );

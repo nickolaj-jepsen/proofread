@@ -24,6 +24,7 @@ mod graph;
 mod groups;
 mod history;
 pub mod identity;
+mod keys;
 mod lines;
 mod local_git;
 mod presentation;

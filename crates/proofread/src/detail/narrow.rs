@@ -77,7 +77,7 @@ impl ReviewDetail {
         cx: &mut Context<Self>,
     ) -> Vec<gpui_kit::AnyElement> {
         let (picker_label, picker_name) = self.picker_label(nav);
-        let key = gpui_kit::Keystroke::parse("ctrl-g").ok();
+        let key = crate::keys::bound_key(&GoToFile, cx);
         let picker = div()
             .id("proofread-narrow-file")
             .flex()
@@ -92,9 +92,11 @@ impl ReviewDetail {
                     .min_w_0()
                     .label(picker_label)
                     .accessibility_label(format!("Go to file · {picker_name}"))
-                    .tooltip(format!(
-                        "{picker_name} · go to a changed file by name · Ctrl+G"
-                    ))
+                    .tooltip_with_action(
+                        format!("{picker_name} · go to a changed file by name"),
+                        &GoToFile,
+                        Some(crate::WORKSPACE_KEY_CONTEXT),
+                    )
                     .on_click(|_, window, cx| {
                         window.dispatch_action(GoToFile.boxed_clone(), cx);
                     }),
@@ -104,7 +106,7 @@ impl ReviewDetail {
                     .id("proofread-narrow-file-key")
                     .role(Role::Label)
                     .test_support()
-                    .aria_label("Key: Ctrl+G")
+                    .aria_label(format!("Key: {}", Kbd::format(&key)))
                     .child(Kbd::new(key))
             }))
             .into_any_element();
