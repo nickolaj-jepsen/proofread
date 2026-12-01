@@ -595,7 +595,7 @@ impl Proofread {
         &self,
         row: &Row,
         stands: &findings::Stands,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = row.key();
@@ -697,20 +697,16 @@ impl Proofread {
             .track_focus(&focus)
             .tab_stop(true)
             // The outline is always reserved, so the row does not move when it
-            // takes or loses the keyboard.
+            // takes the keyboard; it shows for keyboard focus only.
             .border_2()
-            .border_color(if focus.is_focused(window) {
-                theme.ring
-            } else {
-                gpui_kit::transparent_black()
-            })
+            .border_color(gpui_kit::transparent_black())
+            .focus_visible(|style| style.border_color(theme.ring))
             .flex()
             .flex_col()
             .gap_0p5()
             .px_3()
             .py_1()
             .text_xs()
-            .cursor_pointer()
             .hover(|style| style.bg(theme.list_hover))
             .on_click(go)
             .child(
@@ -754,17 +750,7 @@ impl Proofread {
             .flex_shrink_0()
             .border_b_1()
             .border_color(theme.border)
-            .when(chosen, |this| {
-                this.bg(theme.list_active).child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left_0()
-                        .w_1()
-                        .bg(theme.ring),
-                )
-            })
+            .when(chosen, |this| this.bg(theme.list_active))
             .child(clickable);
         if let Some(finding) = unmatched {
             item = item.child(self.unmatched_ways_out(&finding, cx));
