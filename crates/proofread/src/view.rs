@@ -565,6 +565,11 @@ impl Proofread {
             this.note_review(cx);
             this.advance_file_filter(cx);
             this.read_shown_forge_file(cx);
+            // The comparison arrives after the workspace last drew the bar's
+            // follow control: draw it again when what it should show changed.
+            if this.follow_control(cx) != this.detail.read(cx).follow() {
+                cx.notify();
+            }
         });
         let local = cx.new(|cx| LocalGit::new(tools, cx));
         // Owners may have to finish something before this window goes away: a

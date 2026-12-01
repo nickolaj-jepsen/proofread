@@ -917,3 +917,24 @@ fn a_path_no_commit_touched_has_no_history_and_no_guessed_substitute() {
 fn short(oid: &git2::Oid) -> String {
     oid.to_string().chars().take(7).collect()
 }
+
+#[gpui_kit::test]
+fn the_control_is_offered_at_the_first_file_of_a_commit_too(cx: &mut TestAppContext) {
+    let (fixture, _history) = history_fixture();
+    let handle = opened_at(cx, &fixture, 4);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-file-indicator").label(),
+            Some("File 1 of 3"),
+            "the commit opens on its first file"
+        );
+        assert_eq!(
+            window
+                .try_find("proofread-follow-file")
+                .and_then(|e| e.label().map(str::to_owned)),
+            Some("Follow this file".to_owned()),
+            "the file scope is offered at the first file, as the palette offers it"
+        );
+    })
+    .expect("the first file");
+}

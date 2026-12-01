@@ -14,6 +14,11 @@ pub(crate) struct FollowControl {
 }
 
 impl ReviewDetail {
+    /// What the bar offers for following the selected file, as last set.
+    pub(crate) fn follow(&self) -> Option<FollowControl> {
+        self.follow
+    }
+
     /// Say whether the bar offers to follow the selected file, or to return from
     /// following it.
     pub(crate) fn set_follow(&mut self, follow: Option<FollowControl>, cx: &mut Context<Self>) {
