@@ -4155,6 +4155,53 @@ mod narrow_window {
         .expect("Commits over the diff");
     }
 
+    #[gpui_kit::test]
+    fn the_overflow_menu_also_holds_the_follow_control_and_the_diffs_totals(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = kinds();
+        let handle = review_topic(cx, &fixture);
+        // Wide: the totals are in the bar. Narrow: they are in the menu, in words.
+        let wide = cx
+            .update_window(handle, |_, window, _| {
+                label_of(window, "proofread-diff-totals").expect("the totals in a wide window")
+            })
+            .expect("the totals");
+        assert!(wide.contains("changed"), "{wide}");
+        at_minimum(cx, handle);
+        cx.update_window(handle, |_, window, cx| {
+            assert!(
+                window.try_find("proofread-diff-totals").is_none(),
+                "the bar has no room for them"
+            );
+            window.click("proofread-narrow-overflow", cx);
+            window.render_frame(cx);
+            let items: Vec<String> = window
+                .find_all_by_role(Role::MenuItem)
+                .iter()
+                .filter(|entry| entry.visible())
+                .filter_map(|entry| entry.label().map(str::to_owned))
+                .collect();
+            assert!(
+                items.iter().any(|label| {
+                    label.starts_with('+') && label.contains('\u{2212}') && label.contains(" files")
+                }),
+                "the totals, as `+x \u{2212}y \u{b7} n files`, in {items:?}"
+            );
+            let follow = items
+                .iter()
+                .find(|label| label.starts_with("Follow this file"))
+                .unwrap_or_else(|| panic!("the follow control in {items:?}"));
+            assert!(
+                follow.contains("A branch review has no commit to follow a file through."),
+                "where a file cannot be followed the entry says why: {follow}"
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .expect("the overflow menu");
+    }
+
     /// Write a finding on the file at the reading position, as a reviewer does:
     /// Shift+C, the words, Ctrl+Enter.
     fn write_file_finding(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {

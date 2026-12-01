@@ -202,7 +202,7 @@ fn sample_is_open(this: &Proofread, _: &App) -> Option<String> {
         .then(|| "The sample review is already open.".to_owned())
 }
 
-fn follow_file(this: &Proofread, cx: &App) -> Option<String> {
+pub(super) fn follow_file(this: &Proofread, cx: &App) -> Option<String> {
     if this.active != Some(ActiveSource::Local) {
         return Some("Choose a commit of an open repository first.".to_owned());
     }

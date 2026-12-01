@@ -75,8 +75,25 @@ impl Proofread {
                 Some(activity) => format!("{name} · {activity}"),
                 None => name.to_owned(),
             },
+            follow: self.narrow_follow(cx),
             details: self.review_details(cx),
         })
+    }
+
+    /// The follow-a-file control as the narrow menu holds it: its name, and why
+    /// it is unavailable when it is, in the words the command gives.
+    fn narrow_follow(&self, cx: &App) -> (String, Option<String>) {
+        match self.follow_control(cx) {
+            Some(control) if control.following => ("Return to review".to_owned(), None),
+            Some(_) => ("Follow this file".to_owned(), None),
+            None => (
+                "Follow this file".to_owned(),
+                Some(
+                    super::commands::follow_file(self, cx)
+                        .unwrap_or_else(|| "Choose a file first.".to_owned()),
+                ),
+            ),
+        }
     }
 
     /// The facts of the review the header's second row may cut short, whole.

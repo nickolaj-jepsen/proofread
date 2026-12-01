@@ -36,6 +36,9 @@ pub(crate) struct NarrowBar {
     pub(crate) filter: Option<String>,
     /// The Plugin runs entry's name, with what the runs are doing.
     pub(crate) plugin_runs: String,
+    /// The follow-a-file control the wide bar has: its name, and why it is
+    /// unavailable when it is.
+    pub(crate) follow: (String, Option<String>),
     /// The review's own facts, whole: the branches and revisions it is pinned
     /// to, which the header's second row may cut short.
     pub(crate) details: Vec<String>,
@@ -152,7 +155,17 @@ impl ReviewDetail {
         let filter = bar.filter.clone();
         let plugin_runs = bar.plugin_runs.clone();
         let details = bar.details.clone();
-        let name = "More: diff switches, commits, plugin runs, file filter, branch details";
+        let (follow_name, follow_unavailable) = bar.follow.clone();
+        let totals = self.change_totals().map(|totals| {
+            format!(
+                "+{} \u{2212}{} \u{b7} {} file{}",
+                totals.added,
+                totals.removed,
+                totals.files,
+                if totals.files == 1 { "" } else { "s" }
+            )
+        });
+        let name = "More: diff switches, commits, plugin runs, follow file, file filter, branch details";
         Button::new("proofread-narrow-overflow")
             .xsmall()
             .ghost()
@@ -218,6 +231,27 @@ impl ReviewDetail {
                     menu = menu.item(
                         PopupMenuItem::new(filter.clone()).on_click(ask(NarrowAsk::FileFilter)),
                     );
+                }
+                menu = match &follow_unavailable {
+                    None => menu.item(PopupMenuItem::new(follow_name.clone()).on_click({
+                        let detail = detail.clone();
+                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            detail.update(cx, |_, cx| cx.emit(DetailEvent::FollowFile));
+                        }
+                    })),
+                    Some(reason) => menu
+                        .item(PopupMenuItem::new(format!("{follow_name}: {reason}")).disabled(true)),
+                };
+                if let Some(totals) = &totals {
+                    let totals = totals.clone();
+                    menu = menu.separator().item(PopupMenuItem::element(move |_, _| {
+                        div()
+                            .id("proofread-narrow-totals")
+                            .role(Role::MenuItem)
+                            .test_support()
+                            .aria_label(totals.clone())
+                            .child(totals.clone())
+                    }));
                 }
                 if !details.is_empty() {
                     menu = menu.separator();
