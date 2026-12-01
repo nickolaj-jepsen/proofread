@@ -2942,7 +2942,11 @@ fn a_run_recorded_without_details_loads_and_says_so_and_is_still_undone_by_attri
     for path in world.files_in("drafts") {
         let mut value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        for run in value["runs"].as_array_mut().unwrap() {
+        // What the reviewer chose is kept in a file beside the draft, with no runs.
+        let Some(runs) = value["runs"].as_array_mut() else {
+            continue;
+        };
+        for run in runs {
             for key in ["effects", "updated", "withdrawn", "left", "held", "omitted"] {
                 run.as_object_mut().unwrap().remove(key);
             }

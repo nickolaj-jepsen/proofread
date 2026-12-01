@@ -177,16 +177,25 @@ impl Data {
         handle
     }
 
-    /// Every draft file on this device.
+    /// Every draft file on this device. What the reviewer chose lives in a file
+    /// beside each, named `<draft>.choices.json`, and is not a draft.
     fn drafts(&self) -> Vec<PathBuf> {
         let directory = self.dir.path().join("state").join("drafts");
         std::fs::read_dir(directory)
             .map(|entries| {
                 entries
                     .map(|entry| entry.expect("an entry").path())
+                    .filter(|path| !path.to_string_lossy().ends_with(".choices.json"))
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// What a draft file and the file of choices beside it say, together.
+    fn kept_beside(&self, draft: &Path) -> String {
+        let choices = draft.with_extension("choices.json");
+        std::fs::read_to_string(draft).expect("the draft")
+            + &std::fs::read_to_string(choices).unwrap_or_default()
     }
 }
 
@@ -2758,7 +2767,7 @@ mod composer {
             assert_ne!(label_of(window, "proofread-branch-feature"), pinned);
         })
         .expect("updated");
-        let text = std::fs::read_to_string(&data.drafts()[0]).expect("the draft");
+        let text = data.kept_beside(&data.drafts()[0]);
         assert!(
             text.contains("Half a thought"),
             "the words are still kept with the draft after the update"
@@ -2778,7 +2787,7 @@ mod composer {
         cx.run_until_parked();
         let drafts = data.drafts();
         assert_eq!(drafts.len(), 1, "the words reached the review's draft");
-        let text = std::fs::read_to_string(&drafts[0]).expect("the draft");
+        let text = data.kept_beside(&drafts[0]);
         assert!(text.contains("Half a thought"), "{text}");
     }
 

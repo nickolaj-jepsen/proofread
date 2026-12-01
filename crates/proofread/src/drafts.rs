@@ -13,7 +13,11 @@
 //! than written. Reading is tolerant by design: a missing, unreadable,
 //! oversized, malformed, newer-versioned or mismatched file means "nothing
 //! saved yet", never a failed start, and a single finding that cannot be
-//! restored does not take the others with it. Which review is open, and where
+//! restored does not take the others with it. The draft file keeps exactly the
+//! keys an earlier build reads (it refuses a file with a key it does not know,
+//! and then replaces it), so what the reviewer chose about the draft (what was
+//! left out, the verdict, words kept for a composer) lives in a file of its own
+//! beside it, `<digest>.choices.json`. Which review is open, and where
 //! the reviewer was reading, is not stored here: that belongs to restoring the
 //! workspace, which finds its draft through the same review identity.
 
@@ -144,15 +148,24 @@ impl DraftStore {
                 .filter_map(RunField::into_record)
                 .collect(),
         );
+        // What the reviewer chose lives beside the draft, in a file of its own,
+        // so the draft file stays exactly what an earlier build reads. A draft
+        // written while these keys were inside it is read from there once.
+        let choices = self.read_choices(key).unwrap_or(Choices {
+            left_out: document.left_out,
+            verdict: document.verdict,
+            unsaved: document.unsaved,
+            ..Choices::default()
+        });
         draft.restore_unsaved(
-            document
+            choices
                 .unsaved
                 .into_iter()
                 .filter_map(|value| serde_json::from_value::<UnsavedField>(value).ok())
                 .filter_map(UnsavedField::into_entry),
         );
         draft.restore_submission(
-            document.left_out.into_iter().filter_map(|(token, ids)| {
+            choices.left_out.into_iter().filter_map(|(token, ids)| {
                 Some((
                     Destination::from_token(&token)?,
                     ids.into_iter().map(FindingId::new).collect(),
@@ -164,7 +177,7 @@ impl DraftStore {
                 .filter_map(|(token, text)| Some((Destination::from_token(&token)?, text))),
         );
         draft.set_verdict(
-            document
+            choices
                 .verdict
                 .as_deref()
                 .and_then(proofread_review::Verdict::from_token),
@@ -184,7 +197,102 @@ impl DraftStore {
                 "the draft exceeded its own read bound",
             ));
         }
+        // The choices go first: were this write to fail after the draft's own,
+        // a draft that still held them would have lost them.
+        self.save_choices(&draft.key(), &Choices::of(draft))?;
         replace_atomically(&self.file(&draft.key()), text.as_bytes())
+    }
+
+    /// The file a review's choices live in, beside its draft.
+    fn choices_file(&self, key: &ReviewKey) -> PathBuf {
+        self.file(key).with_extension("choices.json")
+    }
+
+    fn read_choices(&self, key: &ReviewKey) -> Option<Choices> {
+        let file = std::fs::File::open(self.choices_file(key)).ok()?;
+        let mut text = String::new();
+        file.take(MAX_DRAFT_BYTES as u64 + 1)
+            .read_to_string(&mut text)
+            .ok()?;
+        if text.len() > MAX_DRAFT_BYTES {
+            return None;
+        }
+        let choices: Choices = serde_json::from_str(&text).ok()?;
+        (choices.source == key.source().as_str() && choices.review == key.review().as_str())
+            .then_some(choices)
+    }
+
+    fn save_choices(&self, key: &ReviewKey, choices: &Choices) -> std::io::Result<()> {
+        let file = self.choices_file(key);
+        if choices.is_empty() {
+            return match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        }
+        let text = serde_json::to_string_pretty(choices).map_err(std::io::Error::other)?;
+        if text.len() > MAX_DRAFT_BYTES {
+            return Err(std::io::Error::other(
+                "the choices exceeded their own read bound",
+            ));
+        }
+        replace_atomically(&file, text.as_bytes())
+    }
+}
+
+/// What the reviewer chose about a draft, kept in a file of its own beside it.
+///
+/// The draft file is read by earlier builds with unknown keys refused, and a
+/// file they refuse they treat as empty and replace. So nothing this build
+/// adds goes into it: these keys live here, where an earlier build never looks,
+/// and this reader ignores keys it does not know.
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct Choices {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    review: String,
+    /// The findings left out of each destination, by destination token.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    left_out: BTreeMap<String, Vec<String>>,
+    /// The verdict chosen for the forge's review, by token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verdict: Option<String>,
+    /// Words written in a composer and not saved as a finding, by place. Parsed
+    /// one by one, like the findings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsaved: Vec<serde_json::Value>,
+}
+
+impl Choices {
+    fn of(draft: &ReviewDraft) -> Self {
+        Self {
+            version: 1,
+            source: draft.source().as_str().to_owned(),
+            review: draft.review().as_str().to_owned(),
+            left_out: draft
+                .saved_left_out()
+                .map(|(destination, chosen)| {
+                    (
+                        destination.token().to_owned(),
+                        chosen.iter().map(|id| id.as_str().to_owned()).collect(),
+                    )
+                })
+                .collect(),
+            verdict: draft.verdict().map(|verdict| verdict.token().to_owned()),
+            unsaved: draft
+                .unsaved_places()
+                .filter_map(|(place, text)| {
+                    serde_json::to_value(UnsavedField::of(place, text)).ok()
+                })
+                .collect(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.left_out.is_empty() && self.verdict.is_none() && self.unsaved.is_empty()
     }
 }
 
@@ -344,7 +452,10 @@ struct Document {
     findings: Vec<serde_json::Value>,
     /// The findings left out of each destination, by destination token. Absent
     /// until the reviewer leaves one out.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ///
+    /// Read from a draft written while these keys were kept here; they are
+    /// written to the draft's choices file now, never to this document.
+    #[serde(default, skip_serializing)]
     left_out: BTreeMap<String, Vec<String>>,
     /// What the reviewer chose, finding by finding, before selection became
     /// everything not left out. It is still accepted so that such a file loads,
@@ -354,8 +465,8 @@ struct Document {
     /// The summary being written for each destination.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     summaries: BTreeMap<String, String>,
-    /// The verdict chosen for the forge's review, by token. Absent until chosen.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Read like `left_out`, and never written.
+    #[serde(default, skip_serializing)]
     verdict: Option<String>,
     /// The number the next plugin run gets. Absent until a plugin has run.
     #[serde(default = "first_run", skip_serializing_if = "is_first_run")]
@@ -367,9 +478,8 @@ struct Document {
     /// the reviewer has since removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     contributed: Vec<[String; 2]>,
-    /// Words written in a composer and not saved as a finding, by place. Absent
-    /// until there are some. Parsed one by one, like the findings.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Read like `left_out`, and never written.
+    #[serde(default, skip_serializing)]
     unsaved: Vec<serde_json::Value>,
 }
 
@@ -802,20 +912,12 @@ impl Document {
                 .filter_map(|finding| serde_json::to_value(FindingField::of(finding)).ok())
                 .collect(),
             _earlier_selections: None,
-            left_out: draft
-                .saved_left_out()
-                .map(|(destination, chosen)| {
-                    (
-                        destination.token().to_owned(),
-                        chosen.iter().map(|id| id.as_str().to_owned()).collect(),
-                    )
-                })
-                .collect(),
+            left_out: BTreeMap::new(),
             summaries: draft
                 .saved_summaries()
                 .map(|(destination, text)| (destination.token().to_owned(), text.to_owned()))
                 .collect(),
-            verdict: draft.verdict().map(|verdict| verdict.token().to_owned()),
+            verdict: None,
             next_run: draft.next_run_number(),
             runs: draft
                 .runs()
@@ -826,12 +928,7 @@ impl Document {
                 .saved_contributions()
                 .map(|(plugin, key)| [plugin.to_owned(), key.to_owned()])
                 .collect(),
-            unsaved: draft
-                .unsaved_places()
-                .filter_map(|(place, text)| {
-                    serde_json::to_value(UnsavedField::of(place, text)).ok()
-                })
-                .collect(),
+            unsaved: Vec::new(),
         }
     }
 }
@@ -1639,10 +1736,9 @@ mod tests {
     fn only_file(dir: &TempDir) -> PathBuf {
         std::fs::read_dir(dir.path().join("drafts"))
             .unwrap()
-            .next()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| !path.to_string_lossy().ends_with(".choices.json"))
             .unwrap()
-            .unwrap()
-            .path()
     }
 
     #[test]
@@ -1668,10 +1764,11 @@ mod tests {
         assert_eq!(loaded, saved);
 
         // A token this build does not know is no verdict.
+        let choices = store.choices_file(&saved.key());
         let mut value: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(&choices).unwrap()).unwrap();
         value["verdict"] = serde_json::json!("abstain");
-        std::fs::write(&path, value.to_string()).unwrap();
+        std::fs::write(&choices, value.to_string()).unwrap();
         assert_eq!(store.load(&saved.key()).verdict(), None);
     }
 
@@ -1716,7 +1813,7 @@ mod tests {
 
         // A left-out entry naming a finding the file no longer holds, or a
         // destination this build does not know, is dropped.
-        let path = store.file(&saved.key());
+        let path = store.choices_file(&saved.key());
         let mut value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         value["left_out"]["forge"]
@@ -1771,21 +1868,126 @@ mod tests {
         assert!(!again.contains("selections"), "{again}");
     }
 
+    /// The draft document as the build before this change read it: the same
+    /// keys, with any other refused, and the same nested findings and runs.
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct OlderDocument {
+        version: u32,
+        source: String,
+        review: String,
+        next: u64,
+        findings: Vec<serde_json::Value>,
+        #[serde(default)]
+        selections: BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        summaries: BTreeMap<String, String>,
+        #[serde(default)]
+        next_run: Option<u64>,
+        #[serde(default)]
+        runs: Vec<serde_json::Value>,
+        #[serde(default)]
+        contributed: Vec<[String; 2]>,
+    }
+
     #[test]
-    fn a_draft_in_the_new_format_keeps_the_version_and_the_keys_an_older_reader_needs() {
+    fn a_draft_with_choices_is_still_read_by_the_build_before_them() {
         let dir = TempDir::new().unwrap();
         let mut saved = draft("main..topic");
         let id = saved.findings()[0].id().clone();
         saved.leave_out(Destination::Forge, &id).unwrap();
+        saved.set_verdict(Some(proofread_review::Verdict::RequestChanges));
+        saved
+            .keep_unsaved(ComposerPlace::Change, "half a thought")
+            .unwrap();
         saved.set_summary(Destination::Handoff, "Outcome").unwrap();
-        store(&dir).save(&saved).unwrap();
-        let value: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(only_file(&dir)).unwrap()).unwrap();
-        assert_eq!(value["version"], 1, "not a newer version to refuse");
-        assert_eq!(value["left_out"]["forge"], serde_json::json!([id.as_str()]));
-        assert_eq!(value["summaries"]["handoff"], "Outcome");
-        assert!(value.get("selections").is_none());
-        assert_eq!(value["findings"].as_array().unwrap().len(), 3);
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+
+        let text = std::fs::read_to_string(only_file(&dir)).unwrap();
+        let older: OlderDocument = serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("an older build would refuse it: {error}\n{text}"));
+        assert_eq!(older.version, 1);
+        assert_eq!(older.findings.len(), 3);
+        for value in older.findings {
+            serde_json::from_value::<FindingField>(value).expect("an older build reads a finding");
+        }
+        assert_eq!(older.summaries["handoff"], "Outcome");
+
+        // The choices are kept, in a file of their own, and read back.
+        let loaded = store.load(&saved.key());
+        assert_eq!(loaded, saved);
+        assert!(store.choices_file(&saved.key()).is_file());
+    }
+
+    #[test]
+    fn the_choices_file_is_tolerant_and_dropping_the_last_choice_removes_it() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = draft("main..topic");
+        let id = saved.findings()[0].id().clone();
+        saved.leave_out(Destination::Forge, &id).unwrap();
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        let path = store.choices_file(&saved.key());
+
+        // A key this build does not know, and a finding that is gone, cost nothing.
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        value["from_the_future"] = serde_json::json!(true);
+        value["left_out"]["forge"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("finding-99"));
+        std::fs::write(&path, value.to_string()).unwrap();
+        assert_eq!(store.load(&saved.key()), saved);
+
+        // Unreadable: nothing left out, no verdict, no kept words, and the
+        // findings are all there.
+        std::fs::write(&path, b"{ not json").unwrap();
+        let loaded = store.load(&saved.key());
+        assert_eq!(loaded.findings().len(), 3);
+        assert_eq!(loaded.saved_left_out().count(), 0);
+
+        // Absent: the same.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(store.load(&saved.key()).saved_left_out().count(), 0);
+
+        // Choosing nothing again leaves no file behind.
+        store.save(&saved).unwrap();
+        assert!(path.is_file());
+        let mut cleared = saved.clone();
+        cleared
+            .put_in(Destination::Forge, &id, &Delivered::none())
+            .unwrap();
+        store.save(&cleared).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_draft_written_with_the_choices_inside_it_loads_and_moves_them_on_the_next_save() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = draft("main..topic");
+        let id = saved.findings()[0].id().clone();
+        saved.leave_out(Destination::Forge, &id).unwrap();
+        saved.set_verdict(Some(proofread_review::Verdict::Comment));
+        let store = store(&dir);
+        store.save(&saved).unwrap();
+        // As the branch before this change wrote it: the choices in the draft.
+        let path = store.file(&saved.key());
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        value["left_out"] = serde_json::json!({"forge": [id.as_str()]});
+        value["verdict"] = serde_json::json!("comment");
+        std::fs::write(&path, value.to_string()).unwrap();
+        std::fs::remove_file(store.choices_file(&saved.key())).unwrap();
+
+        let loaded = store.load(&saved.key());
+        assert_eq!(loaded, saved);
+        store.save(&loaded).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("left_out") && !text.contains("verdict"), "{text}");
+        assert_eq!(store.load(&saved.key()), saved);
     }
 
     #[test]
@@ -1842,7 +2044,7 @@ mod tests {
         assert!(!text.contains("unsaved"), "{text}");
 
         // One entry this build cannot read costs only itself.
-        let path = store.file(&saved.key());
+        let path = store.choices_file(&saved.key());
         let mut value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         value["unsaved"]
