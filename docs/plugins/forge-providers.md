@@ -118,7 +118,7 @@ A provider declares what it supports, and the workspace says so in words, naming
 | `threads` | The discussion button reads "Discussion · not supported", and the notice says "<provider> does not support reading a pull request's discussion, so no threads are shown. The diff is unaffected." |
 | `commits` | The disclosure of Ctrl-Shift-H shows the description and then "<provider> does not list a pull request's commits, so none are shown here. The description, files and discussion are unaffected."; the provider is never asked |
 | `reply` | Each thread says "<provider> does not support replies from Proofread: there is no way to reply in this thread from here."; the reply command says the same |
-| `revisions` | The header's Check control is unavailable and a line says "<provider> cannot say whether this pull request moved, so Proofread does not check for a newer revision." |
+| `revisions` | The palette's **Check for a newer revision** is unavailable ("<provider> cannot say whether this pull request moved, so Proofread cannot check for a newer revision.") and a line in the header says "<provider> cannot say whether this pull request moved, so Proofread does not check for a newer revision." |
 | `submit` | The draft's Submit command says "<provider> does not take reviews from Proofread, so there is no way to submit this one from here." (a provider that submits but cannot say `revisions` is told so, because the head cannot be rechecked) |
 | a verdict | The verdict is shown disabled, "not offered by this provider", with a line naming the provider and the verdicts it does not take |
 

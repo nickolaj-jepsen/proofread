@@ -1,6 +1,6 @@
 # Comparison tools (viewers)
 
-**Purpose.** A comparison tool is another way to show **one file's two sides**: a parsed record, a structured diff, a statistics view. The reviewer chooses it explicitly (**Show as**, beside the built-in **Text**); Proofread then asks the tool about the file on show and draws the tool's validated answer in a host-owned region with the tool's title and the plugin's name. The built-in text comparison remains available with or without a plugin and is what the reviewer returns to.
+**Purpose.** A comparison tool is another way to show **one file's two sides**: a parsed record, a structured diff, a statistics view. The reviewer chooses it explicitly (**Show as**, beside the built-in **Text**, in the diff bar, which draws the chooser only where a plugin offers a tool; the palette lists the same choices as **Show as: …**); Proofread then asks the tool about the file on show and draws the tool's validated answer in a host-owned region with the tool's title and the plugin's name. The built-in text comparison remains available with or without a plugin and is what the reviewer returns to.
 
 **Registration and element.**
 
