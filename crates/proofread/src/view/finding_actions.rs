@@ -240,7 +240,7 @@ impl Proofread {
         {
             self.review
                 .findings
-                .say("Write a private finding first: an action works on one finding.");
+                .say("Write a finding first: an action works on one finding.");
             cx.notify();
             return;
         }

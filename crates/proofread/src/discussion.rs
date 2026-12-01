@@ -290,7 +290,8 @@ pub(crate) fn thread_label(shown: &ShownThread) -> String {
         }
     } else if let Some(unsent) = &shown.unsent {
         label.push_str(&format!(
-            " | Unsent reply, private to this device: {}",
+            " | Unsent reply, not on {}: {}",
+            shown.provider,
             first_words(unsent, 80)
         ));
     }

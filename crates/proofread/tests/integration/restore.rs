@@ -840,7 +840,7 @@ fn unusable_saved_state_still_starts_and_can_be_replaced(cx: &mut TestAppContext
         settle_until(cx, handle, |window| {
             window.find("proofread-context").label() == Some("No repository")
         });
-        cx.update_window(handle, |_, window, _| {
+        cx.update_window(handle, |_, window, cx| {
             assert!(
                 window.find("proofread-history-empty").visible(),
                 "{kind} state starts with an empty workspace instead of failing"
@@ -2550,12 +2550,12 @@ fn a_restart_resumes_the_branch_review_where_it_was_left(cx: &mut TestAppContext
                 Some(format!("Target main · {}", short(&reading.main_tip)).as_str())
             );
             assert!(
-                sees(window, "Modified: src/lib.rs, 1 private finding"),
+                sees(window, "Modified: src/lib.rs, 1 finding"),
                 "the file the reviewer was reading is selected with its finding"
             );
             assert!(
                 window
-                    .find_all_by_label("Modified: src/lib.rs, 1 private finding")
+                    .find_all_by_label("Modified: src/lib.rs, 1 finding")
                     .iter()
                     .any(|row| row.selected() == Some(true))
             );
@@ -3322,7 +3322,7 @@ fn a_restart_resumes_a_pull_request_at_its_pinned_revisions_with_get_requests_on
         .update_window(handle, |_, window, _| {
             assert!(
                 window
-                    .find_all_by_label("Modified: src/lib.rs, 1 private finding")
+                    .find_all_by_label("Modified: src/lib.rs, 1 finding")
                     .iter()
                     .any(|row| row.selected() == Some(true)),
                 "the file that was being read"
@@ -4473,7 +4473,9 @@ fn listed_rows(
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let row = window
-                .try_find(format!("proofread-review-choice/git/branch/main..{feature}"))
+                .try_find(format!(
+                    "proofread-review-choice/git/branch/main..{feature}"
+                ))
                 .expect("the switcher lists the review");
             row.label().unwrap_or_default().to_owned()
         })
@@ -4493,9 +4495,7 @@ fn listed_rows(
 }
 
 #[gpui_kit::test]
-fn a_review_with_only_a_draft_from_before_records_is_listed_and_continues(
-    cx: &mut TestAppContext,
-) {
+fn a_review_with_only_a_draft_from_before_records_is_listed_and_continues(cx: &mut TestAppContext) {
     let reading = reading();
     let root = Root::new();
     read_topic(cx, &root, &reading);

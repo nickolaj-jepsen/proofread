@@ -168,7 +168,7 @@ fn needs_a_draft(this: &Proofread, _: &App) -> Option<String> {
         .findings
         .scope()
         .is_none()
-        .then(|| "Private findings belong to a branch review or a pull request.".to_owned())
+        .then(|| "Findings belong to a branch review or a pull request.".to_owned())
 }
 
 fn there_is_a_discussion(this: &Proofread, cx: &App) -> Option<String> {
@@ -286,7 +286,7 @@ fn finding_actions(this: &Proofread, cx: &App) -> Option<String> {
         .findings
         .draft()
         .is_none_or(|draft| draft.findings().is_empty())
-        .then(|| "Write a private finding first.".to_owned())
+        .then(|| "Write a finding first.".to_owned())
 }
 
 fn file_filters(this: &Proofread, cx: &App) -> Option<String> {

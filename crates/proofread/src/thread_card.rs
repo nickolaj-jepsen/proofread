@@ -277,7 +277,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
         .filter(|_| shown.unconfirmed.is_none())
         .map(|unsent| {
             let said = format!(
-                "Unsent reply · private to this device, not on {}: {}",
+                "Unsent reply · not on {}: {}",
                 shown.provider,
                 crate::discussion::first_words(unsent, 80)
             );
@@ -659,7 +659,7 @@ fn reply_area(
                         .aria_label(format!(
                             "This reply is posted to {provider} in this thread, where the pull \
                              request's participants can read it, once you confirm. It is not a \
-                             private finding. Until then it stays on this device."
+                             finding. Until then it is not sent."
                         ))
                         .text_xs()
                         .text_color(theme.muted_foreground)

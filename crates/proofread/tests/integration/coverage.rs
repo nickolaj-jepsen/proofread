@@ -767,7 +767,7 @@ fn scrolling_to_a_finding_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
     })
     .expect("save the finding");
     settle_frames(cx, handle);
-    open_file(cx, handle, "Modified: src/lib.rs, 1 private finding");
+    open_file(cx, handle, "Modified: src/lib.rs, 1 finding");
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
         assert!(is_collapsed(window, "src/lib.rs"), "marked, so collapsed");
@@ -797,7 +797,7 @@ fn scrolling_to_a_finding_in_a_reviewed_file_opens_the_file_and_leaves_the_mark(
             "the mark stays"
         );
         assert!(
-            sees(window, "Modified: src/lib.rs, 1 private finding, reviewed"),
+            sees(window, "Modified: src/lib.rs, 1 finding, reviewed"),
             "{:#?}",
             rows(window)
         );
@@ -1072,7 +1072,7 @@ fn off_shows_no_mark_total_control_or_collapse_offers_no_keys_and_erases_nothing
     manual
         .update_window(again, |_, window, _| {
             assert!(
-                sees_part(window, "private finding"),
+                sees_part(window, "1 finding"),
                 "the finding was never touched"
             );
             assert_eq!(
@@ -2617,7 +2617,7 @@ fn reading_writing_and_opening_panels_never_mark_by_themselves(
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             selected_row(window).as_deref(),
-            Some(&*format!("{SHORT_A}, 1 private finding"))
+            Some(&*format!("{SHORT_A}, 1 finding"))
         );
         assert_eq!(total(window).as_deref(), Some("0 of 7 reviewed"));
         assert_eq!(rule(window).as_deref(), Some("End shown: marks on leaving"));

@@ -275,8 +275,8 @@ impl Proofread {
     pub(super) fn github_unavailable(&self, cx: &App) -> Option<String> {
         if self.review.branch.is_some() {
             return Some(
-                "A local branch review has no pull request to send a review to. Your findings \
-                 stay private; hand them to an agent instead."
+                "A local branch review has no pull request to send a review to. Hand \
+                 your findings to an agent instead."
                     .to_owned(),
             );
         }

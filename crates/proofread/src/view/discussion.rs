@@ -449,12 +449,12 @@ impl Proofread {
         }
         let mut words = match how {
             ReplySettle::OnForge => format!(
-                "Recorded as on {provider}, by you: Proofread could not confirm it. The private \
+                "Recorded as on {provider}, by you: Proofread could not confirm it. The \
                  text was released and nothing was sent."
             ),
             ReplySettle::NotOnForge => format!(
                 "Recorded as not on {provider}, by you. The text is an unsent reply again, \
-                 private to this device."
+                 not sent."
             ),
             ReplySettle::Discard => "The reply was discarded. Nothing was sent.".to_owned(),
         };

@@ -1065,8 +1065,8 @@ pub(crate) fn side_word(side: Side) -> &'static str {
 /// The count of findings about one file, said as a phrase for a row's name.
 pub(crate) fn count_phrase(count: usize) -> String {
     match count {
-        1 => "1 private finding".to_owned(),
-        count => format!("{count} private findings"),
+        1 => "1 finding".to_owned(),
+        count => format!("{count} findings"),
     }
 }
 

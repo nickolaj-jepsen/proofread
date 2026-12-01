@@ -1747,7 +1747,7 @@ fn nothing_can_run_without_a_review_and_the_palette_says_so(cx: &mut TestAppCont
             let label = support::command_label(window, cx, query, id)
                 .unwrap_or_else(|| panic!("the palette lists {id}"));
             assert!(
-                label.contains("Private findings belong to a branch review or a pull request."),
+                label.contains("Findings belong to a branch review or a pull request."),
                 "{id} says why it cannot be used: {label}"
             );
         }

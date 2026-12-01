@@ -4545,8 +4545,7 @@ mod stacked {
                 let label = support::command_label(window, cx, query, id)
                     .unwrap_or_else(|| panic!("{id} is listed, unavailable"));
                 assert!(
-                    label.contains("Open a branch review")
-                        || label.contains("Private findings belong"),
+                    label.contains("Open a branch review") || label.contains("Findings belong"),
                     "{id} says why: {label}"
                 );
             }

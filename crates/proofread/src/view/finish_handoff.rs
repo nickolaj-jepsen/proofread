@@ -203,7 +203,7 @@ impl Proofread {
         }
         if !matches!(&self.active, Some(ActiveSource::Forge { .. })) {
             return Err(
-                "Private findings are written in a branch review or a pull request. \
+                "Findings are written in a branch review or a pull request. \
                         Open one first."
                     .to_owned(),
             );
@@ -254,7 +254,7 @@ impl Proofread {
         }
         let Some(ActiveSource::Forge { provider }) = &self.active else {
             return Err(
-                "Private findings are written in a branch review or a pull request. \
+                "Findings are written in a branch review or a pull request. \
                         Open one first."
                     .to_owned(),
             );
@@ -515,7 +515,7 @@ impl Proofread {
         self.sync_findings(cx);
         if self.review.findings.draft().is_none() {
             self.review.findings.say(
-                "Private findings are written in a branch review or a pull request. Open one \
+                "Findings are written in a branch review or a pull request. Open one \
                  first.",
             );
             cx.notify();

@@ -556,11 +556,7 @@ fn a_saved_finding_is_there_when_a_fresh_workspace_opens_the_same_review(cx: &mu
         support::can_compare(window)
     });
     compare(&mut restarted, reopened, "main", "topic");
-    open_file(
-        &mut restarted,
-        reopened,
-        "Modified: src/lib.rs, 1 private finding",
-    );
+    open_file(&mut restarted, reopened, "Modified: src/lib.rs, 1 finding");
     settle_until(&mut restarted, reopened, |window, _| {
         sees(
             window,
@@ -602,18 +598,19 @@ fn a_finding_can_be_written_on_a_file_with_no_text_diff(cx: &mut TestAppContext)
     cx.update_window(handle, |_, window, _| {
         let rows = visible_labels(window);
         assert!(
-            rows.iter().any(|row| row
-                == "Renamed from moved-from.txt, no content change: moved.txt, 1 private finding"),
+            rows.iter()
+                .any(|row| row
+                    == "Renamed from moved-from.txt, no content change: moved.txt, 1 finding"),
             "the rename's row says it has a finding, in words: {rows:#?}"
         );
         assert!(
             rows.iter().any(|row| row
-                == "Modified, binary file, no text diff: assets/logo.bin, 1 private finding"),
+                == "Modified, binary file, no text diff: assets/logo.bin, 1 finding"),
             "the binary file's row says it has a finding"
         );
         assert!(
             rows.iter()
-                .all(|row| row != "Modified: src/lib.rs, 1 private finding"),
+                .all(|row| row != "Modified: src/lib.rs, 1 finding"),
             "a file with no finding says nothing"
         );
     })
@@ -1079,7 +1076,7 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
     cx.update_window(handle, |_, window, _| {
         let labels = visible_labels(window);
         // Writing it marked nothing: the file's row only says it has a finding.
-        assert!(sees(window, "Modified: src/lib.rs, 1 private finding"));
+        assert!(sees(window, "Modified: src/lib.rs, 1 finding"));
         assert!(
             sees(window, "1 finding"),
             "the row says `1 finding` as a labelled count"
@@ -1247,7 +1244,7 @@ fn private_findings_on_a_pull_request_never_reach_the_forge(cx: &mut TestAppCont
     write_with_keys(cx, handle, "c", "About a line.");
     remove_from_card(cx, handle, "finding-3");
     // The file's card is under its header: the file's row brings the header up.
-    open_file(cx, handle, "Modified: src/lib.rs, 1 private finding");
+    open_file(cx, handle, "Modified: src/lib.rs, 1 finding");
     settle_until(cx, handle, |window, _| {
         sees(
             window,
@@ -1590,7 +1587,7 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
     open_file(
         cx,
         handle,
-        "Modified: src/lib.rs, 2 private findings, changed since your last read",
+        "Modified: src/lib.rs, 2 findings, changed since your last read",
     );
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1610,7 +1607,7 @@ fn updating_a_review_keeps_every_finding_and_says_where_each_one_went(cx: &mut T
         );
         assert!(
             window
-                .find_all_by_label("Modified: src/lib.rs, 2 private findings, changed since your last read")
+                .find_all_by_label("Modified: src/lib.rs, 2 findings, changed since your last read")
                 .iter()
                 .any(|row| row.visible()),
             "the changed file's row says so"
@@ -1958,7 +1955,7 @@ fn a_restart_after_an_update_shows_the_updated_review_with_the_same_findings_and
             assert!(
                 window
                     .find_all_by_label(
-                        "Modified: src/lib.rs, 3 private findings, changed since your last read"
+                        "Modified: src/lib.rs, 3 findings, changed since your last read"
                     )
                     .iter()
                     .any(|row| row.visible())

@@ -168,7 +168,7 @@ impl Proofread {
                 return None;
             }
             self.review.findings.say(
-                "Private findings are written in a branch review or a pull request. \
+                "Findings are written in a branch review or a pull request. \
                  Open one first.",
             );
             cx.notify();
@@ -260,7 +260,7 @@ impl Proofread {
             Ok(()) => {
                 if self.review.findings.notice().is_none() {
                     self.review.findings.say(format!(
-                        "The private finding is now on line {} of {}. What it was written on is \
+                        "The finding is now on line {} of {}. What it was written on is \
                          kept with it.",
                         pick.line, pick.path
                     ));
@@ -282,7 +282,7 @@ impl Proofread {
         {
             self.review
                 .findings
-                .say("The private finding is kept as it is, not placed on any line.");
+                .say("The finding is kept as it is, not placed on any line.");
         }
         self.push_findings(cx);
     }
@@ -305,7 +305,7 @@ impl Proofread {
             }
             // The notice from the save, when it failed, is the one to keep.
             if self.review.findings.notice().is_none() {
-                self.review.findings.say("Private finding removed.");
+                self.review.findings.say("Finding removed.");
             }
             self.push_findings(cx);
         }

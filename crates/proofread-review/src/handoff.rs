@@ -196,7 +196,7 @@ impl HandoffProblem {
     pub fn message(&self) -> String {
         match self {
             Self::NothingSelected => {
-                "No finding is in the handoff. Write one, or put one back in the private draft."
+                "No finding is in the handoff. Write one, or tick one in the list to put it back."
                     .to_owned()
             }
             Self::TooMany(count) => format!(

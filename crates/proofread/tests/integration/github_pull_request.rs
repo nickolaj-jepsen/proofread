@@ -1692,7 +1692,7 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
         let card = label_of(window, "proofread-thread/github/1001").unwrap();
         assert!(
             card.contains(
-                "Unsent reply, private to this device: Thanks, the second reader is for the cache."
+                "Unsent reply, not on GitHub: Thanks, the second reader is for the cache."
             ),
             "the unsent text is kept and marked private: {card}"
         );
@@ -1708,7 +1708,7 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
         assert!(
             label_of(window, "proofread-thread/github/1001")
                 .unwrap()
-                .contains("Unsent reply, private to this device")
+                .contains("Unsent reply, not on GitHub")
         );
     })
     .unwrap();
@@ -1726,7 +1726,9 @@ fn cancelling_the_confirmation_sends_nothing_and_keeps_the_text_through_a_restar
         .update_window(reopened, |_, window, _| {
             let card = label_of(window, "proofread-thread/github/1001").unwrap();
             assert!(
-                card.contains("Unsent reply, private to this device: Thanks, the second reader is for the cache."),
+                card.contains(
+                    "Unsent reply, not on GitHub: Thanks, the second reader is for the cache."
+                ),
                 "{card}"
             );
         })
@@ -2315,7 +2317,7 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
         assert!(
             label_of(window, "proofread-thread/github/1001")
                 .unwrap()
-                .contains("Unsent reply, private to this device"),
+                .contains("Unsent reply, not on GitHub"),
         );
     })
     .unwrap();
@@ -2353,7 +2355,7 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
         let rows = labels_of(window, Role::ListItem);
         assert!(
             rows.iter().any(|row| row.contains("src/lib.rs")
-                && row.contains("1 private finding")
+                && row.contains("1 finding")
                 && row.ends_with("changed since your last read")),
             "the file that differs is marked: {rows:?}"
         );
@@ -2376,7 +2378,7 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
         assert!(
             label_of(window, "proofread-outdated-thread/github/1001")
                 .unwrap()
-                .contains("Unsent reply, private to this device"),
+                .contains("Unsent reply, not on GitHub"),
             "the unsent reply was kept"
         );
     })
@@ -4098,8 +4100,7 @@ fn a_not_confirmed_reply_that_is_not_there_becomes_an_ordinary_unsent_reply_agai
         window.render_frame(cx);
         let card = thread_card(window);
         assert!(
-            card.contains("Unsent reply, private to this device")
-                && !card.contains("Sent, not confirmed"),
+            card.contains("Unsent reply, not on GitHub") && !card.contains("Sent, not confirmed"),
             "{card}"
         );
     })
