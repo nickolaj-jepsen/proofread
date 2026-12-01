@@ -160,8 +160,7 @@ pub fn read_continuously(window: &mut Window, cx: &mut App) {
     window.render_frame(cx);
 }
 
-/// Whether the diff bar's `choice` button of the switch `group` is the chosen
-/// one.
+/// Whether the diff bar's button `choice_id` is the chosen one of its switch.
 #[allow(dead_code)]
 pub fn is_chosen(window: &Window, choice_id: &str) -> bool {
     window

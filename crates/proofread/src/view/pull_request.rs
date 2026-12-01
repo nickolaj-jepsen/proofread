@@ -259,7 +259,7 @@ impl Proofread {
                 }
                 match self.review.discussion.after_account.take() {
                     Some(thread) => self.reply_to_thread(Some(thread), window, cx),
-                    // An account connected from the submission dialog leads
+                    // An account connected from the Finish review panel leads
                     // back to it, with the verdict and summary that were
                     // there; the pull request is already open.
                     None if std::mem::take(&mut self.review.submission.returning_after_account) => {

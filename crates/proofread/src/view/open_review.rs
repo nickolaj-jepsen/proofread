@@ -44,12 +44,13 @@ pub(super) struct OpenReview {
     pub(super) discussion: DiscussionState,
     /// Keyboard ownership of the reply confirmation.
     pub(super) reply_focus: FocusHandle,
-    /// The review being submitted to GitHub: the verdict chosen, the dialog,
-    /// and what GitHub last accepted.
+    /// The Finish review panel: the verdict chosen, the panel itself, and what
+    /// GitHub last accepted.
     pub(super) submission: SubmissionState,
-    /// Keyboard ownership of the preview that precedes a submission.
+    /// Keyboard ownership of the Finish review panel.
     pub(super) submit_focus: FocusHandle,
-    /// The agent handoff: its dialog and what the last copy or save said.
+    /// The agent handoff, the second side of the Finish review panel, and what
+    /// the last copy or save said.
     pub(super) handoff: HandoffUi,
     /// The list column: its open tab and what was typed in the name filter.
     pub(super) column: ColumnState,
