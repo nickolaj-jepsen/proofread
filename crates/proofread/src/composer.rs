@@ -159,7 +159,6 @@ pub(crate) fn render(
     );
     div()
         .id(COMPOSER_ID)
-        .key_context("ProofreadComposer")
         .role(Role::Group)
         .test_support()
         .aria_label(view.heading.clone())
