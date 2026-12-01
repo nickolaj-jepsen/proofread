@@ -65,11 +65,7 @@ impl Proofread {
             .flex_shrink_0()
             .rounded(theme.radius)
             .border_2()
-            .border_color(if focused {
-                theme.ring
-            } else {
-                gpui_kit::transparent_black()
-            })
+            .border_color(crate::theme::focus_outline(focused, theme))
             .child(
                 // While a composer or the panel is open, its button is the
                 // screen's one primary.

@@ -494,11 +494,7 @@ impl Proofread {
             .tab_stop(true)
             .key_context(SIDEBAR_KEY_CONTEXT)
             .border_2()
-            .border_color(if has_keyboard {
-                theme.ring
-            } else {
-                gpui_kit::transparent_black()
-            })
+            .border_color(crate::theme::focus_outline(has_keyboard, &theme))
             .flex()
             .flex_col()
             .flex_1()
@@ -661,11 +657,7 @@ impl Proofread {
             .when(two_lines, |this| this.min_h_7().py_1())
             .rounded(theme.radius)
             .border_1()
-            .border_color(if is_cursor {
-                theme.ring
-            } else {
-                gpui_kit::transparent_black()
-            })
+            .border_color(crate::theme::focus_outline(is_cursor, theme))
             .when(row.indent, |this| this.pl_6())
             .text_color(theme.foreground)
             .when(selected, |this| this.bg(theme.list_active))

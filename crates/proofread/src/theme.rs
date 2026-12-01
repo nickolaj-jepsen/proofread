@@ -75,6 +75,16 @@ fn restore_selection_fill(cx: &mut App) {
     });
 }
 
+/// The border colour of an outline that is always reserved and shows only while
+/// `has_keyboard`: the focus ring, or clear, so focusing never shifts content.
+pub(crate) fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla {
+    if has_keyboard {
+        theme.ring
+    } else {
+        gpui_kit::transparent_black()
+    }
+}
+
 /// Follow the window's light or dark appearance now and whenever the system
 /// changes it.
 pub(crate) fn follow_system(window: &mut Window, cx: &mut App) {

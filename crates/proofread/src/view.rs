@@ -5492,11 +5492,7 @@ fn render_pane(
         // the pane holding the keyboard (the diff's body, a button) means the
         // pane has it.
         .border_2()
-        .border_color(if has_keyboard {
-            theme.ring
-        } else {
-            gpui_kit::transparent_black()
-        })
+        .border_color(crate::theme::focus_outline(has_keyboard, theme))
         .key_context(spec.key_context)
         .aria_label(spec.title.clone())
         .flex()

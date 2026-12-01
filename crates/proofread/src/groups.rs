@@ -94,11 +94,7 @@ pub fn review_groups(
         // An inset outline, always reserved so the band never shifts, drawn
         // in the text colour while the outline holds the keyboard.
         .border_2()
-        .border_color(if spec.keyboard {
-            theme.ring
-        } else {
-            gpui_kit::transparent_black()
-        });
+        .border_color(crate::theme::focus_outline(spec.keyboard, theme));
 
     let count = match spec.state {
         GroupingState::Ready { groups, .. } => Some(format!("{} groups", groups.len())),
