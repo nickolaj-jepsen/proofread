@@ -39,8 +39,13 @@ pub(super) struct ReviewsState {
 impl ReviewsState {
     pub(super) fn beside(state: &StateStore) -> Self {
         let index = ReviewIndex::beside(state);
+        let items = index.all();
         Self {
-            items: index.all(),
+            failures: items
+                .iter()
+                .filter_map(|known| Some((known.key(), known.unopenable.clone()?)))
+                .collect(),
+            items,
             index: Some(index),
             ..Self::default()
         }
@@ -190,6 +195,7 @@ impl Proofread {
             touched: 0,
             work,
             covered,
+            unopenable: None,
         };
         let key = known.key();
         self.reviews.current = Some(key.clone());
@@ -241,7 +247,9 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(known.review.subject(), SavedSubject::Branch(_)) && known.worktree.is_none() {
+        if known.unopenable.is_some()
+            || matches!(known.review.subject(), SavedSubject::Branch(_)) && known.worktree.is_none()
+        {
             return;
         }
         let key = known.key();

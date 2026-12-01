@@ -4443,3 +4443,142 @@ fn with_coverage_off_the_title_bar_and_the_reviews_in_progress_show_no_reviewed_
         })
         .expect("the sidebar");
 }
+
+// ---------------------------------------------------------------------------
+// Reviews in progress include the reviews that have a draft or coverage in the
+// store and no record: what an earlier build left behind.
+// ---------------------------------------------------------------------------
+
+/// Leave the state as the build before review records left it: the draft and
+/// the coverage stay, and no record and no workspace file says what was open.
+fn forget_the_records(root: &Root) {
+    let state = root.dir.path().join("state");
+    let _ = std::fs::remove_dir_all(state.join("reviews"));
+    let _ = std::fs::remove_file(state.join("workspace.json"));
+}
+
+/// The row the switcher offers for `main..feature`, and the sidebar's.
+fn listed_rows(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    feature: &str,
+) -> (String, String) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-review-switch", cx);
+    })
+    .expect("open the switcher");
+    cx.run_until_parked();
+    let switcher = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let row = window
+                .try_find(format!("proofread-review-choice/git/branch/main..{feature}"))
+                .expect("the switcher lists the review");
+            row.label().unwrap_or_default().to_owned()
+        })
+        .expect("the switcher");
+    press(cx, handle, "escape");
+    let sidebar = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .try_find(in_progress_row(feature))
+                .expect("the sidebar lists the review")
+                .label()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .expect("the sidebar");
+    (switcher, sidebar)
+}
+
+#[gpui_kit::test]
+fn a_review_with_only_a_draft_from_before_records_is_listed_and_continues(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    read_topic(cx, &root, &reading);
+    forget_the_records(&root);
+    assert!(
+        !root.dir.path().join("state/reviews").exists(),
+        "nothing but the draft says this review exists"
+    );
+
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find(in_progress_row("topic")).is_some()
+    });
+    let (switcher, sidebar) = listed_rows(&mut restarted, handle, "topic");
+    for label in [&switcher, &sidebar] {
+        assert!(label.starts_with("topic into main · "), "{label}");
+        assert!(
+            !label.contains("could not be reopened") && !label.contains("reviewed"),
+            "it can be opened, and no total is invented: {label}"
+        );
+    }
+
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.click(in_progress_row("topic"), cx);
+        })
+        .expect("choose the review");
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-branch-review").is_some()
+    });
+    open_draft(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(
+                sees_part(window, "Check the second edit"),
+                "the finding is in the review that was continued"
+            );
+        })
+        .expect("the continued review");
+    assert!(
+        std::fs::read_dir(root.dir.path().join("state/reviews"))
+            .expect("opening it wrote its record")
+            .any(|entry| entry.is_ok()),
+        "the record is written from now on"
+    );
+}
+
+#[gpui_kit::test]
+fn a_review_with_only_a_coverage_file_is_listed_with_why_it_cannot_be_continued(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    review_and_mark(cx, handle, "topic", NOW - 3_600);
+    cx.run_until_parked();
+    forget_the_records(&root);
+
+    let (mut restarted, handle) = restart(cx, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find(in_progress_row("topic")).is_some()
+    });
+    let (switcher, sidebar) = listed_rows(&mut restarted, handle, "topic");
+    for label in [&switcher, &sidebar] {
+        assert!(
+            label.starts_with("topic into main · could not be reopened: "),
+            "{label}"
+        );
+    }
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.click(in_progress_row("topic"), cx);
+        })
+        .expect("choose the review");
+    restarted.run_until_parked();
+    restarted
+        .update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-branch-review").is_none(),
+                "a review that cannot be reopened is not half-opened"
+            );
+            assert!(window.try_find(in_progress_row("topic")).is_some());
+        })
+        .expect("still listed");
+}

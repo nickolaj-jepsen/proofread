@@ -214,7 +214,7 @@ impl Proofread {
                 indent: false,
                 expanded: None,
                 second_line: Some(review.detail(now)),
-                retry: review.failure.is_some(),
+                retry: review.failure.is_some() && review.known.unopenable.is_none(),
                 action: RowAction::Review(review.id),
             })
         }));
