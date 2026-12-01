@@ -29,12 +29,7 @@ impl Proofread {
         if self.review.column.tab != ColumnTab::PluginRuns {
             self.review.runs.mode = RunsMode::List;
         }
-        if self.narrow_review(window, cx) {
-            // No column here: the view opens over the diff.
-            self.open_narrow_list(ColumnTab::PluginRuns, window, cx);
-        } else {
-            self.set_column_tab(ColumnTab::PluginRuns, cx);
-        }
+        self.show_list(ColumnTab::PluginRuns, window, cx);
         self.focus_runs(window, cx);
         cx.notify();
     }

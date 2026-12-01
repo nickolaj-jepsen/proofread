@@ -196,17 +196,6 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Open one view in the column and give it the keyboard.
-    pub(super) fn select_column_tab(
-        &mut self,
-        tab: ColumnTab,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_column_tab(tab, cx);
-        self.history_focus.focus(window, cx);
-    }
-
     /// The tab strip and the "more" menu, drawn in the column's heading.
     pub(super) fn render_column_heading(&self, cx: &mut Context<Self>) -> AnyElement {
         let entries = self.tab_entries(cx);
@@ -244,7 +233,7 @@ impl Proofread {
             }))
             .on_click(cx.listener(move |this, index: &usize, window, cx| {
                 if let Some(tab) = tabs.get(*index) {
-                    this.select_column_tab(*tab, window, cx);
+                    this.show_list(*tab, window, cx);
                 }
             }));
         let view = cx.entity();
@@ -279,7 +268,7 @@ impl Proofread {
                     };
                     menu.item(PopupMenuItem::new(name).checked(tab == open).on_click(
                         move |_, window, cx| {
-                            view.update(cx, |this, cx| this.select_column_tab(tab, window, cx));
+                            view.update(cx, |this, cx| this.show_list(tab, window, cx));
                         },
                     ))
                 })

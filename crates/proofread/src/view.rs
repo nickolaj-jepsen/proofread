@@ -1883,7 +1883,7 @@ impl Proofread {
             if self.review.narrow_list && self.review.column.tab == ColumnTab::Commits {
                 self.close_narrow_list(window, cx);
             } else {
-                self.open_narrow_list(ColumnTab::Commits, window, cx);
+                self.show_list(ColumnTab::Commits, window, cx);
             }
             return;
         }

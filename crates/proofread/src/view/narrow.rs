@@ -151,8 +151,9 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Open a view of the list column where the window has room for it: beside
-    /// the diff, or over it in a narrow window.
+    /// Open a view of the list column and give it the keyboard, where the
+    /// window has room for it: beside the diff, or over it in a narrow window.
+    /// This is the one way to open a tab of the column.
     pub(super) fn show_list(
         &mut self,
         tab: ColumnTab,
@@ -232,9 +233,9 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         match ask {
-            NarrowAsk::Findings => self.open_narrow_list(ColumnTab::Findings, window, cx),
-            NarrowAsk::Threads => self.open_narrow_list(ColumnTab::Threads, window, cx),
-            NarrowAsk::Commits => self.open_narrow_list(ColumnTab::Commits, window, cx),
+            NarrowAsk::Findings => self.show_list(ColumnTab::Findings, window, cx),
+            NarrowAsk::Threads => self.show_list(ColumnTab::Threads, window, cx),
+            NarrowAsk::Commits => self.show_list(ColumnTab::Commits, window, cx),
             NarrowAsk::PluginRuns => self.open_plugin_runs(window, cx),
             NarrowAsk::FileFilter => self.open_file_filter_picker(window, cx),
         }
