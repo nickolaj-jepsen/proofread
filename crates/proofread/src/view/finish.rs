@@ -622,7 +622,7 @@ impl Proofread {
             Some(ForgeSubmission::Checking { before_send: true }) => {
                 Stage::Sending("Checking that the pull request has not moved before sending.")
             }
-            Some(ForgeSubmission::Sending) => Stage::Sending("Sending the review…"),
+            Some(ForgeSubmission::Sending) => Stage::Sending("Sending the review"),
             Some(ForgeSubmission::Checking { .. }) => {
                 Stage::Working("Reading where the pull request is now.")
             }
@@ -1724,10 +1724,10 @@ impl Proofread {
                             ),
                     )
             }
-            Stage::Working(words) | Stage::Sending(words) => foot.child(note(
+            Stage::Working(words) | Stage::Sending(words) => foot.child(super::loading::busy_line(
                 "proofread-finish-preparing",
-                (*words).to_owned(),
-                false,
+                *words,
+                cx,
             )),
             Stage::Ready { current: true, .. } => foot.child(note(
                 "proofread-finish-ready",

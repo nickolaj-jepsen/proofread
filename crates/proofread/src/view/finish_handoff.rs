@@ -97,6 +97,8 @@ struct Block {
     id: &'static str,
     words: String,
     alert: bool,
+    /// Something is being prepared: the words come with the indicator.
+    busy: bool,
 }
 
 /// What the reviewer is told when the platform has no save prompt to show. The
@@ -631,12 +633,14 @@ impl Proofread {
                         off or failed to load. Your draft and selection are untouched."
                     .to_owned(),
                 alert: true,
+                busy: false,
             });
         }
         let blocked = |words: String| Block {
             id: "proofread-finish-handoff-blocked",
             words,
             alert: false,
+            busy: false,
         };
         if let Err(why) = self.desired_handoff() {
             return Some(blocked(if self.selected_for_handoff() == 0 {
@@ -663,11 +667,13 @@ impl Proofread {
                     id: "proofread-finish-handoff-failed",
                     words: format!("{message} Your draft, ticks and outcome are untouched."),
                     alert: true,
+                    busy: false,
                 },
                 _ => Block {
                     id: "proofread-finish-handoff-preparing",
-                    words: "Preparing the handoff…".to_owned(),
+                    words: "Preparing the handoff".to_owned(),
                     alert: false,
+                    busy: true,
                 },
             });
         }
@@ -925,7 +931,11 @@ impl Proofread {
         let ready = block.is_none();
         let mut foot = div().flex().flex_col().gap_2().min_w_0();
         if let Some(block) = &block {
-            foot = foot.child(alert(block.id, block.words.clone(), block.alert));
+            foot = if block.busy {
+                foot.child(super::loading::busy_line(block.id, block.words.clone(), cx))
+            } else {
+                foot.child(alert(block.id, block.words.clone(), block.alert))
+            };
         }
         if let Some(note) = &state.note {
             foot = foot.child(alert(

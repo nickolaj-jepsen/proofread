@@ -374,11 +374,15 @@ impl Proofread {
                     .and_then(|branch| branch.ready_comparison())
                 {
                     Some(ready) => body.child(branch::commit_list(ready, cx)),
-                    None => body.child(Self::column_note(
-                        "proofread-commits-reading",
-                        "Reading the feature's commits…".to_owned(),
-                        cx,
-                    )),
+                    None => body.child(
+                        super::loading::busy_line(
+                            "proofread-commits-reading",
+                            "Reading the feature's commits",
+                            cx,
+                        )
+                        .px_3()
+                        .py_2(),
+                    ),
                 };
             }
             Some(SelectedEntry::Forge { review, .. }) => {

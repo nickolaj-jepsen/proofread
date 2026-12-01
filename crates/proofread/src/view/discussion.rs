@@ -965,12 +965,15 @@ impl Proofread {
         let mut heading = format!("{provider} threads");
         match &state {
             ForgeThreads::Loading => {
-                rows = rows.child(self.threads_note(
-                    "proofread-discussion-loading",
-                    format!("Loading the {provider} threads…"),
-                    false,
-                    cx,
-                ));
+                rows = rows.child(
+                    super::loading::busy_line(
+                        "proofread-discussion-loading",
+                        format!("Loading the {provider} threads"),
+                        cx,
+                    )
+                    .px_3()
+                    .py_2(),
+                );
             }
             ForgeThreads::Unsupported => {
                 rows = rows.child(self.threads_note(

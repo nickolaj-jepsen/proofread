@@ -121,6 +121,8 @@ pub(super) enum Entry {
     Heading(&'static str),
     Row(Row),
     Note(&'static str, String),
+    /// Something being read: the words with the indicator beside them.
+    Busy(&'static str, String),
 }
 
 impl Proofread {
@@ -225,14 +227,17 @@ impl Proofread {
         let local = self.local.read(cx);
         let Some(summary) = local.summary() else {
             let note = match local.state() {
-                LocalRepositoryState::Opening { .. } => "Opening the repository…".to_owned(),
-                _ => "Open a repository to see its history, branches and worktrees.".to_owned(),
+                LocalRepositoryState::Opening { .. } => Err("Opening the repository".to_owned()),
+                _ => Ok("Open a repository to see its history, branches and worktrees.".to_owned()),
             };
             let mut entries = self.sidebar_review_entries(cx);
             entries.extend([
                 Entry::Starters,
                 Entry::Heading("Repository"),
-                Entry::Note("proofread-sidebar-note", note),
+                match note {
+                    Ok(note) => Entry::Note("proofread-sidebar-note", note),
+                    Err(busy) => Entry::Busy("proofread-sidebar-note", busy),
+                },
             ]);
             return entries;
         };
@@ -262,10 +267,10 @@ impl Proofread {
             }),
         ]);
         let Some(catalog) = local.catalog() else {
-            let note = local
-                .catalog_problem()
-                .map_or_else(|| "Reading branches…".to_owned(), str::to_owned);
-            entries.push(Entry::Note("proofread-sidebar-note", note));
+            entries.push(match local.catalog_problem() {
+                Some(problem) => Entry::Note("proofread-sidebar-note", problem.to_owned()),
+                None => Entry::Busy("proofread-sidebar-note", "Reading branches".to_owned()),
+            });
             return entries;
         };
 
@@ -470,6 +475,9 @@ impl Proofread {
                         .text_color(theme.muted_foreground)
                         .child(text),
                 ),
+                Entry::Busy(id, text) => {
+                    list.child(super::loading::busy_line(id, text, cx).px_3().py_1())
+                }
                 Entry::Row(row) => {
                     let is_cursor = has_keyboard && cursor.as_deref() == Some(row.id.as_str());
                     list.child(self.render_sidebar_row(row, is_cursor, cx))

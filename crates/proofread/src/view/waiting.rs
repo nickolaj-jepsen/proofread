@@ -190,9 +190,10 @@ impl Proofread {
                 text,
                 action,
             };
+        let busy = |text: &str| Entry::Busy("proofread-sidebar-waiting-note", text.to_owned());
         let (provider, title) = match self.waiting_target(cx) {
             None => {
-                entries.push(note("Reading the repository's remotes…".to_owned(), None));
+                entries.push(busy("Reading the repository's remotes"));
                 return entries;
             }
             Some(Target::NoForgeRemote) => {
@@ -223,10 +224,9 @@ impl Proofread {
             .filter(|read| read.provider() == provider)
             .map(|read| read.state().clone());
         match state {
-            None | Some(ForgeWaiting::Loading) => entries.push(note(
-                "Reading the pull requests waiting for your review…".to_owned(),
-                None,
-            )),
+            None | Some(ForgeWaiting::Loading) => {
+                entries.push(busy("Reading the pull requests waiting for your review"))
+            }
             Some(ForgeWaiting::Failed(failure)) => {
                 let message = failure.message();
                 entries.push(match failure.kind() {

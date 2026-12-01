@@ -4692,7 +4692,7 @@ fn a_slow_list_never_blocks_the_window_and_is_dropped_when_the_repository_change
         window.render_frame(cx);
         assert_eq!(
             waiting_note(window).as_deref(),
-            Some("Reading the pull requests waiting for your review…")
+            Some("Reading the pull requests waiting for your review")
         );
         window.click("proofread-sidebar-ref/refs/heads/main", cx);
         window.render_frame(cx);

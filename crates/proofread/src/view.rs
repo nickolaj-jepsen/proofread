@@ -74,6 +74,7 @@ mod findings_tab;
 mod finish;
 mod finish_handoff;
 mod finish_history;
+mod loading;
 mod narrow;
 mod open_review;
 mod plugin_runs;
