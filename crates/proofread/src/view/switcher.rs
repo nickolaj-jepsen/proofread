@@ -330,6 +330,10 @@ impl Proofread {
             self.select_repository_source(window, cx);
         }
         self.review.replace(cx);
+        // The new review state has no draft, and it has none to be stale: the
+        // detail region still holds the findings of the review that was left
+        // until it is told, and a commit would show that review's Finding button.
+        self.push_findings(cx);
         self.history_focus.focus(window, cx);
         cx.notify();
     }

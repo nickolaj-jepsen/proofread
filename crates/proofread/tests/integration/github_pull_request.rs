@@ -5302,3 +5302,56 @@ mod threads_in_place {
         narrow_threads(cx, 20.);
     }
 }
+
+/// What a commit of the repository shows after a pull request is left.
+mod by_eye {
+    use super::*;
+    use gpui_kit::test::TestEventExt as _;
+
+    #[gpui_kit::test]
+    fn a_commit_has_no_finding_button_after_going_back_from_a_pull_request(
+        cx: &mut TestAppContext,
+    ) {
+        let (_github, environment) = waiting_environment();
+        let (handle, view) = open(cx, &environment);
+        connect_account(cx, &view, TOKEN);
+        let repository = repository_with_remote(Some(GITHUB_REMOTE));
+        open_repository_in(cx, handle, &repository);
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-sidebar-waiting/12").is_some()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-sidebar-waiting/12", cx)
+        })
+        .unwrap();
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-finding-menu").is_some()
+        });
+        support::run_command_via(cx, handle, "Back to the repository");
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-sidebar-all-commits").is_some()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            let first = window
+                .find_all_by_role(Role::ListItem)
+                .into_iter()
+                .next()
+                .expect("a commit row");
+            let center = first.bounds().center();
+            window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+            window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+        })
+        .unwrap();
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-commit-subject").is_some()
+                && window.try_find("proofread-file-indicator").is_some()
+        });
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-finding-menu").is_none(),
+                "a commit has no Finding button, whatever was read before it"
+            );
+        })
+        .unwrap();
+    }
+}
