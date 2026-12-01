@@ -412,12 +412,11 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
         .min_w_0()
         .text_sm()
         .text_color(theme.foreground)
+        // The rule down the left edge is the form of a thread, not a mark of
+        // selection: the selected thread has the list's selected fill.
         .border_l_2()
-        .border_color(if shown.selected {
-            theme.ring
-        } else {
-            theme.muted_foreground
-        })
+        .border_color(theme.muted_foreground)
+        .when(shown.selected, |this| this.bg(theme.list_active))
         .pl_3()
         .when(frame == Frame::Column, |this| {
             this.mx_2()
