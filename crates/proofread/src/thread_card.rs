@@ -82,13 +82,21 @@ pub(crate) struct ReplyView {
     pub(crate) provider: String,
 }
 
+/// Which stage the reply is at, without what that stage says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StageKind {
+    Writing,
+    Working,
+    Confirm,
+}
+
 impl ReplyView {
     /// What the reply shows apart from its text: the stage and what it says.
-    pub(crate) fn look(&self) -> (u8, Option<&str>) {
+    pub(crate) fn look(&self) -> (StageKind, Option<&str>) {
         match &self.stage {
-            ReplyStage::Writing { problem } => (0, problem.as_deref()),
-            ReplyStage::Working(words) => (1, Some(words)),
-            ReplyStage::Confirm(_) => (2, None),
+            ReplyStage::Writing { problem } => (StageKind::Writing, problem.as_deref()),
+            ReplyStage::Working(words) => (StageKind::Working, Some(words)),
+            ReplyStage::Confirm(_) => (StageKind::Confirm, None),
         }
     }
 }

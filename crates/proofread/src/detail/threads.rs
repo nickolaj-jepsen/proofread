@@ -139,7 +139,7 @@ impl ReviewDetail {
         };
         self.reply = reply;
         if !same {
-            self.reply_drawn = (false, false);
+            self.reply_drawn = Drawn::default();
         }
         cx.notify();
     }
@@ -286,10 +286,13 @@ impl ReviewDetail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (drawn_before, held) = self.reply_drawn;
+        let Drawn {
+            drawn: drawn_before,
+            held,
+        } = self.reply_drawn;
         let Some(view) = self.reply.as_ref().filter(|_| drawn_now) else {
             // Not drawn: what was true when it last was still is.
-            self.reply_drawn = (false, held);
+            self.reply_drawn = Drawn { drawn: false, held };
             return;
         };
         let stage = view.look().0;
@@ -303,10 +306,12 @@ impl ReviewDetail {
         if held && (!drawn_before || changed) {
             wanted.focus(window, cx);
         }
-        self.reply_drawn = (
-            true,
-            wanted.is_focused(window) || field.is_focused(window) || view.focus.is_focused(window),
-        );
+        self.reply_drawn = Drawn {
+            drawn: true,
+            held: wanted.is_focused(window)
+                || field.is_focused(window)
+                || view.focus.is_focused(window),
+        };
     }
 
     /// Bring an opened or changed reply on screen once it is drawn, if it is not
@@ -323,7 +328,7 @@ impl ReviewDetail {
 
     /// The keyboard was just put in the reply, which may not be drawn yet.
     pub(crate) fn expect_keyboard_in_reply(&mut self) {
-        self.reply_drawn.1 = true;
+        self.reply_drawn.held = true;
     }
 
     /// Show a thread where it can be read and written in: its file opened, and

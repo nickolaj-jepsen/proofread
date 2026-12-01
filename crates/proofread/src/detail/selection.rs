@@ -215,21 +215,27 @@ impl ReviewDetail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (drawn_before, held) = self.composer_drawn;
+        let Drawn {
+            drawn: drawn_before,
+            held,
+        } = self.composer_drawn;
         let Some(view) = self.composer.as_ref().filter(|_| drawn_now) else {
             // Not drawn: what was true when it last was still is.
-            self.composer_drawn = (false, held);
+            self.composer_drawn = Drawn { drawn: false, held };
             return;
         };
         let handle = view.input.read(cx).focus_handle(cx);
         if !drawn_before && held {
             handle.focus(window, cx);
         }
-        self.composer_drawn = (true, handle.is_focused(window));
+        self.composer_drawn = Drawn {
+            drawn: true,
+            held: handle.is_focused(window),
+        };
     }
 
     /// The keyboard was just put in the composer, which may not be drawn yet.
     pub(crate) fn expect_keyboard_in_composer(&mut self) {
-        self.composer_drawn.1 = true;
+        self.composer_drawn.held = true;
     }
 }

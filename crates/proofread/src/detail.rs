@@ -48,7 +48,7 @@ use crate::findings::{self, FindingHandler};
 use crate::keys::key_text;
 use crate::presentation::{ComparisonPresentation, ShownFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
-use crate::thread_card::ReplyView;
+use crate::thread_card::{ReplyView, StageKind};
 use crate::{
     GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange, ShowPreviousFile, SwitchDiffLayout,
     SwitchFilesView,
@@ -321,6 +321,14 @@ struct NavState {
     change_count: usize,
 }
 
+/// Whether something was drawn in the last frame, and whether the keyboard was
+/// in it then.
+#[derive(Clone, Copy, Default)]
+struct Drawn {
+    drawn: bool,
+    held: bool,
+}
+
 /// The comparison detail region.
 pub struct ReviewDetail {
     /// The retained Diff component state, which draws the files. Which files it
@@ -389,10 +397,10 @@ pub struct ReviewDetail {
     reply: Option<ReplyView>,
     /// Whether the reply was drawn in the last frame, and whether the keyboard
     /// was in it then.
-    reply_drawn: (bool, bool),
+    reply_drawn: Drawn,
     /// What the reply showed in the last frame it was drawn: the field, the
     /// wait or what will be posted.
-    reply_stage: Option<u8>,
+    reply_stage: Option<StageKind>,
     /// Whether the reply must be on screen once it is drawn: it just opened or
     /// just changed what it shows.
     reply_reveal: bool,
@@ -417,7 +425,7 @@ pub struct ReviewDetail {
     notice: Option<String>,
     /// Whether the composer was drawn in the last frame, and whether the
     /// keyboard was in its words then.
-    composer_drawn: (bool, bool),
+    composer_drawn: Drawn,
     /// Whether the last change step crossed into another file, and which way.
     ///
     /// Stepping past a file's last change moves to the next file; the caption
@@ -545,7 +553,7 @@ impl ReviewDetail {
             change_scroll: gpui_kit::ScrollHandle::new(),
             thread_provider: String::new(),
             reply: None,
-            reply_drawn: (false, false),
+            reply_drawn: Drawn::default(),
             reply_stage: None,
             reply_reveal: false,
             unfolded: std::collections::HashSet::new(),
@@ -553,7 +561,7 @@ impl ReviewDetail {
             picked: None,
             reveal: None,
             composer: None,
-            composer_drawn: (false, false),
+            composer_drawn: Drawn::default(),
             waiting: Vec::new(),
             notice: None,
             crossed: None,
@@ -612,7 +620,7 @@ impl ReviewDetail {
             .is_some_and(|(held, new)| held.input.entity_id() == new.input.entity_id());
         self.composer = composer;
         if !same {
-            self.composer_drawn = (false, false);
+            self.composer_drawn = Drawn::default();
         }
         cx.notify();
     }

@@ -51,15 +51,31 @@ impl FindingsTabState {
     }
 }
 
+/// Which part of the review a row is on, in the order the tab lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    /// The whole change.
+    Change,
+    /// A file of the review.
+    File,
+    /// A file that left the review.
+    Left,
+}
+
+/// Whether a row is on a file itself or on a line of it, the file first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    File,
+    Line,
+}
+
 /// Where a row sits among the others.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Order {
-    /// 0 the whole change, 1 a file of the review, 2 a file that left it.
-    group: u8,
+    group: Group,
     /// The file's position among the files read.
     file: usize,
-    /// 0 the file itself, 1 a line of it.
-    kind: u8,
+    kind: Kind,
     line: usize,
     /// Saved findings in the order of the draft, then what is being written.
     seq: usize,
@@ -162,16 +178,20 @@ impl Proofread {
         };
         let order_of_path = |path: &str, line: Option<usize>, seq: usize| match position(path) {
             Some(file) => Order {
-                group: 1,
+                group: Group::File,
                 file,
-                kind: u8::from(line.is_some()),
+                kind: if line.is_some() {
+                    Kind::Line
+                } else {
+                    Kind::File
+                },
                 line: line.unwrap_or(0),
                 seq,
             },
             None => Order {
-                group: 2,
+                group: Group::Left,
                 file: 0,
-                kind: 0,
+                kind: Kind::File,
                 line: line.unwrap_or(0),
                 seq,
             },
@@ -183,9 +203,9 @@ impl Proofread {
             .map(|(seq, finding)| {
                 let order = match finding.shown() {
                     Shown::Comparison => Order {
-                        group: 0,
+                        group: Group::Change,
                         file: 0,
-                        kind: 0,
+                        kind: Kind::File,
                         line: 0,
                         seq,
                     },
@@ -194,23 +214,23 @@ impl Proofread {
                     Shown::Unmatched(Some(file)) => order_of_path(file.path(), None, seq),
                     Shown::Unmatched(None) => match finding.target() {
                         FindingTarget::Line(_, line) => Order {
-                            group: 2,
+                            group: Group::Left,
                             file: 0,
-                            kind: 0,
+                            kind: Kind::File,
                             line: line.line(),
                             seq,
                         },
                         FindingTarget::File(_) => Order {
-                            group: 2,
+                            group: Group::Left,
                             file: 0,
-                            kind: 0,
+                            kind: Kind::File,
                             line: 0,
                             seq,
                         },
                         _ => Order {
-                            group: 0,
+                            group: Group::Change,
                             file: 0,
-                            kind: 0,
+                            kind: Kind::File,
                             line: 0,
                             seq,
                         },
@@ -239,9 +259,9 @@ impl Proofread {
             let seq = base + at;
             let order = match &place {
                 ComposerPlace::Change => Order {
-                    group: 0,
+                    group: Group::Change,
                     file: 0,
-                    kind: 0,
+                    kind: Kind::File,
                     line: 0,
                     seq,
                 },
