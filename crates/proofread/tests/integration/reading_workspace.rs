@@ -4219,7 +4219,7 @@ mod narrow_window {
         settle_frames(cx, handle);
         cx.update_window(handle, |_, window, _| {
             assert!(
-                support::finding_rows(window).is_empty(),
+                window.try_find("proofread-findings-tab").is_none(),
                 "choosing closed the list"
             );
             assert_eq!(window.find("proofread-main-area").focused(), Some(true));
