@@ -226,6 +226,62 @@ pub fn show_files_tab(window: &mut Window, cx: &mut App) {
     open_list_tab(window, cx, 0);
 }
 
+/// [`open_list_tab`] in the window `handle`, and let what the click started
+/// settle.
+#[allow(dead_code)]
+pub fn open_list_tab_in(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
+    cx.update_window(handle, |_, window, cx| open_list_tab(window, cx, index))
+        .expect("open the tab");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+/// Open the Files tab as a reviewer does and wait until no other view of the
+/// list column is showing: with coverage Off the Files tab has no footer to
+/// wait for, so what settles is the other views being gone.
+#[allow(dead_code)]
+pub fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| show_files_tab(window, cx))
+        .expect("open the Files tab");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        let gone = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                [
+                    "proofread-findings-tab",
+                    "proofread-threads-tab",
+                    "proofread-commits-tab",
+                    "proofread-plugin-runs-tab",
+                ]
+                .iter()
+                .all(|other| window.try_find((*other).to_owned()).is_none())
+            })
+            .expect("render");
+        if gone {
+            return;
+        }
+    }
+    panic!("the Files tab did not replace the other views of the list column");
+}
+
+/// Remove a finding as a reviewer does: through the menu on its card.
+#[allow(dead_code)]
+pub fn remove_from_card(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("proofread-finding-more/{id}"), cx);
+        window.render_frame(cx);
+        window.within("popup-menu").click(0usize, cx);
+    })
+    .expect("remove from the card's menu");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
 /// Rows are read off the screen: a test that reads them while another tab of
 /// the list column is showing sees none, and a negative or universal assertion
 /// (`is_empty`, `all`) would pass on nothing. The readers below refuse to read

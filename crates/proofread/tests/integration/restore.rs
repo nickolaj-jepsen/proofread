@@ -4284,16 +4284,6 @@ fn open_tab(window: &gpui_kit::Window, name: &str) -> bool {
     })
 }
 
-/// Open the tab at this position of the strip, as a click does.
-fn open_tab_at(cx: &mut TestAppContext, handle: AnyWindowHandle, index: usize) {
-    cx.update_window(handle, |_, window, cx| {
-        window.within("proofread-list-tabs").click(index, cx);
-        window.render_frame(cx);
-    })
-    .expect("open a tab");
-    cx.run_until_parked();
-}
-
 #[gpui_kit::test]
 fn the_open_tab_of_the_list_column_is_restored_after_a_restart(cx: &mut TestAppContext) {
     let reading = reading();
@@ -4305,7 +4295,7 @@ fn the_open_tab_of_the_list_column_is_restored_after_a_restart(cx: &mut TestAppC
         assert!(open_tab(window, "Files"), "a review opens on its files");
     })
     .expect("the first tab");
-    open_tab_at(cx, handle, 1);
+    support::open_list_tab_in(cx, handle, 1);
     cx.update_window(handle, |_, window, _| {
         assert!(open_tab(window, "Findings"));
     })
@@ -4328,9 +4318,9 @@ fn each_review_keeps_its_own_open_tab_across_a_switch(cx: &mut TestAppContext) {
     let handle = open_app(cx, &root);
     open_reading_repository(cx, handle, reading.path());
     review_and_mark(cx, handle, "topic", NOW - 3_600);
-    open_tab_at(cx, handle, 1);
+    support::open_list_tab_in(cx, handle, 1);
     review_and_mark(cx, handle, "extra", NOW - 600);
-    open_tab_at(cx, handle, 2);
+    support::open_list_tab_in(cx, handle, 2);
     set_clock(cx, NOW);
     cx.update_window(handle, |_, window, _| {
         assert!(open_tab(window, "Threads"));

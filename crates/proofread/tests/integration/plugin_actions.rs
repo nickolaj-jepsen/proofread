@@ -568,16 +568,6 @@ fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open the Files tab, where the file filter and the file rows are.
-fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    cx.update_window(handle, |_, window, cx| support::show_files_tab(window, cx))
-        .unwrap();
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-file-list").is_some()
-            || window.try_find("proofread-files-coverage").is_some()
-    });
-}
-
 fn draft_rows(window: &Window) -> Vec<String> {
     support::finding_rows(window)
         .into_iter()
@@ -733,7 +723,7 @@ fn filter_note(window: &Window) -> Option<String> {
 
 /// Open the filter chooser from the palette and choose by typing its name.
 fn choose_filter_by_keyboard(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
-    show_files(cx, handle);
+    support::show_files(cx, handle);
     support::run_command_via(cx, handle, "Filter the changed files");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-picker").is_some()
@@ -2291,7 +2281,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
         (true, true),
         "still private, and in both selections as before"
     );
-    show_files(cx, handle);
+    support::show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(listed_paths(window), [DOCS], "the filter is still on");
     })
@@ -2403,7 +2393,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
     settle_until(cx, handle, |window| {
         window.try_find("proofread-revision-notice").is_some()
     });
-    show_files(cx, handle);
+    support::show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             listed_paths(window),
@@ -2478,7 +2468,7 @@ fn assert_that_plugin_controls_fit(
     if wide {
         // A long name: the control shortens what it says, the full name stays in
         // its accessible name, and the summary wraps rather than overflowing.
-        show_files(cx, handle);
+        support::show_files(cx, handle);
         support::run_command_via(cx, handle, "Filter the changed files");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-picker").is_some()

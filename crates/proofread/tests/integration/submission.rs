@@ -351,15 +351,6 @@ fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open the Files tab.
-fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    cx.update_window(handle, |_, window, cx| support::show_files_tab(window, cx))
-        .unwrap();
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-files-coverage").is_some()
-    });
-}
-
 /// Press a finding's tick in Finish review with the pointer, opening the panel
 /// first when it is not open: it leaves a finding out of the review, or puts it
 /// back.
@@ -415,20 +406,6 @@ fn is_held_back(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> b
         .unwrap();
     close_dialog(cx, handle);
     held
-}
-
-/// Remove a finding as a reviewer does: through the menu on its card.
-fn remove_from_card(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(format!("proofread-finding-more/{id}"), cx);
-        window.render_frame(cx);
-        window.within("popup-menu").click(0usize, cx);
-    })
-    .expect("remove from the card's menu");
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .expect("render");
 }
 
 /// The same control, pressed to put a finding back (or in again).
@@ -2059,7 +2036,7 @@ fn what_was_sent_is_remembered_after_a_restart_and_is_not_sent_again(cx: &mut Te
         is_held_back(cx, handle, "finding-1"),
         "a sent finding is not selected again"
     );
-    show_files(cx, handle);
+    support::show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
         assert!(
             window
@@ -2206,7 +2183,7 @@ fn editing_or_removing_a_sent_original_leaves_the_published_copy_as_sent(cx: &mu
     assert!(published.contains(FIRST) && !published.contains("reworded"));
 
     // Removing the original leaves the record.
-    remove_from_card(&mut app, handle, "finding-1");
+    support::remove_from_card(&mut app, handle, "finding-1");
     open_history(&mut app, handle);
     app.update_window(handle, |_, window, _| {
         assert!(says(

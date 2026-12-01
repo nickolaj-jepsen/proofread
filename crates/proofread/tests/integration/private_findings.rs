@@ -519,16 +519,6 @@ fn show_findings(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open the Files tab.
-fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    cx.update_window(handle, |_, window, cx| support::show_files_tab(window, cx))
-        .expect("open the Files tab");
-    settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-files-coverage").is_some()
-            || window.try_find("proofread-file-list").is_some()
-    });
-}
-
 #[gpui_kit::test]
 fn a_saved_finding_is_there_when_a_fresh_workspace_opens_the_same_review(cx: &mut TestAppContext) {
     let fixture = fixture();
@@ -862,20 +852,6 @@ fn card_notes(window: &Window, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Remove a finding as a reviewer does: through the menu on its card.
-fn remove_from_card(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(format!("proofread-finding-more/{id}"), cx);
-        window.render_frame(cx);
-        window.within("popup-menu").click(0usize, cx);
-    })
-    .expect("remove from the card's menu");
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .expect("render");
-}
-
 /// Click the first visible element named `label`, at its centre.
 fn click_label(cx: &mut TestAppContext, handle: AnyWindowHandle, label: &str) {
     cx.update_window(handle, |_, window, cx| {
@@ -940,7 +916,7 @@ fn a_finding_on_a_line_is_written_edited_and_removed_with_the_pointer(cx: &mut T
         ) && !sees(window, card)
     });
 
-    remove_from_card(cx, handle, "finding-1");
+    support::remove_from_card(cx, handle, "finding-1");
     settle_until(cx, handle, |window, _| {
         !sees_part(window, "Your finding on ")
     });
@@ -1027,8 +1003,8 @@ fn findings_on_a_file_and_the_comparison_are_written_edited_and_removed_with_the
         sees_part(window, "the whole comparison: Comparison reworded")
     });
 
-    remove_from_card(cx, handle, "finding-2");
-    remove_from_card(cx, handle, "finding-1");
+    support::remove_from_card(cx, handle, "finding-2");
+    support::remove_from_card(cx, handle, "finding-1");
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-findings-empty").is_some()
             && !sees_part(window, "Your finding on ")
@@ -1072,7 +1048,7 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
         }
     })
     .expect("the tab");
-    show_files(cx, handle);
+    support::show_files(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let labels = visible_labels(window);
         // Writing it marked nothing: the file's row only says it has a finding.
@@ -1242,7 +1218,7 @@ fn private_findings_on_a_pull_request_never_reach_the_forge(cx: &mut TestAppCont
     click(cx, handle, "proofread-finding-edit/finding-2");
     type_and_save(cx, handle, "About the file, reworded.", true);
     write_with_keys(cx, handle, "c", "About a line.");
-    remove_from_card(cx, handle, "finding-3");
+    support::remove_from_card(cx, handle, "finding-3");
     // The file's card is under its header: the file's row brings the header up.
     open_file(cx, handle, "Modified: src/lib.rs, 1 finding");
     settle_until(cx, handle, |window, _| {
@@ -1925,7 +1901,7 @@ fn a_restart_after_an_update_shows_the_updated_review_with_the_same_findings_and
         .expect("rows");
     // The tab open is what the restart brings back; the files are read again
     // from their own tab.
-    show_files(cx, handle);
+    support::show_files(cx, handle);
 
     // The app is killed right after the update: a new window on the same data.
     let mut restarted = cx.new_app();
@@ -3389,7 +3365,7 @@ mod findings_tab {
         // Written in an order that is not the reading order.
         press(cx, handle, "down");
         write_on(cx, handle, "c", "line words");
-        show_files(cx, handle);
+        support::show_files(cx, handle);
         open_file(cx, handle, "Added: src/more.rs");
         press(cx, handle, "enter");
         write_on(cx, handle, "shift-c", "more words");
@@ -3397,7 +3373,7 @@ mod findings_tab {
         settle_until(cx, handle, |window, _| finding_input(window).is_some());
         write(cx, handle, "whole words");
         press(cx, handle, "ctrl-enter");
-        show_files(cx, handle);
+        support::show_files(cx, handle);
         open_file(
             cx,
             handle,
@@ -3512,7 +3488,7 @@ mod findings_tab {
         }
         write_on(cx, handle, "c", "Deep in the file");
         // Back to the top of the review.
-        show_files(cx, handle);
+        support::show_files(cx, handle);
         open_file(cx, handle, "Modified: src/lib.rs");
         settle_until(cx, handle, |window, _| {
             !card_is_on_screen(window, "finding-1")
@@ -3545,7 +3521,7 @@ mod findings_tab {
         open_file(cx, handle, "Added: src/more.rs");
         press(cx, handle, "enter");
         write_on(cx, handle, "shift-c", "About the new file");
-        show_files(cx, handle);
+        support::show_files(cx, handle);
         open_file(cx, handle, "Modified: src/lib.rs");
         cx.update_window(handle, |_, window, cx| {
             support::read_single_file(window, cx)
@@ -3594,7 +3570,7 @@ mod findings_tab {
                 window.try_find(format!("proofread-finding/{id}")).is_some()
             });
         }
-        show_files(cx, handle);
+        support::show_files(cx, handle);
         cx.update_window(handle, |_, window, _| {
             assert!(
                 visible_labels(window)
@@ -3862,7 +3838,7 @@ mod findings_tab {
         .expect("the ways out");
 
         // Place: on the line selected in the diff.
-        show_files(cx, handle);
+        support::show_files(cx, handle);
         open_file(cx, handle, "Modified: src/lib.rs");
         click_label(cx, handle, "Select Modified line 4");
         show_findings(cx, handle);

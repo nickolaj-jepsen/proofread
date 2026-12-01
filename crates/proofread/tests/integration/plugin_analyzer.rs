@@ -644,14 +644,11 @@ fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     });
 }
 
-/// Open the Files tab, where the coverage total and the file rows are.
+/// Open the Files tab, where the coverage total and the file rows are, and
+/// forget which tab this file's reader last chose.
 fn show_files(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     FINDINGS_CHOSEN.set(false);
-    cx.update_window(handle, |_, window, cx| support::show_files_tab(window, cx))
-        .unwrap();
-    // With coverage Off the Files tab has no footer to wait for, so wait for
-    // the other views of the column to be gone.
-    settle_until(cx, handle, |window| !another_view_is_showing(window));
+    support::show_files(cx, handle);
 }
 
 /// Whether the list column shows the Findings tab or the Plugin runs view and
