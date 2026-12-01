@@ -500,7 +500,9 @@ pub(crate) fn open_palette_in_active_window(cx: &mut App) {
 impl Proofread {
     /// Run the registered command `id`, as its key or the palette does.
     pub(super) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(command) = COMMANDS.iter().find(|command| command.id == id) {
+        let command = COMMANDS.iter().find(|command| command.id == id);
+        debug_assert!(command.is_some(), "no command is registered as {id:?}");
+        if let Some(command) = command {
             (command.run)(self, window, cx);
         }
     }
@@ -727,6 +729,41 @@ mod tests {
             chords.is_empty(),
             "the single keys replaced the Ctrl+Alt chords: {chords:#?}"
         );
+    }
+
+    /// A control that runs a command by its id names a row of the registry: a
+    /// misspelt id would do nothing.
+    #[test]
+    fn every_command_id_a_control_runs_is_registered() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![root.clone()];
+        let mut sources = Vec::new();
+        while let Some(dir) = files.pop() {
+            for entry in std::fs::read_dir(dir).expect("a readable source directory") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    files.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    sources.push(path);
+                }
+            }
+        }
+        let mut unknown = Vec::new();
+        let mut checked = 0;
+        for file in sources {
+            let text = std::fs::read_to_string(&file).expect("a readable source file");
+            for part in text.split(".run_command(\"").skip(1) {
+                let Some((id, _)) = part.split_once('"') else {
+                    continue;
+                };
+                checked += 1;
+                if !COMMANDS.iter().any(|command| command.id == id) {
+                    unknown.push(format!("{}: {id}", file.display()));
+                }
+            }
+        }
+        assert!(checked >= 8, "the scan found only {checked} literal ids");
+        assert!(unknown.is_empty(), "{unknown:#?}");
     }
 
     /// The spec's key table, command by command: the key a command's palette
