@@ -26,6 +26,7 @@ const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
 const CONTRIBUTION: &str = "artifact-diff";
 
 const RECORD_MEDIA: &str = proofread_sample::REVIEW_RECORD_MEDIA;
+const RECORD_SCHEMA: &str = proofread_sample::REVIEW_RECORD_SCHEMA;
 
 /// The sample commit whose comparison contains a text file first and the
 /// structured record second.
@@ -398,9 +399,14 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
             .expect("the artifact is named")
             .to_string();
         // The reason is the file's own: it says the file has no text diff and
-        // that it did change, with the sizes. The band that also named the media
-        // type and schema is gone with the band.
-        for expected in ["binary file", "no text diff", "bytes"] {
+        // that it did change, with each side's media type, schema and size.
+        for expected in [
+            "binary file",
+            "no text diff",
+            RECORD_MEDIA,
+            RECORD_SCHEMA,
+            "bytes",
+        ] {
             assert!(
                 summary.contains(expected),
                 "the file's header says `{expected}`: {summary}"

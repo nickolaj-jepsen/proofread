@@ -5388,6 +5388,12 @@ mod by_eye {
                 label_of(window, "proofread-review-revision/head").as_deref(),
                 Some(format!("Head pr-reader · {HEAD_SHA}").as_str())
             );
+            // Both revisions of the comparison are named whole, as the row that
+            // said "main@… → …" named them.
+            assert_eq!(
+                label_of(window, "proofread-review-revision/base").as_deref(),
+                Some(format!("Base main · {BASE_SHA}").as_str())
+            );
             assert_eq!(
                 label_of(window, "proofread-review-id").as_deref(),
                 Some("forge/github/review/octo/proofread#12")

@@ -260,22 +260,41 @@ fn is_executable(mode: &str) -> Option<bool> {
         .map(|mode| mode & 0o111 != 0)
 }
 
-/// One side in a few words: absent, or what it holds and how big it is.
+/// One side in a few words: absent, or what it holds, with its media type, its
+/// schema where that says something a reader can use, and how big it is.
 fn describe_side(side: &FileSide) -> String {
     let Some(version) = side.version() else {
         return "absent".to_owned();
     };
     match version.content() {
         Content::Text(text) => format!("{} bytes of text", text.len()),
-        Content::Artifact(artifact) => format!("{} bytes", artifact.len()),
+        Content::Artifact(artifact) => kind_and_size(
+            artifact.media_type(),
+            artifact.schema(),
+            Some(artifact.len() as u64),
+        ),
         Content::Unloaded(unloaded) if unloaded.later().is_some() => {
-            "read when the file is opened".to_owned()
+            format!("{}, read when the file is opened", unloaded.media_type())
         }
-        Content::Unloaded(unloaded) => match unloaded.size() {
-            Some(size) => format!("{size} bytes, not loaded"),
-            None => "size unknown, not loaded".to_owned(),
-        },
+        Content::Unloaded(unloaded) => format!(
+            "{}, content not loaded",
+            kind_and_size(unloaded.media_type(), unloaded.schema(), unloaded.size())
+        ),
         _ => "not loaded".to_owned(),
+    }
+}
+
+/// A media type and size, with the storage schema only where it says something
+/// a reader can use: Git's own blob schema is bookkeeping.
+fn kind_and_size(media_type: &str, schema: &str, size: Option<u64>) -> String {
+    let size = size.map_or_else(
+        || "size not reported".to_owned(),
+        |size| format!("{size} bytes"),
+    );
+    if schema.starts_with("git/") {
+        format!("{media_type} ({size})")
+    } else {
+        format!("{media_type} ({schema}, {size})")
     }
 }
 

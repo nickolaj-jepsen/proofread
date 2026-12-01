@@ -2340,8 +2340,11 @@ fn a_large_file_is_summarised_with_its_real_size_not_shown_as_empty(cx: &mut Tes
             .to_owned();
         assert!(
             reason.contains("too large to load")
-                && reason.contains(&format!("{} bytes", big.len())),
-            "the file is summarised with its real size: {reason}"
+                && reason.contains(&format!(
+                    "modified application/octet-stream ({} bytes), content not loaded",
+                    big.len()
+                )),
+            "the file is summarised with its media type and real size: {reason}"
         );
         assert!(
             window.try_find("proofread-comparison-empty").is_none(),
@@ -3308,7 +3311,12 @@ fn a_binary_change_is_summarised_with_its_media_instead_of_looking_empty(cx: &mu
             .label()
             .unwrap_or_default()
             .to_owned();
-        for expected in ["binary file", "no text diff", "6 bytes"] {
+        for expected in [
+            "binary file",
+            "no text diff",
+            "application/octet-stream",
+            "6 bytes",
+        ] {
             assert!(
                 summary.contains(expected),
                 "the summary names `{expected}`: {summary}"

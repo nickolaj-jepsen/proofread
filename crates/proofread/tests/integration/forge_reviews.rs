@@ -53,6 +53,8 @@ fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
 /// The path and media the fixture's forge provider declares for its artifact.
 const FORGE_RECORD_PATH: &str = "fixtures/forge.record";
 
+const RECORD_MEDIA: &str = proofread_sample::REVIEW_RECORD_MEDIA;
+
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 /// A temporary plugin directory with copies of the repository's fixture files.
@@ -443,6 +445,10 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
         assert!(
             reason.contains("no text diff"),
             "the structured artifact is named, not presented as empty changes: {reason}"
+        );
+        assert!(
+            reason.contains(RECORD_MEDIA),
+            "the file's header names the artifact media type: {reason}"
         );
     })
     .unwrap();
