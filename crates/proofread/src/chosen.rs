@@ -8,11 +8,11 @@
 //! only a faint line inside itself, and a dark primary fill leaves the ring too
 //! little contrast.
 
-use gpui_kit::base::Selectable as _;
-use gpui_kit::component::Theme;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::Styled as _;
+use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::Theme;
+use gpui_kit::component::button::Button;
 
 /// `button` drawn as the chosen option of its switch, or as one of the others.
 pub(crate) fn chosen(button: Button, is_chosen: bool, theme: &Theme) -> Button {

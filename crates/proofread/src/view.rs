@@ -31,9 +31,7 @@ use gpui_kit::{
     ScrollStrategy, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems, size,
 };
-use proofread_extensions::{
-    ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
-};
+use proofread_extensions::{ExtensionHost, ExtensionSources, GroupingState, PluginSlot};
 use proofread_git::{
     BranchRequest, CommitDescription, ComparisonBase, ComparisonParent, HeadState, RefKind, RefTip,
     commit_comparison_id,
@@ -4726,8 +4724,8 @@ impl Proofread {
                 let commits = self.review.description_open.then(|| self.commits_view(cx));
                 // A single review's identity is in the header above the regions;
                 // a source that lists several keeps it in this band.
-                let identity =
-                    (!self.files_navigator(cx)).then(|| review_header::forge_header_identity(review, cx));
+                let identity = (!self.files_navigator(cx))
+                    .then(|| review_header::forge_header_identity(review, cx));
                 render_forge_metadata(
                     review,
                     comparison,
@@ -5270,53 +5268,53 @@ fn render_forge_metadata(
         })
         .when(discloses, |this| {
             this.child(
-            // What the review compares, with the commands that belong to the
-            // bar. Who and what it is lies in the header above, or in the row
-            // above when the source lists several reviews.
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_w_0()
-                .child(
-                    div()
-                        .id("proofread-comparison-target")
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(target.clone())
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(target),
-                )
-                .child(check)
-                .when(discloses, |this| {
-                    this.child(
-                        Button::new("proofread-review-description-toggle")
-                            .xsmall()
-                            .ghost()
-                            .flex_shrink_0()
-                            .label("Context")
-                            .selected(description_open)
-                            .aria_expanded(description_open)
-                            .accessibility_label("Description and commits of the pull request")
-                            .tooltip_with_action(
-                                if description_open {
-                                    "Hide the description and commits"
-                                } else {
-                                    "Show the description and commits"
-                                },
-                                &ToggleReviewContext,
-                                Some(WORKSPACE_KEY_CONTEXT),
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.toggle_review_context(window, cx)
-                            })),
+                // What the review compares, with the commands that belong to the
+                // bar. Who and what it is lies in the header above, or in the row
+                // above when the source lists several reviews.
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("proofread-comparison-target")
+                            .role(Role::Label)
+                            .test_support()
+                            .aria_label(target.clone())
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(target),
                     )
-                }),
-                )
+                    .child(check)
+                    .when(discloses, |this| {
+                        this.child(
+                            Button::new("proofread-review-description-toggle")
+                                .xsmall()
+                                .ghost()
+                                .flex_shrink_0()
+                                .label("Context")
+                                .selected(description_open)
+                                .aria_expanded(description_open)
+                                .accessibility_label("Description and commits of the pull request")
+                                .tooltip_with_action(
+                                    if description_open {
+                                        "Hide the description and commits"
+                                    } else {
+                                        "Show the description and commits"
+                                    },
+                                    &ToggleReviewContext,
+                                    Some(WORKSPACE_KEY_CONTEXT),
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.toggle_review_context(window, cx)
+                                })),
+                        )
+                    }),
+            )
         })
         .when_some(file_problem, |this, problem| {
             this.child(
@@ -5520,31 +5518,33 @@ fn render_pane(
         .min_w_0()
         .min_h_0()
         .overflow_hidden()
-        .when(spec.heading_band, |this| this.child(
-            div()
-                .id(spec.header_id)
-                .role(Role::Heading)
-                .test_support()
-                .aria_label(spec.title.clone())
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .h_8()
-                .px_3()
-                .border_b_1()
-                .border_color(theme.border)
-                .font_family(theme.font_family.clone())
-                .text_sm()
-                .font_medium()
-                .text_color(theme.muted_foreground)
-                .map(|this| match spec.heading {
-                    Some(heading) => this.child(heading),
-                    None => this
-                        .child(div().min_w_0().truncate().child(spec.title))
-                        .child(div().flex_1()),
-                })
-                .when_some(spec.trailing, |this, trailing| this.child(trailing)),
-        ))
+        .when(spec.heading_band, |this| {
+            this.child(
+                div()
+                    .id(spec.header_id)
+                    .role(Role::Heading)
+                    .test_support()
+                    .aria_label(spec.title.clone())
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .h_8()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .font_family(theme.font_family.clone())
+                    .text_sm()
+                    .font_medium()
+                    .text_color(theme.muted_foreground)
+                    .map(|this| match spec.heading {
+                        Some(heading) => this.child(heading),
+                        None => this
+                            .child(div().min_w_0().truncate().child(spec.title))
+                            .child(div().flex_1()),
+                    })
+                    .when_some(spec.trailing, |this, trailing| this.child(trailing)),
+            )
+        })
         .child(body)
 }
 

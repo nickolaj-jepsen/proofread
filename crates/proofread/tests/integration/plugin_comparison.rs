@@ -234,7 +234,9 @@ fn approving_the_fixture_offers_its_comparison_tool_beside_the_built_in_text_too
             "nothing is offered before the plugin is approved"
         );
         assert!(
-            window.try_find("proofread-comparison-tool-selector").is_none(),
+            window
+                .try_find("proofread-comparison-tool-selector")
+                .is_none(),
             "with the built-in tool alone there is nothing to choose, so no chooser is drawn"
         );
 
@@ -837,7 +839,9 @@ fn unloading_removes_the_contribution_and_its_result_while_the_artifact_stays(
             "an unloaded plugin's contribution is no longer offered"
         );
         assert!(
-            window.try_find("proofread-comparison-tool-selector").is_none(),
+            window
+                .try_find("proofread-comparison-tool-selector")
+                .is_none(),
             "with the built-in tool alone there is nothing to choose"
         );
         assert_eq!(
@@ -1723,7 +1727,9 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
             "the contributed tool is no longer offered"
         );
         assert!(
-            window.try_find("proofread-comparison-tool-selector").is_none(),
+            window
+                .try_find("proofread-comparison-tool-selector")
+                .is_none(),
             "no second tool is offered, so the built-in text tool is the one"
         );
         assert_eq!(

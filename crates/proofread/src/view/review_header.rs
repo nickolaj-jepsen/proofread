@@ -178,7 +178,10 @@ fn forge_review_number(review: &ReviewMetadata) -> Option<String> {
 }
 
 /// The revision the review was read at under `role` (its base, its head).
-fn pinned<'a>(review: &'a ReviewMetadata, role: &str) -> Option<&'a proofread_review::PinnedRevision> {
+fn pinned<'a>(
+    review: &'a ReviewMetadata,
+    role: &str,
+) -> Option<&'a proofread_review::PinnedRevision> {
     review
         .revisions()
         .iter()
@@ -336,7 +339,11 @@ pub(super) fn forge_review_details(
                         revision.revision().name(),
                         revision.revision().id()
                     );
-                    line(format!("proofread-review-revision/{slug}"), full.clone(), full)
+                    line(
+                        format!("proofread-review-revision/{slug}"),
+                        full.clone(),
+                        full,
+                    )
                 })),
         )
         .child(

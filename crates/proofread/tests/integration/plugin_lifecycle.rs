@@ -821,7 +821,9 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
             "the contribution stays gone"
         );
         assert!(
-            window.try_find("proofread-comparison-tool-selector").is_none(),
+            window
+                .try_find("proofread-comparison-tool-selector")
+                .is_none(),
             "only the built-in tool is left, so there is nothing to choose"
         );
         // The built-in comparison still presents the comparison the workspace

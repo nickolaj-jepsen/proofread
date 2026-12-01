@@ -32,8 +32,8 @@ use proofread_review::{
 mod cards;
 mod narrow;
 mod selection;
-mod tool_controls;
 pub(crate) mod threads;
+mod tool_controls;
 
 pub(crate) use narrow::{NarrowAsk, NarrowBar};
 pub(crate) use tool_controls::FollowControl;

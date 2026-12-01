@@ -382,7 +382,9 @@ fn grouping_is_a_distinct_contribution_that_leaves_the_comparison_route_intact(
         approve_fixture(window, cx);
 
         assert!(
-            window.try_find("proofread-comparison-tool-selector").is_none(),
+            window
+                .try_find("proofread-comparison-tool-selector")
+                .is_none(),
             "a grouping-only plugin does not offer a comparison tool, so none is chosen from"
         );
         let status = window
@@ -743,7 +745,9 @@ fn unloading_removes_the_outline_and_reloading_it_recomputes(cx: &mut TestAppCon
             "an unloaded plugin's outline is removed"
         );
         assert!(
-            window.try_find("proofread-comparison-tool-selector").is_none(),
+            window
+                .try_find("proofread-comparison-tool-selector")
+                .is_none(),
             "the built-in comparison route is the only one"
         );
         assert!(window.find("proofread-file-indicator").visible());

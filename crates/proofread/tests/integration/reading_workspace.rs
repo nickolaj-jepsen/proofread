@@ -2926,7 +2926,9 @@ fn the_comparison_tool_chooser_is_drawn_only_where_a_second_tool_is_offered(
         // No plugin offers a tool: the built-in text one is the only choice, so
         // there is nothing to choose and nothing is drawn, in the bar or above it.
         assert!(
-            window.try_find("proofread-comparison-tool-selector").is_none(),
+            window
+                .try_find("proofread-comparison-tool-selector")
+                .is_none(),
             "a chooser of one tool is not drawn"
         );
         assert!(window.try_find("proofread-comparison-tool-text").is_none());

@@ -739,8 +739,7 @@ fn assert_minimum_coexistence(
         // The comparison is the primary surface: it keeps at least half the
         // pane, and the plugin region takes what is left.
         assert!(
-            comparison.bounds().size.height * 2.
-                >= detail.bounds().size.height - gpui_kit::px(5.),
+            comparison.bounds().size.height * 2. >= detail.bounds().size.height - gpui_kit::px(5.),
             "the comparison keeps half the pane's body: {:?} of {:?}",
             comparison.bounds().size.height,
             detail.bounds().size.height

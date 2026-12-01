@@ -5315,8 +5315,10 @@ mod by_eye {
         let github = GitHub::serving([pull_request()]);
         let environment = Environment::new(github.url());
         let (handle, _view) = open(cx, &environment);
-        cx.update_window(handle, |_, window, cx| open_pull_request(window, cx, PR_URL))
-            .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            open_pull_request(window, cx, PR_URL)
+        })
+        .unwrap();
         settle_until(cx, handle, |window| {
             window.try_find("proofread-review-title").is_some()
         });
@@ -5355,7 +5357,10 @@ mod by_eye {
                 "proofread-review-revision/head",
                 "proofread-review-revision/merge-base",
             ] {
-                assert!(window.try_find(gone).is_none(), "{gone} is not in the header");
+                assert!(
+                    window.try_find(gone).is_none(),
+                    "{gone} is not in the header"
+                );
             }
         })
         .unwrap();
@@ -5367,7 +5372,10 @@ mod by_eye {
             gpui_kit::size(gpui_kit::px(3000.), gpui_kit::px(1200.)),
         );
         let roomy = width_of_title(cx);
-        assert_eq!(at_default, roomy, "the title is whole at the default window");
+        assert_eq!(
+            at_default, roomy,
+            "the title is whole at the default window"
+        );
 
         // The facts left out are in the Commits view, whole.
         cx.update_window(handle, |_, window, cx| {

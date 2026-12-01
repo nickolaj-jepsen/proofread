@@ -2339,7 +2339,8 @@ fn a_large_file_is_summarised_with_its_real_size_not_shown_as_empty(cx: &mut Tes
             .unwrap_or_default()
             .to_owned();
         assert!(
-            reason.contains("too large to load") && reason.contains(&format!("{} bytes", big.len())),
+            reason.contains("too large to load")
+                && reason.contains(&format!("{} bytes", big.len())),
             "the file is summarised with its real size: {reason}"
         );
         assert!(

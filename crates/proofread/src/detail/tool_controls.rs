@@ -81,8 +81,8 @@ impl ReviewDetail {
         let choose = move |selection: ComparisonToolSelection, cx: &mut App| {
             extensions.update(cx, |host, cx| host.select_comparison_tool(selection, cx));
         };
-        let mut group = gpui_kit::component::button::ButtonGroup::new("proofread-comparison-tools")
-            .compact();
+        let mut group =
+            gpui_kit::component::button::ButtonGroup::new("proofread-comparison-tools").compact();
         group = group.child({
             let choose = choose.clone();
             crate::chosen::chosen(

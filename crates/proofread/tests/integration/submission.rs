@@ -464,7 +464,9 @@ fn scroll_panel_to(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
         let seen = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                window.try_find(id.to_owned()).is_some_and(|el| el.visible())
+                window
+                    .try_find(id.to_owned())
+                    .is_some_and(|el| el.visible())
             })
             .unwrap();
         if seen {

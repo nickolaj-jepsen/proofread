@@ -546,7 +546,9 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
             "the outline is no longer offered"
         );
         assert!(
-            window.try_find("proofread-comparison-tool-selector").is_none(),
+            window
+                .try_find("proofread-comparison-tool-selector")
+                .is_none(),
             "only the built-in tool is left, so there is nothing to choose"
         );
     });
