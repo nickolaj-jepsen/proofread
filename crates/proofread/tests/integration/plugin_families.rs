@@ -8,7 +8,7 @@
 //! the host. Expected review, comparison, record, and group data is derived
 //! here from the fixture's documented data, independently of the bridge.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

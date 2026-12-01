@@ -6,7 +6,7 @@
 //! own pixels are proved separately by the packaged real-window smoke; the
 //! script surface does not opt into headless observation.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -8,7 +8,7 @@
 //! review navigation, the unload command — against a plugin separately
 //! supplied from the repository's fixture directory.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

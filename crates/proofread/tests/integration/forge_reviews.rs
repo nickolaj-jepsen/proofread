@@ -9,7 +9,7 @@
 //! ones the application ships. Changing the plugin's own data changes the
 //! visible review without rebuilding the host.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

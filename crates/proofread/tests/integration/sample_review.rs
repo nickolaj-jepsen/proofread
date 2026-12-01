@@ -4,7 +4,7 @@
 //! pointer and keyboard input, and asserts the visible result plus the normal
 //! owner state. No test sets an entity directly.
 
-mod support;
+use crate::support;
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};

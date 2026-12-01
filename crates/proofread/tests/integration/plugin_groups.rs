@@ -8,7 +8,7 @@
 //! sample review, independently of the bridge, and compared with what the
 //! production outline shows.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

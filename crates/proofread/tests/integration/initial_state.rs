@@ -1,7 +1,7 @@
 //! UI integration tests: the production Proofread window renders its initial
 //! workspace in a headless GPUI window.
 
-mod support;
+use crate::support;
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
