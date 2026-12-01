@@ -377,6 +377,7 @@ impl Proofread {
             }
             Some(SelectedEntry::Forge { review, .. }) => {
                 let theme = cx.theme();
+                body = body.child(super::review_header::forge_review_details(&review, cx));
                 if !review.description().is_empty() {
                     body = body.child(
                         div()

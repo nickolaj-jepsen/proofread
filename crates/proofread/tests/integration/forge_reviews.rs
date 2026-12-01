@@ -389,10 +389,19 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
         // The detail region states the review it belongs to and the explicit
         // snapshot pair, then draws the same built-in text comparison as any
         // other source.
-        assert_eq!(window.find("proofread-review-id").label(), Some(REVIEW_12));
         assert_eq!(
             window.find("proofread-review-title").label(),
             Some("Add the forge review fixture")
+        // The row names the review as a person does; the provider's own id and
+        // context line are within reach under Context, whole.
+        assert_eq!(
+            window.find("proofread-review-number").label(),
+            Some("#12")
+        );
+        assert!(window.try_find("proofread-review-id").is_none());
+        window.click("proofread-review-description-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("proofread-review-id").label(), Some(REVIEW_12));
         );
         assert_eq!(
             window.find("proofread-review-context").label(),

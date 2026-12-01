@@ -1216,7 +1216,7 @@ impl Proofread {
             .and_then(|reviews| {
                 reviews.reviews().first().map(|review| {
                     (
-                        review.metadata().id().as_str().to_owned(),
+                        super::review_header::forge_review_name(review.metadata()),
                         review.metadata().title().to_owned(),
                     )
                 })

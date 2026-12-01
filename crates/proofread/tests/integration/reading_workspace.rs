@@ -1143,8 +1143,8 @@ fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
             );
         }
         assert!(
-            window.try_find("proofread-review-revision/head").is_some(),
-            "the compared revisions stay visible while reading"
+            window.try_find("proofread-review-pinned-head").is_some(),
+            "the pinned head stays visible while reading"
         );
         assert!(
             window.try_find("proofread-review-description").is_none(),

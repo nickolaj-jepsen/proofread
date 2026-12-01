@@ -2187,7 +2187,7 @@ fn a_push_to_a_pull_request_is_announced_by_one_read_and_changes_nothing_on_scre
     let before = cx
         .update_window(handle, |_, window, _| {
             (
-                label_of(window, "proofread-review-revision/head"),
+                label_of(window, "proofread-review-pinned-head"),
                 label_of(window, "proofread-file-indicator"),
                 visible_label(window, "fn two_reader() {}"),
             )
@@ -2215,7 +2215,7 @@ fn a_push_to_a_pull_request_is_announced_by_one_read_and_changes_nothing_on_scre
         assert_eq!(input.focused(), Some(true), "the editor keeps the keyboard");
         assert_eq!(
             (
-                label_of(window, "proofread-review-revision/head"),
+                label_of(window, "proofread-review-pinned-head"),
                 label_of(window, "proofread-file-indicator"),
                 visible_label(window, "fn two_reader() {}"),
             ),
@@ -2282,6 +2282,7 @@ fn a_pull_request_is_checked_on_command_and_a_failed_check_is_a_state_not_an_err
     // The service goes away: the check says it could not be made, and the
     // review is still readable.
     github.stop();
+    // The command is in the palette; the header has no button for it.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-revision-check", cx)
     })
@@ -2331,9 +2332,9 @@ fn updating_a_pull_request_reads_the_newer_one_keeps_findings_and_unsent_replies
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            label_of(window, "proofread-review-revision/head"),
-            Some(format!("Head pr-reader · {NEWER_HEAD_SHA}")),
-            "the newer head is named in full"
+            label_of(window, "proofread-review-pinned-head"),
+            Some(format!("at {}", &NEWER_HEAD_SHA[..7])),
+            "the newer head is the pinned head"
         );
         assert!(
             visible_label(window, "fn zero() {}"),
@@ -2443,7 +2444,7 @@ fn an_update_that_cannot_be_read_leaves_the_pull_request_as_it_was(cx: &mut Test
     let before = cx
         .update_window(handle, |_, window, _| {
             (
-                label_of(window, "proofread-review-revision/head"),
+                label_of(window, "proofread-review-pinned-head"),
                 label_of(window, "proofread-file-indicator"),
                 visible_label(window, "fn two_reader() {}"),
             )
@@ -2462,7 +2463,7 @@ fn an_update_that_cannot_be_read_leaves_the_pull_request_as_it_was(cx: &mut Test
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             (
-                label_of(window, "proofread-review-revision/head"),
+                label_of(window, "proofread-review-pinned-head"),
                 label_of(window, "proofread-file-indicator"),
                 visible_label(window, "fn two_reader() {}"),
             ),
@@ -2519,8 +2520,8 @@ fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved
     restarted
         .update_window(reopened, |_, window, _| {
             assert_eq!(
-                label_of(window, "proofread-review-revision/head"),
-                Some(format!("Head pr-reader · {NEWER_HEAD_SHA}")),
+                label_of(window, "proofread-review-pinned-head"),
+                Some(format!("at {}", &NEWER_HEAD_SHA[..7])),
             );
             assert_eq!(
                 label_of(window, "proofread-update-summary").as_deref(),
@@ -2548,8 +2549,8 @@ fn a_restart_after_an_update_reopens_the_updated_pull_request_and_one_that_moved
     again
         .update_window(reopened, |_, window, _| {
             assert_eq!(
-                label_of(window, "proofread-review-revision/head"),
-                Some(format!("Head pr-reader · {NEWER_HEAD_SHA}")),
+                label_of(window, "proofread-review-pinned-head"),
+                Some(format!("at {}", &NEWER_HEAD_SHA[..7])),
                 "still read at the revisions it was left at"
             );
             assert_eq!(
@@ -3764,8 +3765,8 @@ fn updating_a_large_pull_request_reads_the_newer_comparison_once(cx: &mut TestAp
             Some("File 1 of 250")
         );
         assert_eq!(
-            label_of(window, "proofread-review-revision/head"),
-            Some(format!("Head sweep · {NEWER_HEAD_SHA}"))
+            label_of(window, "proofread-review-pinned-head"),
+            Some(format!("at {}", &NEWER_HEAD_SHA[..7]))
         );
     })
     .unwrap();
@@ -4164,22 +4165,20 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             window.find("proofread-review-title").label(),
             Some("Add the pull request reader")
         );
-        assert!(
-            window
-                .find("proofread-review-id")
-                .label()
-                .is_some_and(|number| !number.is_empty()),
+        assert_eq!(
+            window.find("proofread-review-number").label(),
+            Some("#12"),
             "the pull request's number"
         );
         assert_eq!(
-            window.find("proofread-review-revision/base").label(),
-            Some(format!("Base main · {BASE_SHA}").as_str()),
-            "the target branch"
+            window.find("proofread-review-branches").label(),
+            Some("pr-reader into main"),
+            "the feature branch into the target branch"
         );
         assert_eq!(
-            window.find("proofread-review-revision/head").label(),
-            Some(format!("Head pr-reader · {HEAD_SHA}").as_str()),
-            "the feature branch and the pinned head"
+            window.find("proofread-review-pinned-head").label(),
+            Some(format!("at {}", &HEAD_SHA[..7]).as_str()),
+            "the pinned head"
         );
         assert_eq!(
             window.find("proofread-finish-review").label(),
@@ -4193,8 +4192,9 @@ fn a_pull_request_has_one_header_row_with_its_number_branches_head_and_commands(
             .y
             .as_f32();
         for id in [
-            "proofread-review-id",
-            "proofread-review-revision/head",
+            "proofread-review-number",
+            "proofread-review-branches",
+            "proofread-review-pinned-head",
             "proofread-revision-update",
             "proofread-finish-review",
         ] {
@@ -5303,12 +5303,100 @@ mod threads_in_place {
     }
 }
 
-/// What a commit of the repository shows after a pull request is left.
+/// What a pull request's header says, as a reviewer reads it, and what a commit
+/// of the repository shows after the pull request is left.
 mod by_eye {
     use super::*;
     use gpui_kit::test::TestEventExt as _;
 
     #[gpui_kit::test]
+    #[gpui_kit::test]
+    fn the_header_names_the_pull_request_the_way_a_person_does(cx: &mut TestAppContext) {
+        let github = GitHub::serving([pull_request()]);
+        let environment = Environment::new(github.url());
+        let (handle, _view) = open(cx, &environment);
+        cx.update_window(handle, |_, window, cx| open_pull_request(window, cx, PR_URL))
+            .unwrap();
+        settle_until(cx, handle, |window| {
+            window.try_find("proofread-review-title").is_some()
+        });
+        let width_of_title = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("proofread-review-title").bounds().size.width
+            })
+            .unwrap()
+        };
+        let at_default = width_of_title(cx);
+
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("proofread-review-title").label(),
+                Some("Add the pull request reader")
+            );
+            assert_eq!(
+                label_of(window, "proofread-review-number").as_deref(),
+                Some("#12")
+            );
+            assert_eq!(
+                label_of(window, "proofread-review-branches").as_deref(),
+                Some("pr-reader into main")
+            );
+            assert_eq!(
+                label_of(window, "proofread-review-pinned-head").as_deref(),
+                Some("at 9f8e7d6")
+            );
+            // What the provider wrote for itself, and the whole ids, are not in
+            // the row.
+            for gone in [
+                "proofread-review-id",
+                "proofread-review-context",
+                "proofread-review-revision/base",
+                "proofread-review-revision/head",
+                "proofread-review-revision/merge-base",
+            ] {
+                assert!(window.try_find(gone).is_none(), "{gone} is not in the header");
+            }
+        })
+        .unwrap();
+
+        // The title is the last thing to be cut: at the default window it is
+        // as wide as it is in a window with room to spare.
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(3000.), gpui_kit::px(1200.)),
+        );
+        let roomy = width_of_title(cx);
+        assert_eq!(at_default, roomy, "the title is whole at the default window");
+
+        // The facts left out are in the Commits view, whole.
+        cx.update_window(handle, |_, window, cx| {
+            window.click("proofread-list-more", cx);
+            window.render_frame(cx);
+            window.within("popup-menu").click(0usize, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(
+                label_of(window, "proofread-review-revision/head").as_deref(),
+                Some(format!("Head pr-reader · {HEAD_SHA}").as_str())
+            );
+            assert_eq!(
+                label_of(window, "proofread-review-id").as_deref(),
+                Some("forge/github/review/octo/proofread#12")
+            );
+        })
+        .unwrap();
+
+        // The Finish review panel names the pull request the same way.
+        press(cx, handle, "s");
+        cx.update_window(handle, |_, window, _| {
+            let account = label_of(window, "proofread-finish-account").expect("the account line");
+            assert!(account.contains("octo/proofread#12"), "{account}");
+            assert!(!account.contains("forge/github"), "{account}");
+        })
+        .unwrap();
+    }
+
     fn a_commit_has_no_finding_button_after_going_back_from_a_pull_request(
         cx: &mut TestAppContext,
     ) {

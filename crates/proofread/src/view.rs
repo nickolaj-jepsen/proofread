@@ -4823,7 +4823,7 @@ impl Proofread {
                 // A single review's identity is in the header above the regions;
                 // a source that lists several keeps it in this band.
                 let identity =
-                    (!self.files_navigator(cx)).then(|| forge_header_identity(review, cx));
+                    (!self.files_navigator(cx)).then(|| review_header::forge_header_identity(review, cx));
                 render_forge_metadata(
                     review,
                     comparison,
@@ -5206,6 +5206,10 @@ impl Render for Proofread {
         window_element
             .on_action(
                 cx.listener(|this, _: &crate::OpenCommandPalette, window, cx| {
+    // What the header leaves out of a review, where the band carries the
+    // review's identity and its disclosure.
+    let details = (identity.is_some() && description_open)
+        .then(|| review_header::forge_review_details(review, cx));
                     this.open_command_palette(window, cx);
                 }),
             )
@@ -5256,86 +5260,14 @@ pub(crate) const MODES_UNKNOWN: &str =
 /// This is the common detail band for extension-supplied reviews: the review's
 /// identity, context, and the explicit snapshot pair are displayed, and the
 /// comparison below them is drawn by the same detail region as any other.
-/// What the review header says of a pull request: its title, then its number,
-/// its context and the revisions it is pinned to (the pinned head among them).
-fn forge_header_identity(
-    review: &ReviewMetadata,
-    cx: &mut Context<Proofread>,
-) -> (String, Vec<AnyElement>) {
-    let theme = cx.theme();
-    let mut facts = vec![
-        div()
-            .id("proofread-review-id")
-            .test_support()
-            .flex_shrink_0()
-            .aria_label(review.id().as_str().to_owned())
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(review.id().as_str().to_owned())
-            .into_any_element(),
-        div()
-            .id("proofread-review-context")
-            .role(Role::Label)
-            .test_support()
-            .aria_label(review.context().to_owned())
-            .min_w_0()
-            .truncate()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(review.context().to_owned())
-            .into_any_element(),
-    ];
-    if !review.revisions().is_empty() {
-        facts.push(
-            div()
-                .id("proofread-review-revisions")
-                .role(Role::Group)
-                .test_support()
-                .aria_label("Revisions")
-                .flex()
-                .min_w_0()
-                .gap_x_3()
-                .children(review.revisions().iter().map(|revision| {
-                    let slug = revision.role().to_ascii_lowercase().replace(' ', "-");
-                    let full = format!(
-                        "{} {} · {}",
-                        revision.role(),
-                        revision.revision().name(),
-                        revision.revision().id()
-                    );
-                    let shown = format!(
-                        "{} {} · {}",
-                        revision.role(),
-                        revision.revision().name(),
-                        revision.revision().short_id()
-                    );
-                    let tip = full.clone();
-                    div()
-                        .id(format!("proofread-review-revision/{slug}"))
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(full)
-                        .min_w_0()
-                        .truncate()
-                        .whitespace_nowrap()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                .build(window, cx)
-                        })
-                        .child(shown)
-                }))
-                .into_any_element(),
-        );
-    }
-    (review.title().to_owned(), facts)
-}
-
-/// What the header says of a pull request, whole: its number and context and
+/// What the header says of a pull request, whole: its name and context and
 /// each revision it is pinned to.
 fn forge_header_details(review: &ReviewMetadata) -> Vec<String> {
-    let mut details = vec![format!("{} · {}", review.id().as_str(), review.context())];
+    let mut details = vec![format!(
+        "{} · {}",
+        review_header::forge_review_name(review),
+        review.context()
+    )];
     details.extend(review.revisions().iter().map(|revision| {
         format!(
             "{} {} · {}",
@@ -5424,6 +5356,7 @@ fn render_forge_metadata(
         })
         .child(
             // What the review compares, with the commands that belong to the
+        .children(details)
             // bar. Who and what it is lies in the header above, or in the row
             // above when the source lists several reviews.
             div()

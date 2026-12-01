@@ -155,3 +155,196 @@ impl Proofread {
         )
     }
 }
+
+/// How a forge review is named to a person: the repository and number the
+/// provider's id ends in ("octo/proofread#214"), without the plumbing before it.
+pub(super) fn forge_review_name(review: &ReviewMetadata) -> String {
+    let id = review.id().as_str();
+    id.split_once("/review/")
+        .map_or(id, |(_, name)| name)
+        .to_owned()
+}
+
+/// The review's number as a forge writes it ("#214"), when its id carries one.
+fn forge_review_number(review: &ReviewMetadata) -> Option<String> {
+    let id = review.id().as_str();
+    id.rsplit_once('#')
+        .filter(|(_, number)| !number.is_empty())
+        .map(|(_, number)| format!("#{number}"))
+}
+
+/// The revision the review was read at under `role` (its base, its head).
+fn pinned<'a>(review: &'a ReviewMetadata, role: &str) -> Option<&'a proofread_review::PinnedRevision> {
+    review
+        .revisions()
+        .iter()
+        .find(|revision| revision.role() == role)
+        .map(|revision| revision.revision())
+}
+
+/// What the review header says of a pull request, from the review's own fields:
+/// its title, its number, the feature branch into the target branch, and the
+/// pinned head as a short id. The provider's context line and every revision
+/// with its whole id are in the list column's Commits view, not in this row.
+pub(super) fn forge_header_identity(
+    review: &ReviewMetadata,
+    cx: &mut Context<Proofread>,
+) -> (String, Vec<AnyElement>) {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let mut facts = Vec::new();
+    if let Some(number) = forge_review_number(review) {
+        facts.push(
+            div()
+                .id("proofread-review-number")
+                .role(Role::Label)
+                .test_support()
+                .flex_shrink_0()
+                .aria_label(number.clone())
+                .text_xs()
+                .text_color(muted)
+                .child(number)
+                .into_any_element(),
+        );
+    }
+    let target = pinned(review, "Base");
+    let feature = pinned(review, "Head");
+    if let (Some(feature), Some(target)) = (feature, target) {
+        let chip = |name: &str| {
+            div()
+                .max_w(rems(12.))
+                .truncate()
+                .px_1()
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .text_color(theme.foreground)
+                .child(name.to_owned())
+        };
+        let text = format!("{} into {}", feature.name(), target.name());
+        facts.push(
+            div()
+                .id("proofread-review-branches")
+                .role(Role::Label)
+                .test_support()
+                .aria_label(text)
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .text_color(muted)
+                .child(chip(feature.name()))
+                .child("into")
+                .child(chip(target.name()))
+                .into_any_element(),
+        );
+    }
+    if let Some(head) = feature {
+        let full = head.id().to_owned();
+        facts.push(
+            div()
+                .id("proofread-review-pinned-head")
+                .role(Role::Label)
+                .test_support()
+                .flex_shrink_0()
+                .aria_label(format!("at {}", head.short_id()))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(format!("Pinned head {full}"))
+                        .build(window, cx)
+                })
+                .text_xs()
+                .text_color(muted)
+                .child(format!("at {}", head.short_id()))
+                .into_any_element(),
+        );
+    }
+    (review.title().to_owned(), facts)
+}
+
+/// What the header leaves out of a pull request, in the Commits view: the
+/// provider's context line and each revision with its whole id, to read or copy.
+pub(super) fn forge_review_details(
+    review: &ReviewMetadata,
+    cx: &mut Context<Proofread>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let line = |id: String, full: String, shown: String| {
+        div()
+            .id(id)
+            .role(Role::Label)
+            .test_support()
+            .aria_label(full)
+            .min_w_0()
+            .whitespace_normal()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(shown)
+    };
+    let all = review
+        .revisions()
+        .iter()
+        .map(|revision| {
+            format!(
+                "{} {} · {}",
+                revision.role(),
+                revision.revision().name(),
+                revision.revision().id()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    div()
+        .id("proofread-review-details")
+        .role(Role::Group)
+        .test_support()
+        .aria_label("Review facts")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(line(
+            "proofread-review-id".to_owned(),
+            review.id().as_str().to_owned(),
+            review.id().as_str().to_owned(),
+        ))
+        .child(line(
+            "proofread-review-context".to_owned(),
+            review.context().to_owned(),
+            review.context().to_owned(),
+        ))
+        .child(
+            div()
+                .id("proofread-review-revisions")
+                .role(Role::Group)
+                .test_support()
+                .aria_label("Revisions")
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .children(review.revisions().iter().map(|revision| {
+                    let slug = revision.role().to_ascii_lowercase().replace(' ', "-");
+                    let full = format!(
+                        "{} {} · {}",
+                        revision.role(),
+                        revision.revision().name(),
+                        revision.revision().id()
+                    );
+                    line(format!("proofread-review-revision/{slug}"), full.clone(), full)
+                })),
+        )
+        .child(
+            Button::new("proofread-review-copy-ids")
+                .xsmall()
+                .ghost()
+                .label("Copy ids")
+                .accessibility_label("Copy the full revision ids")
+                .tooltip("Copy every revision with its whole id")
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(all.clone()));
+                })),
+        )
+        .into_any_element()
+}
