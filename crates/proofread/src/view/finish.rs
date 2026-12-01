@@ -1467,9 +1467,20 @@ impl Proofread {
         // The summary.
         body.push(
             div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x_2()
                 .text_sm()
                 .font_medium()
                 .child("Summary")
+                .child(
+                    div()
+                        .text_xs()
+                        .font_normal()
+                        .text_color(theme.muted_foreground)
+                        .child("optional when findings are ticked"),
+                )
                 .into_any_element(),
         );
         // A summary has no use for a tab character, so Tab and Shift+Tab leave
@@ -1489,16 +1500,6 @@ impl Proofread {
                         .accessibility_id("proofread-finish-summary")
                         .aria_label("Summary of the review")
                         .h(rems(6.)),
-                )
-                .child(
-                    div()
-                        .id("proofread-finish-summary-hint")
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label("A summary is optional when findings are ticked")
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("A summary is optional when findings are ticked."),
                 )
                 .into_any_element(),
         );
