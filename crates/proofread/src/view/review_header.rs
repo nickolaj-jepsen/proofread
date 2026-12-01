@@ -44,7 +44,9 @@ impl Proofread {
             .read(cx)
             .clone();
         let focused = focus.is_focused(window);
-        let composing = self.composer_open();
+        // While the Finish review panel is open its Send button is the screen's
+        // one primary, as a composer's save button is.
+        let composing = self.composer_open() || self.finish_is_open();
         let narrow = self.narrow_review(window, cx);
         let theme = cx.theme();
         let title = div()
@@ -69,8 +71,8 @@ impl Proofread {
                 gpui_kit::transparent_black()
             })
             .child(
-                // While a composer is open its save button is the screen's one
-                // primary.
+                // While a composer or the panel is open, its button is the
+                // screen's one primary.
                 Button::new("proofread-finish-review")
                     .small()
                     .map(|button| {
