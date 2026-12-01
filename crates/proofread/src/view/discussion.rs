@@ -312,7 +312,7 @@ impl Proofread {
         if self.threads_state(cx).is_none() {
             let provider = self.hint_provider_title(cx);
             self.say_discussion(
-                format!("There is no {provider} discussion to read again here."),
+                format!("There are no {provider} threads to read again here."),
                 cx,
             );
             return;
@@ -484,7 +484,10 @@ impl Proofread {
             return;
         };
         let Some(thread) = self.find_thread(&id, cx) else {
-            self.say_discussion("That thread is no longer in the discussion.", cx);
+            self.say_discussion(
+                "That thread is no longer in the pull request's threads.",
+                cx,
+            );
             return;
         };
         if !self.provider_replies(cx) {
@@ -739,7 +742,10 @@ impl Proofread {
             .find_thread(&thread, cx)
             .map(|found| found.root().id().to_owned())
         else {
-            self.set_reply_problem("That thread is no longer in the discussion.", cx);
+            self.set_reply_problem(
+                "That thread is no longer in the pull request's threads.",
+                cx,
+            );
             return;
         };
         let asked = self.extensions.update(cx, |host, cx| {
@@ -948,7 +954,7 @@ impl Proofread {
         let Some(state) = self.threads_state(cx) else {
             return self.threads_note(
                 "proofread-threads-none",
-                "A local branch review has no forge discussion, so it has no threads.".to_owned(),
+                "A local branch review is not on a forge, so it has no threads.".to_owned(),
                 false,
                 cx,
             );
@@ -961,7 +967,7 @@ impl Proofread {
             ForgeThreads::Loading => {
                 rows = rows.child(self.threads_note(
                     "proofread-discussion-loading",
-                    format!("Loading the {provider} discussion…"),
+                    format!("Loading the {provider} threads…"),
                     false,
                     cx,
                 ));
@@ -970,8 +976,8 @@ impl Proofread {
                 rows = rows.child(self.threads_note(
                     "proofread-discussion-unsupported",
                     format!(
-                        "{provider} does not support reading a pull request's discussion, so no \
-                         threads are shown. The diff is unaffected."
+                        "{provider} does not support reading a pull request's threads, so none \
+                         are shown. The diff is unaffected."
                     ),
                     false,
                     cx,
@@ -985,7 +991,7 @@ impl Proofread {
                 rows = rows.child(self.threads_note(
                     "proofread-discussion-failed",
                     format!(
-                        "The {provider} discussion could not be loaded: {} The diff is \
+                        "The {provider} threads could not be loaded: {} The diff is \
                          unaffected.",
                         failure.message()
                     ),
@@ -1009,9 +1015,7 @@ impl Proofread {
                                 .xsmall()
                                 .outline()
                                 .label("Retry")
-                                .accessibility_label(format!(
-                                    "Load the {provider} discussion again"
-                                ))
+                                .accessibility_label(format!("Load the {provider} threads again"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.refresh_discussion(cx);
                                 })),
@@ -1047,7 +1051,7 @@ impl Proofread {
                     rows = rows.child(self.threads_note(
                         "proofread-discussion-truncated",
                         format!(
-                            "Only part of the {provider} discussion is shown: the {} were cut \
+                            "Only some of the {provider} threads are shown: the {} were cut \
                              off at Proofread's limit. The rest is on {provider}.",
                             parts.join(", ")
                         ),

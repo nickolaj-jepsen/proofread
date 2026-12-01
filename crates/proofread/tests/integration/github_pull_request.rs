@@ -1241,7 +1241,7 @@ fn a_discussion_cut_off_by_the_page_limit_says_so(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, _| {
         let message = alert(window, "proofread-discussion-truncated");
         assert!(
-            message.contains("Only part of the GitHub discussion is shown")
+            message.contains("Only some of the GitHub threads are shown")
                 && message.contains("review-comment threads"),
             "{message}"
         );

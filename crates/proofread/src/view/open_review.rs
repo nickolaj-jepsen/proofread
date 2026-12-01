@@ -39,7 +39,7 @@ pub(super) struct OpenReview {
     pub(super) coverage: Coverage,
     /// The composer, while one is open.
     pub(super) composer: Option<Composer>,
-    /// The pull request's GitHub discussion, and the replies being written to
+    /// The pull request's threads, and the replies being written to
     /// it. Shared threads are kept apart from the private draft above.
     pub(super) discussion: DiscussionState,
     /// Keyboard ownership of the reply confirmation.

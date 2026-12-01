@@ -462,8 +462,8 @@ fn an_example_provider_that_only_opens_says_what_it_does_not_support(cx: &mut Te
         assert_eq!(
             label_of(window, "proofread-discussion-unsupported").as_deref(),
             Some(
-                "Example forge does not support reading a pull request's discussion, so no \
-                 threads are shown. The diff is unaffected."
+                "Example forge does not support reading a pull request's threads, so none \
+                 are shown. The diff is unaffected."
             )
         );
         assert_eq!(
@@ -572,7 +572,7 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
         assert_eq!(
             label_of(window, "proofread-discussion-unsupported").as_deref(),
             Some(
-                "GitHub does not support reading a pull request's discussion, so no threads are \
+                "GitHub does not support reading a pull request's threads, so none are \
                  shown. The diff is unaffected."
             )
         );

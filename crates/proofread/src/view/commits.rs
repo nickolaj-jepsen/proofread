@@ -82,7 +82,7 @@ pub(crate) fn render_commits(view: &CommitsView, cx: &mut Context<Proofread>) ->
             "proofread-commits-unsupported",
             format!(
                 "{} does not list a pull request's commits, so none are shown here. The \
-                 description, files and discussion are unaffected.",
+                 description, files and threads are unaffected.",
                 view.provider
             ),
         )
