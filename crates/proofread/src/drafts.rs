@@ -1986,7 +1986,10 @@ mod tests {
         assert_eq!(loaded, saved);
         store.save(&loaded).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("left_out") && !text.contains("verdict"), "{text}");
+        assert!(
+            !text.contains("left_out") && !text.contains("verdict"),
+            "{text}"
+        );
         assert_eq!(store.load(&saved.key()), saved);
     }
 

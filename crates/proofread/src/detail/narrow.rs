@@ -165,7 +165,8 @@ impl ReviewDetail {
                 if totals.files == 1 { "" } else { "s" }
             )
         });
-        let name = "More: diff switches, commits, plugin runs, follow file, file filter, branch details";
+        let name =
+            "More: diff switches, commits, plugin runs, follow file, file filter, branch details";
         Button::new("proofread-narrow-overflow")
             .xsmall()
             .ghost()
@@ -239,8 +240,9 @@ impl ReviewDetail {
                             detail.update(cx, |_, cx| cx.emit(DetailEvent::FollowFile));
                         }
                     })),
-                    Some(reason) => menu
-                        .item(PopupMenuItem::new(format!("{follow_name}: {reason}")).disabled(true)),
+                    Some(reason) => menu.item(
+                        PopupMenuItem::new(format!("{follow_name}: {reason}")).disabled(true),
+                    ),
                 };
                 if let Some(totals) = &totals {
                     let totals = totals.clone();

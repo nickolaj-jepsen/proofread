@@ -277,13 +277,11 @@ impl Proofread {
                         }
                         _ => tab.name().to_owned(),
                     };
-                    menu.item(
-                        PopupMenuItem::new(name)
-                            .checked(tab == open)
-                            .on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| this.select_column_tab(tab, window, cx));
-                            }),
-                    )
+                    menu.item(PopupMenuItem::new(name).checked(tab == open).on_click(
+                        move |_, window, cx| {
+                            view.update(cx, |this, cx| this.select_column_tab(tab, window, cx));
+                        },
+                    ))
                 })
             });
         div()
