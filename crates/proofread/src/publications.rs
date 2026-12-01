@@ -1156,7 +1156,7 @@ mod tests {
         by_you.by = By::Reviewer;
         assert!(state_words(&by_forge).contains("confirmed by GitHub"));
         assert!(state_words(&by_you).contains("recorded by you, not confirmed by GitHub"));
-        assert!(state_words(&record("n", State::NotConfirmed)).starts_with("? Not confirmed"));
+        assert!(state_words(&record("n", State::NotConfirmed)).starts_with("Not confirmed"));
         assert!(state_words(&record("n", State::NotSubmitted)).starts_with("Not submitted"));
     }
 
