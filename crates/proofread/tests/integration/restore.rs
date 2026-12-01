@@ -350,7 +350,7 @@ fn open_app(cx: &mut TestAppContext, root: &Root) -> AnyWindowHandle {
 /// Open `path` through the production command, its path field, and its Open button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
-    window.click("proofread-open-repository", cx);
+    support::run_command(window, cx, "open repository");
     window.render_frame(cx);
     support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);
@@ -851,7 +851,7 @@ fn unusable_saved_state_still_starts_and_can_be_replaced(cx: &mut TestAppContext
                 "{kind} state is adopted by nothing, not even its layout"
             );
             assert!(
-                window.find("proofread-open-repository").visible(),
+                support::command_label(window, cx, "open repository", "open-repository").is_some(),
                 "{kind} state leaves the repository command available"
             );
         })

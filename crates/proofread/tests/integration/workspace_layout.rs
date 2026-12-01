@@ -341,7 +341,7 @@ fn every_region_has_an_accessible_name(cx: &mut TestAppContext) {
         window.render_frame(cx);
         for (id, name) in [
             ("proofread-sidebar", "Repository sidebar"),
-            ("proofread-list-column", "History"),
+            ("proofread-list-column", "Commits"),
             ("proofread-main-area", "Details"),
         ] {
             let region = window.find(id);

@@ -235,7 +235,7 @@ fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
 /// Open `path` through the production command, its path field, and its Open button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
-    window.click("proofread-open-repository", cx);
+    support::run_command(window, cx, "open repository");
     window.render_frame(cx);
     support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);
@@ -563,7 +563,7 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
         );
         assert_eq!(
             window.find("proofread-list-column-header").label(),
-            Some("History"),
+            Some("Commits"),
             "the pane is the repository's history again"
         );
         assert_eq!(

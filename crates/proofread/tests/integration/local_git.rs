@@ -455,7 +455,7 @@ fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
 /// field, and the dialog's own confirm button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
-    window.click("proofread-open-repository", cx);
+    support::run_command(window, cx, "open repository");
     window.render_frame(cx);
     support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);
@@ -1204,7 +1204,7 @@ fn parent_shortcuts_stay_out_of_the_repository_picker(cx: &mut TestAppContext) {
     // field is focused, and the window's parent shortcuts must not change the
     // comparison behind it.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-open-repository", cx);
+        support::run_command(window, cx, "open repository");
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.render_frame(cx);

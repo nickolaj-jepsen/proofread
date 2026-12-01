@@ -126,7 +126,7 @@ const OPEN_REPOSITORY_ACTION: &str = "Open repository…";
 const COMPARE_NEEDS_REPOSITORY: &str =
     "Compare branches needs a repository. Open one here, then choose Compare branches… again.";
 
-const HISTORY_PANE_TITLE: &str = "History";
+const HISTORY_PANE_TITLE: &str = "Commits";
 const HISTORY_EMPTY_TITLE: &str = "No commits yet";
 const HISTORY_EMPTY_DESCRIPTION: &str =
     "Open the sample review to explore the workspace with sample commits.";
@@ -137,7 +137,7 @@ const HISTORY_NO_SOURCE_DESCRIPTION: &str = "Open a repository (Ctrl+O) to revie
 const DETAIL_PANE_TITLE: &str = "Details";
 const DETAIL_EMPTY_TITLE: &str = "No commit selected";
 const DETAIL_EMPTY_DESCRIPTION: &str =
-    "Select a commit in History to review its message and changes.";
+    "Select a commit in Commits to review its message and changes.";
 
 /// What the workspace's last local comparison attempt produced.
 ///
@@ -4448,23 +4448,9 @@ impl Proofread {
                 },
                 heading_band: true,
                 heading: files.then(|| self.render_column_heading(cx)),
-                trailing: (!files).then(|| {
-                    // The command belongs to the region it changes, so it sits
-                    // in this pane's heading. It is deliberately not another
-                    // tab stop: the pane's Tab order stays "history, then
-                    // detail", and the command's keyboard path is the
-                    // workspace-wide `OpenRepository` action (Ctrl-O), which the
-                    // window binds and handles.
-                    Button::new("proofread-open-repository")
-                        .xsmall()
-                        .ghost()
-                        .tab_stop(false)
-                        .label(OPEN_REPOSITORY_ACTION)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.open_repository_dialog(window, cx);
-                        }))
-                        .into_any_element()
-                }),
+                // Opening a repository is the palette's command and Ctrl-O, not a
+                // button in this pane's head.
+                trailing: None,
             },
             body,
             window,

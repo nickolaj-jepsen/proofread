@@ -4258,7 +4258,7 @@ mod decisive_journey {
     ) {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.click("proofread-open-repository", cx);
+            support::run_command(window, cx, "open repository");
             window.render_frame(cx);
             support::click_picker_input(window, cx);
             window.input(repository.path().to_string_lossy().as_ref(), cx);

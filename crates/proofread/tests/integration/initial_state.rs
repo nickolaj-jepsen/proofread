@@ -53,7 +53,7 @@ fn opens_with_a_sidebar_and_empty_list_column_and_main_area(cx: &mut TestAppCont
         let title_bar = window.find("proofread-titlebar");
         let history = window.find("proofread-list-column");
         assert_eq!(history.role(), Some(Role::Region));
-        assert_eq!(history.label(), Some("History"));
+        assert_eq!(history.label(), Some("Commits"));
         assert!(history.visible());
         assert!(history.bounds().top() >= title_bar.bounds().bottom());
 
@@ -105,9 +105,9 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
                 "Compare branches…".to_owned(),
                 // The sidebar's own control, at the head of the title bar.
                 "Hide the repository sidebar".to_owned(),
-                // The history pane's heading and the empty state both offer a
-                // repository and the sample; the repository is the first step.
-                "Open repository…".to_owned(),
+                // The empty state offers a repository and the sample; the
+                // repository is the first step. The commit list's head has no
+                // button for it: the palette and Ctrl-O are its other ways.
                 "Open repository…".to_owned(),
                 "Open sample review".to_owned(),
                 "Review pull request…".to_owned(),
