@@ -244,7 +244,7 @@ fn finish_open_reason(this: &Proofread, _: &App) -> Option<String> {
     this.finish_is_closed_reason()
 }
 
-fn can_send(this: &Proofread, cx: &App) -> Option<String> {
+fn send_unavailable(this: &Proofread, cx: &App) -> Option<String> {
     this.send_unavailable(cx)
 }
 
@@ -441,7 +441,7 @@ commands! {
         |this, _, cx| this.choose_verdict(proofread_review::Verdict::Approve, cx);
     "verdict-request-changes", "Verdict: Request changes", [ChooseRequestChangesVerdict], finish_open_reason,
         |this, _, cx| this.choose_verdict(proofread_review::Verdict::RequestChanges, cx);
-    "send-review", "Send the review", [SendReview], can_send,
+    "send-review", "Send the review", [SendReview], send_unavailable,
         |this, _, cx| this.send_review(cx);
     "publication-history", "Show what was sent to GitHub", [], publications,
         |this, window, cx| this.open_finish_history(window, cx);

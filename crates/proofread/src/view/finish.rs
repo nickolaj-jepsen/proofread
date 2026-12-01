@@ -494,14 +494,14 @@ impl Proofread {
             && !state.typing_pending
             && !state.hold
             && !self.sending(cx)
-            && self.finish_can_ask(cx)
+            && self.finish_is_askable(cx)
             && self
                 .plan_submission()
                 .is_ok_and(|plan| state.requested.as_ref() != Some(&plan))
     }
 
     /// Whether the provider can be asked to prepare a review at all.
-    fn finish_can_ask(&self, cx: &App) -> bool {
+    fn finish_is_askable(&self, cx: &App) -> bool {
         let host = self.extensions.read(cx);
         let Some((provider, _)) = host.forge_opened_address() else {
             return false;
