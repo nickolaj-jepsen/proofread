@@ -30,20 +30,12 @@ pub(crate) struct ShownFile {
     pub(crate) lines: std::sync::Arc<[crate::lines::PatchLine]>,
 }
 
-/// One file of a comparison the built-in text tool cannot present.
-#[derive(Clone, Debug)]
-pub(crate) struct UnsupportedFile {
-    pub(crate) file: FileId,
-    pub(crate) summary: String,
-}
-
 /// A comparison ready to draw: parsed diff documents plus the navigation facts
-/// and the honest list of files no text presentation covers.
+/// (a file no text presentation covers is a header and its sentence).
 #[derive(Clone)]
 pub(crate) struct ComparisonPresentation {
     files: Vec<DiffFile>,
     shown: Vec<ShownFile>,
-    unsupported: Vec<UnsupportedFile>,
 }
 
 impl ComparisonPresentation {
@@ -60,13 +52,8 @@ impl ComparisonPresentation {
         };
         let prepared = tool.prepare(comparison);
         let mut files = Vec::with_capacity(prepared.files().len());
-        let mut unsupported = Vec::new();
         for file in prepared.files() {
             if let Some(summary) = file.unsupported_summary() {
-                unsupported.push(UnsupportedFile {
-                    file: file.file().clone(),
-                    summary: summary.to_owned(),
-                });
                 // A file with no text keeps its place in a continuous scroll:
                 // it is held as a header and a sentence, not as a diff.
                 files.push(parse_for_display(
@@ -90,11 +77,7 @@ impl ComparisonPresentation {
                 lines: crate::lines::patch_lines(file.patch()),
             })
             .collect();
-        Ok(Self {
-            files,
-            shown,
-            unsupported,
-        })
+        Ok(Self { files, shown })
     }
 
     /// The diff documents, one for each file of the comparison and in its
@@ -106,11 +89,6 @@ impl ComparisonPresentation {
     /// The navigation rows, in comparison order.
     pub(crate) fn shown(&self) -> Vec<ShownFile> {
         self.shown.clone()
-    }
-
-    /// The files no text presentation covers.
-    pub(crate) fn unsupported(&self) -> &[UnsupportedFile] {
-        &self.unsupported
     }
 }
 

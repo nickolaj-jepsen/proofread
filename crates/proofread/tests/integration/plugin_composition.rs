@@ -97,7 +97,6 @@ fn assert_review_readable(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHa
             label_of(window, "proofread-review-title").as_deref(),
             Some("Add the pull request reader")
         );
-        assert!(visible(window, "proofread-comparison-tool-text"));
         assert!(visible(window, "proofread-file-indicator"));
     })
     .unwrap();
@@ -593,11 +592,19 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
                  for a newer revision. You keep reading the revisions you opened."
             )
         );
-        let check = window.find("proofread-revision-check");
-        assert_eq!(check.disabled(), Some(true));
-        assert_eq!(
-            check.label(),
-            Some("Check for new revisions, not supported by GitHub")
+        // The check is a palette command only, shown unavailable with the
+        // provider's limit as its reason.
+        assert!(window.try_find("proofread-revision-check").is_none());
+        let row = support::command_label(
+            window,
+            cx,
+            "check for a newer revision",
+            "check-for-revisions",
+        )
+        .expect("the palette lists the check");
+        assert!(
+            row.contains("GitHub cannot say whether this pull request moved"),
+            "{row}"
         );
     })
     .unwrap();

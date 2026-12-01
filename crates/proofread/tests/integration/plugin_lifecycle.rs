@@ -739,9 +739,10 @@ fn a_comparison_with_no_artifact_is_not_presented_as_pending_work(cx: &mut TestA
             message.label()
         );
         // The detail region and the rest of the workspace stay usable, and the
-        // built-in tool is one click away.
+        // built-in tool is one palette command away (an empty comparison has no
+        // diff bar to choose it in).
         assert!(window.find("proofread-list-column").visible());
-        window.click("proofread-comparison-tool-text", cx);
+        support::run_command(window, cx, "Show as: Text");
         render(window, cx);
         assert!(
             window
@@ -819,9 +820,9 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
                 .is_none(),
             "the contribution stays gone"
         );
-        assert_eq!(
-            window.find("proofread-comparison-tool-text").checked(),
-            Some(true)
+        assert!(
+            window.try_find("proofread-comparison-tool-selector").is_none(),
+            "only the built-in tool is left, so there is nothing to choose"
         );
         // The built-in comparison still presents the comparison the workspace
         // moved to, so the unload left the review usable rather than empty.

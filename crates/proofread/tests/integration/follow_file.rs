@@ -697,10 +697,15 @@ fn the_scope_is_only_offered_for_a_file_of_a_local_repository(cx: &mut TestAppCo
         // The sample's commits are a review a plugin supplied, not a repository:
         // their files have no Git history to follow, and the command says so by
         // being disabled rather than by failing after a click.
-        assert_eq!(
-            window.find("proofread-follow-file").disabled(),
-            Some(true),
+        assert!(
+            window.try_find("proofread-follow-file").is_none(),
             "a sample comparison offers no repository file to follow"
+        );
+        let row = support::command_label(window, cx, "follow the file", "follow-file")
+            .expect("the palette lists the command");
+        assert!(
+            row.contains("Choose a commit of an open repository first."),
+            "and the palette says why: {row}"
         );
         // The keyboard command cannot open a scope either.
         window.press("ctrl-shift-f", cx);

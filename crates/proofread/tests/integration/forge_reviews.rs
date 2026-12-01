@@ -53,7 +53,6 @@ fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
 /// The path and media the fixture's forge provider declares for its artifact.
 const FORGE_RECORD_PATH: &str = "fixtures/forge.record";
 
-const RECORD_MEDIA: &str = proofread_sample::REVIEW_RECORD_MEDIA;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -392,6 +391,7 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
         assert_eq!(
             window.find("proofread-review-title").label(),
             Some("Add the forge review fixture")
+        );
         // The row names the review as a person does; the provider's own id and
         // context line are within reach under Context, whole.
         assert_eq!(
@@ -402,7 +402,6 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
         window.click("proofread-review-description-toggle", cx);
         window.render_frame(cx);
         assert_eq!(window.find("proofread-review-id").label(), Some(REVIEW_12));
-        );
         assert_eq!(
             window.find("proofread-review-context").label(),
             Some("open · Ada Lovelace · main ← forge/review-12")
@@ -423,16 +422,8 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
         // The built-in text route draws the plugin-supplied text content.
         assert!(window.find("proofread-previous-file").visible());
         assert!(
-            window.find("proofread-unsupported-artifacts").visible(),
-            "the structured artifact is named, not presented as empty changes"
-        );
-        let band = window.find(format!(
-            "proofread-unsupported-artifact/{FORGE_RECORD_PATH}"
-        ));
-        assert!(
-            band.label().unwrap_or_default().contains(RECORD_MEDIA),
-            "the band names the artifact media type: {:?}",
-            band.label()
+            window.try_find("proofread-unsupported-artifacts").is_none(),
+            "no band above the diff: the artifact says so once, at its own file"
         );
     })
     .unwrap();
@@ -447,6 +438,15 @@ fn a_supplied_comparison_displays_through_the_common_pipeline_and_its_artifact_t
         assert_eq!(
             window.find("proofread-file-indicator").label(),
             Some("File 2 of 2")
+        );
+        let reason = window
+            .find(format!("proofread-no-text-diff/{FORGE_RECORD_PATH}"))
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            reason.contains("no text diff"),
+            "the structured artifact is named, not presented as empty changes: {reason}"
         );
     })
     .unwrap();

@@ -2284,7 +2284,8 @@ fn a_pull_request_is_checked_on_command_and_a_failed_check_is_a_state_not_an_err
     github.stop();
     // The command is in the palette; the header has no button for it.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-revision-check", cx)
+        assert!(window.try_find("proofread-revision-check").is_none());
+        support::run_command(window, cx, "check for a newer revision")
     })
     .unwrap();
     settle_until(cx, handle, |window| {
@@ -5310,7 +5311,6 @@ mod by_eye {
     use gpui_kit::test::TestEventExt as _;
 
     #[gpui_kit::test]
-    #[gpui_kit::test]
     fn the_header_names_the_pull_request_the_way_a_person_does(cx: &mut TestAppContext) {
         let github = GitHub::serving([pull_request()]);
         let environment = Environment::new(github.url());
@@ -5397,6 +5397,7 @@ mod by_eye {
         .unwrap();
     }
 
+    #[gpui_kit::test]
     fn a_commit_has_no_finding_button_after_going_back_from_a_pull_request(
         cx: &mut TestAppContext,
     ) {

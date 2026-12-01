@@ -372,7 +372,9 @@ fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
         let element = window
             .find_all_by_label(row)
             .into_iter()
-            .find(|element| element.visible())
+            // The list's row, which has a selected state; a file's header in the
+            // scroll can carry the same words.
+            .find(|element| element.visible() && element.selected().is_some())
             .unwrap_or_else(|| panic!("a visible row named {row}"));
         click_element(window, &element, cx);
     })

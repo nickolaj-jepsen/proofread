@@ -213,6 +213,7 @@ impl FileChange {
     }
 
     /// The one-letter or one-symbol mark of the change kind.
+    #[cfg(test)]
     pub(crate) fn glyph(&self) -> &'static str {
         self.glyph
     }
@@ -224,6 +225,7 @@ impl FileChange {
     }
 
     /// The kind of change in words.
+    #[cfg(test)]
     pub(crate) fn kind(&self) -> &str {
         &self.kind
     }

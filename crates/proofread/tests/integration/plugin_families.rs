@@ -545,9 +545,9 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
             window.try_find("proofread-groups").is_none(),
             "the outline is no longer offered"
         );
-        assert_eq!(
-            window.find("proofread-comparison-tool-text").checked(),
-            Some(true)
+        assert!(
+            window.try_find("proofread-comparison-tool-selector").is_none(),
+            "only the built-in tool is left, so there is nothing to choose"
         );
     });
 

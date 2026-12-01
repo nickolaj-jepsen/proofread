@@ -3527,12 +3527,7 @@ fn plugin_views_leave_the_diff_its_room_at(
         let pane = window.find("proofread-main-area").bounds();
         let slot = window.find("proofread-plugin-slot").bounds();
         let diff = window.find("proofread-comparison-region").bounds();
-        let body = pane.size.height
-            - window
-                .find("proofread-main-area-header")
-                .bounds()
-                .size
-                .height;
+        let body = pane.size.height;
         assert!(
             diff.size.height * 2. >= body - gpui_kit::px(5.),
             "the comparison region keeps half the pane's body at {size:?}: {:?} of {:?}",

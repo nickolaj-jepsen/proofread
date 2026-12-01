@@ -700,7 +700,7 @@ fn assert_minimum_coexistence(
 
         assert_eq!(window.viewport_size(), minimum);
         assert!(metadata.visible(), "commit metadata stays visible");
-        assert!(window.find("proofread-main-area-header").visible());
+        assert!(window.find("proofread-main-area").visible());
         assert!(window.find("proofread-file-indicator").visible());
         assert!(
             window.find("proofread-next-file").visible(),
@@ -740,13 +740,7 @@ fn assert_minimum_coexistence(
         // pane, and the plugin region takes what is left.
         assert!(
             comparison.bounds().size.height * 2.
-                >= detail.bounds().size.height
-                    - window
-                        .find("proofread-main-area-header")
-                        .bounds()
-                        .size
-                        .height
-                    - gpui_kit::px(5.),
+                >= detail.bounds().size.height - gpui_kit::px(5.),
             "the comparison keeps half the pane's body: {:?} of {:?}",
             comparison.bounds().size.height,
             detail.bounds().size.height

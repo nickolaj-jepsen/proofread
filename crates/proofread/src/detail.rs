@@ -21,7 +21,7 @@ use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _, rems,
+    rems,
 };
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
@@ -32,9 +32,11 @@ use proofread_review::{
 mod cards;
 mod narrow;
 mod selection;
+mod tool_controls;
 pub(crate) mod threads;
 
 pub(crate) use narrow::{NarrowAsk, NarrowBar};
+pub(crate) use tool_controls::FollowControl;
 
 use crate::DETAIL_KEY_CONTEXT;
 use crate::composer::{self, ComposerView, Scope, Site};
@@ -43,7 +45,7 @@ use crate::discussion::{self, ShownThread, ThreadHandler};
 use crate::files::FileEntry;
 use crate::finding_card::{self, CardHandlers, Frame};
 use crate::findings::{self, FindingHandler};
-use crate::presentation::{ComparisonPresentation, ShownFile, UnsupportedFile};
+use crate::presentation::{ComparisonPresentation, ShownFile};
 use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
 use crate::thread_card::ReplyView;
 use crate::{GoToFile, SwitchDiffLayout, SwitchFilesView};
@@ -122,6 +124,8 @@ pub(crate) enum DetailEvent {
     ReadingChoicesChanged,
     /// The reviewer asked, from the narrow bar, for a view the workspace opens.
     Narrow(NarrowAsk),
+    /// The reviewer pressed the bar's control to follow the file, or to leave it.
+    FollowFile,
     /// The reviewer used the Reviewed control in the header of the file at this
     /// path: mark it Reviewed (`true`) or remove the mark.
     ChooseReviewed { path: String, reviewed: bool },
@@ -327,6 +331,8 @@ pub struct ReviewDetail {
     room_for_split: bool,
     /// What the bar holds in place of the list column, while the window has none.
     narrow: Option<NarrowBar>,
+    /// The follow-a-file control the workspace offers in the bar, when it does.
+    follow: Option<FollowControl>,
     /// The files near the view whose content is read when it comes near.
     near_view: Vec<FileId>,
     /// The tools a comparison is presented through, shared with the background
@@ -343,7 +349,6 @@ pub struct ReviewDetail {
     /// The file the host has already been told about; navigating within one
     /// file must not start a new plugin request.
     observed_file: Option<FileId>,
-    unsupported: Vec<UnsupportedFile>,
     shown: Option<ShownComparison>,
     /// Where each comparison was last left, most recently left last, bounded.
     positions: PositionMemory,
@@ -517,13 +522,13 @@ impl ReviewDetail {
             choices: ReadingChoices::default(),
             room_for_split: true,
             narrow: None,
+            follow: None,
             near_view: Vec::new(),
             tools,
             extensions,
             _extensions_subscription: subscription,
             comparison: None,
             observed_file: None,
-            unsupported: Vec::new(),
             shown: None,
             positions: PositionMemory::default(),
             landing: None,
@@ -1272,7 +1277,6 @@ impl ReviewDetail {
         self.shown = None;
         self.comparison = None;
         self.observed_file = None;
-        self.unsupported.clear();
         self.error = None;
         self.scroll.clear(cx);
         self.near_view.clear();
@@ -1305,7 +1309,6 @@ impl ReviewDetail {
         presentation: ComparisonPresentation,
         cx: &mut Context<Self>,
     ) {
-        self.unsupported = presentation.unsupported().to_vec();
         self.comparison = Some(comparison.clone());
         if self
             .listed
@@ -1767,6 +1770,8 @@ impl ReviewDetail {
             .as_ref()
             .map(|bar| self.render_narrow_controls(bar, &nav, cx))
             .unwrap_or_default();
+        let follow_control = self.render_follow_control(cx);
+        let tool_controls = self.render_comparison_tools(cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let has_previous_file = nav.file > 1;
@@ -1937,6 +1942,7 @@ impl ReviewDetail {
                     cx.listener(|this, _, _, cx| this.show_next_change(cx)),
                 ))
                 .children(finding_menu)
+                .children(follow_control.filter(|_| narrow.is_none()))
                 .children((self.follows_scroll() && narrow.is_none()).then(|| {
                     self.render_switch(
                         SwitchSpec {
@@ -1972,7 +1978,9 @@ impl ReviewDetail {
                         })),
                         theme,
                     )
-                }));
+                }))
+                // Which tool shows the changes, where more than one is offered.
+                .children(tool_controls);
         div()
             .id("proofread-detail-caption")
             .test_support()
@@ -2242,31 +2250,14 @@ impl Render for ReviewDetail {
                     .child("This comparison has no changed files."),
             );
         }
-        // What the comparison as a whole could not show is said above the file
-        // being read, never between its summary and its diff, where it would
-        // read as being about that file.
-        if !self.unsupported.is_empty() && !self.files_listed {
-            root = root.child(self.render_unsupported(cx));
-        }
         root = root.child(self.render_bar(nav, cx));
         // The findings on the whole change are pinned here, above the diff, and
         // so is the composer that writes one.
         let whole_change = self.render_whole_change(cx);
         root = root.children(whole_change);
-        // Where the file list is the navigator, each file's header says what
-        // kind of change it is. Elsewhere a change the diff's own header cannot
-        // be trusted to make plain (a rename, a mode change, a file with no
-        // text) is named above it, so a rename with no edits is never an empty
-        // diff and a file with no text diff is never an unchanged one.
-        if !self.files_listed {
-            let selected = self
-                .selected_entry()
-                .filter(|entry| !entry.change().is_plain());
-            root = match selected {
-                Some(entry) => root.child(Self::render_file_banner(&entry, false, cx)),
-                None => root,
-            };
-        }
+        // Each file's header in the scroll says what kind of change it is and,
+        // for a file with no text, why: said once, at the file, and never in a
+        // band or a row above the diff.
         // The diff stays in the tree, so its scrolling and focus survive; a file
         // with no text diff is covered by its own notice, so no neighbouring
         // file's diff is on screen as though it were this one's.
@@ -3617,12 +3608,6 @@ impl ReviewDetail {
         file.unsupported.clone().filter(|_| alone)
     }
 
-    /// The row of the file the region is on, as the list says it.
-    fn selected_entry(&self) -> Option<FileEntry> {
-        let shown = self.shown.as_ref()?;
-        shown.entries.get(self.scroll.file()).cloned()
-    }
-
     /// The selected file's path, whole where it fits and shortened in the
     /// middle, never at the end, where it does not; the full path is its tooltip.
     fn render_selected_path(path: &str, id: &'static str, cx: &App) -> impl IntoElement {
@@ -3642,159 +3627,6 @@ impl ReviewDetail {
                 gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
             })
             .child(path.to_owned())
-    }
-
-    /// What the selected file is and what kind of change it is, above its
-    /// diff. The path has the line to itself where the description would crowd
-    /// it: the description wraps onto the next line instead of cutting the path
-    /// short, and the kind of change — the part an empty-looking diff would
-    /// hide — is never truncated.
-    fn render_file_banner(
-        entry: &FileEntry,
-        names_path: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme();
-        let tooltip = entry.tooltip();
-        // Where the caption's row already names the file, this does not again.
-        let path = Self::render_selected_path(
-            entry.path(),
-            if names_path {
-                "proofread-selected-path"
-            } else {
-                "proofread-banner-path"
-            },
-            cx,
-        );
-        div()
-            .id("proofread-file-banner")
-            .role(Role::Status)
-            .test_support()
-            .aria_label(entry.label())
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .text_xs()
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .gap_x_2()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .w(rems(1.))
-                            .text_center()
-                            .font_semibold()
-                            .text_color(theme.muted_foreground)
-                            .child(entry.change().glyph()),
-                    )
-                    .child(path)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_color(theme.muted_foreground)
-                            .child(entry.change().kind().to_owned()),
-                    ),
-            )
-            .when_some(
-                entry.change().reason().map(str::to_owned),
-                |this, reason| {
-                    // Why there is no text diff, in the selected file's own band: it
-                    // is not an empty diff and not an unchanged file.
-                    this.child(
-                        div()
-                            .id("proofread-no-text-diff")
-                            .role(Role::Status)
-                            .test_support()
-                            .aria_label(reason.clone())
-                            .pl(rems(1.5))
-                            .text_color(theme.muted_foreground)
-                            .child(reason),
-                    )
-                },
-            )
-    }
-
-    /// A bounded summary of the files the built-in text comparison cannot show.
-    ///
-    /// It describes the comparison, not the file being read: it counts them,
-    /// names them, and each row goes to its file. The selected file's own notice
-    /// is drawn where its diff would be.
-    fn render_unsupported(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let path_of = |file: &FileId| {
-            self.shown
-                .as_ref()
-                .and_then(|shown| shown.files.iter().find(|held| &held.file == file))
-                .map_or_else(|| file.as_str().to_owned(), |held| held.path.clone())
-        };
-        let names: Vec<String> = self
-            .unsupported
-            .iter()
-            .map(|unsupported| path_of(&unsupported.file))
-            .collect();
-        let count = names.len();
-        let heading = format!(
-            "Without a text diff · {count} {}: {}",
-            if count == 1 { "file" } else { "files" },
-            names.join(", ")
-        );
-        let mut rows = div().flex().flex_col().max_h_20().overflow_y_scrollbar();
-        for unsupported in &self.unsupported {
-            let file = unsupported.file.clone();
-            rows = rows.child(
-                div()
-                    .id(format!(
-                        "proofread-unsupported-artifact/{}",
-                        unsupported.file.as_str()
-                    ))
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(unsupported.summary.clone())
-                    .cursor_pointer()
-                    .whitespace_normal()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_file(&file, cx);
-                    }))
-                    .child(unsupported.summary.clone()),
-            );
-        }
-        // The observed element is the band itself: a scroll owner wraps its
-        // element, so the band's id must not sit inside it.
-        div()
-            .id("proofread-unsupported-artifacts")
-            .role(Role::Group)
-            .test_support()
-            .aria_label("Artifacts not shown as text")
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .id("proofread-unsupported-heading")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(heading.clone())
-                    .font_medium()
-                    .text_color(theme.foreground)
-                    .child(heading),
-            )
-            .child(rows)
     }
 
     /// What replaces the diff when the selected file has none.

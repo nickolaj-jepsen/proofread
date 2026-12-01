@@ -647,9 +647,14 @@ fn closing_a_branch_review_returns_to_the_commit_that_was_selected(cx: &mut Test
             "a branch review is not shown as a commit"
         );
         assert!(
-            window.try_find("proofread-follow-file").is_some()
-                && window.find("proofread-follow-file").disabled() == Some(true),
-            "following one commit's file history does not apply to a branch"
+            window.try_find("proofread-follow-file").is_none(),
+            "following one commit's file history is not offered on a branch"
+        );
+        let row = support::command_label(window, cx, "follow the file", "follow-file")
+            .expect("the palette lists the command");
+        assert!(
+            row.contains("A branch review has no commit to follow a file through."),
+            "and the palette says why: {row}"
         );
         window.press("ctrl-shift-f", cx);
         assert!(

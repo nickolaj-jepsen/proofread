@@ -143,6 +143,13 @@ impl Proofread {
             }
             DetailEvent::AllowAnalyzers(file) => self.allow_analyzers(file, cx),
             DetailEvent::Narrow(ask) => self.on_narrow_ask(*ask, window, cx),
+            DetailEvent::FollowFile => {
+                if self.follow.is_some() {
+                    self.return_to_review(cx);
+                } else {
+                    self.follow_selected_file(window, cx);
+                }
+            }
             DetailEvent::LeftAfterItsEnd {
                 review,
                 file,

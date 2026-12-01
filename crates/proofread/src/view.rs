@@ -32,7 +32,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems, size,
 };
 use proofread_extensions::{
-    ComparisonToolSelection, ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
+    ExtensionHost, ExtensionSources, GroupingState, PluginSlot,
 };
 use proofread_git::{
     BranchRequest, CommitDescription, ComparisonBase, ComparisonParent, HeadState, RefKind, RefTip,
@@ -3361,6 +3361,10 @@ impl Proofread {
                     commands::CommandTarget::ConnectAccount(provider) => {
                         format!("proofread-command/connect-account/{provider}")
                     }
+                    commands::CommandTarget::ComparisonTool(selection) => format!(
+                        "proofread-command/show-as/{}",
+                        selection.contribution().unwrap_or("text")
+                    ),
                 };
                 PickerRow {
                     id,
@@ -4444,6 +4448,7 @@ impl Proofread {
                 } else {
                     HISTORY_KEY_CONTEXT
                 },
+                heading_band: true,
                 heading: files.then(|| self.render_column_heading(cx)),
                 trailing: (!files).then(|| {
                     // The command belongs to the region it changes, so it sits
@@ -4519,11 +4524,27 @@ impl Proofread {
         }))
     }
 
+    /// The bar's control to follow the selected file through history, or to
+    /// return from following it: offered where the commit's file can be
+    /// followed, and while it is.
+    fn follow_control(&self, cx: &App) -> Option<crate::detail::FollowControl> {
+        let following = self.follow.is_some();
+        let can_follow = !following
+            && self.review.branch.is_none()
+            && self.active == Some(ActiveSource::Local)
+            && self.detail.read(cx).has_comparison()
+            && self.detail.read(cx).selected_file_path().is_some();
+        (following || can_follow).then_some(crate::detail::FollowControl { following })
+    }
+
     fn render_detail_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         // What the last finding command said is shown in the diff's bar.
         let notice = self.review.findings.notice().map(str::to_owned);
-        self.detail
-            .update(cx, |detail, cx| detail.set_notice(notice, cx));
+        let follow = self.follow_control(cx);
+        self.detail.update(cx, |detail, cx| {
+            detail.set_notice(notice, cx);
+            detail.set_follow(follow, cx);
+        });
         let body = match self.selected_entry(cx) {
             Some(entry) => div()
                 .id("proofread-detail-body")
@@ -4581,8 +4602,10 @@ impl Proofread {
                 inner: None,
                 key_context: DETAIL_KEY_CONTEXT,
                 heading: None,
-                trailing: (self.follow.is_some() || self.detail.read(cx).has_comparison())
-                    .then(|| self.render_detail_commands(cx)),
+                // Reading a comparison, the main area is its bar and its diff:
+                // the region keeps its name, and no band repeats it.
+                heading_band: self.follow.is_none() && !self.detail.read(cx).has_comparison(),
+                trailing: None,
             },
             body,
             window,
@@ -4591,132 +4614,6 @@ impl Proofread {
         .on_action(cx.listener(|this, _: &FocusFileList, window, cx| {
             this.focus_file_list(window, cx);
         }))
-    }
-
-    /// The detail pane's commands: the file scope and the comparison tool.
-    ///
-    /// Both act on what this pane shows, so both sit in its heading. The file
-    /// scope's control names the act it performs, and its state is visible: it
-    /// is offered only when the pane really is showing a file of a local
-    /// repository, and while the scope is open the same place offers the way
-    /// back instead.
-    fn render_detail_commands(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let following = self.follow.is_some();
-        let showing = self.detail.read(cx).has_comparison();
-        let can_follow = !following
-            && self.review.branch.is_none()
-            && self.active == Some(ActiveSource::Local)
-            && showing
-            && self.detail.read(cx).selected_file_path().is_some();
-        // One control, two states: the scope is open or it is not, and the same
-        // place says which. It is an icon button because the heading band also
-        // carries the comparison tool choice and must keep it usable at the
-        // minimum window; its tooltip and accessible name state the command in
-        // words, and the fuller "Return to review" control is in the scope's own
-        // band. A selected state, not colour alone, marks the open scope.
-        let scope = Button::new("proofread-follow-file")
-            .icon(gpui_kit::component::Icon::new(IconName::ListTree))
-            .xsmall()
-            .ghost()
-            .flex_shrink_0()
-            .selected(following)
-            .accessibility_label(if following {
-                "Return to review"
-            } else {
-                "Follow this file"
-            })
-            .tooltip(if following {
-                "Return to the comparison and position you left"
-            } else {
-                "Show this file's history across commits"
-            })
-            .disabled(!following && !can_follow)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if this.follow.is_some() {
-                    this.return_to_review(cx);
-                } else {
-                    this.follow_selected_file(window, cx);
-                }
-            }));
-        div()
-            .id("proofread-detail-commands")
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(scope)
-            .when(showing, |this| this.child(self.render_comparison_tools(cx)))
-            .into_any_element()
-    }
-
-    /// The comparison-tool selection surface in the detail header.
-    ///
-    /// The built-in text tool is always present, so the workspace works with no
-    /// plugin. A loaded plugin's contributions appear beside it and are
-    /// selected explicitly; choosing one asks the host to compute the current
-    /// comparison, and choosing text returns to the built-in presentation.
-    fn render_comparison_tools(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let (tools, selection) = {
-            let host = self.extensions.read(cx);
-            (host.comparison_tools(), host.comparison_selection())
-        };
-
-        let mut group = ButtonGroup::new("proofread-comparison-tools")
-            .compact()
-            .outline()
-            .child(
-                Button::new("proofread-comparison-tool-text")
-                    .xsmall()
-                    .label("Text")
-                    .tooltip("Show the changes as text, with the built-in comparison tool")
-                    .selected(selection == ComparisonToolSelection::Text)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.extensions.update(cx, |host, cx| {
-                            host.select_comparison_tool(ComparisonToolSelection::Text, cx)
-                        });
-                    })),
-            );
-        for tool in tools {
-            let id = tool.id().to_owned();
-            let selected = selection.contribution() == Some(tool.id());
-            group = group.child(
-                Button::new(format!("proofread-comparison-tool/{id}"))
-                    .xsmall()
-                    .label(tool.title().to_owned())
-                    .tooltip(format!(
-                        "Show the changes with the {} comparison tool",
-                        tool.title()
-                    ))
-                    .selected(selected)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        let id = id.clone();
-                        this.extensions.update(cx, |host, cx| {
-                            host.select_comparison_tool(
-                                ComparisonToolSelection::Plugin { contribution: id },
-                                cx,
-                            )
-                        });
-                    })),
-            );
-        }
-        div()
-            .id("proofread-comparison-tool-selector")
-            .role(Role::Group)
-            .test_support()
-            .aria_label("Comparison tool")
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .id("proofread-comparison-tool-label")
-                    .test_support()
-                    .aria_label("Show as")
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Show as"),
-            )
-            .child(group)
-            .into_any_element()
     }
 
     /// The comparison region, with the height floor it keeps when a plugin
@@ -5213,10 +5110,6 @@ impl Render for Proofread {
         window_element
             .on_action(
                 cx.listener(|this, _: &crate::OpenCommandPalette, window, cx| {
-    // What the header leaves out of a review, where the band carries the
-    // review's identity and its disclosure.
-    let details = (identity.is_some() && description_open)
-        .then(|| review_header::forge_review_details(review, cx));
                     this.open_command_palette(window, cx);
                 }),
             )
@@ -5313,6 +5206,10 @@ fn render_forge_metadata(
         file_problem,
     } = state;
     let check = check_button(check_unsupported_by, cx);
+    // What the header leaves out of a review, where the band carries the
+    // review's identity and its disclosure.
+    let details = (identity.is_some() && description_open)
+        .then(|| review_header::forge_review_details(review, cx));
     let theme = cx.theme();
     let target = format!(
         "{} → {}",
@@ -5321,8 +5218,18 @@ fn render_forge_metadata(
     );
     let has_description = !review.description().is_empty();
     let discloses = identity.is_some();
-    // The revisions the review compares are its identity, so they are always
-    // shown; the author's long description is one disclosure away.
+    // A review with its header above the regions has nothing to say here until
+    // a note concerns it: the row of what it compares and its Check command is
+    // gone, the command being in the palette.
+    if !discloses
+        && file_problem.is_none()
+        && comparison.files_note().is_none()
+        && comparison.modes_known()
+        && !(has_description && description_open)
+        && commits.is_none()
+    {
+        return div().into_any_element();
+    }
     div()
         .id("proofread-review-metadata")
         .role(Role::Group)
@@ -5361,9 +5268,9 @@ fn render_forge_metadata(
                     .children(facts),
             )
         })
-        .child(
+        .when(discloses, |this| {
+            this.child(
             // What the review compares, with the commands that belong to the
-        .children(details)
             // bar. Who and what it is lies in the header above, or in the row
             // above when the source lists several reviews.
             div()
@@ -5409,7 +5316,8 @@ fn render_forge_metadata(
                             })),
                     )
                 }),
-        )
+                )
+        })
         .when_some(file_problem, |this, problem| {
             this.child(
                 div()
@@ -5448,6 +5356,7 @@ fn render_forge_metadata(
                     .child(MODES_UNKNOWN),
             )
         })
+        .children(details)
         .when(has_description && description_open, |this| {
             // The author's own words, kept whole and readable: long text
             // scrolls inside its own bounded area instead of pushing the
@@ -5569,6 +5478,8 @@ struct PaneSpec<'a> {
     heading: Option<gpui_kit::AnyElement>,
     /// A region-owned control bank at the trailing edge of the heading band.
     trailing: Option<gpui_kit::AnyElement>,
+    /// Whether the heading band is drawn. The region keeps its name either way.
+    heading_band: bool,
 }
 
 /// One pane: a heading band and a body owned by `body`.
@@ -5609,7 +5520,7 @@ fn render_pane(
         .min_w_0()
         .min_h_0()
         .overflow_hidden()
-        .child(
+        .when(spec.heading_band, |this| this.child(
             div()
                 .id(spec.header_id)
                 .role(Role::Heading)
@@ -5633,7 +5544,7 @@ fn render_pane(
                         .child(div().flex_1()),
                 })
                 .when_some(spec.trailing, |this, trailing| this.child(trailing)),
-        )
+        ))
         .child(body)
 }
 

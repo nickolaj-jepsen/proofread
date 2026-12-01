@@ -290,3 +290,15 @@ pub fn findings_tab_label(window: &Window) -> Option<String> {
         .filter_map(|tab| tab.label().map(str::to_owned))
         .find(|label| label.starts_with("Findings"))
 }
+
+/// Put the keyboard in the main area as a reviewer does where no list is beside
+/// it: click the diff bar where nothing is drawn, at its top-left corner inside
+/// the padding.
+#[allow(dead_code)]
+pub fn focus_main_area(window: &mut Window, cx: &mut App) {
+    window.click_at(
+        "proofread-detail-caption",
+        gpui_kit::point(gpui_kit::px(2.), gpui_kit::px(2.)),
+        cx,
+    );
+}

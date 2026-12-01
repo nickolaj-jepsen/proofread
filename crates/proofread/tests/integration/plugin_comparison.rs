@@ -26,7 +26,6 @@ const FIXTURE_ID: &str = "dev.proofread.fixture.comparison";
 const CONTRIBUTION: &str = "artifact-diff";
 
 const RECORD_MEDIA: &str = proofread_sample::REVIEW_RECORD_MEDIA;
-const RECORD_SCHEMA: &str = proofread_sample::REVIEW_RECORD_SCHEMA;
 
 /// The sample commit whose comparison contains a text file first and the
 /// structured record second.
@@ -228,6 +227,19 @@ fn approving_the_fixture_offers_its_comparison_tool_beside_the_built_in_text_too
         open_sample(window, cx);
         open_commit(window, cx, RECORD_COMMIT, false);
 
+        assert!(
+            window
+                .try_find(format!("proofread-comparison-tool/{CONTRIBUTION}"))
+                .is_none(),
+            "nothing is offered before the plugin is approved"
+        );
+        assert!(
+            window.try_find("proofread-comparison-tool-selector").is_none(),
+            "with the built-in tool alone there is nothing to choose, so no chooser is drawn"
+        );
+
+        approve_fixture(window, cx);
+
         let text = window.find("proofread-comparison-tool-text");
         assert!(text.visible());
         assert_eq!(text.label(), Some("Text"));
@@ -236,14 +248,11 @@ fn approving_the_fixture_offers_its_comparison_tool_beside_the_built_in_text_too
             Some(true),
             "the built-in text presentation is the default"
         );
-        assert!(
-            window
-                .try_find(format!("proofread-comparison-tool/{CONTRIBUTION}"))
-                .is_none(),
-            "nothing is offered before the plugin is approved"
+        assert_eq!(
+            window.find("proofread-comparison-tool-selector").label(),
+            Some("Show as"),
+            "the chooser says what it decides"
         );
-
-        approve_fixture(window, cx);
 
         let tool = window.find(format!("proofread-comparison-tool/{CONTRIBUTION}"));
         assert!(tool.visible());
@@ -372,26 +381,27 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
 
         // The comparison's text file is still a real text diff…
         assert!(window.find("proofread-file-indicator").visible());
-        // …and the structured artifact is named accurately.
-        let band = window.find("proofread-unsupported-artifacts");
-        assert_eq!(band.role(), Some(Role::Group));
+        // …and the structured artifact is named once, at its own file in the
+        // scroll, not in a band above the diff.
+        assert!(
+            window.try_find("proofread-unsupported-artifacts").is_none(),
+            "no band above the diff repeats what the file's header says"
+        );
+        window.click("proofread-next-change", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         let summary = window
-            .find(format!(
-                "proofread-unsupported-artifact/{REVIEW_RECORD_PATH}"
-            ))
+            .find(format!("proofread-no-text-diff/{REVIEW_RECORD_PATH}"))
             .label()
             .expect("the artifact is named")
             .to_string();
-        for expected in [
-            REVIEW_RECORD_PATH,
-            RECORD_MEDIA,
-            RECORD_SCHEMA,
-            "bytes",
-            "cannot be shown as text",
-        ] {
+        // The reason is the file's own: it says the file has no text diff and
+        // that it did change, with the sizes. The band that also named the media
+        // type and schema is gone with the band.
+        for expected in ["binary file", "no text diff", "bytes"] {
             assert!(
                 summary.contains(expected),
-                "the unsupported summary names `{expected}`: {summary}"
+                "the file's header says `{expected}`: {summary}"
             );
         }
 
@@ -412,9 +422,7 @@ fn the_built_in_route_names_an_unsupported_artifact_instead_of_showing_no_change
         open_commit(window, cx, RECORD_COMMIT, false);
         assert!(
             window
-                .find(format!(
-                    "proofread-unsupported-artifact/{REVIEW_RECORD_PATH}"
-                ))
+                .find(format!("proofread-no-text-diff/{REVIEW_RECORD_PATH}"))
                 .visible()
         );
         assert_eq!(
@@ -828,15 +836,21 @@ fn unloading_removes_the_contribution_and_its_result_while_the_artifact_stays(
                 .is_none(),
             "an unloaded plugin's contribution is no longer offered"
         );
+        assert!(
+            window.try_find("proofread-comparison-tool-selector").is_none(),
+            "with the built-in tool alone there is nothing to choose"
+        );
         assert_eq!(
-            window.find("proofread-comparison-tool-text").checked(),
-            Some(true),
+            view.read(cx).extensions().read(cx).comparison_selection(),
+            ComparisonToolSelection::Text,
             "the built-in tool is selected again"
         );
         assert!(window.try_find("proofread-plugin-comparison").is_none());
         assert!(window.find("proofread-file-indicator").visible());
         assert!(
-            window.find("proofread-unsupported-artifacts").visible(),
+            window
+                .find(format!("proofread-no-text-diff/{REVIEW_RECORD_PATH}"))
+                .visible(),
             "the built-in route still names the structured artifact"
         );
 
@@ -1193,8 +1207,8 @@ fn a_refused_source_media_allowlist_leaves_no_tool_and_a_usable_host(cx: &mut Te
                 "a refused load offers no tool"
             );
             assert!(
-                window.find("proofread-comparison-tool-text").visible(),
-                "the built-in text route stays usable"
+                window.try_find("proofread-comparison-tool-selector").is_none(),
+                "no second tool is offered, so no chooser is drawn and the built-in route is the one"
             );
             assert!(window.find("proofread-file-indicator").visible());
         })
@@ -1269,7 +1283,7 @@ fn assert_minimum_tool_surfaces(cx: &mut TestAppContext, handle: AnyWindowHandle
         window.render_frame(cx);
         window.render_frame(cx);
 
-        let header = window.find("proofread-main-area-header");
+        let header = window.find("proofread-main-area");
         let selector = window.find("proofread-comparison-tool-selector");
         let text = window.find("proofread-comparison-tool-text");
         let tool = window.find(format!("proofread-comparison-tool/{CONTRIBUTION}"));
@@ -1279,16 +1293,13 @@ fn assert_minimum_tool_surfaces(cx: &mut TestAppContext, handle: AnyWindowHandle
         assert!(
             selector.bounds().left() >= header.bounds().left()
                 && selector.bounds().right() <= header.bounds().right() + gpui_kit::px(1.),
-            "the tool choice stays inside its heading band"
+            "the tool choice stays inside the main area"
         );
         // The plugin's result has a place in the band, which the comparison's
         // half of the pane leaves short at the minimum window; its view scrolls.
         assert!(window.try_find("proofread-plugin-comparison").is_some());
         assert!(window.find("proofread-plugin-slot").visible());
-        assert!(
-            window.find("proofread-unsupported-artifacts").visible()
-                || window.find("proofread-file-indicator").visible()
-        );
+        assert!(window.find("proofread-file-indicator").visible());
     })
     .expect("render the minimum-size Proofread window");
 }
@@ -1712,8 +1723,13 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
             "the contributed tool is no longer offered"
         );
         assert!(
-            window.find("proofread-comparison-tool-text").visible(),
-            "the built-in text tool remains selected and usable"
+            window.try_find("proofread-comparison-tool-selector").is_none(),
+            "no second tool is offered, so the built-in text tool is the one"
+        );
+        assert_eq!(
+            view.read(cx).extensions().read(cx).comparison_selection(),
+            ComparisonToolSelection::Text,
+            "the built-in text tool remains selected"
         );
         // The row is addressed by the identity the review model derives from
         // the repository: the production read, not a re-stated string form.
@@ -1725,12 +1741,10 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
             .iter()
             .find(|file| file.path() == REPO_RECORD_PATH)
             .expect("the record is a changed file");
+        let _ = record;
         assert!(
             window
-                .find(format!(
-                    "proofread-unsupported-artifact/{}",
-                    record.id().as_str()
-                ))
+                .find(format!("proofread-no-text-diff/{REPO_RECORD_PATH}"))
                 .visible(),
             "the built-in route still names the artifact accurately"
         );

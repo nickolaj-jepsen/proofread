@@ -382,13 +382,8 @@ fn grouping_is_a_distinct_contribution_that_leaves_the_comparison_route_intact(
         approve_fixture(window, cx);
 
         assert!(
-            window.find("proofread-comparison-tool-text").visible(),
-            "the built-in comparison route stays available"
-        );
-        assert_eq!(
-            window.find("proofread-comparison-tool-text").checked(),
-            Some(true),
-            "a grouping-only plugin does not offer or select a comparison tool"
+            window.try_find("proofread-comparison-tool-selector").is_none(),
+            "a grouping-only plugin does not offer a comparison tool, so none is chosen from"
         );
         let status = window
             .find("proofread-plugin-groups")
@@ -747,10 +742,9 @@ fn unloading_removes_the_outline_and_reloading_it_recomputes(cx: &mut TestAppCon
             window.try_find("proofread-groups").is_none(),
             "an unloaded plugin's outline is removed"
         );
-        assert_eq!(
-            window.find("proofread-comparison-tool-text").checked(),
-            Some(true),
-            "the built-in comparison route remains selected"
+        assert!(
+            window.try_find("proofread-comparison-tool-selector").is_none(),
+            "the built-in comparison route is the only one"
         );
         assert!(window.find("proofread-file-indicator").visible());
 

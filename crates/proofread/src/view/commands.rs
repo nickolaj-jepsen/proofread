@@ -53,6 +53,8 @@ pub(super) enum CommandTarget {
     Registered(&'static str),
     Source(SourceKind),
     ConnectAccount(String),
+    /// Show the changes with this comparison tool.
+    ComparisonTool(proofread_extensions::ComparisonToolSelection),
 }
 
 /// A palette entry as the picker draws it.
@@ -266,6 +268,12 @@ pub(super) fn update_review_unavailable(this: &Proofread, cx: &App) -> Option<St
 }
 
 fn check_for_revisions(this: &Proofread, cx: &App) -> Option<String> {
+    if let Some(title) = this.revision_check_unsupported_by(cx) {
+        return Some(format!(
+            "{title} cannot say whether this pull request moved, so Proofread cannot check for a \
+             newer revision."
+        ));
+    }
     (!this.reviewing_a_moving_source(cx))
         .then(|| "Only a branch review or a pull request can have newer revisions.".to_owned())
 }
@@ -577,6 +585,39 @@ impl Proofread {
                 },
             ));
         }
+        // The diff bar's chooser of the comparison tool is drawn only where a
+        // plugin offers a second tool; the palette offers the same choices.
+        let (tools, selection) = {
+            let host = self.extensions.read(cx);
+            (host.comparison_tools(), host.comparison_selection())
+        };
+        if (!tools.is_empty() || selection != proofread_extensions::ComparisonToolSelection::Text)
+            && self.detail.read(cx).has_comparison()
+        {
+            let mut offered = vec![(
+                "Show as: Text".to_owned(),
+                proofread_extensions::ComparisonToolSelection::Text,
+            )];
+            offered.extend(tools.iter().map(|tool| {
+                (
+                    format!("Show as: {}", tool.title()),
+                    proofread_extensions::ComparisonToolSelection::Plugin {
+                        contribution: tool.id().to_owned(),
+                    },
+                )
+            }));
+            for (name, offer) in offered {
+                choices.push((
+                    name,
+                    CommandChoice {
+                        current: offer == selection,
+                        target: CommandTarget::ComparisonTool(offer),
+                        key: None,
+                        unavailable: None,
+                    },
+                ));
+            }
+        }
         for option in self.source_options(cx).unwrap_or_default() {
             if option.kind == SourceKind::Sample {
                 continue;
@@ -608,6 +649,9 @@ impl Proofread {
             CommandTarget::ConnectAccount(provider) => {
                 self.open_account_dialog(provider, window, cx)
             }
+            CommandTarget::ComparisonTool(selection) => self
+                .extensions
+                .update(cx, |host, cx| host.select_comparison_tool(selection, cx)),
         }
     }
 }

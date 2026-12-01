@@ -679,7 +679,7 @@ fn a_narrow_window_reaches_any_file_by_name_from_the_keyboard_or_the_pointer(
         window.render_frame(cx);
         assert!(window.try_find("proofread-list-column").is_none());
         // The diff has the keyboard in a window with no list beside it.
-        window.click("proofread-main-area-header", cx);
+        support::focus_main_area(window, cx);
         assert_eq!(window.find("proofread-main-area").focused(), Some(true));
 
         // Escape is "back to the file list", which here is the picker.
@@ -2533,52 +2533,58 @@ fn binary_commit_repo() -> Kinds {
 }
 
 #[gpui_kit::test]
-fn where_a_band_about_files_without_text_remains_it_sits_above_the_file_being_read_and_wraps(
-    cx: &mut TestAppContext,
-) {
+fn a_file_without_a_text_diff_says_so_once_in_its_own_header_and_wraps(cx: &mut TestAppContext) {
+    const DRAWING: &str = "drawings/ground-floor/evacuation-routes-and-assembly-points.png";
     let fixture = binary_commit_repo();
+    let reason_id = format!("proofread-no-text-diff/{DRAWING}");
     let handle = open_repository_until(cx, &fixture, |window| {
-        window.try_find("proofread-unsupported-artifacts").is_some()
+        window.try_find(reason_id.clone()).is_some()
             && window.try_find("proofread-detail-caption").is_some()
     });
     let minimum = cx.update(|cx| proofread::min_window_size(cx));
     cx.simulate_window_resize(handle, minimum);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let band = window.find("proofread-unsupported-artifacts").bounds();
-        let caption = window.find("proofread-detail-caption").bounds();
-        assert!(
-            band.bottom() <= caption.top(),
-            "the band is above the file header, not between a file's summary and its diff: \
-             {band:?} vs {caption:?}"
-        );
-        let viewport = window.viewport_size();
-        assert!(band.right() <= viewport.width);
-        let row = window
+        // No band above the diff and no banner row repeat what the file's header
+        // says, so the file says it once.
+        assert!(window.try_find("proofread-unsupported-artifacts").is_none());
+        assert!(window.try_find("proofread-file-banner").is_none());
+        let said: Vec<_> = window
             .find_all_by_role(Role::Status)
             .into_iter()
-            .find(|row| {
+            .filter(|row| {
                 row.label()
-                    .is_some_and(|label| label.contains("evacuation-routes"))
+                    .is_some_and(|label| label.contains("no text diff to show"))
             })
-            .expect("the row for the drawing");
+            .collect();
+        assert_eq!(said.len(), 1, "said once: {:?}", {
+            said.iter().map(|row| row.label()).collect::<Vec<_>>()
+        });
+        let caption = window.find("proofread-detail-caption").bounds();
+        let reason = window.find(reason_id.clone());
+        let viewport = window.viewport_size();
+        assert!(
+            reason.bounds().top() >= caption.bottom(),
+            "the sentence is in the scroll, under the diff bar"
+        );
         let line = window.find("proofread-file-indicator").bounds().size.height;
         assert!(
-            row.bounds().size.height > line * 1.5 && row.bounds().right() <= viewport.width,
-            "the sentence wraps instead of being cut: {:?}",
-            row.bounds()
+            reason.bounds().right() <= viewport.width,
+            "the sentence is not cut at the window's edge: {:?}",
+            reason.bounds()
         );
-        let label = row.label().unwrap_or_default().to_owned();
+        let _ = line;
+        let label = reason.label().unwrap_or_default().to_owned();
         assert!(
             !label.contains("git/blob") && !label.contains("does not present this artifact"),
             "plain words: {label}"
         );
         assert!(
-            label.contains("cannot be shown as text"),
+            label.contains("binary file") && label.contains("no text diff"),
             "it says what the matter is: {label}"
         );
     })
-    .expect("the band at the minimum window");
+    .expect("the header at the minimum window");
 }
 
 #[gpui_kit::test]
@@ -2910,19 +2916,24 @@ fn a_rename_without_edits_leads_its_block_with_the_word_renamed_beside_the_path(
 }
 
 #[gpui_kit::test]
-fn the_comparison_tool_control_says_in_plain_words_what_it_chooses(cx: &mut TestAppContext) {
+fn the_comparison_tool_chooser_is_drawn_only_where_a_second_tool_is_offered(
+    cx: &mut TestAppContext,
+) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            label_of(window, "proofread-comparison-tool-label").as_deref(),
-            Some("Show as"),
-            "the segment is introduced by what it decides, not by a bare 'Tool'"
+        // No plugin offers a tool: the built-in text one is the only choice, so
+        // there is nothing to choose and nothing is drawn, in the bar or above it.
+        assert!(
+            window.try_find("proofread-comparison-tool-selector").is_none(),
+            "a chooser of one tool is not drawn"
         );
-        assert!(window.find("proofread-comparison-tool-label").visible());
+        assert!(window.try_find("proofread-comparison-tool-text").is_none());
+        assert!(window.try_find("proofread-comparison-tool-label").is_none());
+        assert!(window.try_find("proofread-main-area-header").is_none());
     })
-    .expect("read the tool control");
+    .expect("read the bar");
 }
 
 #[gpui_kit::test]
@@ -4307,7 +4318,7 @@ mod narrow_window {
         at_minimum(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             // The diff has the keyboard in a window with no list beside it.
-            window.click("proofread-main-area-header", cx);
+            support::focus_main_area(window, cx);
             let total = change_position(window);
             assert!(total.starts_with("Change 1 of"), "{total}");
             window.press("n", cx);

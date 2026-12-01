@@ -237,9 +237,10 @@ fn disabling_the_viewer_leaves_the_grouping_package_usable(cx: &mut TestAppConte
             "its tool is no longer offered"
         );
         assert!(
-            window.find("proofread-comparison-tool-text").visible(),
-            "the built-in comparison remains"
+            window.try_find("proofread-comparison-tool-selector").is_none(),
+            "the built-in comparison is the only one left"
         );
+        assert!(window.find("proofread-file-indicator").visible());
         assert!(
             window
                 .try_find(format!("proofread-plugin-view/{VIEWER_ID}"))

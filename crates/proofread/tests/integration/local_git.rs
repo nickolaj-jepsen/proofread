@@ -833,10 +833,9 @@ fn choosing_another_parent_reviews_that_parents_changes_without_mutating_anythin
             Some("File 1 of 3"),
             "the whole comparison was recomputed against the chosen parent"
         );
-        assert_eq!(
-            window.find("proofread-comparison-tool-text").checked(),
-            Some(true),
-            "the chosen parent is presented by the same comparison pipeline"
+        assert!(
+            window.try_find("proofread-comparison-tool-selector").is_none(),
+            "no other tool is offered: the chosen parent is presented by the same comparison pipeline"
         );
         for (index, parent) in parents.iter().enumerate() {
             assert_eq!(
@@ -2330,21 +2329,19 @@ fn a_large_file_is_summarised_with_its_real_size_not_shown_as_empty(cx: &mut Tes
     })
     .expect("open the repository dialog");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-unsupported-artifacts").is_some()
+        window.try_find("proofread-no-text-diff/big.txt").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        let band = window.find("proofread-unsupported-artifacts");
-        assert_eq!(band.role(), Some(Role::Group));
-        let label = band.label().unwrap_or_default().to_owned();
+        assert!(window.try_find("proofread-unsupported-artifacts").is_none());
+        let reason = window
+            .find("proofread-no-text-diff/big.txt")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
         assert!(
-            label.contains("Artifacts not shown as text"),
-            "the band names what it is: {label}"
+            reason.contains("too large to load") && reason.contains(&format!("{} bytes", big.len())),
+            "the file is summarised with its real size: {reason}"
         );
-        let row = window.find_by_label(&format!(
-            "big.txt · original: absent · modified: application/octet-stream ({} bytes), content not loaded — cannot be shown as text",
-            big.len()
-        ));
-        assert!(row.visible(), "the file is summarised with its real size");
         assert!(
             window.try_find("proofread-comparison-empty").is_none(),
             "a large file is never presented as an empty comparison"
@@ -3302,30 +3299,15 @@ fn a_binary_change_is_summarised_with_its_media_instead_of_looking_empty(cx: &mu
     render_settled(cx, handle);
 
     cx.update_window(handle, |_, window, _| {
-        // The row is addressed by the file identity the review model derives,
-        // so the assertion does not re-state the adapter's string form.
-        let review = proofread_git::read_commit(fixture.path(), &fixture.head().to_string())
-            .expect("the commit's review");
-        let record = review
-            .comparison()
-            .files()
-            .iter()
-            .find(|file| file.path() == "image.bin")
-            .expect("the binary is a changed file");
+        // The file says so once, in its own header, with its size; no band above
+        // the diff repeats it.
+        assert!(window.try_find("proofread-unsupported-artifacts").is_none());
         let summary = window
-            .find(format!(
-                "proofread-unsupported-artifact/{}",
-                record.id().as_str()
-            ))
+            .find("proofread-no-text-diff/image.bin")
             .label()
             .unwrap_or_default()
             .to_owned();
-        for expected in [
-            "image.bin",
-            "application/octet-stream",
-            "6 bytes",
-            "cannot be shown as text",
-        ] {
+        for expected in ["binary file", "no text diff", "6 bytes"] {
             assert!(
                 summary.contains(expected),
                 "the summary names `{expected}`: {summary}"
