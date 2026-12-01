@@ -448,10 +448,41 @@ fn put_back(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
                 .is_some()
         })
         .unwrap();
-    if again {
-        click(cx, handle, &format!("proofread-finish-again/{id}"));
+    let target = if again {
+        format!("proofread-finish-again/{id}")
     } else {
-        click(cx, handle, &format!("proofread-finish-tick/{id}"));
+        format!("proofread-finish-tick/{id}")
+    };
+    scroll_panel_to(cx, handle, &target);
+    click(cx, handle, &target);
+}
+
+/// Wheel the Finish review panel's body until `id` is on screen, as a reviewer
+/// does when the finding they want is below the fold of a small window.
+fn scroll_panel_to(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
+    for _ in 0..40 {
+        let seen = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(id.to_owned()).is_some_and(|el| el.visible())
+            })
+            .unwrap();
+        if seen {
+            return;
+        }
+        cx.update_window(handle, |_, window, cx| {
+            window.scroll(
+                "proofread-finish-body",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-120.),
+                )),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
     }
 }
 

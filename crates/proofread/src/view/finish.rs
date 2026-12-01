@@ -1170,6 +1170,7 @@ impl Proofread {
                         .child(
                             div()
                                 .id("proofread-finish-body")
+                                .test_support()
                                 .size_full()
                                 .flex()
                                 .flex_col()
@@ -1730,9 +1731,13 @@ impl Proofread {
             ),
         };
         let key = Keystroke::parse("ctrl-shift-enter").ok();
+        // The row wraps: the three controls and the send button's key are wider
+        // than a narrow panel, and a button cut off at the panel's edge cannot
+        // be read or pressed.
         foot = foot.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .child(
