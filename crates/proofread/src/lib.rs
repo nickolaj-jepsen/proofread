@@ -40,6 +40,7 @@ mod theme;
 mod thread_card;
 mod tools;
 mod view;
+mod words;
 
 pub use clock::Clock;
 pub use proofread_extensions::ExtensionSources;

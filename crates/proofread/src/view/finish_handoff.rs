@@ -24,6 +24,7 @@
 //! out and the requested outcome. The chosen format, the side of the panel and
 //! what the last copy or save said do not.
 
+use crate::words::plural;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
@@ -110,13 +111,6 @@ fn prompt_unavailable(error: &str) -> Note {
             .to_owned(),
         alert: true,
         detail: Some(error.to_owned()),
-    }
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    match count {
-        1 => format!("1 {one}"),
-        count => format!("{count} {many}"),
     }
 }
 

@@ -15,6 +15,7 @@
 //! the reason. Nothing here, and nothing an undo does, reads or changes a
 //! publication record or anything on GitHub.
 
+use crate::words::{plural, short_revision};
 use std::collections::BTreeMap;
 
 use proofread_review::{
@@ -324,14 +325,6 @@ pub(crate) fn outcome_words(run: &RunRecord) -> String {
     }
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
-    if count == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{count} {many}")
-    }
-}
-
 /// The counts of a run, in words.
 pub(crate) fn counts(run: &RunRecord) -> String {
     let mut parts = Vec::new();
@@ -384,10 +377,6 @@ pub(crate) fn row(run: &RunRecord) -> String {
     text
 }
 
-fn short(revision: &str) -> String {
-    revision.chars().take(7).collect()
-}
-
 /// Inspect one run: each effect with its state now.
 pub(crate) fn inspect(run: &RunRecord, world: &World) -> Inspection {
     let mut facts = vec![
@@ -399,8 +388,8 @@ pub(crate) fn inspect(run: &RunRecord, world: &World) -> Inspection {
         ),
         format!(
             "Ran on revisions {} to {} (comparison {})",
-            short(&run.base_revision),
-            short(&run.head_revision),
+            short_revision(&run.base_revision),
+            short_revision(&run.head_revision),
             run.comparison.as_str()
         ),
         format!("Outcome: {}", outcome_words(run)),

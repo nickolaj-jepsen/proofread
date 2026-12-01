@@ -14,6 +14,7 @@
 //! Back to runs from Inspect, Cancel from the undo preview. Nothing is undone by
 //! leaving the view.
 
+use crate::words::plural;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -68,14 +69,6 @@ impl RunsUi {
         let handle = cx.focus_handle().tab_stop(true);
         handles.push((name.to_owned(), handle.clone()));
         handle
-    }
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    if count == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{count} {many}")
     }
 }
 

@@ -15,6 +15,7 @@
 //! and the draft stays reachable. Resuming never reads a verdict into the
 //! draft and never changes or deletes it.
 
+use crate::words::short_revision;
 use std::path::PathBuf;
 
 use proofread_extensions::ForgeFailureKind;
@@ -468,10 +469,10 @@ impl Proofread {
             format!(
                 "The provider answered with revisions {} → {} instead of the ones you were \
                  reading, {} → {}. They are not shown in their place.",
-                short(&scope.base_revision),
-                short(&scope.head_revision),
-                short(&pull.base),
-                short(&pull.head)
+                short_revision(&scope.base_revision),
+                short_revision(&scope.head_revision),
+                short_revision(&pull.base),
+                short_revision(&pull.head)
             ),
             None,
             cx,
@@ -563,8 +564,8 @@ impl Proofread {
                     "{}..{} ({} → {}, {}){place}",
                     branch.target.name(),
                     branch.feature.name(),
-                    short(branch.target.id()),
-                    short(branch.feature.id()),
+                    short_revision(branch.target.id()),
+                    short_revision(branch.feature.id()),
                     branch.mode.label().to_lowercase(),
                 )
             }
@@ -577,8 +578,8 @@ impl Proofread {
                 format!(
                     "{title}({}), pinned at {} → {}",
                     pull.address,
-                    short(&pull.base),
-                    short(&pull.head)
+                    short_revision(&pull.base),
+                    short_revision(&pull.head)
                 )
             }
         }
@@ -698,9 +699,4 @@ fn forge_reason(
             (message.to_owned(), None)
         }
     }
-}
-
-/// A revision as a reader recognises it.
-fn short(revision: &str) -> String {
-    revision.chars().take(7).collect()
 }

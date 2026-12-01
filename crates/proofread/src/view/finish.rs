@@ -36,6 +36,7 @@
 //! None of this touches coverage: a finding, a summary and a verdict mark no
 //! file.
 
+use crate::words::{plural, short_revision};
 use std::cell::Cell;
 use std::time::Duration;
 
@@ -181,23 +182,11 @@ enum Stage {
     Accepted(Box<SentReview>),
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
-    match count {
-        1 => format!("1 {one}"),
-        count => format!("{count} {many}"),
-    }
-}
-
 fn side_words(side: Side) -> &'static str {
     match side {
         Side::Original => "original side",
         Side::Modified => "modified side",
     }
-}
-
-/// The short form of a revision id, for a sentence; the full id is the name.
-fn short(id: &str) -> &str {
-    id.get(..7).unwrap_or(id)
 }
 
 impl Proofread {
@@ -1294,7 +1283,7 @@ impl Proofread {
                 format!("Posted as {who} on {repository} “{title}”, attached to head {head}."),
                 format!(
                     "Posted as {who} on {repository} “{title}”, attached to {}.",
-                    short(&head)
+                    short_revision(&head)
                 ),
             )
             .into_any_element(),
@@ -1734,7 +1723,7 @@ impl Proofread {
                 format!(
                     "This is what {provider_title} receives. The pull request is still at {}; \
                      nothing is sent yet.",
-                    short(&head)
+                    short_revision(&head)
                 ),
                 false,
             )),

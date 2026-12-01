@@ -7,6 +7,7 @@
 //! is told so. The words here are the ones the status line, the draft and the
 //! run record use, so they stay in one place and say the same thing everywhere.
 
+use crate::words::plural;
 use proofread_review::ComparisonId;
 
 use crate::coverage::MarkTally;
@@ -43,13 +44,6 @@ pub(crate) fn still_wanted(
         return Err("the review moved to a newer comparison");
     }
     Ok(())
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    match count {
-        1 => format!("1 {one}"),
-        count => format!("{count} {many}"),
-    }
 }
 
 /// What was applied of a result, with what was refused.

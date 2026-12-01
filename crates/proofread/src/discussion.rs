@@ -11,6 +11,7 @@
 //!
 //! Text is shown exactly as it was written. Nothing here interprets markup.
 
+use crate::words::short_revision;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -218,10 +219,6 @@ fn side_word(side: Side) -> &'static str {
         Side::Original => "original",
         Side::Modified => "modified",
     }
-}
-
-fn short_revision(revision: &str) -> String {
-    revision.chars().take(7).collect()
 }
 
 /// A forge time as a reader's line: `2026-01-02T03:04:05Z` is

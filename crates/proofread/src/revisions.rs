@@ -7,6 +7,7 @@
 //! request and touches no repository; checking and updating are the workspace's
 //! commands, and this is only their record.
 
+use crate::words::short_revision;
 use std::collections::BTreeSet;
 
 use proofread_review::{ChangeIdentity, Comparison, FileId};
@@ -37,10 +38,6 @@ pub(crate) enum MoveKind {
     Newer,
     /// The branch no longer exists.
     Deleted,
-}
-
-fn short(id: &str) -> String {
-    id.chars().take(7).collect()
 }
 
 /// Where a gap was found.
@@ -112,13 +109,13 @@ fn local_sentence(m: &Move) -> String {
     };
     let arrow =
         m.to.as_deref()
-            .map(|to| format!("{} → {}", short(&m.from), short(to)));
+            .map(|to| format!("{} → {}", short_revision(&m.from), short_revision(to)));
     match (&m.kind, arrow) {
         (MoveKind::Deleted, _) => format!(
             "The {} {} was deleted: this review stays at {} and has nothing to update to.",
             m.role,
             m.name,
-            short(&m.from)
+            short_revision(&m.from)
         ),
         (MoveKind::Commits(count), Some(arrow)) => {
             format!("The {} moved: {arrow} ({})", m.role, plural(*count))
@@ -133,8 +130,8 @@ fn local_sentence(m: &Move) -> String {
 
 fn forge_sentence(provider_title: &str, moves: &[Move]) -> String {
     let arrow = |m: &Move| match &m.to {
-        Some(to) => format!("{} → {}", short(&m.from), short(to)),
-        None => short(&m.from),
+        Some(to) => format!("{} → {}", short_revision(&m.from), short_revision(to)),
+        None => short_revision(&m.from),
     };
     match moves {
         [only] => format!(
@@ -225,7 +222,11 @@ impl Applied {
             (self.roles.1, &self.from.1, &self.to.1),
         ] {
             if from != to {
-                sides.push(format!("{role} {} → {}", short(from), short(to)));
+                sides.push(format!(
+                    "{role} {} → {}",
+                    short_revision(from),
+                    short_revision(to)
+                ));
             }
         }
         let mut text = format!("Updated · {} · {count}", sides.join(", "));
