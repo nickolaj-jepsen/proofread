@@ -680,7 +680,7 @@ fn leave_out_of_github(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &st
 /// Tick or untick a finding in the handoff, opening Finish review on that side
 /// to do it and closing it again.
 fn leave_out_of_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window
             .try_find(format!("proofread-finish-handoff-tick/{id}"))
@@ -859,7 +859,7 @@ fn a_run_adds_attributed_private_findings_and_named_coverage_in_the_background(
     })
     .unwrap();
     // Like any other finding, they are in the handoff.
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-format").is_some()
     });
@@ -2250,7 +2250,7 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
         assert_eq!(ticked(window, "proofread-finish-tick/"), (2, 2));
     })
     .unwrap();
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-format").is_some()
     });
@@ -2294,7 +2294,7 @@ fn on_a_pull_request_a_run_chooses_no_verdict_selects_nothing_and_sends_nothing(
     press(cx, handle, "escape");
 
     // The handoff has them too, and exporting is the reviewer's to do.
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window
             .try_find("proofread-finish-handoff-selected")

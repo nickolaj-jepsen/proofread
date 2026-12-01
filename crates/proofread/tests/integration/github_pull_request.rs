@@ -3991,7 +3991,7 @@ fn the_handoff_command_still_works_after_the_threads_tab_was_used(cx: &mut TestA
             .is_some()
     });
     click_by_id(cx, handle, "proofread-thread-row/github/1003");
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-copy").is_some()
     });

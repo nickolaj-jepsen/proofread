@@ -2779,7 +2779,7 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
 
     // The first finding goes to GitHub, the second to a handoff.
     leave_out(cx, handle, "finding-2");
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window
             .try_find("proofread-finish-handoff-tick/finding-1")
@@ -2806,7 +2806,7 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
     assert!(!everything_received(&github).contains("needs an owner"));
 
     // The handoff has only the second finding and names the revisions.
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         handoff_preview(window).contains(SECOND)
     });
@@ -4525,7 +4525,7 @@ mod decisive_journey {
 
         // Agent handoff, in the same panel, carries its own selection: every
         // finding but the one this side leaves out, sent ones included.
-        support::run_command_via(cx, handle, "Agent handoff");
+        support::run_command_via(cx, handle, "Agent handoff…");
         settle_until(cx, handle, |window| {
             handoff_preview(window).contains(LINE_WORDS)
         });
@@ -4603,7 +4603,7 @@ mod decisive_journey {
         assert_eq!(is_ticked(&mut app, reopened, "finding-2"), Some(false));
         assert!(is_held_back(&mut app, reopened, "finding-1"));
         assert!(is_held_back(&mut app, reopened, "finding-3"));
-        support::run_command_via(&mut app, reopened, "Agent handoff");
+        support::run_command_via(&mut app, reopened, "Agent handoff…");
         settle_until(&mut app, reopened, |window| {
             window
                 .try_find("proofread-finish-handoff-tick/finding-3")

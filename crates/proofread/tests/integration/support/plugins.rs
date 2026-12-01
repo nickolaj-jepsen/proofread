@@ -431,7 +431,7 @@ pub fn show_draft(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 /// Open Finish review on its Agent handoff side from the palette and wait for
 /// it.
 pub fn begin_handoff(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    super::run_command_via(cx, handle, "Agent handoff");
+    super::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-format").is_some()
     });

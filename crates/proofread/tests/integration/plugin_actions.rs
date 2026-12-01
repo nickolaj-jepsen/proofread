@@ -1752,7 +1752,7 @@ fn run_card_action(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str, t
 /// Tick or untick a finding in the handoff, with Finish review opened on that
 /// side and closed again.
 fn toggle_handoff_tick(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window
             .try_find(format!("proofread-finish-handoff-tick/{id}"))
@@ -1784,7 +1784,7 @@ fn selection_of(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> (
 /// Whether the handoff has the finding ticked, with Finish review opened to look
 /// and closed again.
 fn handoff_ticked(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) -> Option<bool> {
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-format").is_some()
     });
@@ -2369,7 +2369,7 @@ fn with_the_example_loaded_the_core_still_owns_privacy_revisions_and_sharing(
         (false, true),
         "put back for the handoff"
     );
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-finish-handoff-copy").is_some()
     });

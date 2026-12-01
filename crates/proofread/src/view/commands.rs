@@ -343,7 +343,7 @@ commands! {
                 this.open_picker(PickerKind::Checkout, window, cx);
             }
         };
-    "go-to-file", "Go to file", [GoToFile], needs_files,
+    "go-to-file", "Go to file…", [GoToFile], needs_files,
         |this, window, cx| this.open_file_picker(window, cx);
     "choose-worktree", "Choose worktree…", [ChooseWorktree], needs_repository,
         |this, window, cx| this.open_picker(PickerKind::Worktree, window, cx);
@@ -445,7 +445,7 @@ commands! {
         |this, _, cx| this.send_review(cx);
     "publication-history", "Show what was sent to GitHub", [], publications,
         |this, window, cx| this.open_finish_history(window, cx);
-    "handoff", "Agent handoff", [], needs_a_draft,
+    "handoff", "Agent handoff…", [], needs_a_draft,
         |this, window, cx| this.open_handoff(window, cx);
     "quit", "Quit Proofread", [QuitProofread external], ready,
         |_, _, cx| close_guard::request_close_of_every_window(cx);

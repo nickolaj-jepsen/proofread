@@ -240,7 +240,7 @@ fn disabling_the_formatter_says_no_format_is_available_and_keeps_the_rest(cx: &m
 
     assert_review_readable(cx, handle);
     assert_viewer_shows(cx, handle);
-    support::run_command_via(cx, handle, "Agent handoff");
+    support::run_command_via(cx, handle, "Agent handoff…");
     settle_until(cx, handle, |window| {
         visible(window, "proofread-finish-handoff-format")
     });

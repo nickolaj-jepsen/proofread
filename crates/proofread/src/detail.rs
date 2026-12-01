@@ -1852,7 +1852,7 @@ impl ReviewDetail {
                         .ghost()
                         .flex_shrink_0()
                         .label("Files…")
-                        .accessibility_label("Go to file")
+                        .accessibility_label("Go to file…")
                         .tooltip_with_action(
                             "Go to a changed file by name",
                             &GoToFile,
