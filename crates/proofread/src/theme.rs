@@ -7,7 +7,8 @@
 //! format, so no screen sets a colour of its own: every surface, border, text
 //! and state colour is read from the Kit's theme tokens, or from [`Look`] for
 //! the few surfaces the boards draw and the Kit has no token for (the panel
-//! behind the diff, a finding card's tint, a warning chip). The same file
+//! behind the diff, a finding card's tint, a warning chip, the commit graph's
+//! lane colours). The same file
 //! carries the highlight tokens the Kit's syntax colouring resolves against (the
 //! Kit's `syntect` feature is on); a test keeps each token readable on every
 //! line fill.
@@ -53,6 +54,21 @@ pub(crate) struct Look {
     /// A warning chip's fill and its text.
     pub warning_fill: Hsla,
     pub warning_text: Hsla,
+    /// The commit graph's lines, one colour per lane, repeating from the left.
+    pub graph_lanes: [Hsla; GRAPH_LANE_COLOURS],
+}
+
+/// How many colours the commit graph's lanes take turns with.
+pub(crate) const GRAPH_LANE_COLOURS: usize = 6;
+
+/// How strongly a ref pill is tinted with its lane's colour.
+pub(crate) const REF_TINT: f32 = 0.18;
+
+impl Look {
+    /// The colour of lane `lane` of the commit graph.
+    pub(crate) fn lane(&self, lane: usize) -> Hsla {
+        self.graph_lanes[lane % GRAPH_LANE_COLOURS]
+    }
 }
 
 impl Global for Look {}
@@ -74,11 +90,26 @@ fn read_look(name: &str) -> Look {
             .and_then(|value| try_parse_color(value).ok())
             .unwrap_or_else(|| panic!("theme.json: {name} names proofread.{key}"))
     };
+    let lanes = theme["proofread"]["graph_lanes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("theme.json: {name} names proofread.graph_lanes"));
+    assert_eq!(
+        lanes.len(),
+        GRAPH_LANE_COLOURS,
+        "theme.json: {name} names {GRAPH_LANE_COLOURS} graph lanes"
+    );
+    let graph_lanes = std::array::from_fn(|lane| {
+        lanes[lane]
+            .as_str()
+            .and_then(|value| try_parse_color(value).ok())
+            .unwrap_or_else(|| panic!("theme.json: {name} graph lane {lane} is a colour"))
+    });
     Look {
         panel: colour("panel"),
         note: colour("note"),
         warning_fill: colour("warning_fill"),
         warning_text: colour("warning_text"),
+        graph_lanes,
     }
 }
 
@@ -285,6 +316,48 @@ mod tests {
                 }
             }
             assert!(coloured >= 10, "{name} colours the common tokens");
+        }
+    }
+
+    /// A graph lane is a line and a node, so it keeps the 3:1 an interface
+    /// component needs on a plain row and on the selected row. A ref pill on the
+    /// lane is its tint behind the text colour, and the checked-out branch's
+    /// pill is the lane colour behind the background colour: both are text, so
+    /// both keep 4.5:1.
+    #[test]
+    fn graph_lane_colours_read_on_plain_and_selected_rows_and_behind_pill_text() {
+        let file: serde_json::Value = serde_json::from_str(THEMES).unwrap();
+        for theme in file["themes"].as_array().unwrap() {
+            let name = theme["name"].as_str().unwrap();
+            let colour = |key: &str| parse(theme["colors"][key].as_str().unwrap());
+            let plain = colour("background");
+            let selected = colour("list.active.background");
+            let text = colour("foreground");
+            let lanes = theme["proofread"]["graph_lanes"].as_array().unwrap();
+            assert_eq!(lanes.len(), GRAPH_LANE_COLOURS);
+            for lane in lanes {
+                let lane_text = lane.as_str().unwrap();
+                let lane = parse(lane_text);
+                for (surface, fill) in [("plain", plain), ("selected", selected)] {
+                    let ratio = contrast(lane, fill);
+                    assert!(
+                        ratio >= MIN_MARKED_CONTRAST,
+                        "{name}: lane {lane_text} on a {surface} row has contrast {ratio:.2}"
+                    );
+                    let tint = over(lane, REF_TINT.into(), fill);
+                    let ratio = contrast(text, tint);
+                    assert!(
+                        ratio >= MIN_SYNTAX_CONTRAST,
+                        "{name}: text on lane {lane_text}'s tint on a {surface} row has \
+                         contrast {ratio:.2}"
+                    );
+                }
+                let ratio = contrast(plain, lane);
+                assert!(
+                    ratio >= MIN_SYNTAX_CONTRAST,
+                    "{name}: the checked-out pill's text on {lane_text} has contrast {ratio:.2}"
+                );
+            }
         }
     }
 

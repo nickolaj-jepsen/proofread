@@ -2545,14 +2545,16 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
                 .label(),
             Some("Graph: lane 3 of 3 · 1 parent")
         );
-        // A root commit has no edge below it.
+        // A root commit has no edge below it, and it sits on the checked-out
+        // branch's lane: the branches beside it come to it, the trunk does
+        // not step right to meet them.
         assert_eq!(
             window
                 .find(proofread::identity::graph_cell(&proofread_git_comparison(
                     &root
                 )))
                 .label(),
-            Some("Graph: lane 3 of 3 · root commit · continues")
+            Some("Graph: lane 1 of 3 · root commit · continues")
         );
 
         // Every available tip is labelled with its full ref name, and the local
@@ -2564,7 +2566,7 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
                     "refs/heads/main"
                 ))
                 .label(),
-            Some("main")
+            Some("main · checked out")
         );
         assert_eq!(
             window
@@ -2912,7 +2914,7 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
                     "refs/heads/main"
                 ))
                 .label(),
-            Some("main")
+            Some("main · checked out")
         );
         assert_eq!(
             window
@@ -3849,7 +3851,7 @@ fn open_at_now(cx: &mut TestAppContext, fixture: &Fixture, rows: usize) -> AnyWi
 }
 
 #[gpui_kit::test]
-fn a_commit_row_reads_its_author_age_and_short_id_on_a_second_line(cx: &mut TestAppContext) {
+fn a_commit_row_reads_its_author_and_age_on_a_second_line(cx: &mut TestAppContext) {
     // Newest last: 45 days, 3 days, 2 hours, 5 minutes, and 10 seconds old.
     let (fixture, commits) = aged_fixture(&[45 * 86_400, 3 * 86_400, 7_200, 300, 10]);
     let handle = open_at_now(cx, &fixture, 5);
@@ -3865,7 +3867,7 @@ fn a_commit_row_reads_its_author_age_and_short_id_on_a_second_line(cx: &mut Test
             let id = proofread_git_comparison(oid);
             assert_eq!(
                 window.find(proofread::identity::row_meta(&id)).label(),
-                Some(format!("Ada Lovelace · {age} · {}", &oid.to_string()[..7]).as_str()),
+                Some(format!("Ada Lovelace · {age}").as_str()),
             );
         }
     })
@@ -3927,18 +3929,68 @@ fn a_long_reference_name_is_cut_and_never_pushes_the_rest_off_the_row(cx: &mut T
         );
         assert!(
             meta.size.width >= window.rem_size() * 8.,
-            "the author, age and id keep room: {meta:?}"
+            "the author and age keep room: {meta:?}"
         );
         assert!(
             meta.right() <= row.right() && chip.right() <= row.right(),
             "nothing leaves the row: chip {chip:?} meta {meta:?} row {row:?}"
         );
+        let subject = window.find(proofread::identity::row_subject(&id)).bounds();
         assert!(
-            (chip.top() - meta.top()).abs() < px(2.),
-            "names and details share the second line"
+            (chip.center().y - subject.center().y).abs() < px(2.),
+            "names share the subject's line: chip {chip:?} subject {subject:?}"
+        );
+        assert!(
+            subject.size.width >= row.size.width / 3.,
+            "the subject keeps its room beside the names: {subject:?} in {row:?}"
         );
     })
     .expect("the newest row");
+}
+
+#[gpui_kit::test]
+fn a_tag_is_named_as_a_tag_and_the_checked_out_branch_says_so(cx: &mut TestAppContext) {
+    let (fixture, commits) = aged_fixture(&[300, 10]);
+    fixture.branch_at("refs/tags/v1.0", commits[0]);
+    fixture.branch_at("refs/heads/topic", commits[0]);
+    let handle = open_at_now(cx, &fixture, 2);
+    cx.update_window(handle, |_, window, _| {
+        let older = proofread_git_comparison(&commits[0]);
+        let newer = proofread_git_comparison(&commits[1]);
+        let label = |id: &proofread_review::ComparisonId, name: &str| {
+            window
+                .find(proofread::identity::ref_chip(id, name))
+                .label()
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            label(&older, "refs/tags/v1.0").as_deref(),
+            Some("tag v1.0"),
+            "a tag is told apart from a branch of the same look"
+        );
+        assert_eq!(
+            label(&older, "refs/heads/topic").as_deref(),
+            Some("topic"),
+            "a branch that is not checked out is its name"
+        );
+        assert_eq!(
+            label(&newer, "refs/heads/main").as_deref(),
+            Some("main · checked out"),
+            "the branch the checkout stands on is named as such"
+        );
+        let names = window
+            .find(proofread::identity::ref_chip(&older, "refs/tags/v1.0"))
+            .bounds();
+        let row = window
+            .find(proofread::identity::commit_row(&older))
+            .bounds();
+        assert!(
+            names.right() <= row.right() && names.right() > row.right() - window.rem_size() * 8.,
+            "the names sit at the row's end, where they can be scanned down: \
+             {names:?} in {row:?}"
+        );
+    })
+    .expect("the rows");
 }
 
 #[gpui_kit::test]

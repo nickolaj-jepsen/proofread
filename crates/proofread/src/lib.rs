@@ -6,6 +6,7 @@
 
 mod actions;
 mod analyzers;
+mod assets;
 mod branch;
 mod chosen;
 mod clock;
@@ -509,7 +510,7 @@ pub fn init(cx: &mut App) {
 /// process lifetime tied to [`launch`]'s last-window close handling.
 pub fn application() -> Application {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::Assets)
         .with_quit_mode(QuitMode::Explicit)
 }
 

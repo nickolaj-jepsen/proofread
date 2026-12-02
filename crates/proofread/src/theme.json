@@ -116,7 +116,8 @@
         "note": "#eef4f2",
         "warning_fill": "#fbf0cf",
         "warning_text": "#7a4f00",
-        "current_line": "#fdf1bf"
+        "current_line": "#fdf1bf",
+        "graph_lanes": ["#2459d6", "#7c3aed", "#a84b06", "#0f766e", "#c0266a", "#8a6100"]
       },
       "highlight": {
         "editor.foreground": "#1f2421",
@@ -334,7 +335,8 @@
         "note": "#1c2826",
         "warning_fill": "#3a2f12",
         "warning_text": "#f0c15c",
-        "current_line": "#3a3214"
+        "current_line": "#3a3214",
+        "graph_lanes": ["#7aa7ff", "#c29bff", "#f0a35e", "#3cc8b4", "#f48fb8", "#d9b85a"]
       },
       "highlight": {
         "editor.foreground": "#e3e6e3",

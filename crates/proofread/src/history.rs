@@ -9,20 +9,24 @@
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Icon;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _,
+    AnyElement, App, BorderStyle, Bounds, ClickEvent, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathBuilder, Pixels, Point, Role, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    quad, rems, size,
 };
-use proofread_git::HistoryEntry;
+use proofread_git::{CommitRef, HistoryEntry, RefKind};
 use proofread_review::ComparisonId;
 
 use crate::clock::{self, Clock};
 use crate::graph::GraphRow;
 use crate::identity;
 use crate::review_source::{ComparisonRow, ReviewHeader, ReviewSection};
+use crate::theme::Look;
 
 /// The height one commit row occupies, in rems.
 ///
@@ -31,14 +35,18 @@ use crate::review_source::{ComparisonRow, ReviewHeader, ReviewSection};
 /// It is the boards' 44 px row: the subject over its refs, author, age and id.
 pub(crate) const ROW_HEIGHT_REMS: f32 = 44. / 12.;
 
-/// The width one graph lane occupies, in rems.
-const LANE_WIDTH_REMS: f32 = 0.8;
+/// The width one graph lane occupies, in rems: room for a line on each side of
+/// a node without the lines crowding.
+const LANE_WIDTH_REMS: f32 = 14. / 12.;
 
 /// The graph line's thickness, in rems.
 ///
 /// The resolved value never goes below one physical pixel, which is the one
 /// documented pixel boundary here: a thinner line would not be drawn.
-const STROKE_REMS: f32 = 0.09;
+const STROKE_REMS: f32 = 2. / 12.;
+
+/// The diameter of a commit's node, in rems.
+const DOT_REMS: f32 = 9. / 12.;
 
 /// A request from a row to select one comparison.
 pub(crate) type SelectHandler = Rc<dyn Fn(&ComparisonId, &mut Window, &mut App)>;
@@ -170,18 +178,6 @@ pub fn comparison_list(
         .children(rows)
 }
 
-/// A lane's line, drawn as one filled rectangle inside the graph cell.
-fn stroke(left: Pixels, top: Pixels, width: Pixels, height: Pixels, color: Hsla) -> AnyElement {
-    div()
-        .absolute()
-        .left(left)
-        .top(top)
-        .w(width)
-        .h(height)
-        .bg(color)
-        .into_any_element()
-}
-
 /// How a row's place in the graph reads to assistive technology.
 ///
 /// The cell is an image: its alternative text states the same facts the drawing
@@ -205,85 +201,152 @@ fn graph_label(graph: &GraphRow, entry: &HistoryEntry) -> String {
     )
 }
 
+/// What one graph cell needs to paint itself, owned so the canvas can keep it.
+struct GraphPaint {
+    graph: GraphRow,
+    look: Look,
+    lane_width: Pixels,
+    stroke: Pixels,
+    dot: Pixels,
+    checked_out: bool,
+}
+
+impl GraphPaint {
+    /// One stroke of the lane colour from `from` to `to`, bending through
+    /// `ctrl` when it changes lane.
+    fn stroke(
+        &self,
+        from: Point<Pixels>,
+        ctrl: Option<Point<Pixels>>,
+        to: Point<Pixels>,
+        colour: Hsla,
+        window: &mut Window,
+    ) {
+        let mut path = PathBuilder::stroke(self.stroke);
+        path.move_to(from);
+        match ctrl {
+            Some(ctrl) => path.curve_to(to, ctrl),
+            None => path.line_to(to),
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, colour);
+        }
+    }
+
+    /// Paint the row's lanes, the edges into and out of its node, and the node.
+    ///
+    /// Every lane keeps one colour from top to bottom, so a branch reads as one
+    /// line however far it runs. An edge that changes lane is a curve in the
+    /// colour of the lane further right: the side line that forks off or joins
+    /// the line it came from. Lines stop at the node's ring, so the ring reads
+    /// on any row fill.
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let graph = &self.graph;
+        let x = |lane: usize| bounds.left() + self.lane_width * (lane as f32 + 0.5);
+        let (top, bottom) = (bounds.top(), bounds.bottom());
+        let center = bounds.center().y;
+        let node = graph.node_lane();
+        let radius = self.dot / 2.;
+        let node_x = x(node);
+        // Where an edge from `lane` meets the node's ring, from that side.
+        let at_ring = |lane: usize| {
+            if lane > node {
+                node_x + radius
+            } else {
+                node_x - radius
+            }
+        };
+        for &lane in graph.incoming() {
+            let colour = self.look.lane(lane);
+            if !graph.joins().contains(&lane) {
+                self.stroke(
+                    point(x(lane), top),
+                    None,
+                    point(x(lane), bottom),
+                    colour,
+                    window,
+                );
+            } else if lane == node {
+                self.stroke(
+                    point(node_x, top),
+                    None,
+                    point(node_x, center - radius),
+                    colour,
+                    window,
+                );
+            } else {
+                self.stroke(
+                    point(x(lane), top),
+                    Some(point(x(lane), center)),
+                    point(at_ring(lane), center),
+                    self.look.lane(lane.max(node)),
+                    window,
+                );
+            }
+        }
+        let mut drawn: Vec<usize> = Vec::new();
+        for &lane in graph.parent_lanes() {
+            if drawn.contains(&lane) {
+                continue;
+            }
+            drawn.push(lane);
+            if lane == node {
+                self.stroke(
+                    point(node_x, center + radius),
+                    None,
+                    point(node_x, bottom),
+                    self.look.lane(lane),
+                    window,
+                );
+            } else {
+                self.stroke(
+                    point(at_ring(lane), center),
+                    Some(point(x(lane), center)),
+                    point(x(lane), bottom),
+                    self.look.lane(lane.max(node)),
+                    window,
+                );
+            }
+        }
+        let colour = self.look.lane(node);
+        let ring = Bounds::centered_at(point(node_x, center), size(self.dot, self.dot));
+        window.paint_quad(quad(
+            ring,
+            radius,
+            if self.checked_out {
+                colour
+            } else {
+                gpui_kit::transparent_black()
+            },
+            self.stroke,
+            colour,
+            BorderStyle::Solid,
+        ));
+    }
+}
+
 /// The graph cell of one commit's row: its lanes, edges, and node.
 ///
 /// The cell is drawn from the row's own topology, so a merge shows two edges
 /// and a continuing line shows its lane carried in from the row above. Lane
-/// geometry is rem-derived; only the hairline's minimum thickness is physical.
+/// geometry is rem-derived; only the line's minimum thickness is physical.
 fn graph_cell(
     entry: &HistoryEntry,
     graph: &GraphRow,
     gutter_lanes: usize,
-    theme: &gpui_kit::component::Theme,
+    checked_out: bool,
+    cx: &App,
     rem: Pixels,
 ) -> AnyElement {
     let lane_width = rem * LANE_WIDTH_REMS;
-    let row_height = rem * ROW_HEIGHT_REMS;
-    let stroke_width = (rem * STROKE_REMS).max(gpui_kit::px(1.));
-    let center = row_height / 2.;
-    let line = theme.muted_foreground;
-    // The lane's centre line, expressed as the left edge of its own stroke.
-    let lane_x = |lane: usize| lane_width * lane as f32 + (lane_width - stroke_width) / 2.;
-    let mut marks: Vec<AnyElement> = Vec::new();
-    for lane in graph.incoming() {
-        // A line that reaches this commit's node stops at it; any other line
-        // entering the row goes straight through.
-        let height = if graph.joins().contains(lane) {
-            center
-        } else {
-            row_height
-        };
-        marks.push(stroke(
-            lane_x(*lane),
-            gpui_kit::px(0.),
-            stroke_width,
-            height,
-            line,
-        ));
-    }
-    for lane in graph.outgoing() {
-        // A parent's line starts at the node; a lane that merely continues
-        // starts at the row's top edge.
-        let top = if graph.parent_lanes().contains(lane) {
-            center
-        } else {
-            gpui_kit::px(0.)
-        };
-        marks.push(stroke(
-            lane_x(*lane),
-            top,
-            stroke_width,
-            row_height - top,
-            line,
-        ));
-    }
-    for lane in graph
-        .joins()
-        .iter()
-        .chain(graph.parent_lanes().iter())
-        .filter(|lane| **lane != graph.node_lane())
-    {
-        let from = lane_x(*lane) + stroke_width / 2.;
-        let to = lane_x(graph.node_lane()) + stroke_width / 2.;
-        marks.push(stroke(
-            from.min(to),
-            center - stroke_width / 2.,
-            (from - to).abs(),
-            stroke_width,
-            line,
-        ));
-    }
-    let dot = lane_width * 0.5;
-    marks.push(
-        div()
-            .absolute()
-            .left(lane_x(graph.node_lane()) + (stroke_width - dot) / 2.)
-            .top(center - dot / 2.)
-            .size(dot)
-            .rounded_full()
-            .bg(theme.foreground)
-            .into_any_element(),
-    );
+    let paint = GraphPaint {
+        graph: graph.clone(),
+        look: crate::theme::look(cx),
+        lane_width,
+        stroke: (rem * STROKE_REMS).max(px(1.)),
+        dot: rem * DOT_REMS,
+        checked_out,
+    };
     div()
         .id(identity::graph_cell(&entry.comparison_id()))
         .role(Role::Image)
@@ -291,11 +354,73 @@ fn graph_cell(
         .aria_label(graph_label(graph, entry))
         .relative()
         .flex_shrink_0()
-        .h(row_height)
+        .h_full()
         // The gutter is one width for the whole loaded history, so every
         // row's subject starts on the same spine whichever lanes the row uses.
         .w(lane_width * gutter_lanes.max(graph.lanes()) as f32)
-        .children(marks)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| paint.paint(bounds, window),
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
+/// One reference beside its commit's subject: a pill tinted with the commit's
+/// lane colour, with a symbol for its kind, so names can be told apart by
+/// shape as well as by the words.
+///
+/// The checked-out branch (or a detached `HEAD`) is the one solid pill, so
+/// where the checkout stands is found at a glance.
+fn ref_pill(
+    entry: &HistoryEntry,
+    reference: &CommitRef,
+    lane: Hsla,
+    checked_out: bool,
+    theme: &gpui_kit::component::Theme,
+) -> AnyElement {
+    let display = reference.display();
+    let (icon, name) = match reference.kind() {
+        RefKind::Tag => (Some(IconName::Tag), format!("tag {display}")),
+        RefKind::RemoteTracking => (Some(IconName::Cloud), display.clone()),
+        RefKind::Head => (None, display.clone()),
+        _ => (Some(IconName::GitBranch), display.clone()),
+    };
+    let name = if checked_out {
+        format!("{name} · checked out")
+    } else {
+        name
+    };
+    let (fill, text) = if checked_out {
+        (lane, theme.background)
+    } else {
+        (lane.opacity(crate::theme::REF_TINT), theme.foreground)
+    };
+    div()
+        .id(identity::ref_chip(&entry.comparison_id(), reference.name()))
+        .test_support()
+        .aria_label(name)
+        .min_w_0()
+        .max_w(rems(10.))
+        .flex()
+        .items_center()
+        .gap(rems(3. / 12.))
+        .h(rems(16. / 12.))
+        .px(rems(5. / 12.))
+        .rounded(theme.radius)
+        .bg(fill)
+        .text_size(crate::theme::SMALL)
+        .text_color(text)
+        .when(checked_out, |this| this.font_semibold())
+        .children(icon.map(|icon| {
+            Icon::new(icon)
+                .size(rems(10. / 12.))
+                .flex_shrink_0()
+                .text_color(if checked_out { text } else { lane })
+        }))
+        .child(div().min_w_0().truncate().child(display))
         .into_any_element()
 }
 
@@ -304,11 +429,19 @@ fn graph_cell(
 /// The graph is this row, not a picture beside a separate list: the lane the
 /// commit sits in, the edges into and out of it, and the commit's own labels are
 /// one element with one identity, so paging and re-rendering cannot separate
-/// them.
+/// them. The subject and the refs share the first line, the refs at its end so
+/// they can be scanned down one edge; the author and age are the second line.
+/// The short id is in the row's name and its tooltip.
+///
+/// `checked_out` is the full name of the ref the checkout stands on
+/// (`refs/heads/main`, or `HEAD` when detached): its commit's node is filled,
+/// its pill is solid and its subject is heavier.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_row(
     entry: &HistoryEntry,
     graph: &GraphRow,
     gutter_lanes: usize,
+    checked_out: Option<&str>,
     selected: bool,
     on_select: SelectHandler,
     window: &Window,
@@ -317,32 +450,18 @@ pub(crate) fn commit_row(
     let theme = cx.theme();
     let rem = window.rem_size();
     let row_height = rem * ROW_HEIGHT_REMS;
-    let cell = graph_cell(entry, graph, gutter_lanes, theme, rem);
+    let lane = crate::theme::look(cx).lane(graph.node_lane());
+    let is_checked_out = |reference: &CommitRef| checked_out == Some(reference.name());
+    let here = entry.refs().iter().any(is_checked_out);
+    let cell = graph_cell(entry, graph, gutter_lanes, here, cx, rem);
     let refs: Vec<AnyElement> = entry
         .refs()
         .iter()
-        .map(|reference| {
-            let display = reference.display();
-            div()
-                .id(identity::ref_chip(&entry.comparison_id(), reference.name()))
-                .test_support()
-                .aria_label(display.clone())
-                .flex_shrink_0()
-                .max_w(gpui_kit::rems(8.))
-                .truncate()
-                .px_1()
-                .rounded(theme.radius * 0.5)
-                .border_1()
-                .border_color(theme.border)
-                .text_size(crate::theme::SMALL)
-                .text_color(theme.muted_foreground)
-                .child(display)
-                .into_any_element()
-        })
+        .map(|reference| ref_pill(entry, reference, lane, is_checked_out(reference), theme))
         .collect();
     let id = entry.comparison_id();
     let age = clock::relative(Clock::now(cx), entry.authored_seconds());
-    let meta = format!("{} · {age} · {}", entry.author(), entry.short_oid());
+    let meta = format!("{} · {age}", entry.author());
     let full_date = format!("Authored {}", entry.authored_at());
     let full_id = entry.oid().to_owned();
     let hover_text = format!("{full_id}\n{full_date}");
@@ -371,9 +490,8 @@ pub(crate) fn commit_row(
         .flex()
         .items_center()
         .gap_2()
-        .px_3()
-        .border_b_1()
-        .border_color(theme.border)
+        .pl(rems(4. / 12.))
+        .pr(rems(10. / 12.))
         .when(selected, |this| {
             this.bg(theme.list_active).text_color(theme.foreground)
         })
@@ -388,47 +506,57 @@ pub(crate) fn commit_row(
                 .flex_1()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .id(identity::row_subject(&entry.comparison_id()))
-                        .test_support()
-                        .aria_label(entry.subject().to_owned())
-                        .min_w_0()
-                        .truncate()
-                        .text_size(crate::theme::SMALL)
-                        .child(entry.subject().to_owned()),
-                )
+                .gap(px(1.))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
                         .min_w_0()
+                        .child(
+                            div()
+                                .id(identity::row_subject(&entry.comparison_id()))
+                                .test_support()
+                                .aria_label(entry.subject().to_owned())
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .when(here, |this| this.font_semibold())
+                                .child(entry.subject().to_owned()),
+                        )
                         .when(!refs.is_empty(), |this| {
-                            // Names share at most half the line and each is cut
-                            // to its own width, so they never push the author,
-                            // age and id off the row.
+                            // Names take at most half the line and each is cut
+                            // to its own width, so the subject always shows.
                             this.child(
                                 div()
                                     .flex()
+                                    .flex_shrink_0()
                                     .gap_1()
                                     .min_w_0()
                                     .max_w_1_2()
                                     .overflow_hidden()
                                     .children(refs),
                             )
-                        })
+                        }),
+                )
+                .child(
+                    div()
+                        .id(identity::row_meta(&entry.comparison_id()))
+                        .test_support()
+                        .aria_label(meta)
+                        .flex()
+                        .gap_2()
+                        .min_w_0()
+                        .text_size(crate::theme::SMALL)
+                        .text_color(theme.muted_foreground)
                         .child(
                             div()
-                                .id(identity::row_meta(&entry.comparison_id()))
-                                .test_support()
-                                .aria_label(meta.clone())
                                 .min_w_0()
+                                .flex_1()
                                 .truncate()
-                                .text_size(crate::theme::SMALL)
-                                .text_color(theme.muted_foreground)
-                                .child(meta),
-                        ),
+                                .child(entry.author().to_owned()),
+                        )
+                        .child(div().flex_shrink_0().child(age)),
                 ),
         )
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {

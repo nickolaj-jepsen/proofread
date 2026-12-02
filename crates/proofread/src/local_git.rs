@@ -1235,7 +1235,7 @@ impl LocalGit {
             Some(Ok(page)) => {
                 let mut history = Vec::new();
                 let mut graph = Vec::new();
-                let mut lanes = GraphLanes::new();
+                let mut lanes = first_lanes(&summary, page.ref_tips(), self.target.as_deref());
                 for entry in page.entries() {
                     graph.push(lanes.push(entry.oid(), entry.parents()));
                     history.push(entry.clone());
@@ -1827,19 +1827,22 @@ impl LocalGit {
         }
         self.page_in_flight = false;
         let LocalRepositoryState::Open {
+            summary,
             history,
             graph,
             lanes,
             ref_tips,
             has_more,
             problem,
-            ..
         } = &mut self.state
         else {
             return;
         };
         match page {
             Ok(page) => {
+                if history.is_empty() {
+                    *lanes = first_lanes(summary, page.ref_tips(), self.target.as_deref());
+                }
                 // The lane model is carried across pages: each commit's row is
                 // decided by the rows above it, so the edge that enters this
                 // page was already decided when the previous page was read.
@@ -2053,6 +2056,32 @@ impl LocalGit {
 }
 
 impl EventEmitter<LocalGitEvent> for LocalGit {}
+
+/// The lane model for a history's first page: the default history holds its
+/// leftmost lane for the commit the checkout stands on, so that line runs down
+/// the left edge; an inspected ref's history starts at that ref's own tip.
+fn first_lanes(summary: &RepositorySummary, tips: &[RefTip], target: Option<&str>) -> GraphLanes {
+    if target.is_some() {
+        return GraphLanes::new();
+    }
+    let Some(checked_out) = checked_out_ref(summary.head()) else {
+        return GraphLanes::new();
+    };
+    tips.iter()
+        .find(|tip| tip.name() == checked_out)
+        .map_or_else(GraphLanes::new, |tip| GraphLanes::with_trunk(tip.oid()))
+}
+
+/// The full name of the ref the checkout stands on, as a history row's refs
+/// name it: its branch, or `HEAD` when detached. An unborn branch names no
+/// commit, so none.
+pub(crate) fn checked_out_ref(head: &HeadState) -> Option<String> {
+    match head {
+        HeadState::Branch { name } => Some(format!("refs/heads/{name}")),
+        HeadState::Detached { .. } => Some("HEAD".to_owned()),
+        _ => None,
+    }
+}
 
 /// A short statement of what `HEAD` names, for the chrome band.
 ///

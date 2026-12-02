@@ -4247,6 +4247,10 @@ impl Proofread {
                 let local = this.local.read(cx);
                 let entries = local.history_entries();
                 let graph = local.graph_rows();
+                // The ref the checkout stands on, named as a row's refs are.
+                let checked_out = local
+                    .summary()
+                    .and_then(|summary| crate::local_git::checked_out_ref(summary.head()));
                 let selected = this.selected.clone();
                 let mut built = Vec::with_capacity(range.len());
                 for index in range {
@@ -4258,6 +4262,7 @@ impl Proofread {
                         entry,
                         graph_row,
                         gutter_lanes,
+                        checked_out.as_deref(),
                         selected.as_ref() == Some(&entry.comparison_id()),
                         on_select.clone(),
                         window,
