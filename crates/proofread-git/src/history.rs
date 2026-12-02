@@ -47,13 +47,15 @@ pub enum RefKind {
     LocalBranch,
     /// A locally cached remote-tracking branch.
     RemoteTracking,
+    /// A tag, lightweight or annotated, named by the commit it peels to.
+    Tag,
 }
 
 /// One reference that names a commit.
 ///
 /// The name is the full reference name — `refs/heads/main`,
-/// `refs/remotes/origin/release` — because that is the reference's identity.
-/// [`Self::display`] is the shortened form a row shows.
+/// `refs/remotes/origin/release`, `refs/tags/v1.0` — because that is the
+/// reference's identity. [`Self::display`] is the shortened form a row shows.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CommitRef {
     name: String,
@@ -78,7 +80,8 @@ impl CommitRef {
         self.kind
     }
 
-    /// The short form shown beside a commit: `main`, `origin/release`, `HEAD`.
+    /// The short form shown beside a commit: `main`, `origin/release`, `v1.0`,
+    /// `HEAD`.
     pub fn display(&self) -> String {
         display_name(&self.name, self.kind)
     }
@@ -136,6 +139,7 @@ fn display_name(name: &str, kind: RefKind) -> String {
             .strip_prefix("refs/remotes/")
             .unwrap_or(name)
             .to_owned(),
+        RefKind::Tag => name.strip_prefix("refs/tags/").unwrap_or(name).to_owned(),
     }
 }
 
@@ -247,7 +251,9 @@ impl HistoryPage {
 /// it is attached to a branch, that branch's own entry already names the same
 /// commit. Symbolic remote aliases such as `refs/remotes/origin/HEAD` are left
 /// out: they name another entry, and the history must not claim a second ref
-/// for one commit.
+/// for one commit. A tag is listed under the commit it peels to, so an annotated
+/// tag names its commit, not the tag object; a tag of a tree or blob names no
+/// commit and is left out.
 pub fn read_ref_tips(repository: &git2::Repository) -> Result<Vec<RefTip>, Problem> {
     let mut tips: Vec<RefTip> = Vec::new();
     if let HeadState::Detached { .. } = head_state(repository)? {
@@ -264,6 +270,7 @@ pub fn read_ref_tips(repository: &git2::Repository) -> Result<Vec<RefTip>, Probl
     for (pattern, kind) in [
         ("refs/heads/*", RefKind::LocalBranch),
         ("refs/remotes/*", RefKind::RemoteTracking),
+        ("refs/tags/*", RefKind::Tag),
     ] {
         let references = repository
             .references_glob(pattern)

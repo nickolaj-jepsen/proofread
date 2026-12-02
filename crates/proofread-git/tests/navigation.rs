@@ -109,6 +109,11 @@ fn the_catalog_lists_local_branches_and_locally_cached_remote_refs() {
         )
         .expect("a cached remote-tracking ref");
 
+    fixture
+        .repository()
+        .reference("refs/tags/v1.0", root, false, "a tag")
+        .expect("a tag");
+
     let head = fixture.head_oid().expect("a head commit").to_string();
     let root = root.to_string();
     let catalog = read_navigation(fixture.path()).expect("a readable catalog");
@@ -139,6 +144,10 @@ fn the_catalog_lists_local_branches_and_locally_cached_remote_refs() {
             .map(|entry| entry.display()),
         Some("origin/topic".to_owned()),
         "the display form drops the refs/remotes/ prefix"
+    );
+    assert!(
+        refs.iter().all(|entry| entry.kind() != RefKind::Tag),
+        "a tag labels history; it is not a branch to choose: {refs:?}"
     );
     assert!(
         !local_branch_exists(fixture.path(), "topic"),

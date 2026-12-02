@@ -190,9 +190,11 @@ pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Prob
     // has one enumeration of full ref names and their tips. A detached `HEAD`
     // is a tip of its own there; it is not a picker destination (the picker's
     // own "HEAD" row returns to the default history), so it is left out here.
+    // Tags label commits in the history; they are not branches to inspect,
+    // check out or review, so they are left out too.
     let refs: Vec<RefTip> = read_ref_tips(&repository)?
         .into_iter()
-        .filter(|tip| tip.kind() != RefKind::Head)
+        .filter(|tip| !matches!(tip.kind(), RefKind::Head | RefKind::Tag))
         .collect();
     let default_branch = default_branch(&repository, &refs);
     Ok(NavigationCatalog {

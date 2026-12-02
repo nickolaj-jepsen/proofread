@@ -1647,6 +1647,72 @@ fn ref_names(entry: &proofread_git::HistoryEntry) -> Vec<String> {
 /// asking any remote for anything, and each row states its own parents so the
 /// workspace can draw the topology rather than a straight line.
 #[test]
+fn a_tag_labels_the_commit_it_names_and_reaches_history_no_branch_holds() {
+    let fixture = Fixture::empty();
+    let root = fixture.commit("Start", &[Change::Text("a.txt", "a\n")]);
+    let head = fixture.commit("Continue", &[Change::Text("a.txt", "b\n")]);
+    let repository = fixture.repository();
+    let signature = git2::Signature::now("Ada Lovelace", "ada@example.com").expect("a signature");
+    // A lightweight tag names the commit directly; an annotated tag names a tag
+    // object that names it.
+    repository
+        .reference("refs/tags/v0.1", root, false, "a lightweight tag")
+        .expect("a lightweight tag");
+    repository
+        .tag(
+            "v0.2",
+            &repository.find_object(head, None).expect("the head commit"),
+            &signature,
+            "Release 0.2",
+            false,
+        )
+        .expect("an annotated tag");
+    // A commit only a tag holds is still part of the history on disk.
+    let tree = repository
+        .find_commit(root)
+        .expect("the root commit")
+        .tree()
+        .expect("its tree");
+    let tagged_only = repository
+        .commit(
+            None,
+            &signature,
+            &signature,
+            "Tagged only",
+            &tree,
+            &[&repository.find_commit(root).expect("the root commit")],
+        )
+        .expect("a commit no branch holds");
+    repository
+        .reference(
+            "refs/tags/hotfix",
+            tagged_only,
+            false,
+            "a tag off to the side",
+        )
+        .expect("a tag on the side commit");
+
+    let page = read_history(fixture.path(), None, 20).expect("the whole history");
+    let row = |oid: git2::Oid| {
+        let oid = oid.to_string();
+        page.entries()
+            .iter()
+            .find(|entry| entry.oid() == oid)
+            .unwrap_or_else(|| panic!("commit {oid} is part of the history"))
+    };
+    assert_eq!(ref_names(row(root)), ["refs/tags/v0.1"]);
+    assert_eq!(
+        ref_names(row(head)),
+        ["refs/heads/main", "refs/tags/v0.2"],
+        "an annotated tag is listed under the commit it peels to"
+    );
+    assert_eq!(ref_names(row(tagged_only)), ["refs/tags/hotfix"]);
+    let tag = &row(head).refs()[1];
+    assert_eq!(tag.kind(), proofread_git::RefKind::Tag);
+    assert_eq!(tag.display(), "v0.2", "a tag is shown without its prefix");
+}
+
+#[test]
 fn the_history_covers_head_local_branches_and_remote_tracking_refs() {
     let fixture = Fixture::empty();
     let root = fixture.commit("Open the workspace", &[Change::Text("app.txt", "one\n")]);
