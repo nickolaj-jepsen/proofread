@@ -1,10 +1,11 @@
 {
   description = "Proofread — a native GPUI Kit review application";
 
+  inputs.crane.url = "github:ipetkov/crane";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/0dc498bfe49baeb18b0f9891e800b53bb2603193";
 
   outputs =
-    { self, nixpkgs }:
+    { crane, nixpkgs, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -28,9 +29,7 @@
         };
 
       nativeLibraries =
-        pkgs:
-        with pkgs;
-        [
+        pkgs: with pkgs; [
           fontconfig
           freetype
           libgit2
@@ -46,77 +45,90 @@
 
       proofread =
         pkgs:
-        pkgs.rustPlatform.buildRustPackage {
-          pname = "proofread";
-          version = "0.1.0";
-          src = self;
-
-          cargoLock.lockFile = ./Cargo.lock;
-
-          # pkg-config lets libgit2-sys use the pinned system libgit2 instead
-          # of building a bundled copy.
-          nativeBuildInputs = with pkgs; [
-            makeWrapper
-            pkg-config
-          ];
-
-          buildInputs = nativeLibraries pkgs ++ (with pkgs; [ wayland-protocols ]);
-
-          # Wayland and Vulkan are opened by soname at runtime. The bundled
-          # fonts are the interface's faces (Inter, JetBrains Mono, which the
-          # theme names) and a fallback for hosts without a usable UI face; the
-          # host's system and user font configuration still applies.
-          postInstall =
-            let
-              bundledFonts = proofreadFonts pkgs;
-            in
-            ''
-              mkdir -p $out/etc/fonts
-
-              # Fontconfig reads this file instead of the compiled default. It
-              # keeps the host's system and per-user configuration when they
-              # exist and adds the bundled faces, so the theme's faces are there
-              # and a host with no UI font still renders text.
-              cat > $out/etc/fonts/fonts.conf <<EOF
-              <?xml version="1.0"?>
-              <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
-              <fontconfig>
-                <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
-                <include ignore_missing="yes" prefix="xdg">fontconfig/fonts.conf</include>
-                <include ignore_missing="yes">$out/etc/fonts/proofread-fonts.conf</include>
-              </fontconfig>
-              EOF
-
-              cat > $out/etc/fonts/proofread-fonts.conf <<EOF
-              <?xml version="1.0"?>
-              <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
-              <fontconfig>
-                <dir>${bundledFonts}/share/fonts</dir>
-              </fontconfig>
-              EOF
-
-              # The first-party plugins ship with the application. Proofread
-              # loads every plugin in this directory at startup without an
-              # approval prompt, so what is installed here is what the release
-              # trusts.
-              mkdir -p $out/share/proofread
-              cp -r --no-preserve=mode ${./plugins} $out/share/proofread/plugins
-
-              wrapProgram $out/bin/proofread \
-                --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (nativeLibraries pkgs)} \
-                --prefix XDG_DATA_DIRS : ${bundledFonts}/share \
-                --set-default PROOFREAD_BUNDLED_PLUGINS "$out/share/proofread/plugins" \
-                --set-default FONTCONFIG_FILE "$out/etc/fonts/fonts.conf"
-            '';
-
-          meta = {
-            description = "Native review application for local Git changes";
-            homepage = "https://github.com/longbridge/gpui-kit";
-            license = pkgs.lib.licenses.asl20;
-            mainProgram = "proofread";
-            platforms = pkgs.lib.platforms.linux;
+        let
+          craneLib = crane.mkLib pkgs;
+          common = {
+            pname = "proofread";
+            version = "0.1.0";
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./crates
+                ./docs/plugins
+                ./fixtures
+                ./plugins
+              ];
+            };
+            # Keep the existing nixpkgs vendor cache as well as Crane's compiled cache.
+            cargoVendorDir = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = nativeLibraries pkgs ++ [ pkgs.wayland-protocols ];
           };
-        };
+        in
+        craneLib.buildPackage (
+          common
+          // {
+            cargoArtifacts = craneLib.buildDepsOnly common;
+            nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+
+            # Wayland and Vulkan are opened by soname at runtime. The bundled
+            # fonts are the interface's faces (Inter, JetBrains Mono, which the
+            # theme names) and a fallback for hosts without a usable UI face; the
+            # host's system and user font configuration still applies.
+            postInstall =
+              let
+                bundledFonts = proofreadFonts pkgs;
+              in
+              ''
+                mkdir -p $out/etc/fonts
+
+                # Fontconfig reads this file instead of the compiled default. It
+                # keeps the host's system and per-user configuration when they
+                # exist and adds the bundled faces, so the theme's faces are there
+                # and a host with no UI font still renders text.
+                cat > $out/etc/fonts/fonts.conf <<EOF
+                <?xml version="1.0"?>
+                <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+                <fontconfig>
+                  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+                  <include ignore_missing="yes" prefix="xdg">fontconfig/fonts.conf</include>
+                  <include ignore_missing="yes">$out/etc/fonts/proofread-fonts.conf</include>
+                </fontconfig>
+                EOF
+
+                cat > $out/etc/fonts/proofread-fonts.conf <<EOF
+                <?xml version="1.0"?>
+                <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+                <fontconfig>
+                  <dir>${bundledFonts}/share/fonts</dir>
+                </fontconfig>
+                EOF
+
+                # The first-party plugins ship with the application. Proofread
+                # loads every plugin in this directory at startup without an
+                # approval prompt, so what is installed here is what the release
+                # trusts.
+                mkdir -p $out/share/proofread
+                cp -r --no-preserve=mode ${./plugins} $out/share/proofread/plugins
+
+                wrapProgram $out/bin/proofread \
+                  --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (nativeLibraries pkgs)} \
+                  --prefix XDG_DATA_DIRS : ${bundledFonts}/share \
+                  --set-default PROOFREAD_BUNDLED_PLUGINS "$out/share/proofread/plugins" \
+                  --set-default FONTCONFIG_FILE "$out/etc/fonts/fonts.conf"
+              '';
+
+            meta = {
+              description = "Native review application for local Git changes";
+              homepage = "https://github.com/longbridge/gpui-kit";
+              license = pkgs.lib.licenses.asl20;
+              mainProgram = "proofread";
+              platforms = pkgs.lib.platforms.linux;
+            };
+          }
+        );
     in
     {
       packages = eachSystem (pkgs: {
@@ -125,6 +137,20 @@
       });
 
       apps = eachSystem (pkgs: {
+        dev = {
+          type = "app";
+          meta.description = "Run the checkout with Cargo's incremental build cache";
+          program = toString (
+            pkgs.writeShellScript "proofread-dev" ''
+              if [[ ! -f crates/proofread-app/Cargo.toml ]]; then
+                echo 'Run nix run .#dev from the Proofread checkout root.' >&2
+                exit 1
+              fi
+              export PROOFREAD_BUNDLED_PLUGINS="''${PROOFREAD_BUNDLED_PLUGINS:-$PWD/plugins}"
+              exec nix develop . -c cargo run --locked -p proofread-app -- "$@"
+            ''
+          );
+        };
         default = {
           type = "app";
           program = "${proofread pkgs}/bin/proofread";
@@ -134,17 +160,19 @@
 
       devShells = eachSystem (pkgs: {
         default = pkgs.mkShell {
-          buildInputs = with pkgs; [
-            cargo
-            clippy
-            just
-            pkg-config
-            rustc
-            rustfmt
-            wayland
-            wayland-protocols
-          ]
-          ++ nativeLibraries pkgs;
+          buildInputs =
+            with pkgs;
+            [
+              cargo
+              clippy
+              just
+              pkg-config
+              rustc
+              rustfmt
+              wayland
+              wayland-protocols
+            ]
+            ++ nativeLibraries pkgs;
 
           # GPUI loads Wayland and Vulkan by soname at runtime; a devShell does
           # not otherwise expose its build inputs to the dynamic loader.

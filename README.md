@@ -7,17 +7,12 @@ Proofread is a native Linux desktop app for reviewing local Git changes. Its Rus
 On x86-64 or AArch64 Linux, install Nix with flakes and the `nix-command` feature enabled. From the checkout:
 
 ```sh
-nix develop
-cargo run --locked -p proofread-app
+nix run .#dev
 ```
 
-Launching the window needs a graphical session. The development shell supplies Rust, just, and the native build and runtime libraries.
+This launches the checkout in a graphical session using the pinned development shell and the first-party plugins under `plugins/`. Cargo reuses the checkout's `target/` between edits. For an interactive shell with the same Rust toolchain, just, and native libraries, use `nix develop`; the equivalent launch inside it is `PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app`.
 
-First-party plugins live under `plugins/` and are bundled with the installed app. A development run has no bundled directory unless you name it, so to try **Review pull request…** (Ctrl-Shift-P) point the app at the checkout's plugins:
-
-```sh
-PROOFREAD_BUNDLED_PLUGINS="$PWD/plugins" cargo run --locked -p proofread-app
-```
+Use `nix run .` to launch the wrapped release package instead. Its first build compiles dependencies into a separate Nix store output. Subsequent application-source edits reuse that output while the dependency inputs stay the same; packaged builds do not read your local `target/`.
 
 Proofread, not the GitHub plugin, keeps the access token you connect for a private pull request (a file under the app's data directory, protected as described under "Where your files are kept"), and sends it only to the GitHub API address. Set `PROOFREAD_GITHUB_API_URL` to use another endpoint, such as a GitHub Enterprise server or a local test server.
 
