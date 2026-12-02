@@ -398,8 +398,6 @@ impl Proofread {
         let theme = cx.theme().clone();
         let entries = self.sidebar_entries(cx);
         let has_keyboard = self.sidebar.focus.contains_focused(window, cx);
-        // The region's outline follows the keyboard in use, as the panes' do.
-        let outlined = has_keyboard && window.last_input_was_keyboard();
         let cursor = self.sidebar_cursor_id(&entries, cx);
         let head = self
             .local
@@ -495,8 +493,6 @@ impl Proofread {
             .track_focus(&self.sidebar.focus)
             .tab_stop(true)
             .key_context(SIDEBAR_KEY_CONTEXT)
-            .border_2()
-            .border_color(crate::theme::focus_outline(outlined, &theme))
             .flex()
             .flex_col()
             .flex_1()

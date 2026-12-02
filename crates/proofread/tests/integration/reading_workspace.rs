@@ -2228,58 +2228,60 @@ mod painted {
 const FOCUS_MIN_THICKNESS: f32 = 2.;
 const FOCUS_MIN_CONTRAST: f32 = 3.;
 
-/// The focus outline of the region with this element id, if it paints one that
-/// a person could see.
-fn focus_outline_of(window: &Window, id: &'static str) -> Option<painted::Outline> {
-    let bounds = window.find(id).bounds();
+/// Whether a frame a person could see is drawn around the region with this
+/// element id.
+fn framed(window: &Window, id: &'static str) -> bool {
+    framed_bounds(window, window.find(id).bounds())
+}
+
+/// Whether a frame a person could see is drawn exactly around `bounds`.
+fn framed_bounds(window: &Window, bounds: gpui_kit::Bounds<gpui_kit::Pixels>) -> bool {
     painted::outlines_around(window, bounds, 1.5)
         .into_iter()
-        .find(|outline| {
+        .any(|outline| {
             outline.thickness >= FOCUS_MIN_THICKNESS
                 && painted::contrast(outline.color, outline.backdrop) >= FOCUS_MIN_CONTRAST
         })
 }
 
 #[gpui_kit::test]
-fn the_region_that_has_the_keyboard_is_outlined_and_the_outline_moves_with_it(
+fn no_region_is_framed_and_the_keyboard_shows_where_it_is_inside_the_region(
     cx: &mut TestAppContext,
 ) {
     let fixture = kinds();
     let handle = review_topic(cx, &fixture);
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-list-column-header", cx);
-        window.render_frame(cx);
-        // Chosen with the pointer, the list is not outlined: the outline shows
-        // the keyboard in use, as focus-visible does.
+        click_selected_row(window, cx);
+        // The boards draw no frame around a region: the keyboard's place is
+        // inside it.
         assert!(
-            focus_outline_of(window, "proofread-list-column").is_none(),
-            "the file list chosen with the pointer is not outlined"
-        );
-        window.press("down", cx);
-        window.press("up", cx);
-        window.render_frame(cx);
-        assert!(
-            focus_outline_of(window, "proofread-list-column").is_some(),
-            "the file list with the keyboard in use is outlined"
+            !framed(window, "proofread-list-column"),
+            "no frame round the list"
         );
         assert!(
-            focus_outline_of(window, "proofread-main-area").is_none(),
-            "the diff without the keyboard is not"
+            !framed(window, "proofread-main-area"),
+            "no frame round the diff"
+        );
+        assert!(
+            selected_row_has_focus_bar(window),
+            "the list with the keyboard shows it on its selected row"
         );
         window.press("enter", cx);
         window.render_frame(cx);
         assert!(
-            focus_outline_of(window, "proofread-main-area").is_some(),
-            "Enter moves the outline to the diff"
+            !selected_row_has_focus_bar(window),
+            "Enter takes the keyboard from the list's row"
         );
-        assert!(
-            focus_outline_of(window, "proofread-list-column").is_none(),
-            "and takes it from the list"
-        );
+        assert!(!framed(window, "proofread-main-area"));
+        // In the diff the keyboard's place is the selected line
+        // (`private_findings`: up and down move the selected line).
         window.press("escape", cx);
         window.render_frame(cx);
-        assert!(focus_outline_of(window, "proofread-list-column").is_some());
-        assert!(focus_outline_of(window, "proofread-main-area").is_none());
+        assert!(
+            selected_row_has_focus_bar(window),
+            "Esc gives it back to the list"
+        );
+        assert!(!framed(window, "proofread-list-column"));
     })
     .expect("move the keyboard between the list and the diff");
 }
@@ -2326,8 +2328,9 @@ fn tabbing_through_the_chrome_and_the_controls_always_shows_where_the_keyboard_i
                     }
                     Some(Role::Region) => {
                         assert!(
-                            visible_outline_around(window, element.bounds()),
-                            "step {step}: the region {name:?} has the keyboard but shows no outline"
+                            !framed_bounds(window, element.bounds()),
+                            "step {step}: the region {name:?} is framed; the boards draw no \
+                             frame round a region"
                         );
                     }
                     _ => {}
@@ -2465,7 +2468,7 @@ fn a_finding_row_that_has_the_keyboard_is_outlined_and_the_list_gives_it_back(
 }
 
 #[gpui_kit::test]
-fn a_dialog_that_has_the_keyboard_is_outlined_and_the_outline_goes_when_it_closes(
+fn a_dialog_that_has_the_keyboard_is_outlined_and_the_keyboard_goes_back_when_it_closes(
     cx: &mut TestAppContext,
 ) {
     let fixture = kinds();
@@ -2497,8 +2500,8 @@ fn a_dialog_that_has_the_keyboard_is_outlined_and_the_outline_goes_when_it_close
         window.render_frame(cx);
         assert!(window.try_find("proofread-picker").is_none());
         assert!(
-            focus_outline_of(window, "proofread-list-column").is_some(),
-            "closing it returns the outline to the list"
+            selected_row_has_focus_bar(window),
+            "closing it returns the keyboard to the list's selected row"
         );
     })
     .expect("after the picker");

@@ -59,8 +59,6 @@ pub struct GroupsSpec<'a> {
     pub member: Option<&'a GroupMemberSpec>,
     /// Keyboard ownership of the outline.
     pub focus: &'a FocusHandle,
-    /// Whether the outline, or anything in it, holds the keyboard.
-    pub keyboard: bool,
 }
 
 /// The review outline region.
@@ -90,11 +88,7 @@ pub fn review_groups(
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .min_w_0()
-        // An inset outline, always reserved so the band never shifts, drawn
-        // in the text colour while the outline holds the keyboard.
-        .border_2()
-        .border_color(crate::theme::focus_outline(spec.keyboard, theme));
+        .min_w_0();
 
     let count = match spec.state {
         GroupingState::Ready { groups, .. } => Some(format!("{} groups", groups.len())),

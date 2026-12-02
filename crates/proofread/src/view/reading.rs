@@ -278,7 +278,7 @@ impl Proofread {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .children(self.groups_outline(window, cx))
+            .children(self.groups_outline(cx))
             .child(self.render_file_filter_bar(cx))
             .children(name_summary)
             .child(if listed.is_empty() && narrowed {
