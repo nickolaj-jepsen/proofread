@@ -14,6 +14,19 @@
 
       # Libraries the GPUI Linux backend links against or loads at runtime,
       # plus the libgit2 the local Git adapter links through libgit2-sys.
+      # The faces the theme names (Inter for the interface, JetBrains Mono for
+      # code) and DejaVu as the fallback for hosts without a usable UI face.
+      proofreadFonts =
+        pkgs:
+        pkgs.symlinkJoin {
+          name = "proofread-fonts";
+          paths = with pkgs; [
+            dejavu_fonts
+            inter
+            jetbrains-mono
+          ];
+        };
+
       nativeLibraries =
         pkgs:
         with pkgs;
@@ -50,19 +63,20 @@
           buildInputs = nativeLibraries pkgs ++ (with pkgs; [ wayland-protocols ]);
 
           # Wayland and Vulkan are opened by soname at runtime. The bundled
-          # font is a fallback for hosts without a usable UI face; the host's
-          # system and user font configuration still applies.
+          # fonts are the interface's faces (Inter, JetBrains Mono, which the
+          # theme names) and a fallback for hosts without a usable UI face; the
+          # host's system and user font configuration still applies.
           postInstall =
             let
-              bundledFonts = pkgs.dejavu_fonts;
+              bundledFonts = proofreadFonts pkgs;
             in
             ''
               mkdir -p $out/etc/fonts
 
               # Fontconfig reads this file instead of the compiled default. It
               # keeps the host's system and per-user configuration when they
-              # exist and adds the bundled face as a fallback, so a host with
-              # no UI font still renders text.
+              # exist and adds the bundled faces, so the theme's faces are there
+              # and a host with no UI font still renders text.
               cat > $out/etc/fonts/fonts.conf <<EOF
               <?xml version="1.0"?>
               <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
@@ -135,6 +149,18 @@
           # GPUI loads Wayland and Vulkan by soname at runtime; a devShell does
           # not otherwise expose its build inputs to the dynamic loader.
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (nativeLibraries pkgs);
+
+          # The theme's faces, as the package bundles them, on top of the host's
+          # own font configuration.
+          FONTCONFIG_FILE = pkgs.writeText "proofread-dev-fonts.conf" ''
+            <?xml version="1.0"?>
+            <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+            <fontconfig>
+              <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+              <include ignore_missing="yes" prefix="xdg">fontconfig/fonts.conf</include>
+              <dir>${proofreadFonts pkgs}/share/fonts</dir>
+            </fontconfig>
+          '';
 
           shellHook = ''
             # Keep Cargo's registry cache and credentials out of the repository
