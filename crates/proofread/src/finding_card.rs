@@ -159,14 +159,25 @@ pub(crate) fn render(
         .gap_1()
         .w_full()
         .min_w_0()
-        .text_sm()
+        .text_base()
         .text_color(theme.foreground)
+        // A finding is tinted, as the boards draw it. In the diff it fills the
+        // diff's frame around it (the Kit pads an annotation by three quarters
+        // of a rem); pinned above the diff it carries its own rule.
+        .when(frame == Frame::InDiff, |this| {
+            this.mx(gpui_kit::rems(-0.75))
+                .my(gpui_kit::rems(-0.75))
+                .px_3()
+                .py_2()
+                .bg(crate::theme::look(cx).note)
+        })
         .when(frame == Frame::Pinned, |this| {
             this.px_3()
                 .py_2()
-                .border_b_1()
+                .border_1()
                 .border_color(theme.border)
-                .bg(theme.muted)
+                .rounded(theme.radius)
+                .bg(crate::theme::look(cx).note)
         })
         .child(
             div()
@@ -257,7 +268,7 @@ pub(crate) fn render(
                 .role(Role::Label)
                 .test_support()
                 .aria_label(note.clone())
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(note)
         }))
@@ -273,7 +284,7 @@ pub(crate) fn render(
                         .role(Role::Status)
                         .test_support()
                         .aria_label(stand_words)
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(stand.words.clone()),
                 )

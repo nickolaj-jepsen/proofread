@@ -398,6 +398,8 @@ impl Proofread {
         let theme = cx.theme().clone();
         let entries = self.sidebar_entries(cx);
         let has_keyboard = self.sidebar.focus.contains_focused(window, cx);
+        // The region's outline follows the keyboard in use, as the panes' do.
+        let outlined = has_keyboard && window.last_input_was_keyboard();
         let cursor = self.sidebar_cursor_id(&entries, cx);
         let head = self
             .local
@@ -442,7 +444,7 @@ impl Proofread {
                             .px_3()
                             .pt_3()
                             .pb_1()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .font_medium()
                             .text_color(theme.muted_foreground)
                             .child(div().child(title))
@@ -471,7 +473,7 @@ impl Proofread {
                         .aria_label(text.clone())
                         .px_3()
                         .py_1()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(text),
                 ),
@@ -494,7 +496,7 @@ impl Proofread {
             .tab_stop(true)
             .key_context(SIDEBAR_KEY_CONTEXT)
             .border_2()
-            .border_color(crate::theme::focus_outline(has_keyboard, &theme))
+            .border_color(crate::theme::focus_outline(outlined, &theme))
             .flex()
             .flex_col()
             .flex_1()
@@ -599,7 +601,7 @@ impl Proofread {
                     .role(Role::Status)
                     .test_support()
                     .aria_label(text.clone())
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(text),
             )
@@ -685,7 +687,7 @@ impl Proofread {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_base()
                             .when(selected, |this| this.font_medium())
                             .child(row.label),
                     )
@@ -693,7 +695,7 @@ impl Proofread {
                         this.child(
                             div()
                                 .min_w_0()
-                                .text_xs()
+                                .text_size(crate::theme::SMALL)
                                 .text_color(if retry_id.is_some() {
                                     theme.danger
                                 } else {
@@ -723,7 +725,7 @@ impl Proofread {
                         .flex_shrink_0()
                         .max_w_24()
                         .truncate()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(detail),
                 )

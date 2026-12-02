@@ -111,7 +111,7 @@ pub fn review_groups(
             .gap_2()
             .h_7()
             .px_3()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .font_medium()
             .text_color(theme.muted_foreground)
             .child("Review groups")
@@ -136,7 +136,7 @@ pub fn review_groups(
                 .aria_label(problem.to_owned())
                 .px_3()
                 .py_2()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.danger)
                 .child(problem.to_owned()),
         );
@@ -153,7 +153,7 @@ pub fn review_groups(
                     .aria_label("No review to organize for this source.")
                     .px_3()
                     .py_2()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child("No review to organize for this source."),
             )
@@ -167,7 +167,7 @@ pub fn review_groups(
                     .aria_label(message.clone())
                     .px_3()
                     .py_2()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.danger)
                     .child(message.clone()),
             )
@@ -179,7 +179,7 @@ pub fn review_groups(
                     .aria_label("Fix the plugin's groups or unload it to review without them.")
                     .px_3()
                     .pb_2()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child("Fix the plugin's groups, or unload it to review without them."),
             )
@@ -193,7 +193,7 @@ pub fn review_groups(
                     .aria_label("Loading review groups…")
                     .px_3()
                     .py_2()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child("Loading review groups…"),
             )
@@ -207,7 +207,7 @@ pub fn review_groups(
                     .aria_label("This plugin supplied no review groups for this review.")
                     .px_3()
                     .py_2()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child("This plugin supplied no review groups for this review."),
             )
@@ -243,7 +243,7 @@ pub fn review_groups(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
+                                .text_size(crate::theme::SMALL)
                                 .child(group.title().to_owned()),
                         )
                         .when(selected, |this| {
@@ -255,7 +255,7 @@ pub fn review_groups(
                                         .test_support()
                                         .aria_label(explanation.to_owned())
                                         .whitespace_normal()
-                                        .text_xs()
+                                        .text_size(crate::theme::SMALL)
                                         .text_color(theme.muted_foreground)
                                         .child(explanation.to_owned()),
                                 )
@@ -296,7 +296,7 @@ pub fn review_groups(
                         .py_1()
                         .border_t_1()
                         .border_color(theme.border)
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(member_button(
                             "proofread-previous-group-member",

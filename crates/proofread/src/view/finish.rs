@@ -1104,7 +1104,7 @@ impl Proofread {
                                 .test_support()
                                 .aria_label("Finish review")
                                 .flex_1()
-                                .text_base()
+                                .text_size(crate::theme::TITLE)
                                 .font_semibold()
                                 .child("Finish review"),
                         )
@@ -1157,7 +1157,7 @@ impl Proofread {
                         .pb_2()
                         .min_w_0()
                         .whitespace_normal()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(why.clone())
                 }))
@@ -1247,7 +1247,7 @@ impl Proofread {
                 .aria_label(text)
                 .min_w_0()
                 .whitespace_normal()
-                .text_sm()
+                .text_base()
                 .child(visible)
         };
         let note = |id: &'static str, text: String, alert: bool| {
@@ -1258,7 +1258,7 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(if alert {
                     theme.danger
                 } else {
@@ -1349,7 +1349,7 @@ impl Proofread {
                     .role(Role::Alert)
                     .test_support()
                     .aria_label(narrowed.clone())
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.warning)
                     .min_w_0()
                     .whitespace_normal()
@@ -1432,7 +1432,7 @@ impl Proofread {
                 .role(Role::Label)
                 .test_support()
                 .aria_label(verdict_label.clone())
-                .text_sm()
+                .text_base()
                 .font_medium()
                 .child(verdict_label)
                 .into_any_element(),
@@ -1471,12 +1471,12 @@ impl Proofread {
                 .flex_wrap()
                 .items_baseline()
                 .gap_x_2()
-                .text_sm()
+                .text_base()
                 .font_medium()
                 .child("Summary")
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .font_normal()
                         .text_color(theme.muted_foreground)
                         .child("optional when findings are ticked"),
@@ -1520,7 +1520,7 @@ impl Proofread {
                 .role(Role::Heading)
                 .test_support()
                 .aria_label(said.clone())
-                .text_sm()
+                .text_base()
                 .font_medium()
                 .child(said)
         };
@@ -1582,7 +1582,7 @@ impl Proofread {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(said.clone())
-                    .text_sm()
+                    .text_base()
                     .font_medium()
                     .child(said)
                     .into_any_element(),
@@ -1599,7 +1599,7 @@ impl Proofread {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(said.clone())
-                    .text_sm()
+                    .text_base()
                     .font_medium()
                     .child(said)
                     .into_any_element(),
@@ -1627,7 +1627,7 @@ impl Proofread {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(format!("Cannot be sent · {}", groups.cannot.len()))
-                    .text_sm()
+                    .text_base()
                     .font_medium()
                     .child(format!("Cannot be sent · {}", groups.cannot.len()))
                     .into_any_element(),
@@ -1661,7 +1661,7 @@ impl Proofread {
                     .bg(theme.muted)
                     .px_2()
                     .py_1()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .child(raw)
                     .into_any_element(),
             );
@@ -1693,7 +1693,7 @@ impl Proofread {
                         .aria_label(words.clone())
                         .min_w_0()
                         .whitespace_normal()
-                        .text_sm()
+                        .text_base()
                         .child(words),
                 )
             }
@@ -1877,7 +1877,7 @@ impl Proofread {
                     .flex_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .font_medium()
                             .text_color(theme.muted_foreground)
                             .child(row.place.clone()),
@@ -1886,7 +1886,7 @@ impl Proofread {
                         div()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_sm()
+                            .text_base()
                             .child(row.text.clone()),
                     )
                     .children(note.map(|note| {
@@ -1896,7 +1896,7 @@ impl Proofread {
                             ))
                             .min_w_0()
                             .whitespace_normal()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .text_color(theme.warning)
                             .child(note.to_owned())
                     })),

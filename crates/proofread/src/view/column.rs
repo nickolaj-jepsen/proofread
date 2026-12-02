@@ -205,10 +205,12 @@ impl Proofread {
             .position(|entry| entry.tab == open)
             .unwrap_or(usize::MAX);
         let tabs: Vec<ColumnTab> = entries.iter().map(|entry| entry.tab).collect();
-        // The open tab is a filled pill, which reads at a glance in both themes.
+        // The open tab is filled grey, as the boards draw it: the Kit's plain
+        // tab takes its fill from the theme's active tab token. (The pill's fill
+        // is the accent, which would make a tab louder than the screen's one
+        // primary.)
         let strip = TabBar::new("proofread-list-tabs")
-            .pill()
-            .xsmall()
+            .small()
             .selected_index(selected)
             .children(entries.iter().map(|entry| {
                 let name = entry.tab.name();
@@ -222,10 +224,10 @@ impl Proofread {
                     .when_some(count, |tab, count| {
                         tab.suffix(
                             div()
-                                .px_1()
+                                .px(gpui_kit::rems(6. / 12.))
                                 .rounded_full()
-                                .bg(cx.theme().muted)
-                                .text_xs()
+                                .bg(cx.theme().secondary)
+                                .text_size(crate::theme::SMALL)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(count.to_string()),
                         )
@@ -336,7 +338,7 @@ impl Proofread {
             .aria_label(text.clone())
             .px_3()
             .py_2()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(cx.theme().muted_foreground)
             .whitespace_normal()
             .child(text)
@@ -388,7 +390,7 @@ impl Proofread {
                             .py_2()
                             .border_b_1()
                             .border_color(theme.border)
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .whitespace_normal()
                             .child(review.description().to_owned()),
                     );
@@ -423,7 +425,7 @@ impl Proofread {
                 .py_1()
                 .border_t_1()
                 .border_color(theme.border)
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.foreground)
                 .child(text)
                 .into_any_element(),

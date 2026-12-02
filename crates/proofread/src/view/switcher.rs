@@ -454,7 +454,6 @@ impl Proofread {
                     .ghost()
                     .min_w_0()
                     .label(name.clone())
-                    .selected(reviewing)
                     .accessibility_label(name)
                     .tooltip(if reviewing {
                         "The review on screen"

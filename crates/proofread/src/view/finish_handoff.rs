@@ -719,7 +719,7 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_sm()
+                .text_base()
                 .child(text)
         };
         let alert = |id: &'static str, text: String, danger: bool| {
@@ -730,7 +730,7 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(if danger {
                     theme.danger
                 } else {
@@ -760,7 +760,7 @@ impl Proofread {
                 .child(
                     line("proofread-finish-handoff-format", format_words)
                         .flex_1()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(if format.is_some() {
                             theme.muted_foreground
                         } else {
@@ -803,7 +803,7 @@ impl Proofread {
                         revisions.base.id()
                     ),
                 )
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .into_any_element(),
             );
@@ -828,7 +828,7 @@ impl Proofread {
         // a tab character either, so Tab leaves the field.
         body.push(
             div()
-                .text_sm()
+                .text_base()
                 .font_medium()
                 .child("Requested outcome (optional)")
                 .into_any_element(),
@@ -892,7 +892,7 @@ impl Proofread {
                 .role(Role::Label)
                 .test_support()
                 .aria_label(preview_label.clone())
-                .text_sm()
+                .text_base()
                 .font_medium()
                 .child(preview_label)
                 .into_any_element(),
@@ -901,7 +901,7 @@ impl Proofread {
             Textarea::new(&panel.handoff.preview)
                 .readonly(true)
                 .font_family(theme.mono_font_family.clone())
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .accessibility_id("proofread-finish-handoff-preview")
                 .aria_label("Handoff preview")
                 .h(rems(14.))
@@ -909,7 +909,7 @@ impl Proofread {
         );
         body.push(
             div()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(
                     "Copying or saving sends nothing, starts no agent and records no delivery: \
@@ -946,7 +946,7 @@ impl Proofread {
                         .aria_label(format!("Detail: {detail}"))
                         .min_w_0()
                         .whitespace_normal()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(format!("Detail: {detail}")),
                 );
@@ -1072,7 +1072,7 @@ impl Proofread {
                     .flex_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .font_medium()
                             .text_color(theme.muted_foreground)
                             .child(place),
@@ -1081,14 +1081,14 @@ impl Proofread {
                         div()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_sm()
+                            .text_base()
                             .child(finding.text().to_owned()),
                     )
                     .children(notes.into_iter().map(|note| {
                         div()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .text_color(theme.muted_foreground)
                             .child(note)
                     })),

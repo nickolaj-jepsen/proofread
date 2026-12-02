@@ -401,7 +401,7 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(muted)
                 .child(text)
         };
@@ -418,7 +418,7 @@ impl Proofread {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label("Analyzers")
-                    .text_sm()
+                    .text_base()
                     .font_semibold()
                     .child("Analyzers"),
             )
@@ -433,7 +433,7 @@ impl Proofread {
                     )
                     .min_w_0()
                     .whitespace_normal()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(muted)
                     .child(
                         "An analyzer is a plugin you trust with this review. It runs in the \
@@ -507,8 +507,13 @@ impl Proofread {
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().child(analyzer.title().to_owned()))
-                            .child(div().text_xs().text_color(muted).child(from)),
+                            .child(div().text_base().child(analyzer.title().to_owned()))
+                            .child(
+                                div()
+                                    .text_size(crate::theme::SMALL)
+                                    .text_color(muted)
+                                    .child(from),
+                            ),
                     )
                     .child(button),
             );

@@ -422,7 +422,7 @@ impl Proofread {
         full: Option<String>,
         alert: bool,
         cx: &App,
-    ) -> impl gpui_kit::ParentElement + gpui_kit::IntoElement + use<> {
+    ) -> impl gpui_kit::ParentElement + gpui_kit::IntoElement + gpui_kit::Styled + use<> {
         let theme = cx.theme();
         div()
             .id(id)
@@ -438,7 +438,7 @@ impl Proofread {
             .border_t_1()
             .border_color(theme.border)
             .bg(theme.muted)
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(theme.foreground)
             .child(
                 div()
@@ -508,7 +508,7 @@ impl Proofread {
         full: Option<String>,
         alert: bool,
         cx: &App,
-    ) -> impl gpui_kit::ParentElement + gpui_kit::IntoElement + use<> {
+    ) -> impl gpui_kit::ParentElement + gpui_kit::IntoElement + gpui_kit::Styled + use<> {
         let theme = cx.theme();
         div()
             .id(id)
@@ -526,7 +526,7 @@ impl Proofread {
             .border_1()
             .border_color(if alert { theme.danger } else { theme.border })
             .bg(theme.muted)
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(if alert {
                 theme.danger
             } else {
@@ -581,6 +581,9 @@ impl Proofread {
             );
         }
         if let Some(behind) = revisions.behind() {
+            // A newer revision is a warning chip, as the boards draw it: the
+            // review on screen is no longer the latest.
+            let look = crate::theme::look(cx);
             return Some(
                 Self::status_chip(
                     "proofread-revision-notice",
@@ -589,6 +592,11 @@ impl Proofread {
                     false,
                     cx,
                 )
+                .rounded_full()
+                .border_color(gpui_kit::transparent_black())
+                .bg(look.warning_fill)
+                .text_color(look.warning_text)
+                .font_medium()
                 .into_any_element(),
             );
         }

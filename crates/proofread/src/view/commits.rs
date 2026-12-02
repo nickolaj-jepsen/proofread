@@ -67,7 +67,7 @@ pub(crate) fn render_commits(view: &CommitsView, cx: &mut Context<Proofread>) ->
             .test_support()
             .aria_label(text.clone())
             .py_1()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(theme.muted_foreground)
             .whitespace_normal()
             .child(text)
@@ -102,7 +102,7 @@ pub(crate) fn render_commits(view: &CommitsView, cx: &mut Context<Proofread>) ->
                 .items_center()
                 .gap_2()
                 .py_1()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.danger)
                 .child(div().min_w_0().whitespace_normal().child(text))
                 .child(
@@ -146,7 +146,7 @@ fn list_of(list: &CommitList, view: &CommitsView, cx: &mut Context<Proofread>) -
                 .test_support()
                 .aria_label("This pull request lists no commits.")
                 .py_1()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child("This pull request lists no commits."),
         );
@@ -181,7 +181,7 @@ fn list_of(list: &CommitList, view: &CommitsView, cx: &mut Context<Proofread>) -
                 .role(Role::Label)
                 .test_support()
                 .aria_label(heading.clone())
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(heading),
         )
@@ -201,7 +201,7 @@ fn list_of(list: &CommitList, view: &CommitsView, cx: &mut Context<Proofread>) -
                     .test_support()
                     .aria_label(text.clone())
                     .py_1()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .whitespace_normal()
                     .child(text),
@@ -237,7 +237,7 @@ fn commit_row(commit: &ForgeCommit, open: bool, cx: &mut Context<Proofread>) -> 
                 .py_1()
                 .px_1()
                 .truncate()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.foreground)
                 .child(label),
         )
@@ -268,7 +268,7 @@ fn commit_row(commit: &ForgeCommit, open: bool, cx: &mut Context<Proofread>) -> 
             .gap_1()
             .px_1()
             .pb_1()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .child(
                 div()
                     .flex()

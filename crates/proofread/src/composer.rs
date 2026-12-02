@@ -178,7 +178,12 @@ pub(crate) fn render(
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(div().text_sm().font_semibold().child(view.heading.clone()))
+                .child(
+                    div()
+                        .text_base()
+                        .font_semibold()
+                        .child(view.heading.clone()),
+                )
                 .children(scope_buttons)
                 .children(view.place.clone().map(|place| {
                     div()
@@ -186,7 +191,7 @@ pub(crate) fn render(
                         .role(Role::Label)
                         .test_support()
                         .aria_label(place.clone())
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(place)
                 })),
@@ -197,7 +202,7 @@ pub(crate) fn render(
                 .role(Role::Status)
                 .test_support()
                 .aria_label(banner.clone())
-                .text_sm()
+                .text_base()
                 .font_medium()
                 .text_color(theme.warning)
                 .child(banner)
@@ -212,7 +217,7 @@ pub(crate) fn render(
                 .py_1()
                 .rounded(theme.radius)
                 .bg(theme.muted)
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .font_family(theme.mono_font_family.clone())
                 .truncate()
                 .child(quoted)
@@ -243,7 +248,7 @@ pub(crate) fn render(
                 .role(Role::Alert)
                 .test_support()
                 .aria_label(problem.clone())
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.danger)
                 .child(problem)
         }))
@@ -262,7 +267,7 @@ pub(crate) fn render(
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .children(crate::keys::escape_cap(cx))
                         .child("closes and keeps this text"),

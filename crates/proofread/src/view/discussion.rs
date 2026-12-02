@@ -1086,7 +1086,7 @@ impl Proofread {
                             .aria_label("Outdated threads: no place in this review as pinned")
                             .px_3()
                             .pt_2()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .font_medium()
                             .text_color(theme.foreground)
                             .child("Outdated · no place in this review as pinned"),
@@ -1121,7 +1121,7 @@ impl Proofread {
                             .aria_label("Conversation and review summaries, read-only")
                             .px_3()
                             .pt_2()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .font_medium()
                             .text_color(theme.foreground)
                             .child("Conversation and review summaries · read-only, plain text"),
@@ -1152,7 +1152,7 @@ impl Proofread {
                     .gap_2()
                     .px_3()
                     .py_1()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(div().min_w_0().flex_1().truncate().child(heading))
                     .child(
@@ -1188,7 +1188,7 @@ impl Proofread {
             .aria_label(text.clone())
             .px_3()
             .py_2()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(if alert {
                 theme.danger
             } else {
@@ -1243,7 +1243,7 @@ impl Proofread {
                 .items_start()
                 .min_w_0()
                 .w_full()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .child(
                     div()
                         .flex()

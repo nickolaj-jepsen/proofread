@@ -198,18 +198,20 @@ gpui_kit::actions!(
 /// The window title, also shown in the application's title band.
 pub const APP_NAME: &str = "Proofread";
 
-/// The window's comfortable opening size, in rems.
-pub const INITIAL_WINDOW_SIZE: Size<Rems> = size(rems(84.), rems(45.));
+/// The window's comfortable opening size, in rems: 1260 by 675 px at the base
+/// font.
+pub const INITIAL_WINDOW_SIZE: Size<Rems> = size(rems(105.), rems(56.25));
 
 /// The smallest window the workspace is designed for, in rems.
 ///
 /// The theme's base font is also the application's zoom scale, so the window
 /// minimum follows it: a zoomed interface needs more room before both pane
-/// minima fit, and a window that did not grow with it would clip them.
-pub const MIN_WINDOW_SIZE: Size<Rems> = size(rems(50.), rems(30.));
+/// minima fit, and a window that did not grow with it would clip them. The
+/// height has room for the title bar, whose height is fixed in pixels.
+pub const MIN_WINDOW_SIZE: Size<Rems> = size(rems(50.), rems(35.));
 
-/// Comfortable initial width of the repository sidebar.
-pub const SIDEBAR_INITIAL_WIDTH: Rems = rems(15.);
+/// Comfortable initial width of the repository sidebar: the boards' 232 px.
+pub const SIDEBAR_INITIAL_WIDTH: Rems = rems(19.25);
 
 /// The narrowest sidebar that still reads its branch and worktree names.
 ///
@@ -217,8 +219,8 @@ pub const SIDEBAR_INITIAL_WIDTH: Rems = rems(15.);
 /// window width is made of, so all three regions fit side by side.
 pub const SIDEBAR_MIN_WIDTH: Rems = rems(11.);
 
-/// Comfortable initial width of the list column.
-pub const HISTORY_INITIAL_WIDTH: Rems = rems(22.);
+/// Comfortable initial width of the list column: the boards' 340 px.
+pub const HISTORY_INITIAL_WIDTH: Rems = rems(28.25);
 
 /// The narrowest list column that still reads as a commit list.
 pub const HISTORY_MIN_WIDTH: Rems = rems(15.);
@@ -269,8 +271,8 @@ const WORKSPACE_SINGLE_KEYS: &str = "ProofreadWorkspace && !Input";
 /// The narrowest Finish review panel that still reads a finding in full.
 pub const FINISH_MIN_WIDTH: Rems = rems(22.);
 
-/// Comfortable initial width of the Finish review panel.
-pub const FINISH_INITIAL_WIDTH: Rems = rems(28.);
+/// Comfortable initial width of the Finish review panel: the boards' 540 px.
+pub const FINISH_INITIAL_WIDTH: Rems = rems(45.);
 
 /// The key context of the file filter's controls at the head of the file list.
 const FILE_FILTER_KEY_CONTEXT: &str = "ProofreadFileFilter";

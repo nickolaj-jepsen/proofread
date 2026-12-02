@@ -1850,7 +1850,7 @@ impl ReviewDetail {
                 .items_center()
                 .gap_x_2()
                 .gap_y_1()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(muted)
                 .children((!listed).then(|| {
                     // The file picker is the way to any file by name where no list
@@ -2003,6 +2003,8 @@ impl ReviewDetail {
             .flex_shrink_0()
             .flex()
             .flex_col()
+            // The bar sits on the boards' panel surface, a step off the diff.
+            .bg(crate::theme::look(cx).panel)
             .border_b_1()
             .border_color(theme.border)
             .child(row)
@@ -2016,7 +2018,7 @@ impl ReviewDetail {
                     .aria_label(notice.clone())
                     .px_3()
                     .pb_1()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(notice)
             }))
@@ -2029,7 +2031,7 @@ impl ReviewDetail {
                     .aria_label(note.clone())
                     .px_3()
                     .pb_1()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(note)
             }))
@@ -2043,7 +2045,7 @@ impl ReviewDetail {
                     .aria_label(note.clone())
                     .px_3()
                     .pb_1()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.foreground)
                     .child(note)
             }))
@@ -2055,7 +2057,7 @@ impl ReviewDetail {
 type Chosen = std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// One of the two switches of the bar: two choices, the chosen one marked, and
-/// the key that flips it shown on it.
+/// the key that flips it in its name and tooltip.
 struct SwitchSpec {
     id: &'static str,
     name: &'static str,
@@ -2083,35 +2085,32 @@ impl ReviewDetail {
             )
             .on_click(move |_, window, cx| choose(&second, window, cx))
         };
-        let key = crate::keys::bound_key(spec.action, cx);
+        // The boards draw no key cap beside a switch: its key is in its name
+        // for assistive technology and in its tooltip.
+        let name = match crate::keys::bound_key(spec.action, cx) {
+            Some(key) => format!(
+                "{} · Key: {}",
+                spec.name,
+                gpui_kit::component::kbd::Kbd::format(&key)
+            ),
+            None => spec.name.to_owned(),
+        };
         let first = option(spec.first, false);
         let second = option(spec.second, true);
         div()
             .id(spec.id)
             .role(Role::Group)
             .test_support()
-            .aria_label(spec.name)
+            .aria_label(name)
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap_1()
             .child(
                 gpui_kit::component::button::ButtonGroup::new((spec.id, 1usize))
                     .compact()
                     .child(first)
                     .child(second),
             )
-            .children(key.map(|key| {
-                div()
-                    .id(format!("{}-key", spec.id))
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(format!(
-                        "Key: {}",
-                        gpui_kit::component::kbd::Kbd::format(&key)
-                    ))
-                    .child(gpui_kit::component::kbd::Kbd::new(key))
-            }))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(spec.tooltip)
                     .action(spec.action, Some(DETAIL_KEY_CONTEXT))
@@ -2226,7 +2225,7 @@ impl Render for ReviewDetail {
                     .test_support()
                     .aria_label("Preparing this comparison…")
                     .p_4()
-                    .text_sm()
+                    .text_base()
                     .text_color(theme.muted_foreground)
                     .child("Preparing this comparison…"),
             );
@@ -2239,7 +2238,7 @@ impl Render for ReviewDetail {
                     .test_support()
                     .aria_label(error.clone())
                     .p_4()
-                    .text_sm()
+                    .text_base()
                     .text_color(theme.muted_foreground)
                     .child(error.clone()),
             );
@@ -2262,7 +2261,7 @@ impl Render for ReviewDetail {
                     .test_support()
                     .aria_label("This comparison has no changed files.")
                     .p_4()
-                    .text_sm()
+                    .text_base()
                     .text_color(theme.muted_foreground)
                     .child("This comparison has no changed files."),
             );
@@ -2539,7 +2538,7 @@ fn file_header(
                         .role(Role::Status)
                         .test_support()
                         .aria_label(info.kind.clone().unwrap_or_default())
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(info.brief.clone())
                 }))
@@ -2552,7 +2551,7 @@ fn file_header(
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.primary)
                         .child(Icon::new(IconName::CircleDot).size_3())
                         .child("Draft finding waiting")
@@ -2569,7 +2568,7 @@ fn file_header(
                                 .role(Role::Status)
                                 .test_support()
                                 .aria_label(format!("{words} in this file, folded away with it"))
-                                .text_xs()
+                                .text_size(crate::theme::SMALL)
                                 .text_color(theme.foreground)
                                 .child(words)
                         }),
@@ -2586,7 +2585,7 @@ fn file_header(
                                 .role(Role::Status)
                                 .test_support()
                                 .aria_label(format!("{words} in this file, folded away with it"))
-                                .text_xs()
+                                .text_size(crate::theme::SMALL)
                                 .text_color(theme.foreground)
                                 .child(words)
                         }),
@@ -2603,7 +2602,7 @@ fn file_header(
                         ))
                         .flex()
                         .gap_1()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .child(
                             div()
                                 .text_color(theme.success)
@@ -2621,7 +2620,7 @@ fn file_header(
                         .role(Role::Label)
                         .test_support()
                         .aria_label(note.clone().unwrap_or_default())
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .children(note),
                 )
@@ -2646,7 +2645,7 @@ fn file_header(
                     .role(Role::Status)
                     .test_support()
                     .aria_label(reason.clone())
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(reason.clone()),
             );
@@ -2658,7 +2657,7 @@ fn file_header(
                     .role(Role::Status)
                     .test_support()
                     .aria_label(reading.clone())
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.foreground)
                     .child(reading.clone()),
             );
@@ -2706,7 +2705,7 @@ fn reviewed_control(
         .flex()
         .items_center()
         .gap_2()
-        .text_xs()
+        .text_size(crate::theme::SMALL)
         .children(mark_words(&coverage.mark).map(|words| {
             div()
                 .id(format!("proofread-file-mark/{path}"))
@@ -2745,7 +2744,7 @@ fn coverage_notes(
                 .role(Role::Status)
                 .test_support()
                 .aria_label(rule)
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(rule)
                 .into_any_element(),
@@ -2760,7 +2759,7 @@ fn coverage_notes(
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .child(
                     div()
                         .id("proofread-coverage-hold")
@@ -2798,7 +2797,7 @@ fn coverage_notes(
                 .role(Role::Status)
                 .test_support()
                 .aria_label(notice.clone())
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.foreground)
                 .child(notice.clone())
                 .into_any_element(),
@@ -2836,7 +2835,7 @@ fn change_controls(
         .flex()
         .items_center()
         .gap_1()
-        .text_xs()
+        .text_size(crate::theme::SMALL)
         .child(
             div()
                 .id(format!("proofread-file-change/{path}"))
@@ -3517,7 +3516,7 @@ impl ReviewDetail {
                 .gap_2()
                 .px_3()
                 .py_1()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child("A draft finding on the whole change is waiting")
                 .child(
@@ -3665,7 +3664,7 @@ impl ReviewDetail {
             .flex_1()
             .gap_2()
             .p_4()
-            .text_sm()
+            .text_base()
             .text_color(theme.muted_foreground)
             .child(div().text_color(theme.foreground).child(summary))
             .child(format!(

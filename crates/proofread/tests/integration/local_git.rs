@@ -1324,8 +1324,8 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
     });
     assert_eq!(
         minimum.height,
-        px(30. * 20.),
-        "the minimum window is 30 rem tall at the 20 px font"
+        px(35. * 20.),
+        "the minimum window is 35 rem tall at the 20 px font"
     );
     assert_eq!(
         minimum.width,

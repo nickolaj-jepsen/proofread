@@ -266,7 +266,7 @@ impl Proofread {
                 .py_1()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
         });

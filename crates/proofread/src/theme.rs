@@ -1,32 +1,86 @@
-//! Proofread's look: compact, neutral greys, one teal accent, light and dark
+//! Proofread's look, taken from the E boards of the layout canvas
+//! (`mockups/proofread.css`, variant E): compact, neutral greys with a faint
+//! green cast, one teal accent, Inter and JetBrains Mono, light and dark
 //! following the system.
 //!
 //! The colours live in `theme.json`, two themes in the Kit's own theme-file
 //! format, so no screen sets a colour of its own: every surface, border, text
-//! and state colour is read from the Kit's theme tokens. The same file carries
-//! the highlight tokens the Kit's syntax colouring resolves against (the Kit's
-//! `syntect` feature is on); a test keeps each token readable on every line fill.
+//! and state colour is read from the Kit's theme tokens, or from [`Look`] for
+//! the few surfaces the boards draw and the Kit has no token for (the panel
+//! behind the diff, a finding card's tint, a warning chip). The same file
+//! carries the highlight tokens the Kit's syntax colouring resolves against (the
+//! Kit's `syntect` feature is on); a test keeps each token readable on every
+//! line fill.
 //!
-//! The accent is a blue-leaning teal (hue near 195). The green of Reviewed and
-//! of added lines (`success`, hue near 140) is a true green, and the two are
-//! never used for each other's meaning: the accent marks the one default action
-//! and links, and every state that uses green also carries a word or symbol.
+//! The accent is the boards' teal. The green of Reviewed and of added lines
+//! (`success`) is a true green, and the two are never used for each other's
+//! meaning: the accent marks the one default action, links and the keyboard's
+//! focus, and every state that uses green also carries a word or symbol.
 
 use std::rc::Rc;
 
 use gpui_kit::component::{Theme, ThemeRegistry, try_parse_color};
-use gpui_kit::{App, Window, px};
+use gpui_kit::{App, Global, Hsla, Rems, Window, px};
 
 const THEMES: &str = include_str!("theme.json");
 const LIGHT: &str = "Proofread Light";
 const DARK: &str = "Proofread Dark";
 
 /// The base font size, which is the application's zoom axis: every rem-based
-/// size follows it. It keeps the smallest text (three quarters of a rem) at or
-/// above 11 px. It is set here and not in the theme file, because a theme file's
-/// font size is applied again on every light or dark change and would undo a
-/// zoom.
-pub(crate) const BASE_FONT_SIZE: f32 = 15.;
+/// size follows it. It is the boards' body text, so the Kit's controls (two
+/// rems high) are the boards' 24 px rows and buttons. It is set here and not in
+/// the theme file, because a theme file's font size is applied again on every
+/// light or dark change and would undo a zoom.
+pub(crate) const BASE_FONT_SIZE: f32 = 12.;
+
+/// Small text: labels, counts, states and secondary lines, the boards' 11 px.
+/// Proofread's screens use it where the Kit's scale would give three quarters
+/// of a rem (9 px), which is below the 11 px floor.
+pub(crate) const SMALL: Rems = Rems(11. / 12.);
+
+/// A heading's text: the review's title and a panel's heading, the boards'
+/// 14 px.
+pub(crate) const TITLE: Rems = Rems(14. / 12.);
+
+/// The surfaces the boards draw that the Kit has no token for, read from the
+/// `proofread` section of the current theme in `theme.json`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Look {
+    /// Behind the diff's file cards and on bars: a step off the background.
+    pub panel: Hsla,
+    /// A finding card's tint.
+    pub note: Hsla,
+    /// A warning chip's fill and its text.
+    pub warning_fill: Hsla,
+    pub warning_text: Hsla,
+}
+
+impl Global for Look {}
+
+/// The current theme's [`Look`].
+pub(crate) fn look(cx: &App) -> Look {
+    *cx.global::<Look>()
+}
+
+fn read_look(name: &str) -> Look {
+    let file: serde_json::Value = serde_json::from_str(THEMES).expect("theme.json is JSON");
+    let theme = file["themes"]
+        .as_array()
+        .and_then(|themes| themes.iter().find(|theme| theme["name"] == name))
+        .expect("the theme is in theme.json");
+    let colour = |key: &str| {
+        theme["proofread"][key]
+            .as_str()
+            .and_then(|value| try_parse_color(value).ok())
+            .unwrap_or_else(|| panic!("theme.json: {name} names proofread.{key}"))
+    };
+    Look {
+        panel: colour("panel"),
+        note: colour("note"),
+        warning_fill: colour("warning_fill"),
+        warning_text: colour("warning_text"),
+    }
+}
 
 /// Install the themes, make them the light and dark pair, and apply the one
 /// the system is showing.
@@ -50,7 +104,8 @@ pub(crate) fn install(cx: &mut App) {
     restore_selection_fill(cx);
 }
 
-/// Give the selected row back the fill the theme file names.
+/// Give the selected row back the fill the theme file names, and make the
+/// current theme's [`Look`] the one screens read.
 ///
 /// The Kit keeps a list's selected fill to a fifth of its colour whenever a
 /// theme is applied, so a fill chosen to read on the sidebar and the list
@@ -58,6 +113,12 @@ pub(crate) fn install(cx: &mut App) {
 /// in dark. Every row Proofread draws selected reads the token, so the file's
 /// own colour is put back after each change.
 fn restore_selection_fill(cx: &mut App) {
+    let name = if Theme::global(cx).is_dark() {
+        DARK
+    } else {
+        LIGHT
+    };
+    cx.set_global(read_look(name));
     Theme::update(cx, |theme| {
         let config = if theme.is_dark() {
             Rc::clone(&theme.dark_theme)
@@ -76,10 +137,15 @@ fn restore_selection_fill(cx: &mut App) {
 }
 
 /// The border colour of an outline that is always reserved and shows only while
-/// `has_keyboard`: the focus ring, or clear, so focusing never shifts content.
+/// `has_keyboard`: the accent, or clear, so focusing never shifts content.
+///
+/// The accent and not the theme's `ring`: the Kit draws a control's ring at half
+/// opacity, so `ring` is kept near black (near white in dark) to stay at 3:1
+/// there, and a region drawn whole in it reads as a heavy frame. The accent at
+/// full strength keeps 3:1 on every surface and is the boards' teal.
 pub(crate) fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla {
     if has_keyboard {
-        theme.ring
+        theme.primary
     } else {
         gpui_kit::transparent_black()
     }

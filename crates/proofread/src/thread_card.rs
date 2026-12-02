@@ -195,7 +195,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(exact.clone()).build(window, cx)
                     })
@@ -271,7 +271,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
             .role(if alert { Role::Alert } else { Role::Status })
             .test_support()
             .aria_label(words.clone())
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(if alert {
                 theme.danger
             } else {
@@ -294,7 +294,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
                 .role(Role::Label)
                 .test_support()
                 .aria_label(said.clone())
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(said)
         });
@@ -332,7 +332,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
                     })
                     .min_w_0()
                     .line_clamp(2)
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.warning)
                     .child(notice),
             )
@@ -387,7 +387,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
                 .role(Role::Status)
                 .test_support()
                 .aria_label(said.clone())
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(said)
         });
@@ -401,7 +401,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
             .aria_label(words.clone())
             .min_w_0()
             .whitespace_normal()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(theme.muted_foreground)
             .child(words)
     });
@@ -418,24 +418,30 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
         .gap_2()
         .w_full()
         .min_w_0()
-        .text_sm()
+        .text_base()
         .text_color(theme.foreground)
-        // The rule down the left edge is the form of a thread, not a mark of
-        // selection: the selected thread has the list's selected fill.
-        .border_l_2()
-        .border_color(theme.muted_foreground)
-        .when(shown.selected, |this| this.bg(theme.list_active))
-        .pl_3()
+        // In the diff a thread sits on the background, between the diff's
+        // own rules, where a finding is tinted: the boards tell the two apart by
+        // that and by their words. It fills the diff's frame around it (the
+        // Kit pads an annotation by three quarters of a rem). The selected
+        // thread has the list's selected fill.
+        .when(frame == Frame::InDiff, |this| {
+            this.mx(gpui_kit::rems(-0.75))
+                .my(gpui_kit::rems(-0.75))
+                .px_3()
+                .py_2()
+                .bg(theme.background)
+        })
         .when(frame == Frame::Column, |this| {
             this.mx_2()
                 .my_1()
                 .py_2()
-                .pr_2()
+                .px_2()
                 .border_1()
-                .border_l_2()
                 .border_color(theme.border)
                 .rounded(theme.radius)
         })
+        .when(shown.selected, |this| this.bg(theme.list_active))
         .on_click(move |_: &ClickEvent, window, cx| select(&thread, window, cx))
         .child(
             div()
@@ -451,7 +457,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
                         .aria_label(heading_words.clone())
                         .flex_1()
                         .min_w_0()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .font_medium()
                         .text_color(theme.muted_foreground)
                         .child(heading_words),
@@ -491,34 +497,33 @@ fn reply_area(
             .aria_label(text.clone())
             .min_w_0()
             .whitespace_normal()
-            .text_sm()
+            .text_base()
             .child(text)
     };
-    let content =
-        match &reply.stage {
-            ReplyStage::Working(words) => div()
-                .id("proofread-reply-working")
-                .role(Role::Status)
-                .test_support()
-                .aria_label(words.clone())
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(words.clone())
-                .into_any_element(),
-            ReplyStage::Confirm(confirmation) => {
-                let (back, post) = (handlers.back.clone(), handlers.post.clone());
-                let (back_thread, post_thread) = (thread.clone(), thread.clone());
-                let (key_back_thread, key_post_thread) = (thread.clone(), thread.clone());
-                let (key_back, key_post) = (handlers.back.clone(), handlers.post.clone());
-                let account = if confirmation.account.is_empty() {
-                    "Posted as: the account connected on this device".to_owned()
-                } else {
-                    format!(
-                        "Posted as: {} (the account connected on this device)",
-                        confirmation.account
-                    )
-                };
-                div()
+    let content = match &reply.stage {
+        ReplyStage::Working(words) => div()
+            .id("proofread-reply-working")
+            .role(Role::Status)
+            .test_support()
+            .aria_label(words.clone())
+            .text_base()
+            .text_color(theme.muted_foreground)
+            .child(words.clone())
+            .into_any_element(),
+        ReplyStage::Confirm(confirmation) => {
+            let (back, post) = (handlers.back.clone(), handlers.post.clone());
+            let (back_thread, post_thread) = (thread.clone(), thread.clone());
+            let (key_back_thread, key_post_thread) = (thread.clone(), thread.clone());
+            let (key_back, key_post) = (handlers.back.clone(), handlers.post.clone());
+            let account = if confirmation.account.is_empty() {
+                "Posted as: the account connected on this device".to_owned()
+            } else {
+                format!(
+                    "Posted as: {} (the account connected on this device)",
+                    confirmation.account
+                )
+            };
+            div()
                 .id("proofread-reply-confirmation")
                 .role(Role::Group)
                 .test_support()
@@ -546,12 +551,17 @@ fn reply_area(
                 .flex_col()
                 .gap_2()
                 .min_w_0()
-                .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-                    "Nothing has been sent yet. Posting is public to the pull request's \
+                .child(
+                    div()
+                        .text_size(crate::theme::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "Nothing has been sent yet. Posting is public to the pull request's \
                      participants. {} posts · {} goes back and keeps your text.",
-                    key_text(&crate::PostReply, cx).unwrap_or_default(),
-                    key_text(&crate::BackToReply, cx).unwrap_or_default(),
-                )))
+                            key_text(&crate::PostReply, cx).unwrap_or_default(),
+                            key_text(&crate::BackToReply, cx).unwrap_or_default(),
+                        )),
+                )
                 .child(line(
                     "proofread-reply-confirm-destination",
                     format!("Posting to {provider}: {}", reply.destination),
@@ -564,7 +574,7 @@ fn reply_area(
                         .aria_label(warning.clone())
                         .min_w_0()
                         .whitespace_normal()
-                        .text_sm()
+                        .text_base()
                         .font_medium()
                         .text_color(theme.warning)
                         .child(warning)
@@ -576,7 +586,7 @@ fn reply_area(
                 ))
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child("Exact text of your reply:"),
                 )
@@ -634,17 +644,17 @@ fn reply_area(
                         ),
                 )
                 .into_any_element()
-            }
-            ReplyStage::Writing { problem } => {
-                let (review, close, connect) = (
-                    handlers.review.clone(),
-                    handlers.close.clone(),
-                    handlers.connect.clone(),
-                );
-                let (review_thread, close_thread, connect_thread) =
-                    (thread.clone(), thread.clone(), thread.clone());
-                let ctrl_enter = crate::keys::save_cap(cx);
-                div()
+        }
+        ReplyStage::Writing { problem } => {
+            let (review, close, connect) = (
+                handlers.review.clone(),
+                handlers.close.clone(),
+                handlers.connect.clone(),
+            );
+            let (review_thread, close_thread, connect_thread) =
+                (thread.clone(), thread.clone(), thread.clone());
+            let ctrl_enter = crate::keys::save_cap(cx);
+            div()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -658,7 +668,7 @@ fn reply_area(
                             "Reply in this thread on {provider}: {}",
                             reply.destination
                         ))
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .font_medium()
                         .child(format!("Replying on {provider}: {}", reply.destination)),
                 )
@@ -672,7 +682,7 @@ fn reply_area(
                              request's participants can read it, once you confirm. It is not a \
                              finding. Until then it is not sent."
                         ))
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(format!(
                             "Public on {provider} once you confirm, and not a finding. Until \
@@ -694,7 +704,7 @@ fn reply_area(
                                     "No {provider} account is connected, so this reply cannot be \
                                      posted yet. Your words are kept."
                                 ))
-                                .text_xs()
+                                .text_size(crate::theme::SMALL)
                                 .text_color(theme.warning)
                                 .child(format!(
                                     "No {provider} account is connected, so this reply cannot \
@@ -724,7 +734,7 @@ fn reply_area(
                         .role(Role::Alert)
                         .test_support()
                         .aria_label(problem.clone())
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.danger)
                         .child(problem)
                 }))
@@ -746,7 +756,7 @@ fn reply_area(
                                 ))
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
+                                .text_size(crate::theme::SMALL)
                                 .text_color(theme.muted_foreground)
                                 .child(format!(
                                     "{} shows what will be posted · {} closes and keeps your text",
@@ -781,8 +791,8 @@ fn reply_area(
                         ),
                 )
                 .into_any_element()
-            }
-        };
+        }
+    };
     let close = handlers.close.clone();
     let closing = reply.thread.clone();
     div()

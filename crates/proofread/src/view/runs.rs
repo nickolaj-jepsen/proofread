@@ -311,7 +311,7 @@ impl Proofread {
             .aria_label(text.clone())
             .min_w_0()
             .whitespace_normal()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(if muted {
                 theme.muted_foreground
             } else {
@@ -360,7 +360,7 @@ impl Proofread {
                             .role(Role::Heading)
                             .test_support()
                             .aria_label("Runs")
-                            .text_sm()
+                            .text_base()
                             .font_semibold()
                             .child("Runs"),
                     )
@@ -419,7 +419,7 @@ impl Proofread {
                                     .min_w_0()
                                     .flex_1()
                                     .whitespace_normal()
-                                    .text_sm()
+                                    .text_base()
                                     .child(row_text),
                             )
                             .child(inspect_button),
@@ -460,7 +460,7 @@ impl Proofread {
                                 .role(Role::Heading)
                                 .test_support()
                                 .aria_label(format!("Undo run {number} of {}?", run.title))
-                                .text_sm()
+                                .text_base()
                                 .font_semibold()
                                 .child(format!("Undo run {number} of {}?", run.title)),
                         )
@@ -605,7 +605,7 @@ impl Proofread {
                             .role(Role::Heading)
                             .test_support()
                             .aria_label(inspection.heading.clone())
-                            .text_sm()
+                            .text_base()
                             .font_semibold()
                             .child(inspection.heading.clone()),
                     );
@@ -673,18 +673,18 @@ impl Proofread {
                             .border_color(border)
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_base()
                                     .child(format!("{} {}", entry.symbol, entry.what)),
                             );
                         if let Some(wrote) = &entry.wrote {
                             item = item.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(crate::theme::SMALL)
                                     .text_color(muted)
                                     .child(format!("It wrote: \u{201c}{wrote}\u{201d}")),
                             );
                         }
-                        item = item.child(div().text_xs().child(now));
+                        item = item.child(div().text_size(crate::theme::SMALL).child(now));
                         content = content.child(item);
                     }
                     if !inspection.refused.is_empty() {

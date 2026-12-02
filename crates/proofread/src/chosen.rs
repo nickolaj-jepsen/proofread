@@ -1,12 +1,11 @@
-//! How a chosen option of a switch reads: a filled segment, never a faint tint.
+//! How a chosen option of a switch reads: filled with the text colour, its words
+//! in the background colour, as the boards draw a segmented switch.
 //!
 //! The Kit's selected style of an outline button is a shade lighter than its
-//! neighbours, which is too little to see at a glance. The chosen option is
-//! filled with the fill the theme names for a selected row, in a heavier weight,
-//! so the choice is not by a tint alone. It stays an outline button, whose
-//! border carries the keyboard's focus ring: a borderless filled button draws
-//! only a faint line inside itself, and a dark primary fill leaves the ring too
-//! little contrast.
+//! neighbours, which is too little to see at a glance. The chosen option stays
+//! an outline button, so the Kit draws the keyboard's ring around it as around
+//! its neighbours, and its words are heavier, so the choice is not by colour
+//! alone.
 
 use gpui_kit::Styled as _;
 use gpui_kit::base::Selectable as _;
@@ -20,8 +19,8 @@ pub(crate) fn chosen(button: Button, is_chosen: bool, theme: &Theme) -> Button {
         button
             .outline()
             .selected(true)
-            .bg(theme.list_active)
-            .text_color(theme.foreground)
+            .bg(theme.foreground)
+            .text_color(theme.background)
             .font_semibold()
     } else {
         button.outline().selected(false)

@@ -57,7 +57,7 @@ impl Proofread {
             .min_w_0()
             .flex_shrink_1()
             .truncate()
-            .text_base()
+            .text_size(crate::theme::TITLE)
             .font_semibold()
             .text_color(theme.foreground)
             .child(title);
@@ -97,7 +97,8 @@ impl Proofread {
             .aria_label("Review header")
             .flex_shrink_0()
             .flex()
-            .px_3()
+            .px(rems(10. / 12.))
+            .min_h(rems(40. / 12.))
             .py_1()
             .overflow_hidden()
             .border_b_1()
@@ -156,6 +157,21 @@ impl Proofread {
     }
 }
 
+/// A branch or revision name as the boards draw a ref: a bordered mono chip.
+pub(crate) fn ref_chip(name: &str, theme: &gpui_kit::component::Theme) -> gpui_kit::Div {
+    div()
+        .max_w(rems(12.))
+        .truncate()
+        .px(rems(7. / 12.))
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .font_family(theme.mono_font_family.clone())
+        .text_color(theme.foreground)
+        .child(name.to_owned())
+}
+
 /// How a forge review is named to a person: the repository and number the
 /// provider's id ends in ("octo/proofread#214"), without the plumbing before it.
 pub(super) fn forge_review_name(review: &ReviewMetadata) -> String {
@@ -204,7 +220,7 @@ pub(super) fn forge_header_identity(
                 .test_support()
                 .flex_shrink_0()
                 .aria_label(number.clone())
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(muted)
                 .child(number)
                 .into_any_element(),
@@ -213,16 +229,7 @@ pub(super) fn forge_header_identity(
     let target = pinned(review, "Base");
     let feature = pinned(review, "Head");
     if let (Some(feature), Some(target)) = (feature, target) {
-        let chip = |name: &str| {
-            div()
-                .max_w(rems(12.))
-                .truncate()
-                .px_1()
-                .rounded(theme.radius)
-                .bg(theme.muted)
-                .text_color(theme.foreground)
-                .child(name.to_owned())
-        };
+        let chip = |name: &str| ref_chip(name, theme);
         let text = format!("{} into {}", feature.name(), target.name());
         facts.push(
             div()
@@ -234,7 +241,7 @@ pub(super) fn forge_header_identity(
                 .flex_shrink_0()
                 .items_center()
                 .gap_1()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(muted)
                 .child(chip(feature.name()))
                 .child("into")
@@ -255,9 +262,16 @@ pub(super) fn forge_header_identity(
                     gpui_kit::component::tooltip::Tooltip::new(format!("Pinned head {full}"))
                         .build(window, cx)
                 })
-                .text_xs()
+                .flex()
+                .gap_1()
+                .text_size(crate::theme::SMALL)
                 .text_color(muted)
-                .child(format!("at {}", head.short_id()))
+                .child("at")
+                .child(
+                    div()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(head.short_id()),
+                )
                 .into_any_element(),
         );
     }
@@ -279,7 +293,7 @@ pub(super) fn forge_review_details(
             .aria_label(full)
             .min_w_0()
             .whitespace_normal()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(theme.muted_foreground)
             .child(shown)
     };

@@ -592,7 +592,7 @@ pub(crate) fn file_row(
                 .flex_shrink_0()
                 .w(rems(1.))
                 .text_center()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .font_semibold()
                 .text_color(theme.muted_foreground)
                 .child(entry.change.glyph),
@@ -615,7 +615,7 @@ pub(crate) fn file_row(
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis_middle()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .child(entry.name().to_owned()),
                 )
                 .when_some(note, |this, note| {
@@ -632,7 +632,7 @@ pub(crate) fn file_row(
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis_middle()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .text_color(theme.muted_foreground)
                             .child(note),
                     )
@@ -665,7 +665,7 @@ pub(crate) fn file_row(
                     .test_support()
                     .aria_label(name)
                     .flex_shrink_0()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.primary)
                     .child(text),
             )
@@ -689,7 +689,7 @@ pub(crate) fn file_row(
                             "You had reviewed it and it needs another look: {why}"
                         ))
                         .flex_shrink_0()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.primary)
                         .child("Needs another look"),
                 )
@@ -726,7 +726,7 @@ pub(crate) fn group_heading(first: &FileId, directory: &str, cx: &App) -> AnyEle
         .px_3()
         .pb_0p5()
         .min_w_0()
-        .text_xs()
+        .text_size(crate::theme::SMALL)
         .font_medium()
         .text_color(theme.muted_foreground)
         .child(
@@ -800,7 +800,7 @@ fn coverage_cell(
         .w(rems(1.))
         .h(rems(1.))
         .text_center()
-        .text_xs();
+        .text_size(crate::theme::SMALL);
     match lane {
         None => cell.into_any_element(),
         Some(lane) => cell

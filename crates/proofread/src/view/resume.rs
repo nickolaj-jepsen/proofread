@@ -611,7 +611,7 @@ impl Proofread {
                         .flex_shrink_0()
                         .px_3()
                         .py_2()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(text)
                         .into_any_element(),
@@ -665,7 +665,7 @@ impl Proofread {
                 .py_2()
                 .border_b_1()
                 .border_color(theme.border)
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.danger)
                 .child(div().min_w_0().whitespace_normal().child(text))
                 .child(buttons)

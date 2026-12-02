@@ -26,7 +26,7 @@ pub(super) fn busy_line(
         .items_center()
         .gap_2()
         .min_w_0()
-        .text_xs()
+        .text_size(crate::theme::SMALL)
         .text_color(cx.theme().muted_foreground)
         .whitespace_normal()
         .child(Spinner::new().xsmall())

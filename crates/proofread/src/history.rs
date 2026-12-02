@@ -28,7 +28,8 @@ use crate::review_source::{ComparisonRow, ReviewHeader, ReviewSection};
 ///
 /// The virtualized list is told this height for every row, so the row itself is
 /// given the same definite height: measured and declared geometry cannot drift.
-pub(crate) const ROW_HEIGHT_REMS: f32 = 2.5;
+/// It is the boards' 44 px row: the subject over its refs, author, age and id.
+pub(crate) const ROW_HEIGHT_REMS: f32 = 44. / 12.;
 
 /// The width one graph lane occupies, in rems.
 const LANE_WIDTH_REMS: f32 = 0.8;
@@ -76,14 +77,14 @@ fn comparison_row(
             div()
                 .min_w_0()
                 .truncate()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .child(row.title.clone()),
         )
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(row.secondary.clone()),
         )
@@ -120,7 +121,7 @@ fn review_header(key: &str, header: &ReviewHeader, cx: &App) -> AnyElement {
                 .aria_label(header.title.clone())
                 .min_w_0()
                 .truncate()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .font_medium()
                 .child(header.title.clone()),
         )
@@ -131,7 +132,7 @@ fn review_header(key: &str, header: &ReviewHeader, cx: &App) -> AnyElement {
                 .aria_label(format!("{} — {}", header.id, header.context))
                 .min_w_0()
                 .truncate()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(format!("{} · {}", header.id, header.context)),
         )
@@ -333,7 +334,7 @@ pub(crate) fn commit_row(
                 .rounded(theme.radius * 0.5)
                 .border_1()
                 .border_color(theme.border)
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(display)
                 .into_any_element()
@@ -394,7 +395,7 @@ pub(crate) fn commit_row(
                         .aria_label(entry.subject().to_owned())
                         .min_w_0()
                         .truncate()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .child(entry.subject().to_owned()),
                 )
                 .child(
@@ -424,7 +425,7 @@ pub(crate) fn commit_row(
                                 .aria_label(meta.clone())
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
+                                .text_size(crate::theme::SMALL)
                                 .text_color(theme.muted_foreground)
                                 .child(meta),
                         ),

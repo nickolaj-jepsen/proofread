@@ -443,7 +443,7 @@ impl Proofread {
                     .aria_label(EMPTY)
                     .px_3()
                     .py_2()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .whitespace_normal()
                     .child(EMPTY),
@@ -585,7 +585,7 @@ impl Proofread {
             .py_1()
             .border_t_1()
             .border_color(theme.border)
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(theme.muted_foreground)
             .child(
                 div()
@@ -726,7 +726,7 @@ impl Proofread {
             .gap_0p5()
             .px_3()
             .py_1()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .hover(|style| style.bg(theme.list_hover))
             .on_click(go)
             .child(
@@ -795,7 +795,7 @@ impl Proofread {
             .gap_1()
             .px_3()
             .pb_1()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .children(notes.into_iter().enumerate().map(|(at, note)| {
                 div()
                     .id(gpui_kit::ElementId::Name(

@@ -101,6 +101,7 @@ pub(crate) use commands::open_palette_in_active_window;
 use discussion::DiscussionState;
 use open_review::OpenReview;
 use pull_request::AccountDialog;
+pub(crate) use review_header::ref_chip;
 use sidebar::SidebarState;
 use switcher::ReviewsState;
 
@@ -3036,24 +3037,26 @@ impl Proofread {
                     .role(Role::Status)
                     .test_support()
                     .aria_label(name.clone())
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(name)
                     .into_any_element();
             };
             summary.repository_name()
         };
+        // The repository is the title bar's first control, as the boards draw
+        // it: its name with a caret.
         div()
             .flex()
             .items_center()
             .gap_1()
             .min_w_0()
-            .text_xs()
-            .text_color(theme.muted_foreground)
             .child(
                 Button::new("proofread-repository-chooser")
-                    .xsmall()
+                    .small()
                     .ghost()
+                    .font_semibold()
+                    .dropdown_caret(true)
                     .flex_shrink(3.)
                     // Never squeezed out of the band: long names truncate, the
                     // control keeps a usable width.
@@ -3478,14 +3481,14 @@ impl Proofread {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .text_sm()
+                            .text_base()
                             .when(active, |this| this.text_color(cx.theme().primary))
                             .child(div().flex_1().min_w_0().child(label.clone()).when_some(
                                 hint.clone(),
                                 |this, hint| {
                                     this.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(crate::theme::SMALL)
                                             .text_color(cx.theme().muted_foreground)
                                             .child(hint),
                                     )
@@ -3603,7 +3606,7 @@ impl Proofread {
                             .role(Role::Status)
                             .test_support()
                             .aria_label(message.clone())
-                            .text_sm()
+                            .text_base()
                             .text_color(cx.theme().muted_foreground)
                             .child(message)
                     })
@@ -3637,7 +3640,7 @@ impl Proofread {
                         .role(Role::Status)
                         .test_support()
                         .aria_label(reason)
-                        .text_sm()
+                        .text_base()
                         .child(reason),
                 );
             }
@@ -3661,7 +3664,7 @@ impl Proofread {
                 })
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(cx.theme().muted_foreground)
                         .child(
                             "Enter opens the highlighted repository, or the path you typed. \
@@ -3680,7 +3683,7 @@ impl Proofread {
                         .role(Role::Alert)
                         .test_support()
                         .aria_label(problem.clone())
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(cx.theme().danger)
                         .child(problem),
                 );
@@ -3711,7 +3714,7 @@ impl Proofread {
                     .role(Role::Status)
                     .test_support()
                     .aria_label(problem.to_owned())
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(problem.to_owned()),
             );
@@ -3725,7 +3728,7 @@ impl Proofread {
                     .role(Role::Status)
                     .test_support()
                     .aria_label(line.clone())
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(line),
             );
@@ -3882,7 +3885,8 @@ impl Proofread {
             .id("proofread-titlebar")
             .test_support()
             .flex_shrink_0()
-            .h_10()
+            // The boards' 36 px bar.
+            .h(rems(3.))
             .px_3()
             .flex()
             .items_center()
@@ -3898,13 +3902,16 @@ impl Proofread {
                         .role(Role::Heading)
                         .test_support()
                         .aria_label(APP_NAME)
-                        .text_sm()
+                        .text_base()
                         .font_semibold()
                         .text_color(theme.foreground)
                         .child(APP_NAME),
                 )
             })
             .when_some(local_context, |this, context| this.child(context))
+            // The review switcher sits beside the repository, as the boards
+            // draw it: what is open, then what it belongs to.
+            .children(switcher)
             .when(!is_local && !in_forge_review, |this| {
                 this.child(
                     div()
@@ -3912,7 +3919,7 @@ impl Proofread {
                         .role(Role::Status)
                         .test_support()
                         .aria_label(context.to_owned())
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(context.to_owned()),
                 )
@@ -3924,7 +3931,7 @@ impl Proofread {
                         .role(Role::Status)
                         .test_support()
                         .aria_label(STATE_UNAVAILABLE_NOTICE)
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.danger)
                         .min_w_0()
                         .overflow_hidden()
@@ -3939,15 +3946,12 @@ impl Proofread {
                         .role(Role::Label)
                         .test_support()
                         .aria_label(label)
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(label),
                 )
             })
-            // The room between the repository and the commands is the review
-            // switcher's.
             .child(div().flex_1().min_w_0())
-            .children(switcher)
             .child(commands)
     }
 
@@ -4291,7 +4295,7 @@ impl Proofread {
                                     .role(Role::Alert)
                                     .test_support()
                                     .aria_label(notice.clone())
-                                    .text_xs()
+                                    .text_size(crate::theme::SMALL)
                                     .text_color(theme.danger)
                                     .child(notice),
                             )
@@ -4303,7 +4307,7 @@ impl Proofread {
                                     .role(Role::Status)
                                     .test_support()
                                     .aria_label(format!("Checking out {branch}…"))
-                                    .text_xs()
+                                    .text_size(crate::theme::SMALL)
                                     .text_color(theme.muted_foreground)
                                     .child(format!("Checking out {branch}…")),
                             )
@@ -4315,7 +4319,7 @@ impl Proofread {
                                     .role(Role::Alert)
                                     .test_support()
                                     .aria_label(notice.clone())
-                                    .text_xs()
+                                    .text_size(crate::theme::SMALL)
                                     .text_color(theme.danger)
                                     .child(notice),
                             )
@@ -4775,7 +4779,7 @@ impl Proofread {
                     .gap_2()
                     .min_w_0()
                     .truncate()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(
                         div()
@@ -4806,7 +4810,7 @@ impl Proofread {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(metadata.subject().to_owned())
-                    .text_sm()
+                    .text_base()
                     .font_medium()
                     .text_color(theme.foreground)
                     .child(metadata.subject().to_owned()),
@@ -4826,7 +4830,7 @@ impl Proofread {
                             .max_h_12()
                             .overflow_y_scrollbar()
                             .whitespace_normal()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .text_color(theme.muted_foreground)
                             .child(metadata.body().to_owned()),
                     ),
@@ -4838,7 +4842,7 @@ impl Proofread {
                     .test_support()
                     .aria_label(target.clone())
                     .truncate()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(target),
             )
@@ -5250,7 +5254,7 @@ fn render_forge_metadata(
                             .flex_1()
                             .flex_basis(px(0.))
                             .line_clamp(2)
-                            .text_sm()
+                            .text_base()
                             .font_medium()
                             .text_color(theme.foreground)
                             .child(title),
@@ -5277,7 +5281,7 @@ fn render_forge_metadata(
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .text_color(theme.muted_foreground)
                             .child(target),
                     )
@@ -5315,7 +5319,7 @@ fn render_forge_metadata(
                     .role(Role::Alert)
                     .test_support()
                     .aria_label(problem.clone())
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.danger)
                     .child(problem),
             )
@@ -5329,7 +5333,7 @@ fn render_forge_metadata(
                     .role(Role::Status)
                     .test_support()
                     .aria_label(note.clone())
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(note),
             )
@@ -5341,7 +5345,7 @@ fn render_forge_metadata(
                     .role(Role::Status)
                     .test_support()
                     .aria_label(MODES_UNKNOWN)
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(MODES_UNKNOWN),
             )
@@ -5363,7 +5367,7 @@ fn render_forge_metadata(
                             .max_h(rems(9.))
                             .overflow_y_scrollbar()
                             .whitespace_normal()
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .text_color(theme.foreground)
                             .child(review.description().to_owned()),
                     ),
@@ -5424,7 +5428,7 @@ fn history_message(
         .min_w_0()
         .gap_2()
         .p_3()
-        .text_xs()
+        .text_size(crate::theme::SMALL)
         .text_color(if alert {
             theme.danger
         } else {
@@ -5480,7 +5484,11 @@ fn render_pane(
     cx: &App,
 ) -> impl gpui_kit::StatefulInteractiveElement + IntoElement {
     let theme = cx.theme();
-    let has_keyboard = spec.focus.contains_focused(window, cx)
+    // Shown while the keyboard is in use, as a browser shows focus-visible: a
+    // region chosen with the pointer, or holding focus from start-up, is not
+    // outlined until a key is pressed.
+    let has_keyboard = window.last_input_was_keyboard()
+        && spec.focus.contains_focused(window, cx)
         && !spec
             .inner
             .is_some_and(|inner| inner.contains_focused(window, cx));
@@ -5491,7 +5499,7 @@ fn render_pane(
         .track_focus(spec.focus)
         .tab_stop(true)
         // The pane that has the keyboard wears an inset outline in the
-        // focus-ring colour. The border is always reserved (clear
+        // accent. The border is always reserved (clear
         // at rest), so focusing never shifts content, and being inside the
         // pane's own box no clipping ancestor can cut it off. Anything inside
         // the pane holding the keyboard (the diff's body, a button) means the
@@ -5521,7 +5529,7 @@ fn render_pane(
                     .border_b_1()
                     .border_color(theme.border)
                     .font_family(theme.font_family.clone())
-                    .text_sm()
+                    .text_base()
                     .font_medium()
                     .text_color(theme.muted_foreground)
                     .map(|this| match spec.heading {
@@ -5648,7 +5656,7 @@ fn render_commit_metadata(
                     .test_support()
                     .aria_label(body.clone())
                     .whitespace_normal()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(body.clone()),
             )
@@ -5667,7 +5675,7 @@ fn render_commit_metadata(
                     .test_support()
                     .aria_label(body.clone())
                     .whitespace_normal()
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(body.clone()),
             )
@@ -5706,7 +5714,7 @@ fn render_commit_metadata(
                         .min_w_0()
                         .flex_shrink_1()
                         .aria_label(metadata.subject().to_owned())
-                        .text_sm()
+                        .text_base()
                         .font_medium()
                         .text_color(theme.foreground)
                         .child(metadata.subject().to_owned()),
@@ -5716,7 +5724,7 @@ fn render_commit_metadata(
                         .id("proofread-commit-id")
                         .test_support()
                         .flex_shrink_0()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .aria_label(metadata.short_id().to_owned())
                         .child(metadata.short_id().to_owned()),
@@ -5741,7 +5749,7 @@ fn render_commit_metadata(
                             .test_support()
                             .flex_shrink_0()
                             .aria_label("Copied the commit id")
-                            .text_xs()
+                            .text_size(crate::theme::SMALL)
                             .text_color(theme.muted_foreground)
                             .child("Copied"),
                     )
@@ -5772,7 +5780,7 @@ fn render_commit_metadata(
                 .flex_shrink_0()
                 .min_w_0()
                 .truncate()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .aria_label(format!(
                     "{} · {}",
@@ -5796,7 +5804,7 @@ fn render_commit_metadata(
             .flex_shrink_0()
             .aria_label(target.clone())
             .truncate()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(theme.muted_foreground)
             .child(target),
     );
@@ -5826,7 +5834,7 @@ fn render_change_totals(totals: ChangeTotals, cx: &mut Context<Proofread>) -> An
         .items_center()
         .gap_3()
         .min_w_0()
-        .text_xs()
+        .text_size(crate::theme::SMALL)
         .child(div().text_color(theme.muted_foreground).child(format!(
             "{} file{}",
             totals.files,
@@ -5897,7 +5905,7 @@ fn render_parent_choices(
         .items_center()
         .gap_2()
         .min_w_0()
-        .text_xs()
+        .text_size(crate::theme::SMALL)
         .text_color(theme.muted_foreground)
         .child(div().flex_shrink_0().child("Compare with"))
         .child(

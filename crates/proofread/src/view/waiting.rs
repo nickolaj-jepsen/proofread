@@ -346,7 +346,7 @@ impl Proofread {
             .px_3()
             .pt_3()
             .pb_1()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .font_medium()
             .text_color(theme.muted_foreground)
             .child(

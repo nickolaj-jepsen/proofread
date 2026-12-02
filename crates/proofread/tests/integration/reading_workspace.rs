@@ -1701,15 +1701,14 @@ fn the_keys_are_shown_on_the_controls_they_belong_to_and_no_line_of_hints_remain
                 "{gone}: the permanent line of key hints is gone"
             );
         }
-        assert_eq!(
-            label_of(window, "proofread-files-view-key").as_deref(),
-            Some("Key: O"),
-            "the switch between Continuous and Single file shows its key"
+        assert!(
+            label_of(window, "proofread-files-view").is_some_and(|name| name.ends_with("· Key: O")),
+            "the switch between Continuous and Single file names its key"
         );
-        assert_eq!(
-            label_of(window, "proofread-diff-layout-key").as_deref(),
-            Some("Key: V"),
-            "the switch between Unified and Split shows its key"
+        assert!(
+            label_of(window, "proofread-diff-layout")
+                .is_some_and(|name| name.ends_with("· Key: V")),
+            "the switch between Unified and Split names its key"
         );
         // `?` no longer opens a line of hints.
         window.press("escape", cx);
@@ -2188,7 +2187,9 @@ mod painted {
                 && quad.border_color.a >= 0.4
                 && (0..4).all(|side| near(outer[side], want[side]))
             {
-                let backdrop = backdrop_before(&quads, index, want, scale);
+                // What the outline is drawn over: for a ring outside the
+                // element that is the surface around it, not the element's fill.
+                let backdrop = backdrop_before(&quads, index, outer, scale);
                 outlines.push(Outline {
                     thickness,
                     color: over(quad.border_color, backdrop),
@@ -2248,9 +2249,18 @@ fn the_region_that_has_the_keyboard_is_outlined_and_the_outline_moves_with_it(
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-list-column-header", cx);
         window.render_frame(cx);
+        // Chosen with the pointer, the list is not outlined: the outline shows
+        // the keyboard in use, as focus-visible does.
+        assert!(
+            focus_outline_of(window, "proofread-list-column").is_none(),
+            "the file list chosen with the pointer is not outlined"
+        );
+        window.press("down", cx);
+        window.press("up", cx);
+        window.render_frame(cx);
         assert!(
             focus_outline_of(window, "proofread-list-column").is_some(),
-            "the file list with the keyboard is outlined"
+            "the file list with the keyboard in use is outlined"
         );
         assert!(
             focus_outline_of(window, "proofread-main-area").is_none(),

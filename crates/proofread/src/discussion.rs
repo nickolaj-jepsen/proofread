@@ -329,7 +329,7 @@ pub(crate) fn conversation_row(item: &ConversationItem, index: usize, cx: &App) 
         .py_1()
         .border_b_1()
         .border_color(theme.border)
-        .text_xs()
+        .text_size(crate::theme::SMALL)
         .child(
             div()
                 .flex()

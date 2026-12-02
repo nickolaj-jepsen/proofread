@@ -161,6 +161,9 @@ fn a_command_that_cannot_run_now_is_listed_with_the_reason_and_does_not_run(
         window.render_frame(cx);
         window.press("ctrl-k", cx);
         window.render_frame(cx);
+        // Narrowed to it, as a reviewer finds it among the review's commands.
+        window.input("sample", cx);
+        window.render_frame(cx);
         assert_eq!(
             window.find("proofread-command/open-sample").label(),
             Some("Open sample review · Unavailable: The sample review is already open.")

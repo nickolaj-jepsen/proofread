@@ -646,7 +646,7 @@ fn a_plugin_stays_subordinate_at_the_minimum_window_with_a_sample_comparison(
         proofread::min_window_size(cx)
     });
     assert_eq!(zoomed_minimum.width, gpui_kit::px(1000.));
-    assert_eq!(zoomed_minimum.height, gpui_kit::px(600.));
+    assert_eq!(zoomed_minimum.height, gpui_kit::px(700.));
     assert_minimum_coexistence(cx, handle, FIRST_FILE_LINE);
 }
 

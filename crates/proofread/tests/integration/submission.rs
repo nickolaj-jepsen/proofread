@@ -3773,7 +3773,7 @@ mod history {
         assert_eq!(records(&environment).len(), 5);
         cx.simulate_window_resize(
             handle,
-            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(600.)),
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(480.)),
         );
         // With the panel opened as usual, the history is below the fold.
         begin_submission(cx, handle);
@@ -3968,9 +3968,14 @@ mod narrow_panel {
         for _ in 0..12 {
             let seen = cx
                 .update_window(handle, |_, window, _| {
+                    // Whole inside the scrolling body, not under the panel's foot.
+                    let body = window.find("proofread-finish-body").bounds();
                     window
                         .try_find("proofread-finish-tick/finding-1")
-                        .is_some_and(|tick| tick.visible())
+                        .is_some_and(|tick| {
+                            let tick = tick.bounds();
+                            tick.top() >= body.top() && tick.bottom() <= body.bottom()
+                        })
                 })
                 .expect("look for the tick");
             if seen {

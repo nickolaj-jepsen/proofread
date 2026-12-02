@@ -152,7 +152,7 @@ impl Proofread {
                         "Proofread keeps this token and sends it only to {destination}. \
                          The {title} plugin never receives it."
                     ))
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
                         "Proofread keeps this token and sends it only to {destination}. \
@@ -171,7 +171,7 @@ impl Proofread {
                     .role(Role::Alert)
                     .test_support()
                     .aria_label(problem.clone())
-                    .text_xs()
+                    .text_size(crate::theme::SMALL)
                     .text_color(cx.theme().danger)
                     .child(problem.clone()),
             );
@@ -385,7 +385,7 @@ impl Proofread {
             .min_w_0()
             .gap_2()
             .p_3()
-            .text_xs()
+            .text_size(crate::theme::SMALL)
             .text_color(theme.danger)
             .child(div().min_w_0().whitespace_normal().child(text))
             .child(buttons);

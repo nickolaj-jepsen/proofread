@@ -101,7 +101,7 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(if alert {
                     theme.danger
                 } else {
@@ -128,7 +128,7 @@ impl Proofread {
                     .role(Role::Heading)
                     .test_support()
                     .aria_label(heading.clone())
-                    .text_sm()
+                    .text_base()
                     .font_medium()
                     .child(heading),
             )
@@ -150,7 +150,7 @@ impl Proofread {
                     .role(Role::Status)
                     .test_support()
                     .aria_label("Nothing was sent from this review yet.")
-                    .text_sm()
+                    .text_base()
                     .child("Nothing was sent from this review yet."),
             );
         }
@@ -173,9 +173,9 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_sm()
+                .text_base()
                 .when(strong, |this| this.font_medium())
-                .when(!strong, |this| this.text_xs())
+                .when(!strong, |this| this.text_size(crate::theme::SMALL))
                 .text_color(if warn {
                     theme.warning
                 } else if strong {

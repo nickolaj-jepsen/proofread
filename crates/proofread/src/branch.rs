@@ -124,7 +124,7 @@ fn fact(
         .test_support()
         .flex_shrink_0()
         .aria_label(text.clone())
-        .text_xs()
+        .text_size(crate::theme::SMALL)
         .text_color(cx.theme().muted_foreground)
         .child(text)
         .into_any_element()
@@ -145,7 +145,7 @@ pub(crate) fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>)
                 .test_support()
                 .aria_label("The feature has no commits of its own.")
                 .py_1()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child("The feature has no commits of its own."),
         );
@@ -169,7 +169,7 @@ pub(crate) fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>)
                 .px_1()
                 .min_w_0()
                 .truncate()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.foreground)
                 .hover(|style| style.bg(theme.list_hover))
                 .tooltip(|window, cx| {
@@ -190,7 +190,7 @@ pub(crate) fn commit_list(ready: &BranchComparison, cx: &mut Context<Proofread>)
                 .test_support()
                 .aria_label("Older commits are not listed.")
                 .py_1()
-                .text_xs()
+                .text_size(crate::theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child("Older commits are not listed."),
         );
@@ -214,35 +214,69 @@ pub(crate) fn header_identity(
 ) -> (String, Vec<AnyElement>) {
     let request = review.request();
     let title = format!("{} into {}", request.head().name(), request.base().name());
+    // Drawn as the boards draw a pull request's branches: the feature chip
+    // "into" the target chip, then the feature's head. Each named fact keeps
+    // its words for assistive technology and its whole id in a tooltip.
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let named = |id: &'static str, words: String, full: String, chip: &str| {
+        div()
+            .id(id)
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+            })
+            .role(Role::Label)
+            .test_support()
+            .flex_shrink_0()
+            .aria_label(words)
+            .text_size(crate::theme::SMALL)
+            .child(crate::view::ref_chip(chip, theme))
+            .into_any_element()
+    };
+    let word = |text: String| {
+        div()
+            .flex_shrink_0()
+            .text_size(crate::theme::SMALL)
+            .text_color(muted)
+            .child(text)
+            .into_any_element()
+    };
+    let at = div()
+        .flex()
+        .flex_shrink_0()
+        .gap_1()
+        .text_size(crate::theme::SMALL)
+        .text_color(muted)
+        .child("at")
+        .child(
+            div()
+                .font_family(theme.mono_font_family.clone())
+                .child(request.head().short_id()),
+        )
+        .into_any_element();
     let facts = vec![
-        fact(
-            "proofread-branch-target",
-            format!(
-                "Target {} · {}",
-                request.base().name(),
-                request.base().short_id()
-            ),
-            Some(format!(
-                "Target {}: {}",
-                request.base().name(),
-                request.base().id()
-            )),
-            cx,
-        ),
-        fact(
+        named(
             "proofread-branch-feature",
             format!(
                 "Feature {} · {}",
                 request.head().name(),
                 request.head().short_id()
             ),
-            Some(format!(
-                "Feature {}: {}",
-                request.head().name(),
-                request.head().id()
-            )),
-            cx,
+            format!("Feature {}: {}", request.head().name(), request.head().id()),
+            request.head().name(),
         ),
+        word("into".to_owned()),
+        named(
+            "proofread-branch-target",
+            format!(
+                "Target {} · {}",
+                request.base().name(),
+                request.base().short_id()
+            ),
+            format!("Target {}: {}", request.base().name(), request.base().id()),
+            request.base().name(),
+        ),
+        at,
     ];
     (title, facts)
 }
@@ -405,7 +439,7 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                             })
                         })
                         .truncate()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(target_line),
                 )
@@ -419,7 +453,7 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_xs()
+                        .text_size(crate::theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(div().flex_shrink_0().child("Changes from"))
                         .child(

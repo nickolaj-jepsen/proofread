@@ -899,7 +899,7 @@ fn the_forge_source_controls_stay_usable_at_the_minimum_window_and_zoom(cx: &mut
         proofread::min_window_size(cx)
     });
     assert_eq!(zoomed.width, gpui_kit::px(1000.));
-    assert_eq!(zoomed.height, gpui_kit::px(600.));
+    assert_eq!(zoomed.height, gpui_kit::px(700.));
     assert_minimum_forge_surfaces(cx, handle);
 }
 
