@@ -605,3 +605,53 @@ fn a_repository_with_neither_a_remote_head_nor_main_has_no_default_branch() {
     let catalog = read_navigation(fixture.path()).expect("a readable catalog");
     assert_eq!(catalog.default_branch(), None);
 }
+
+#[test]
+fn branch_activity_lists_the_other_local_branches_newest_first_with_how_far_ahead_each_is() {
+    let fixture = linear();
+    let repository = fixture.repository();
+    let head = repository
+        .head()
+        .and_then(|head| head.peel_to_commit())
+        .expect("the tip of main");
+    let root = repository
+        .revparse_single("HEAD~2")
+        .expect("the root commit")
+        .id();
+    repository
+        .reference("refs/heads/old", root, false, "an old branch")
+        .expect("an old branch");
+    let later = git2::Signature::new(
+        "Mira K",
+        "mira@example.com",
+        &git2::Time::new(head.time().seconds() + 600, 0),
+    )
+    .expect("a signature");
+    let tree = head.tree().expect("the tree of main");
+    repository
+        .commit(
+            Some("refs/heads/topic"),
+            &later,
+            &later,
+            "Propose the feature",
+            &tree,
+            &[&head],
+        )
+        .expect("a commit past main");
+
+    let catalog = read_navigation(fixture.path()).expect("a readable catalog");
+    let listed: Vec<(&str, Option<usize>)> = catalog
+        .branch_activity()
+        .iter()
+        .map(|entry| (entry.tip().name(), entry.ahead()))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![("refs/heads/topic", Some(1)), ("refs/heads/old", Some(0))],
+        "the default branch is not listed, and the newest change comes first"
+    );
+    assert_eq!(
+        catalog.branch_activity()[0].committed_seconds(),
+        head.time().seconds() + 600
+    );
+}

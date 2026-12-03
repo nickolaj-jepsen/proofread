@@ -78,12 +78,43 @@ impl WorktreeEntry {
     }
 }
 
+/// The most local branches whose activity is read: the most recently changed.
+pub const BRANCH_ACTIVITY_LIMIT: usize = 50;
+
+/// When a local branch last changed, and how far it has gone past the default
+/// branch: what a list of branches to review is ordered and described by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchActivity {
+    tip: RefTip,
+    committed_seconds: i64,
+    ahead: Option<usize>,
+}
+
+impl BranchActivity {
+    /// The branch, as the rest of the catalog names it.
+    pub fn tip(&self) -> &RefTip {
+        &self.tip
+    }
+
+    /// When its tip was committed, in seconds since the Unix epoch.
+    pub fn committed_seconds(&self) -> i64 {
+        self.committed_seconds
+    }
+
+    /// How many commits it has that the default branch does not, when the
+    /// repository has a default branch and the two share history.
+    pub fn ahead(&self) -> Option<usize> {
+        self.ahead
+    }
+}
+
 /// The read-only navigation catalog of one repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavigationCatalog {
     worktrees: Vec<WorktreeEntry>,
     refs: Vec<RefTip>,
     default_branch: Option<String>,
+    branch_activity: Vec<BranchActivity>,
     problem: Option<String>,
 }
 
@@ -107,6 +138,12 @@ impl NavigationCatalog {
     /// caller never invents a default.
     pub fn default_branch(&self) -> Option<&str> {
         self.default_branch.as_deref()
+    }
+
+    /// The local branches other than the default branch, most recently changed
+    /// first, at most [`BRANCH_ACTIVITY_LIMIT`] of them.
+    pub fn branch_activity(&self) -> &[BranchActivity] {
+        &self.branch_activity
     }
 
     /// Why part of the catalog could not be read, when it could not.
@@ -197,12 +234,63 @@ pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Prob
         .filter(|tip| !matches!(tip.kind(), RefKind::Head | RefKind::Tag))
         .collect();
     let default_branch = default_branch(&repository, &refs);
+    let branch_activity = branch_activity(&repository, &refs, default_branch.as_deref());
     Ok(NavigationCatalog {
         worktrees,
         refs,
         default_branch,
+        branch_activity,
         problem,
     })
+}
+
+/// The local branches other than `default`, most recently committed first,
+/// with how far each is ahead of `default`. A branch whose tip cannot be read
+/// is left out: it is not a branch anybody could review.
+fn branch_activity(
+    repository: &git2::Repository,
+    refs: &[RefTip],
+    default: Option<&str>,
+) -> Vec<BranchActivity> {
+    let default_oid = default
+        .and_then(|name| refs.iter().find(|tip| tip.name() == name))
+        .and_then(|tip| git2::Oid::from_str(tip.oid()).ok());
+    let mut activity: Vec<BranchActivity> = refs
+        .iter()
+        .filter(|tip| tip.kind() == RefKind::LocalBranch && Some(tip.name()) != default)
+        .filter_map(|tip| {
+            let oid = git2::Oid::from_str(tip.oid()).ok()?;
+            let commit = repository.find_commit(oid).ok()?;
+            Some(BranchActivity {
+                tip: tip.clone(),
+                committed_seconds: commit.time().seconds(),
+                ahead: None,
+            })
+        })
+        .collect();
+    activity.sort_by(|left, right| {
+        right
+            .committed_seconds
+            .cmp(&left.committed_seconds)
+            .then_with(|| left.tip.name().cmp(right.tip.name()))
+    });
+    activity.truncate(BRANCH_ACTIVITY_LIMIT);
+    if let Some(default_oid) = default_oid {
+        for entry in &mut activity {
+            let Ok(oid) = git2::Oid::from_str(entry.tip.oid()) else {
+                continue;
+            };
+            // Unrelated histories have no "ahead" worth saying.
+            if repository.merge_base(oid, default_oid).is_err() {
+                continue;
+            }
+            entry.ahead = repository
+                .graph_ahead_behind(oid, default_oid)
+                .ok()
+                .map(|(ahead, _)| ahead);
+        }
+    }
+    activity
 }
 
 /// The repository's default branch among `refs`: what a remote `HEAD` names
