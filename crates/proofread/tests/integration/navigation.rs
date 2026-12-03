@@ -649,30 +649,39 @@ fn the_palette_lists_commands_by_task_with_their_keys_and_typing_filters_them(
 }
 
 #[gpui_kit::test]
-fn the_sidebar_starts_a_review_through_the_pickers_the_palette_uses(cx: &mut TestAppContext) {
+fn the_review_picker_starts_a_review_through_the_pickers_the_palette_uses(cx: &mut TestAppContext) {
     let (fixture, _keep, _linked) = sidebar_fixture();
     let handle = open_sidebar_fixture(cx, &fixture);
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // Both starting actions are in the sidebar, above the repository's own
-        // rows, and none is in the title bar.
-        let review = window.find("proofread-sidebar-review-pull-request");
-        let compare = window.find("proofread-sidebar-compare-branches");
-        let all_commits = window.find("proofread-sidebar-all-commits");
-        assert_eq!(review.label(), Some("Review pull request…"));
-        assert_eq!(compare.label(), Some("Compare branches…"));
-        assert!(review.bounds().bottom() <= all_commits.bounds().top());
-        assert!(compare.bounds().bottom() <= all_commits.bounds().top());
-
-        // "Review pull request…" asks for a link in the picker, and says in
-        // words what it takes while the field is empty and once it holds text.
-        window.click("proofread-sidebar-review-pull-request", cx);
+        // Both starting actions are in the title bar's review picker; the
+        // sidebar keeps only the repository.
+        assert!(
+            window
+                .try_find("proofread-sidebar-compare-branches")
+                .is_none()
+        );
+        window.click("proofread-review-switch", cx);
         window.render_frame(cx);
         assert!(
-            support::picker_input(window).is_some_and(|input| input.focused() == Some(true)),
-            "the picker's query field has the keyboard"
+            window
+                .try_find("proofread-review-start/pull-request")
+                .is_some()
         );
+        assert!(window.try_find("proofread-review-start/branches").is_some());
+
+        // "Review a pull request by its address…" asks for a link in the
+        // picker, and says in words what it takes while the field is empty and
+        // once it holds text.
+        window.click("proofread-review-start/pull-request", cx);
+    })
+    .expect("choose to review a pull request by its address");
+    // The address picker opens once the review picker has closed.
+    settle_until(cx, handle, |window| {
+        support::picker_input(window).is_some_and(|input| input.focused() == Some(true))
+    });
+    cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             window.find("proofread-picker-empty").label(),
             Some("Paste the link to a pull request. No local clone is needed.")
@@ -689,12 +698,10 @@ fn the_sidebar_starts_a_review_through_the_pickers_the_palette_uses(cx: &mut Tes
         window.render_frame(cx);
         assert!(window.try_find("proofread-picker").is_none());
 
-        // "Compare branches…" opens the target picker.
-        window.click("proofread-sidebar-compare-branches", cx);
-        window.render_frame(cx);
-        assert!(support::picker_input(window).is_some());
+        // "Compare any two branches…" opens the target picker.
+        support::start_comparison(window, cx);
     })
-    .expect("start reviews from the sidebar");
+    .expect("start reviews from the review picker");
     settle_until(cx, handle, |window| {
         window
             .try_find("proofread-branch-target/refs/heads/main")

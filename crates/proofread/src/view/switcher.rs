@@ -110,17 +110,6 @@ impl ReviewEntry {
             SavedSubject::Branch(_) => None,
         }
     }
-
-    /// What a list says under the review's name: where it stands, and when it
-    /// was last touched or why it cannot be reopened.
-    pub(super) fn standing(&self, now: i64) -> String {
-        match self.state {
-            Some(state) if self.failure.is_none() => {
-                format!("{} · {}", state.words(), self.detail(now))
-            }
-            _ => self.detail(now),
-        }
-    }
 }
 
 impl Proofread {
@@ -507,7 +496,14 @@ impl Proofread {
             badge: entry.state.filter(|_| entry.failure.is_none()).map(badge),
             choice: PickerChoice::Review(entry.id.clone()),
         };
-        let mut needs: Vec<PickerRow> = Vec::new();
+        let mut needs: Vec<PickerRow> = self
+            .waiting_status_row(cx)
+            .into_iter()
+            .map(|row| PickerRow {
+                group: Some(NEEDS_YOU),
+                ..row
+            })
+            .collect();
         let mut started: Vec<PickerRow> = Vec::new();
         for entry in &entries {
             let row = entry_row(entry);
@@ -653,15 +649,8 @@ impl Proofread {
     /// file list's business, not the way around the application's.
     pub(super) fn render_review_switcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let named = self.named_review().map(review_index::short_name);
-        // With no review named, the picker still lists the branches to review
-        // and the ways to start one, so the chevron is always there for a
-        // repository.
-        if named.is_none()
-            && self.local.read(cx).summary().is_none()
-            && self.review_entries(cx).is_empty()
-        {
-            return None;
-        }
+        // With no review named, the picker still lists the ways to start one
+        // (a pull request needs no repository), so the chevron is always there.
         let waiting = self.needs_you_count(cx);
         let choose = Button::new("proofread-review-switch")
             .small()

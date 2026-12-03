@@ -789,7 +789,7 @@ fn a_branch_made_after_the_repository_was_opened_is_offered_by_the_chooser(
         .expect("a branch made while Proofread is open");
     let before = fixture.durable_state();
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-sidebar-compare-branches", cx);
+        support::start_comparison(window, cx);
         window.render_frame(cx);
     })
     .expect("open the target picker");

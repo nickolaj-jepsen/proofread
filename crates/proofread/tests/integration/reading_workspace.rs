@@ -1961,13 +1961,14 @@ fn with_no_repository_compare_says_why_and_leads_to_opening_one(cx: &mut TestApp
         window.render_frame(cx);
         assert!(support::picker_input(window).is_none());
 
-        // So does the button.
+        // So does the review picker's row.
         support::start_comparison(window, cx);
-        window.render_frame(cx);
-        assert!(label_of(window, "proofread-compare-needs-repository").is_some());
-        assert!(support::picker_input(window).is_some());
     })
     .expect("compare without a repository");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-compare-needs-repository").is_some()
+            && support::picker_input(window).is_some()
+    });
 }
 
 #[gpui_kit::test]

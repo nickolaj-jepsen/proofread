@@ -102,7 +102,6 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
             labels,
             vec![
                 "Commands".to_owned(),
-                "Compare branches…".to_owned(),
                 // The sidebar's own control, at the head of the title bar.
                 "Hide the repository sidebar".to_owned(),
                 // The empty state offers a repository and the sample; the
@@ -110,9 +109,11 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
                 // button for it: the palette and Ctrl-O are its other ways.
                 "Open repository…".to_owned(),
                 "Open sample review".to_owned(),
-                "Review pull request…".to_owned(),
+                // The title bar's review picker, where a pull request is
+                // reviewed by its address and two branches are compared.
+                "Switch review".to_owned(),
             ],
-            "the empty workspace offers real repository, comparison and pull request commands, the sample review in its empty state, and the palette"
+            "the empty workspace offers a repository, the review picker, the sample review in its empty state, and the palette"
         );
 
         for role in [

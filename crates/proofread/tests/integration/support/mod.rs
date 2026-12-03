@@ -21,27 +21,20 @@ pub fn run_command(window: &mut Window, cx: &mut App, name: &str) {
     window.press("enter", cx);
 }
 
-/// Start choosing the two branches of a review: the sidebar's button, or the
-/// palette's command when a review is open and has collapsed the sidebar.
+/// Start choosing the two branches of a review, as a reviewer does: the title
+/// bar's review picker, and its "Compare any two branches…" row.
 #[allow(dead_code)]
 pub fn start_comparison(window: &mut Window, cx: &mut App) {
-    if window
-        .try_find("proofread-sidebar-compare-branches")
-        .is_some()
-    {
-        window.click("proofread-sidebar-compare-branches", cx);
-    } else {
-        run_command(window, cx, "compare branches");
-    }
+    window.click("proofread-review-switch", cx);
+    window.render_frame(cx);
+    window.click("proofread-review-start/branches", cx);
 }
 
-/// Whether a repository is open and a comparison can be started: the sidebar's
-/// button, or, when a resumed review has collapsed the sidebar, the review.
+/// Whether a repository is open and a comparison can be started: the title bar
+/// names the repository, or a resumed review is on screen.
 #[allow(dead_code)]
 pub fn can_compare(window: &Window) -> bool {
-    window
-        .try_find("proofread-sidebar-compare-branches")
-        .is_some()
+    window.try_find("proofread-titlebar-repository").is_some()
         || window.try_find("proofread-branch-review").is_some()
 }
 

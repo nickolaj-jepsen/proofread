@@ -1645,16 +1645,12 @@ fn the_title_bar_has_no_command_buttons_in_a_wide_window(cx: &mut TestAppContext
         }
     })
     .unwrap();
-    // The two starting actions are the sidebar's, which a review collapses.
+    // The two starting actions are the review picker's, in the title bar.
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-b", cx);
+        window.click("proofread-review-switch", cx);
         window.render_frame(cx);
-        assert!(
-            window
-                .find("proofread-sidebar-review-pull-request")
-                .visible()
-        );
-        assert!(window.find("proofread-sidebar-compare-branches").visible());
+        assert!(window.find("proofread-review-start/pull-request").visible());
+        assert!(window.find("proofread-review-start/branches").visible());
     })
     .unwrap();
 }

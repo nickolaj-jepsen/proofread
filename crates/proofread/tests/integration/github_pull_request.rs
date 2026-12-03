@@ -547,12 +547,15 @@ fn an_unreachable_service_is_reported_and_trying_again_opens_it_once_it_is_back(
                 && window.try_find("proofread-forge-not-found").is_none(),
             "a connection failure is not mistaken for a missing pull request or an account problem"
         );
-        assert!(
-            window
-                .find("proofread-sidebar-review-pull-request")
-                .visible()
-        );
         assert!(window.find("proofread-forge-recover").visible());
+    })
+    .unwrap();
+    // The workspace stays usable: another pull request can still be asked for.
+    cx.update_window(handle, |_, window, cx| {
+        let review =
+            support::command_label(window, cx, "Review pull request", "review-pull-request")
+                .expect("the palette offers to review a pull request");
+        assert!(!review.contains("Unavailable"), "{review}");
     })
     .unwrap();
 
@@ -4253,11 +4256,14 @@ fn a_check_that_could_not_be_made_is_said_in_the_header_row(cx: &mut TestAppCont
 }
 
 // ---------------------------------------------------------------------------
-// Waiting for your review: the sidebar's first section
+// Waiting for your review: the review picker's "Needs you" rows
 // ---------------------------------------------------------------------------
 
-const WAITING_HEADING: &str = "proofread-sidebar-waiting-heading";
-const WAITING_NOTE: &str = "proofread-sidebar-waiting-note";
+/// The review picker's row for one pull request waiting for the reviewer,
+/// before its number.
+const WAITING_CHOICE: &str = "proofread-waiting-choice/";
+/// The review picker's one row that says why the waiting list is not shown.
+const WAITING_STATUS: &str = "proofread-waiting-status";
 
 /// A temporary repository with one commit and, when given, an `origin` remote.
 fn repository_with_remote(remote: Option<&str>) -> tempfile::TempDir {
@@ -4320,14 +4326,114 @@ fn open_repository_in(
     });
 }
 
-fn waiting_note(window: &gpui_kit::Window) -> Option<String> {
-    label_of(window, WAITING_NOTE)
+/// Open the title bar's review picker, where what waits for the reviewer is
+/// listed.
+fn open_review_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    window.click("proofread-review-switch", cx);
+    window.render_frame(cx);
+    assert!(
+        window.try_find("proofread-picker").is_some(),
+        "the review picker opens"
+    );
 }
 
-fn wait_for_note(cx: &mut TestAppContext, handle: AnyWindowHandle, said: &str) {
-    settle_until(cx, handle, |window| {
-        waiting_note(window).is_some_and(|note| note.contains(said))
+/// Close the review picker with Esc, as a reviewer does.
+fn close_review_picker(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    window.press("escape", cx);
+    window.render_frame(cx);
+    assert!(
+        window.try_find("proofread-picker").is_none(),
+        "Esc closes the review picker"
+    );
+}
+
+/// The numbers of the pull requests the open review picker lists as waiting
+/// for the reviewer, in the order it lists them.
+fn waiting_numbers(window: &gpui_kit::Window) -> Vec<String> {
+    let mut numbers: Vec<String> = Vec::new();
+    for element in window.elements() {
+        let Some(id) = element.path().last().map(ToString::to_string) else {
+            continue;
+        };
+        if let Some(number) = id.strip_prefix(WAITING_CHOICE)
+            && !numbers.iter().any(|seen| seen == number)
+        {
+            numbers.push(number.to_owned());
+        }
+    }
+    numbers
+}
+
+/// Open the review picker, read the waiting rows' numbers and what its status
+/// row says, and close it again.
+fn read_waiting(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) -> (Vec<String>, Option<String>) {
+    open_review_picker(window, cx);
+    let numbers = waiting_numbers(window);
+    let status = label_of(window, WAITING_STATUS);
+    close_review_picker(window, cx);
+    (numbers, status)
+}
+
+/// Run queued work and frames until `done` observes the expected state, with
+/// the window and the application, so it may open and close a picker. Whether
+/// it did within the deadline.
+fn settled_with(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    mut done: impl FnMut(&mut gpui_kit::Window, &mut gpui_kit::App) -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        let reached = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window, cx)
+            })
+            .expect("render the Proofread window");
+        if reached {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
+/// Run queued work and frames until `done` accepts what the review picker
+/// lists as waiting: the rows' numbers, and what its status row says.
+fn settle_until_waiting(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    mut done: impl FnMut(&[String], Option<&str>) -> bool,
+) {
+    let mut last = (Vec::new(), None);
+    let reached = settled_with(cx, handle, |window, cx| {
+        last = read_waiting(window, cx);
+        done(&last.0, last.1.as_deref())
     });
+    let (numbers, status) = last;
+    assert!(
+        reached,
+        "the review picker did not list what was expected; it listed {numbers:?} and said {status:?}"
+    );
+}
+
+/// Run queued work and frames until the palette's "Refresh what is waiting
+/// for your review" says `words`: the one place the window says why it lists
+/// nothing for a repository.
+fn settle_until_refresh_says(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+    let mut last = None;
+    let reached = settled_with(cx, handle, |window, cx| {
+        last = support::command_label(window, cx, "Refresh what is waiting", "refresh-waiting");
+        last.as_deref().is_some_and(|label| label.contains(words))
+    });
+    assert!(
+        reached,
+        "the palette's command said {last:?}, not {words:?}"
+    );
 }
 
 fn two_waiting() -> Vec<Waiting> {
@@ -4364,30 +4470,37 @@ fn the_pull_requests_waiting_for_the_reviewer_are_listed_and_one_opens_as_a_revi
     let repository =
         repository_with_remote(Some("https://user:secret@github.com/octo/proofread.git"));
     open_repository_in(cx, handle, &repository);
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/13").is_some()
+    settle_until_waiting(cx, handle, |numbers, _| {
+        numbers.iter().any(|number| number == "13")
     });
 
     cx.update_window(handle, |_, window, cx| {
+        // The title bar says how many ask for the reviewer.
         assert_eq!(
-            window.find(WAITING_HEADING).label(),
-            Some("Waiting for your review")
+            window.find("proofread-review-switch").label(),
+            Some("Switch review · 2 need you")
+        );
+        open_review_picker(window, cx);
+        assert_eq!(waiting_numbers(window), ["12", "13"]);
+        assert_eq!(
+            window.find("proofread-waiting-choice/12").label(),
+            Some("#12 Add the pull request reader · Requested · ada")
         );
         assert_eq!(
-            window.find("proofread-sidebar-waiting/12").label(),
-            Some("#12 Add the pull request reader · ada")
+            window.find("proofread-waiting-choice/13").label(),
+            Some("#13 Carry a mark across a rename · Requested · grace")
         );
-        assert_eq!(
-            window.find("proofread-sidebar-waiting/13").label(),
-            Some("#13 Carry a mark across a rename · grace")
-        );
-        // Above the starting buttons, the first section of the sidebar.
-        let heading = window.find(WAITING_HEADING).bounds();
-        let starters = window
-            .find("proofread-sidebar-review-pull-request")
-            .bounds();
-        assert!(heading.bottom() <= starters.origin.y);
-        window.click("proofread-sidebar-waiting/12", cx);
+        // The ways to start any other review are still offered beside them.
+        for id in [
+            "proofread-review-start/pull-request",
+            "proofread-review-start/branches",
+        ] {
+            assert!(
+                window.try_find(id).is_some(),
+                "{id} is in the review picker"
+            );
+        }
+        window.click("proofread-waiting-choice/12", cx);
         window.render_frame(cx);
     })
     .unwrap();
@@ -4440,29 +4553,38 @@ fn the_pull_requests_waiting_for_the_reviewer_are_listed_and_one_opens_as_a_revi
 }
 
 #[gpui_kit::test]
-fn the_section_says_each_state_in_words(cx: &mut TestAppContext) {
-    // None waiting.
+fn the_review_picker_lists_nothing_when_none_waits_or_the_repository_has_no_forge_remote(
+    cx: &mut TestAppContext,
+) {
+    // None waiting: once GitHub has answered, the picker has no row about it.
     let github = GitHub::serving([pull_request()]).with_waiting("octo", "proofread", vec![]);
     let environment = Environment::new(github.url());
     let (handle, view) = open(cx, &environment);
     connect_account(cx, &view, TOKEN);
     let repository = repository_with_remote(Some(GITHUB_REMOTE));
     open_repository_in(cx, handle, &repository);
-    wait_for_note(cx, handle, "No pull requests are waiting for your review.");
+    let searched = || {
+        github
+            .received()
+            .iter()
+            .filter(|request| request.target.starts_with("/search/issues"))
+            .count()
+    };
+    settle_until_waiting(cx, handle, |numbers, status| {
+        searched() > 0 && numbers.is_empty() && status.is_none()
+    });
+    let asked = searched();
 
     // The repository has no forge remote: none, and one nobody lists.
     for remote in [None, Some("https://example.org/octo/proofread.git")] {
         let repository = repository_with_remote(remote);
         open_repository_in(cx, handle, &repository);
-        wait_for_note(
-            cx,
-            handle,
-            "This repository has no remote on a forge, so there is nothing to list here.",
-        );
-        cx.update_window(handle, |_, window, _| {
-            assert_eq!(
-                window.find(WAITING_HEADING).label(),
-                Some("Waiting for your review")
+        settle_until_refresh_says(cx, handle, "This repository has no remote on a forge.");
+        cx.update_window(handle, |_, window, cx| {
+            let (numbers, status) = read_waiting(window, cx);
+            assert!(
+                numbers.is_empty() && status.is_none(),
+                "the picker has no row for a repository with no forge remote: {numbers:?} {status:?}"
             );
         })
         .unwrap();
@@ -4472,32 +4594,40 @@ fn the_section_says_each_state_in_words(cx: &mut TestAppContext) {
             .received()
             .iter()
             .all(|request| request.target.starts_with("/search/issues")),
+        "nothing but the list was asked for: {:?}",
+        github.received()
+    );
+    assert_eq!(
+        searched(),
+        asked,
         "a repository with no forge remote asks nobody: {:?}",
         github.received()
     );
 }
 
 #[gpui_kit::test]
-fn without_an_account_the_section_says_so_and_connecting_one_lists_what_waits(
+fn without_an_account_the_review_picker_says_so_and_connecting_one_lists_what_waits(
     cx: &mut TestAppContext,
 ) {
     let (github, environment) = waiting_environment();
     let (handle, _view) = open(cx, &environment);
     let repository = repository_with_remote(Some(GITHUB_REMOTE));
     open_repository_in(cx, handle, &repository);
-    wait_for_note(
-        cx,
-        handle,
-        "Connect a GitHub account to see the pull requests waiting for your review.",
-    );
+    settle_until_waiting(cx, handle, |_, status| {
+        status == Some("Connect a GitHub account to see the pull requests waiting for you…")
+    });
     cx.update_window(handle, |_, window, cx| {
+        open_review_picker(window, cx);
         assert!(
-            window
-                .find_all_by_label("No pull requests are waiting for your review.")
-                .is_empty(),
-            "an empty list is not mistaken for nothing waiting"
+            waiting_numbers(window).is_empty(),
+            "a list that could not be read lists nothing"
         );
-        window.click("proofread-sidebar-waiting-connect", cx);
+        window.click(WAITING_STATUS, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         // The same dialog the palette's "Connect GitHub account…" opens.
         assert!(window.try_find("proofread-account-token").is_some());
@@ -4507,8 +4637,8 @@ fn without_an_account_the_section_says_so_and_connecting_one_lists_what_waits(
         window.render_frame(cx);
     })
     .unwrap();
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/12").is_some()
+    settle_until_waiting(cx, handle, |numbers, status| {
+        numbers.iter().any(|number| number == "12") && status.is_none()
     });
     assert!(
         github
@@ -4528,18 +4658,22 @@ fn a_list_that_could_not_be_read_says_why_and_can_be_read_again(cx: &mut TestApp
     connect_account(cx, &view, TOKEN);
     let repository = repository_with_remote(Some(GITHUB_REMOTE));
     open_repository_in(cx, handle, &repository);
-    wait_for_note(
-        cx,
-        handle,
-        "Could not read the pull requests waiting for your review: GitHub answered with an error (HTTP 500).",
-    );
+    settle_until_waiting(cx, handle, |_, status| {
+        status
+            == Some(
+                "Could not read the pull requests waiting for your review: GitHub answered with an error (HTTP 500). Try again",
+            )
+    });
     github.fail_waiting(None);
+    // Choosing the row reads the list again.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-sidebar-waiting-retry", cx)
+        open_review_picker(window, cx);
+        window.click(WAITING_STATUS, cx);
+        window.render_frame(cx);
     })
     .unwrap();
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/12").is_some()
+    settle_until_waiting(cx, handle, |numbers, status| {
+        numbers.iter().any(|number| number == "12") && status.is_none()
     });
 }
 
@@ -4561,20 +4695,33 @@ fn an_answer_that_breaks_the_contract_is_refused_with_a_reason_the_reviewer_sees
     connect_account(cx, &view, TOKEN);
     let repository = repository_with_remote(Some(GITHUB_REMOTE));
     open_repository_in(cx, handle, &repository);
-    wait_for_note(
-        cx,
-        handle,
-        "The forge answer was refused: waiting review 0 number must be a whole number of at least 1",
-    );
-    cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find("proofread-sidebar-waiting-retry").is_some());
-        assert!(window.try_find("proofread-sidebar-waiting/0").is_none());
+    settle_until_waiting(cx, handle, |_, status| {
+        status.is_some_and(|status| {
+            status.contains(
+                "The forge answer was refused: waiting review 0 number must be a whole number of at least 1",
+            )
+        })
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let (numbers, status) = read_waiting(window, cx);
+        let status = status.unwrap_or_default();
+        assert!(
+            status.starts_with("Could not read the pull requests waiting for your review:")
+                && status.ends_with("Try again"),
+            "the row offers to read the list again: {status}"
+        );
+        assert!(
+            numbers.is_empty(),
+            "nothing of the refused answer is listed: {numbers:?}"
+        );
     })
     .unwrap();
 }
 
 #[gpui_kit::test]
-fn a_provider_that_does_not_declare_list_gives_a_section_that_says_so(cx: &mut TestAppContext) {
+fn a_provider_that_does_not_declare_list_adds_nothing_to_the_review_picker(
+    cx: &mut TestAppContext,
+) {
     let github = GitHub::serving([pull_request()]);
     let environment = Environment::new(github.url())
         .with_github_operations("[\"open\", \"threads\", \"reply\", \"revisions\"]");
@@ -4582,15 +4729,13 @@ fn a_provider_that_does_not_declare_list_gives_a_section_that_says_so(cx: &mut T
     connect_account(cx, &view, TOKEN);
     let repository = repository_with_remote(Some(GITHUB_REMOTE));
     open_repository_in(cx, handle, &repository);
-    wait_for_note(
+    settle_until_refresh_says(
         cx,
         handle,
         "GitHub does not list the pull requests waiting for your review.",
     );
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
         for id in [
-            "proofread-sidebar-review-pull-request",
-            "proofread-sidebar-compare-branches",
             "proofread-sidebar-all-commits",
             "proofread-sidebar-ref/refs/heads/main",
         ] {
@@ -4599,6 +4744,21 @@ fn a_provider_that_does_not_declare_list_gives_a_section_that_says_so(cx: &mut T
                 "{id} is still in the sidebar"
             );
         }
+        open_review_picker(window, cx);
+        assert!(
+            waiting_numbers(window).is_empty() && window.try_find(WAITING_STATUS).is_none(),
+            "the picker has no row about a list the provider does not give"
+        );
+        for id in [
+            "proofread-review-start/pull-request",
+            "proofread-review-start/branches",
+        ] {
+            assert!(
+                window.try_find(id).is_some(),
+                "{id} is still in the review picker"
+            );
+        }
+        close_review_picker(window, cx);
     })
     .unwrap();
     assert!(
@@ -4609,15 +4769,13 @@ fn a_provider_that_does_not_declare_list_gives_a_section_that_says_so(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn the_list_is_read_on_request_from_the_section_and_from_the_palette(cx: &mut TestAppContext) {
+fn the_list_is_read_on_request_from_the_palette(cx: &mut TestAppContext) {
     let (github, environment) = waiting_environment();
     let (handle, view) = open(cx, &environment);
     connect_account(cx, &view, TOKEN);
     let repository = repository_with_remote(Some(GITHUB_REMOTE));
     open_repository_in(cx, handle, &repository);
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/13").is_some()
-    });
+    settle_until_waiting(cx, handle, |numbers, _| numbers == ["12", "13"]);
 
     let mut waiting = two_waiting();
     waiting.push(Waiting {
@@ -4626,20 +4784,12 @@ fn the_list_is_read_on_request_from_the_section_and_from_the_palette(cx: &mut Te
         author: "mira",
     });
     github.set_waiting("octo", "proofread", waiting);
-    cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-sidebar-waiting-refresh", cx)
-    })
-    .unwrap();
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/14").is_some()
-    });
+    support::run_command_via(cx, handle, "Refresh what is waiting");
+    settle_until_waiting(cx, handle, |numbers, _| numbers == ["12", "13", "14"]);
 
     github.set_waiting("octo", "proofread", two_waiting());
     support::run_command_via(cx, handle, "Refresh what is waiting");
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/14").is_none()
-            && window.try_find("proofread-sidebar-waiting/13").is_some()
-    });
+    settle_until_waiting(cx, handle, |numbers, _| numbers == ["12", "13"]);
 }
 
 #[gpui_kit::test]
@@ -4649,13 +4799,15 @@ fn the_list_is_read_again_when_the_window_is_activated(cx: &mut TestAppContext) 
     connect_account(cx, &view, TOKEN);
     let repository = repository_with_remote(Some(GITHUB_REMOTE));
     open_repository_in(cx, handle, &repository);
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/13").is_some()
+    settle_until_waiting(cx, handle, |numbers, _| {
+        numbers.iter().any(|number| number == "13")
     });
     github.set_waiting("octo", "proofread", vec![]);
     cx.update_window(handle, |_, window, _| window.activate_window())
         .unwrap();
-    wait_for_note(cx, handle, "No pull requests are waiting for your review.");
+    settle_until_waiting(cx, handle, |numbers, status| {
+        numbers.is_empty() && status.is_none()
+    });
 }
 
 #[gpui_kit::test]
@@ -4678,8 +4830,8 @@ fn a_slow_list_never_blocks_the_window_and_is_dropped_when_the_repository_change
     connect_account(cx, &view, TOKEN);
     let repository = repository_with_remote(Some(GITHUB_REMOTE));
     open_repository_in(cx, handle, &repository);
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/13").is_some()
+    settle_until_waiting(cx, handle, |numbers, _| {
+        numbers.iter().any(|number| number == "13")
     });
 
     // The next read is slow. Nothing here waits for it: the window answers a
@@ -4688,12 +4840,14 @@ fn a_slow_list_never_blocks_the_window_and_is_dropped_when_the_repository_change
     github.delay_waiting("octo", "proofread", std::time::Duration::from_millis(1500));
     let other = repository_with_remote(Some("https://github.com/octo/other.git"));
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-sidebar-waiting-refresh", cx);
+        support::run_command(window, cx, "Refresh what is waiting");
         window.render_frame(cx);
+        let (numbers, status) = read_waiting(window, cx);
         assert_eq!(
-            waiting_note(window).as_deref(),
-            Some("Reading the pull requests waiting for your review")
+            status.as_deref(),
+            Some("Reading the pull requests waiting for your review…")
         );
+        assert!(numbers.is_empty(), "{numbers:?}");
         window.click("proofread-sidebar-ref/refs/heads/main", cx);
         window.render_frame(cx);
         assert!(support::is_inspecting(window, "refs/heads/main"));
@@ -4703,18 +4857,19 @@ fn a_slow_list_never_blocks_the_window_and_is_dropped_when_the_repository_change
         open_repository(window, cx, other.path());
     })
     .unwrap();
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/77").is_some()
+    settle_until_waiting(cx, handle, |numbers, _| {
+        numbers.iter().any(|number| number == "77")
     });
     std::thread::sleep(std::time::Duration::from_millis(1800));
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(
-            window.try_find("proofread-sidebar-waiting/12").is_none(),
+        let (numbers, _) = read_waiting(window, cx);
+        assert_eq!(
+            numbers,
+            ["77"],
             "the answer for the repository that was left is dropped"
         );
-        assert!(window.try_find("proofread-sidebar-waiting/77").is_some());
     })
     .unwrap();
 }
@@ -4726,11 +4881,12 @@ fn a_pull_request_with_a_review_in_progress_is_listed_once(cx: &mut TestAppConte
     connect_account(cx, &view, TOKEN);
     let repository = repository_with_remote(Some(GITHUB_REMOTE));
     open_repository_in(cx, handle, &repository);
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/12").is_some()
+    settle_until_waiting(cx, handle, |numbers, _| {
+        numbers.iter().any(|number| number == "12")
     });
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-sidebar-waiting/12", cx)
+        open_review_picker(window, cx);
+        window.click("proofread-waiting-choice/12", cx);
     })
     .unwrap();
     settle_until(cx, handle, |window| {
@@ -4742,18 +4898,26 @@ fn a_pull_request_with_a_review_in_progress_is_listed_once(cx: &mut TestAppConte
     support::run_command_via(cx, handle, "Back to the repository");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-sidebar-all-commits").is_some()
-            && window.try_find("proofread-sidebar-waiting/13").is_some()
     });
-    cx.update_window(handle, |_, window, _| {
-        assert!(
-            window.try_find("proofread-sidebar-waiting/12").is_none(),
-            "#12 is under Reviews in progress, not listed twice"
+    settle_until_waiting(cx, handle, |numbers, _| {
+        numbers.iter().any(|number| number == "13")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        open_review_picker(window, cx);
+        assert_eq!(
+            waiting_numbers(window),
+            ["13"],
+            "#12 is a review in progress, not listed twice"
         );
-        let in_progress = labels_of(window, Role::TreeItem)
+        let rows = window
+            .within("proofread-picker")
+            .find_all_by_role(Role::Button)
             .into_iter()
+            .filter_map(|row| row.label().map(str::to_owned))
             .filter(|label| label.contains("Add the pull request reader"))
             .count();
-        assert_eq!(in_progress, 1, "one row says #12");
+        assert_eq!(rows, 1, "one row says #12");
+        close_review_picker(window, cx);
     })
     .unwrap();
 }
@@ -4777,8 +4941,8 @@ fn the_pull_request_picker_offers_what_waits_and_still_takes_a_typed_address(
     connect_account(cx, &view, TOKEN);
     let repository = repository_with_remote(Some(GITHUB_REMOTE));
     open_repository_in(cx, handle, &repository);
-    settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-waiting/13").is_some()
+    settle_until_waiting(cx, handle, |numbers, _| {
+        numbers.iter().any(|number| number == "13")
     });
 
     cx.update_window(handle, |_, window, cx| {
@@ -5421,11 +5585,12 @@ mod by_eye {
         connect_account(cx, &view, TOKEN);
         let repository = repository_with_remote(Some(GITHUB_REMOTE));
         open_repository_in(cx, handle, &repository);
-        settle_until(cx, handle, |window| {
-            window.try_find("proofread-sidebar-waiting/12").is_some()
+        settle_until_waiting(cx, handle, |numbers, _| {
+            numbers.iter().any(|number| number == "12")
         });
         cx.update_window(handle, |_, window, cx| {
-            window.click("proofread-sidebar-waiting/12", cx)
+            open_review_picker(window, cx);
+            window.click("proofread-waiting-choice/12", cx);
         })
         .unwrap();
         settle_until(cx, handle, |window| {

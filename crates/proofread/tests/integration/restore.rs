@@ -3785,9 +3785,9 @@ fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mu
 }
 
 // ---------------------------------------------------------------------------
-// Reviews in progress: the sidebar and the title bar's switcher list every
-// review this device holds work for, and choosing one replaces the window's
-// review at the revisions it was pinned to.
+// Reviews in progress: the title bar's review picker lists every review this
+// device holds work for, and choosing one replaces the window's review at the
+// revisions it was pinned to.
 // ---------------------------------------------------------------------------
 
 const NOW: i64 = 1_800_000_000;
@@ -3798,7 +3798,16 @@ fn set_clock(cx: &mut TestAppContext, seconds: i64) {
 }
 
 fn in_progress_row(feature: &str) -> String {
-    format!("proofread-sidebar-review/git/branch/main..{feature}")
+    format!("proofread-review-choice/git/branch/main..{feature}")
+}
+
+/// Open the title bar's review picker, where the reviews in progress are listed.
+fn open_review_picker(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-switch", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the review picker");
 }
 
 /// Review `main..feature` in a window that is already on the repository, and
@@ -3811,7 +3820,7 @@ fn review_and_mark(cx: &mut TestAppContext, handle: AnyWindowHandle, feature: &s
 }
 
 #[gpui_kit::test]
-fn the_sidebar_lists_the_reviews_in_progress_with_where_each_stands_most_recent_first(
+fn the_review_picker_lists_the_reviews_in_progress_with_where_each_stands_most_recent_first(
     cx: &mut TestAppContext,
 ) {
     let reading = reading();
@@ -3821,8 +3830,7 @@ fn the_sidebar_lists_the_reviews_in_progress_with_where_each_stands_most_recent_
     review_and_mark(cx, handle, "topic", NOW - 3_600);
     review_and_mark(cx, handle, "extra", NOW - 600);
     set_clock(cx, NOW);
-    // Reading a review leaves the sidebar collapsed: bring it back.
-    press(cx, handle, "ctrl-b");
+    open_review_picker(cx, handle);
 
     cx.update_window(handle, |_, window, _| {
         let topic = window
@@ -3877,7 +3885,7 @@ fn choosing_a_review_in_progress_replaces_the_window_s_review_at_its_pinned_revi
     })
     .expect("the second review has the Findings tab and Finish review open");
 
-    press(cx, handle, "ctrl-b");
+    open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.click(in_progress_row("topic"), cx);
     })
@@ -3948,7 +3956,7 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
     review_and_mark(cx, handle, "topic", NOW - 3_600);
     review_and_mark(cx, handle, "extra", NOW - 600);
     set_clock(cx, NOW);
-    press(cx, handle, "ctrl-b");
+    open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.click(in_progress_row("topic"), cx);
     })
@@ -3968,16 +3976,18 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
             && label_of(window, "proofread-branch-feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
     });
-    // The sidebar stays as the reviewer left it: shown.
+    // The review picker still lists both, the one on screen marked.
     restarted
-        .update_window(handle, |_, window, _| {
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-review-switch", cx);
+            window.render_frame(cx);
             let topic = window.try_find(in_progress_row("topic"));
             let extra = window.try_find(in_progress_row("extra"));
             let (Some(topic), Some(extra)) = (topic, extra) else {
                 panic!("both reviews are listed after the restart");
             };
-            assert_eq!(topic.selected(), Some(true), "the review on screen");
-            assert_eq!(extra.selected(), Some(false));
+            assert_eq!(topic.checked(), Some(true), "the review on screen");
+            assert_eq!(extra.checked(), Some(false));
             assert!(
                 topic.bounds().origin.y < extra.bounds().origin.y,
                 "the review chosen last is the most recent"
@@ -4225,7 +4235,7 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     let aside = root.dir.path().join("topic-tip.object");
     std::fs::rename(&object, &aside).expect("remove the loose commit");
 
-    press(cx, handle, "ctrl-b");
+    open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.click(in_progress_row("topic"), cx);
     })
@@ -4233,7 +4243,7 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     settle_until(cx, handle, |window| {
         window.try_find("proofread-resume-problem").is_some()
     });
-    let retry = "proofread-sidebar-review-retry/git/branch/main..topic";
+    open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let row = window
             .try_find(in_progress_row("topic"))
@@ -4250,7 +4260,6 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
             )),
             "the reason names the revision that cannot be read: {label}"
         );
-        assert!(window.try_find(retry).is_some(), "the row offers a retry");
         assert!(
             sees_part(window, "Words about the topic review"),
             "its findings stay readable without the diff"
@@ -4258,23 +4267,25 @@ fn a_review_that_cannot_be_reopened_is_listed_with_the_reason_and_a_retry_and_it
     })
     .expect("the failure is listed");
 
-    // The revision is back: the retry from the list opens the review.
+    // The revision is back: choosing it again from the picker opens the review.
     std::fs::rename(&aside, &object).expect("restore the commit");
-    cx.update_window(handle, |_, window, cx| window.click(retry, cx))
-        .expect("try again");
+    cx.update_window(handle, |_, window, cx| {
+        window.click(in_progress_row("topic"), cx)
+    })
+    .expect("try again");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-resume-problem").is_none()
             && label_of(window, "proofread-branch-feature").is_some_and(|label| {
                 label == format!("Feature topic · {}", short(&reading.topic_tip))
             })
     });
+    open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let label = window
             .try_find(in_progress_row("topic"))
             .and_then(|row| row.label().map(str::to_owned))
             .unwrap_or_default();
         assert!(!label.contains("could not be reopened"), "{label}");
-        assert!(window.try_find(retry).is_none());
     })
     .expect("the review is back");
 }
@@ -4302,7 +4313,7 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
 
     // Leave the pull request for the branch review, and GitHub goes away.
     // Choosing the pull request then says why it is not shown.
-    press(cx, handle, "ctrl-b");
+    open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.click(in_progress_row("topic"), cx);
     })
@@ -4319,10 +4330,7 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
         label_of(window, "proofread-resume-problem")
             .is_some_and(|alert| alert.contains("Couldn't reach GitHub"))
     });
-    let retry = row.replace(
-        "proofread-sidebar-review/",
-        "proofread-sidebar-review-retry/",
-    );
+    open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, _| {
         let label = window
             .try_find(row.clone())
@@ -4334,26 +4342,21 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
         );
         assert!(label.contains("Couldn't reach GitHub"), "{label}");
         assert!(
-            window.try_find(retry.clone()).is_some(),
-            "the row offers a retry"
-        );
-        assert!(
             sees_part(window, "Words about the pull request"),
             "its findings stay readable without the diff"
         );
     })
     .expect("the failure is listed");
 
-    // GitHub is back at the same address: the retry opens the review.
+    // GitHub is back at the same address: choosing it again opens the review.
     let back = GitHub::serving_at(&address, [pull_request()]);
-    cx.update_window(handle, |_, window, cx| window.click(retry.clone(), cx))
+    cx.update_window(handle, |_, window, cx| window.click(row.clone(), cx))
         .expect("try again");
     settle_until(cx, handle, |window| {
         window.try_find("proofread-resume-problem").is_none()
             && label_of(window, "proofread-review-title").is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        assert!(window.try_find(retry.clone()).is_none());
         assert_eq!(
             label_of(window, "proofread-files-coverage").as_deref(),
             Some("1 of 1 reviewed · 1 by you"),
@@ -4368,12 +4371,18 @@ fn a_pull_request_review_that_cannot_be_reached_is_listed_with_the_reason_and_a_
     );
 }
 
-/// The sidebar row of the pull request in the list of reviews in progress.
+/// The review picker's row of the pull request, with the picker left open.
 fn pull_request_row_id(cx: &mut TestAppContext, handle: AnyWindowHandle) -> String {
+    open_review_picker(cx, handle);
     cx.update_window(handle, |_, window, _| {
         window
-            .find_all_by_role(Role::TreeItem)
+            .find_all_by_role(Role::Button)
             .into_iter()
+            .filter(|row| {
+                row.path()
+                    .last()
+                    .is_some_and(|id| format!("{id}").starts_with("proofread-review-choice/"))
+            })
             .find(|row| row.label().is_some_and(|label| label.starts_with("#12 ")))
             .map(|row| {
                 row.path()
@@ -4383,7 +4392,7 @@ fn pull_request_row_id(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Stri
             })
             .expect("the pull request is listed")
     })
-    .expect("the sidebar")
+    .expect("the review picker")
 }
 
 #[gpui_kit::test]
@@ -4572,8 +4581,8 @@ fn with_coverage_off_the_title_bar_and_the_reviews_in_progress_show_no_reviewed_
         })
         .expect("the title bar");
 
-    // The reviews in progress, in the sidebar, say no count either.
-    press(&mut restarted, handle, "ctrl-b");
+    // The reviews in progress, in the review picker, say no count either.
+    open_review_picker(&mut restarted, handle);
     restarted
         .update_window(handle, |_, window, _| {
             for feature in ["topic", "extra"] {
@@ -4587,7 +4596,7 @@ fn with_coverage_off_the_title_bar_and_the_reviews_in_progress_show_no_reviewed_
                 );
             }
         })
-        .expect("the sidebar");
+        .expect("the review picker");
 }
 
 // ---------------------------------------------------------------------------
@@ -4603,41 +4612,23 @@ fn forget_the_records(root: &Root) {
     let _ = std::fs::remove_file(state.join("workspace.json"));
 }
 
-/// The row the switcher offers for `main..feature`, and the sidebar's.
-fn listed_rows(
-    cx: &mut TestAppContext,
-    handle: AnyWindowHandle,
-    feature: &str,
-) -> (String, String) {
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("proofread-review-switch", cx);
-    })
-    .expect("open the switcher");
+/// What the review picker says of `main..feature`, with the picker closed again.
+fn listed_row(cx: &mut TestAppContext, handle: AnyWindowHandle, feature: &str) -> String {
+    open_review_picker(cx, handle);
     cx.run_until_parked();
-    let switcher = cx
+    let label = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            let row = window
-                .try_find(format!(
-                    "proofread-review-choice/git/branch/main..{feature}"
-                ))
-                .expect("the switcher lists the review");
-            row.label().unwrap_or_default().to_owned()
-        })
-        .expect("the switcher");
-    press(cx, handle, "escape");
-    let sidebar = cx
-        .update_window(handle, |_, window, _| {
             window
                 .try_find(in_progress_row(feature))
-                .expect("the sidebar lists the review")
+                .expect("the review picker lists the review")
                 .label()
                 .unwrap_or_default()
                 .to_owned()
         })
-        .expect("the sidebar");
-    (switcher, sidebar)
+        .expect("the review picker");
+    press(cx, handle, "escape");
+    label
 }
 
 #[gpui_kit::test]
@@ -4653,17 +4644,16 @@ fn a_review_with_only_a_draft_from_before_records_is_listed_and_continues(cx: &m
 
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.try_find(in_progress_row("topic")).is_some()
+        window.try_find("proofread-review-switch").is_some()
     });
-    let (switcher, sidebar) = listed_rows(&mut restarted, handle, "topic");
-    for label in [&switcher, &sidebar] {
-        assert!(label.starts_with("topic into main · "), "{label}");
-        assert!(
-            !label.contains("could not be reopened") && !label.contains("reviewed"),
-            "it can be opened, and no total is invented: {label}"
-        );
-    }
+    let label = listed_row(&mut restarted, handle, "topic");
+    assert!(label.starts_with("topic into main · "), "{label}");
+    assert!(
+        !label.contains("could not be reopened") && !label.contains("reviewed"),
+        "it can be opened, and no total is invented: {label}"
+    );
 
+    open_review_picker(&mut restarted, handle);
     restarted
         .update_window(handle, |_, window, cx| {
             window.click(in_progress_row("topic"), cx);
@@ -4703,15 +4693,14 @@ fn a_review_with_only_a_coverage_file_is_listed_with_why_it_cannot_be_continued(
 
     let (mut restarted, handle) = restart(cx, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.try_find(in_progress_row("topic")).is_some()
+        window.try_find("proofread-review-switch").is_some()
     });
-    let (switcher, sidebar) = listed_rows(&mut restarted, handle, "topic");
-    for label in [&switcher, &sidebar] {
-        assert!(
-            label.starts_with("topic into main · could not be reopened: "),
-            "{label}"
-        );
-    }
+    let label = listed_row(&mut restarted, handle, "topic");
+    assert!(
+        label.starts_with("topic into main · could not be reopened: "),
+        "{label}"
+    );
+    open_review_picker(&mut restarted, handle);
     restarted
         .update_window(handle, |_, window, cx| {
             window.click(in_progress_row("topic"), cx);
@@ -4724,9 +4713,13 @@ fn a_review_with_only_a_coverage_file_is_listed_with_why_it_cannot_be_continued(
                 window.try_find("proofread-branch-review").is_none(),
                 "a review that cannot be reopened is not half-opened"
             );
-            assert!(window.try_find(in_progress_row("topic")).is_some());
         })
-        .expect("still listed");
+        .expect("not opened");
+    let again = listed_row(&mut restarted, handle, "topic");
+    assert!(
+        again.contains("could not be reopened"),
+        "still listed: {again}"
+    );
 }
 
 #[gpui_kit::test]

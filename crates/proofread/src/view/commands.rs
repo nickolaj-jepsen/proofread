@@ -307,11 +307,6 @@ fn needs_a_waiting_list(this: &Proofread, cx: &App) -> Option<String> {
     this.waiting_unavailable(cx)
 }
 
-fn needs_reviews_in_progress(this: &Proofread, cx: &App) -> Option<String> {
-    (this.review_entries(cx).is_empty() && this.local.read(cx).summary().is_none())
-        .then(|| "Open a repository, or review a pull request by its address.".to_owned())
-}
-
 fn in_a_review_beside_a_repository(this: &Proofread, cx: &App) -> Option<String> {
     if !this.reviewing(cx) {
         return Some("No review is on screen.".to_owned());
@@ -356,7 +351,7 @@ commands! {
         |this, window, cx| this.extensions.update(cx, |host, cx| host.open_catalog(window, cx));
     "refresh-waiting", "Refresh what is waiting for your review", [], needs_a_waiting_list,
         |this, _, cx| this.refresh_waiting(cx);
-    "switch-review", "Switch review…", [], needs_reviews_in_progress,
+    "switch-review", "Switch review…", [], ready,
         |this, window, cx| this.open_picker(PickerKind::Reviews, window, cx);
     "back-to-repository", "Back to the repository", [], in_a_review_beside_a_repository,
         |this, window, cx| this.back_to_repository(window, cx);
@@ -740,13 +735,16 @@ mod tests {
         let mut checked = 0;
         for file in crate::ui_sources::files() {
             let text = std::fs::read_to_string(&file).expect("a readable source file");
-            for part in text.split(".run_command(\"").skip(1) {
-                let Some((id, _)) = part.split_once('"') else {
-                    continue;
-                };
-                checked += 1;
-                if !COMMANDS.iter().any(|command| command.id == id) {
-                    unknown.push(format!("{}: {id}", file.display()));
+            // A button runs a command by its id, and so does a picker row.
+            for opener in [".run_command(\"", "PickerChoice::Run(\""] {
+                for part in text.split(opener).skip(1) {
+                    let Some((id, _)) = part.split_once('"') else {
+                        continue;
+                    };
+                    checked += 1;
+                    if !COMMANDS.iter().any(|command| command.id == id) {
+                        unknown.push(format!("{}: {id}", file.display()));
+                    }
                 }
             }
         }

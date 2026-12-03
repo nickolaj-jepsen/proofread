@@ -4272,23 +4272,23 @@ mod decisive_journey {
         // A repository whose remote has a pull request waiting for the reviewer.
         let repository = repository_with_remote();
         open_repository_at(cx, handle, &repository);
+        // The title bar says one asks for the reviewer once the list is read.
         settle_until(cx, handle, |window| {
-            window.try_find("proofread-sidebar-waiting/12").is_some()
+            label_of(window, "proofread-review-switch").as_deref()
+                == Some("Switch review · 1 need you")
         });
+        click(cx, handle, "proofread-review-switch");
         cx.update_window(handle, |_, window, _| {
             assert_eq!(
-                label_of(window, "proofread-sidebar-waiting-heading").as_deref(),
-                Some("Waiting for your review")
-            );
-            assert_eq!(
-                label_of(window, "proofread-sidebar-waiting/12").as_deref(),
-                Some("#12 Add the pull request reader · ada")
+                label_of(window, "proofread-waiting-choice/12").as_deref(),
+                Some("#12 Add the pull request reader · Requested · ada")
             );
         })
         .unwrap();
 
-        // Open it from the sidebar: the sidebar gives its width to the review.
-        click(cx, handle, "proofread-sidebar-waiting/12");
+        // Open it from the review picker: the sidebar gives its width to the
+        // review.
+        click(cx, handle, "proofread-waiting-choice/12");
         settle_until(cx, handle, |window| {
             window.try_find("proofread-file-indicator").is_some()
                 && window.try_find("proofread-finding-menu").is_some()
@@ -4299,7 +4299,7 @@ mod decisive_journey {
                 Some("Add the pull request reader")
             );
             assert!(
-                !shown(window, "proofread-sidebar-waiting/12"),
+                !shown(window, "proofread-sidebar-all-commits"),
                 "opening a review collapses the sidebar"
             );
             // Continuous scroll is the default: both files are in one scroll.

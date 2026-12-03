@@ -10,16 +10,15 @@
 //! beside the rest of the window: the host answers when it can, and an answer
 //! for a repository or a read that is no longer current is dropped there.
 //!
-//! The section says its state in words: reading, none waiting, no account
-//! connected (with a way to connect one), no forge remote, the provider does
-//! not list, and could not be read (with a retry).
+//! While the list cannot be shown the picker says why in one row: reading, no
+//! account connected (choosing it connects one), or could not be read
+//! (choosing it reads again).
 
 use std::path::PathBuf;
 
 use proofread_extensions::{ForgeCapability, ForgeFailureKind, ForgeWaiting, WaitingReview};
 use proofread_git::{RemoteAddress, read_remotes, web_address};
 
-use super::sidebar::{Entry, NoticeAction, Row, RowAction};
 use super::*;
 
 /// What the section remembers: the remotes of the repository it was last read
@@ -42,8 +41,6 @@ enum Target {
         repository: String,
     },
 }
-
-const HEADING: &str = "Waiting for your review";
 
 impl Proofread {
     /// The provider that owns the open repository's remote, and the repository
@@ -180,116 +177,58 @@ impl Proofread {
         }
     }
 
-    /// The section's entries: the heading with its control, and the rows or the
-    /// one sentence that says why there are none.
-    pub(super) fn sidebar_waiting_entries(&self, cx: &App) -> Vec<Entry> {
-        let mut entries = vec![Entry::Waiting];
-        let note =
-            |text: String, action: Option<(&'static str, String, NoticeAction)>| Entry::Notice {
-                id: "proofread-sidebar-waiting-note",
-                text,
-                action,
-            };
-        let busy = |text: &str| Entry::Busy("proofread-sidebar-waiting-note", text.to_owned());
-        let (provider, title) = match self.waiting_target(cx) {
-            None => {
-                entries.push(busy("Reading the repository's remotes"));
-                return entries;
-            }
-            Some(Target::NoForgeRemote) => {
-                entries.push(note(
-                    "This repository has no remote on a forge, so there is nothing to list here."
-                        .to_owned(),
-                    None,
-                ));
-                return entries;
-            }
-            Some(Target::NotListed { title }) => {
-                entries.push(note(
-                    format!("{title} does not list the pull requests waiting for your review."),
-                    None,
-                ));
-                return entries;
-            }
-            Some(Target::Provider { id, title, .. }) => (id, title),
+    /// What the review picker says, as one row under Needs you, while the
+    /// pull requests waiting for the reviewer cannot be listed: reading them,
+    /// an account to connect, or a read that failed. Choosing it does what it
+    /// says. Nothing when the list is read (its rows say it), or when there is
+    /// nothing to do about it: no forge remote, or a provider that does not
+    /// list.
+    pub(super) fn waiting_status_row(&self, cx: &App) -> Option<PickerRow> {
+        let row = |label: String, choice: PickerChoice| PickerRow {
+            id: "proofread-waiting-status".to_owned(),
+            label,
+            selected: false,
+            hint: None,
+            group: None,
+            badge: None,
+            choice,
         };
-        let retry = ("proofread-sidebar-waiting-retry", "Try again".to_owned());
-        let connect = (
-            "proofread-sidebar-waiting-connect",
-            format!("Connect {title} account…"),
-        );
+        let reading = || {
+            row(
+                "Reading the pull requests waiting for your review…".to_owned(),
+                PickerChoice::Run("refresh-waiting"),
+            )
+        };
+        let (provider, title) = match self.waiting_target(cx)? {
+            Target::NoForgeRemote | Target::NotListed { .. } => return None,
+            Target::Provider { id, title, .. } => (id, title),
+        };
         let read = self.extensions.read(cx).forge_waiting();
         let state = read
             .as_ref()
             .filter(|read| read.provider() == provider)
             .map(|read| read.state().clone());
         match state {
-            None | Some(ForgeWaiting::Loading) => {
-                entries.push(busy("Reading the pull requests waiting for your review"))
-            }
-            Some(ForgeWaiting::Failed(failure)) => {
-                let message = failure.message();
-                entries.push(match failure.kind() {
-                    ForgeFailureKind::AccountRequired => note(
-                        format!(
-                            "Connect a {title} account to see the pull requests waiting for \
-                             your review."
-                        ),
-                        Some((
-                            connect.0,
-                            connect.1,
-                            NoticeAction::ConnectAccount(provider.clone()),
-                        )),
+            None | Some(ForgeWaiting::Loading) => Some(reading()),
+            Some(ForgeWaiting::Loaded(_)) => None,
+            Some(ForgeWaiting::Failed(failure)) => Some(match failure.kind() {
+                ForgeFailureKind::AccountRequired => row(
+                    format!("Connect a {title} account to see the pull requests waiting for you…"),
+                    PickerChoice::ConnectAccount(provider),
+                ),
+                ForgeFailureKind::AccountRejected => row(
+                    format!("{} Connect the {title} account again…", failure.message()),
+                    PickerChoice::ConnectAccount(provider),
+                ),
+                _ => row(
+                    format!(
+                        "Could not read the pull requests waiting for your review: {} Try again",
+                        failure.message()
                     ),
-                    ForgeFailureKind::AccountRejected => note(
-                        format!("{message} Connect the account again with a token it accepts."),
-                        Some((
-                            connect.0,
-                            connect.1,
-                            NoticeAction::ConnectAccount(provider.clone()),
-                        )),
-                    ),
-                    _ => note(
-                        format!(
-                            "Could not read the pull requests waiting for your review: {message}"
-                        ),
-                        Some((retry.0, retry.1, NoticeAction::RefreshWaiting)),
-                    ),
-                });
-            }
-            Some(ForgeWaiting::Loaded(list)) => {
-                let rows: Vec<Row> = self
-                    .waiting_reviews(cx)
-                    .iter()
-                    .map(|review| Row {
-                        id: format!("proofread-sidebar-waiting/{}", review.number()),
-                        label: format!("#{} {}", review.number(), review.title()),
-                        detail: None,
-                        selected: false,
-                        indent: false,
-                        expanded: None,
-                        second_line: Some(review.author().to_owned()),
-                        retry: false,
-                        action: RowAction::WaitingPullRequest(review.url().to_owned()),
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    entries.push(note(
-                        if list.reviews().is_empty() {
-                            "No pull requests are waiting for your review.".to_owned()
-                        } else {
-                            "Nothing else is waiting for your review: the pull requests you \
-                             have started are under Reviews in progress."
-                                .to_owned()
-                        },
-                        None,
-                    ));
-                } else {
-                    entries.extend(rows.into_iter().map(Entry::Row));
-                }
-            }
+                    PickerChoice::Run("refresh-waiting"),
+                ),
+            }),
         }
-        entries
     }
 
     /// The pull requests waiting for the reviewer that have no review in
@@ -338,56 +277,8 @@ impl Proofread {
             .collect()
     }
 
-    /// The section's heading and its refresh control.
-    pub(super) fn render_waiting_heading(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .pt_3()
-            .pb_1()
-            .text_size(proofread_theme::SMALL)
-            .font_medium()
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .id("proofread-sidebar-waiting-heading")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(HEADING)
-                    .flex_1()
-                    .min_w_0()
-                    .child(HEADING),
-            )
-            .child(
-                Button::new("proofread-sidebar-waiting-refresh")
-                    .xsmall()
-                    .ghost()
-                    .flex_shrink_0()
-                    .tab_stop(false)
-                    .label("Refresh")
-                    .accessibility_label("Refresh the pull requests waiting for your review")
-                    .tooltip("Refresh the pull requests waiting for your review")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.run_command("refresh-waiting", window, cx);
-                    })),
-            )
-            .into_any_element()
-    }
-
-    /// Open a pull request from the list as the typed address would.
-    pub(super) fn open_waiting_pull_request(
-        &mut self,
-        address: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.submit_pull_request(address, window, cx);
-    }
-
-    /// Ask for an account from the section, and read the list once it is kept.
+    /// Ask for an account from the review picker, and read the list once it is
+    /// kept.
     pub(super) fn connect_account_for_waiting(
         &mut self,
         provider: String,

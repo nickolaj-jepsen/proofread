@@ -304,6 +304,8 @@ enum PickerChoice {
     ReviewBranch(proofread_git::RefTip),
     /// Run this registered command, as the palette would.
     Run(&'static str),
+    /// Connect an account with this forge provider, then read what is waiting.
+    ConnectAccount(String),
     /// Ask a plugin's action about one finding.
     FindingAction {
         finding: proofread_review::FindingId,
@@ -3384,6 +3386,9 @@ impl Proofread {
             }
             PickerChoice::ReviewBranch(tip) => self.review_branch(tip, window, cx),
             PickerChoice::Run(id) => self.run_command(id, window, cx),
+            PickerChoice::ConnectAccount(provider) => {
+                self.connect_account_for_waiting(provider, window, cx)
+            }
             PickerChoice::FindingAction { finding, key } => {
                 self.run_finding_action(&finding, &key, cx)
             }
@@ -3496,6 +3501,7 @@ impl Proofread {
                     | PickerChoice::Command(_)
                     | PickerChoice::Review(_)
                     | PickerChoice::Run(_)
+                    | PickerChoice::ConnectAccount(_)
                     | PickerChoice::FindingAction { .. } => label.clone(),
                 };
                 CommandItem::new()
