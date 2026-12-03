@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 proofread-comparison = { path = "../proofread-comparison" }
+proofread-review-id = { path = "../proofread-review-id" }
 
 [lints]
 workspace = true

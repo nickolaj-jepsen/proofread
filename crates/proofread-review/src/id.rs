@@ -4,6 +4,12 @@
 //! never be passed where a snapshot or file identity is expected. They are
 //! cheap to clone and hash, and they are what navigation and selection store
 //! instead of row indexes.
+//!
+//! The source, review and review-key values live in `proofread-review-id`, the
+//! layer the coverage record also keys on; group, draft and finding identities
+//! stay here because the review model is what scopes them. Comparison
+//! identities are owned by `proofread-comparison`. Both are re-exported so
+//! review callers keep one import path.
 
 use std::{fmt, sync::Arc};
 
@@ -52,40 +58,10 @@ macro_rules! review_id {
     };
 }
 
-review_id! {
-    /// The review a comparison belongs to, such as the built-in sample review.
-    ReviewSourceId
-}
-
-review_id! {
-    /// One review inside a source, such as one supplied pull request.
-    ReviewId
-}
-
-/// The pair that names one review everywhere it is kept: the source that
-/// supplied it and its identity inside that source.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ReviewKey {
-    source: ReviewSourceId,
-    review: ReviewId,
-}
-
-impl ReviewKey {
-    /// The key of `review` as supplied by `source`.
-    pub fn new(source: ReviewSourceId, review: ReviewId) -> Self {
-        Self { source, review }
-    }
-
-    /// The source that supplied the review.
-    pub fn source(&self) -> &ReviewSourceId {
-        &self.source
-    }
-
-    /// The review inside its source.
-    pub fn review(&self) -> &ReviewId {
-        &self.review
-    }
-}
+/// The review identities, owned by `proofread-review-id` and re-exported here
+/// so review callers keep one import path. The coverage record names a review
+/// with these same values.
+pub use proofread_review_id::{ReviewId, ReviewKey, ReviewSourceId};
 
 /// The comparison identities, owned by `proofread-comparison` and re-exported
 /// here so review callers keep one import path.

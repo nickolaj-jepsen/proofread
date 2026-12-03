@@ -18,10 +18,8 @@
 use crate::words::{plural, short_revision};
 use std::collections::BTreeMap;
 
-use proofread_review::{
-    ChangeIdentity, CoverageSource, FileId, Finding, FindingId, ReviewCoverage, ReviewDraft,
-    RunEffect, RunOutcome, RunRecord,
-};
+use proofread_coverage::{ChangeIdentity, CoverageSource, ReviewCoverage};
+use proofread_review::{FileId, Finding, FindingId, ReviewDraft, RunEffect, RunOutcome, RunRecord};
 
 use crate::coverage::describe_time;
 use crate::publications::Standing;
@@ -869,10 +867,10 @@ pub(crate) fn plan_undo(run: &RunRecord, world: &World) -> Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proofread_coverage::CoverageMode;
     use proofread_review::{
-        ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, CoverageMode,
-        Destination, FileSide, FindingOrigin, FindingTarget, ReviewId, ReviewSourceId, Snapshot,
-        SnapshotId,
+        ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, Destination, FileSide,
+        FindingOrigin, FindingTarget, ReviewId, ReviewSourceId, Snapshot, SnapshotId,
     };
 
     const PLUGIN: &str = "dev.example.lint";

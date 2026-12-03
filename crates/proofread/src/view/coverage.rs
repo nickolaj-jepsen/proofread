@@ -6,7 +6,8 @@
 //! operations. Every command is a change to local state and nothing else; no
 //! request is made and nothing is sent to a forge.
 
-use proofread_review::{CoverageError, CoverageMode, CoverageSource, FileId};
+use proofread_coverage::{ChangeIdentity, CoverageError, CoverageMode, CoverageSource};
+use proofread_review::FileId;
 
 use super::*;
 use crate::coverage::FileMark;
@@ -60,7 +61,7 @@ impl Proofread {
         &mut self,
         review: &proofread_review::ReviewKey,
         file: &FileId,
-        change: proofread_review::ChangeIdentity,
+        change: ChangeIdentity,
         cx: &mut Context<Self>,
     ) {
         if self.review.coverage.mode() != CoverageMode::Automatic {

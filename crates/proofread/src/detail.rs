@@ -23,10 +23,11 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
     rems,
 };
+use proofread_coverage::{ChangeIdentity, CoverageMode};
 use proofread_extensions::ExtensionHost;
 use proofread_review::{
-    ChangeIdentity, Comparison, ComparisonId, ComparisonTools, ComposerPlace, CoverageMode, FileId,
-    Finding, FindingId, Placement, ReviewKey, Shown, Side, ThreadId,
+    Comparison, ComparisonId, ComparisonTools, ComposerPlace, FileId, Finding, FindingId,
+    Placement, ReviewKey, Shown, Side, ThreadId,
 };
 
 mod cards;

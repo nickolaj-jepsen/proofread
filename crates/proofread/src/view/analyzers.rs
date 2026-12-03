@@ -20,10 +20,11 @@ use gpui_kit::{
     ClickEvent, ElementId, InteractiveElement as _, ParentElement as _, Role, Styled as _,
     TestSupportExt as _, div,
 };
+use proofread_coverage::CoverageSource;
 use proofread_extensions::{
     AnalysisEnd, AnalysisOutcome, AnalysisSubject, Analyzer, AnalyzerResult,
 };
-use proofread_review::{ComparisonContext, CoverageSource, RunOutcome, RunRecord};
+use proofread_review::{ComparisonContext, RunOutcome, RunRecord};
 
 use super::*;
 use crate::analyzers::{self, Applied, Started};

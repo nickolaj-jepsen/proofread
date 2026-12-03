@@ -21,10 +21,11 @@ use std::io::Read as _;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use proofread_review::{
-    ChangeIdentity, ComparisonId, CoverageError, CoverageMode, CoverageSource, Difference,
-    FileCoverage, FileId, Hold, ReviewCoverage, ReviewKey, Reviewed, SideIdentity, SourceCount,
+use proofread_coverage::{
+    ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage, Hold,
+    ReviewCoverage, Reviewed, SideIdentity, SourceCount,
 };
+use proofread_review::{ComparisonId, FileId, ReviewKey};
 use serde::{Deserialize, Serialize};
 
 use crate::findings::ReviewScope;
@@ -406,7 +407,7 @@ impl Progress {
         let mut text = format!("{} of {} reviewed", self.reviewed, self.files);
         for count in &self.by {
             text.push_str(" · ");
-            text.push_str(&count.brief);
+            text.push_str(&brief(count));
         }
         match self.needs_look {
             0 => {}
@@ -421,7 +422,7 @@ impl Progress {
         let noun = if self.files == 1 { "file" } else { "files" };
         let mut text = format!("{} of {} {noun} reviewed", self.reviewed, self.files);
         if !self.by.is_empty() {
-            let parts: Vec<String> = self.by.iter().map(|count| count.tally.clone()).collect();
+            let parts: Vec<String> = self.by.iter().map(tally).collect();
             text.push_str(&format!(" ({})", parts.join(" · ")));
         }
         match self.needs_look {
@@ -430,6 +431,30 @@ impl Progress {
             count => text.push_str(&format!(" · {count} need another look")),
         }
         text
+    }
+}
+
+/// One source's count as the footer says it, naming who marked the files but
+/// not how: `4 by you`, `1 by Test gaps`.
+fn brief(count: &SourceCount) -> String {
+    match &count.source {
+        CoverageSource::Reviewer => format!("{} by you", count.files),
+        CoverageSource::Automatic => format!("{} automatically", count.files),
+        CoverageSource::Plugin { title, .. } => format!("{} by {title}", count.files),
+        _ => format!("{} files", count.files),
+    }
+}
+
+/// The same count said to the reader at length: `4 by you, manually`.
+///
+/// The last arm is the required wildcard of a non-exhaustive source: a source
+/// a later build adds is shown as its bare count rather than guessed at.
+fn tally(count: &SourceCount) -> String {
+    match &count.source {
+        CoverageSource::Reviewer => format!("{} by you, manually", count.files),
+        CoverageSource::Automatic => format!("{} automatically", count.files),
+        CoverageSource::Plugin { title, .. } => format!("{} by {title}", count.files),
+        _ => format!("{} files", count.files),
     }
 }
 
@@ -1090,25 +1115,32 @@ mod tests {
 
     #[test]
     fn the_footer_names_who_marked_the_files_and_how_many_need_another_look() {
-        let by = |who: &str, files: usize| proofread_review::SourceCount {
-            who: who.to_owned(),
-            files,
-            tally: String::new(),
-            brief: if who == "you" {
-                format!("{files} by you")
-            } else {
-                format!("{files} by {who}")
-            },
-        };
         let progress = Progress {
-            reviewed: 5,
+            reviewed: 6,
             files: 9,
-            by: vec![by("you", 4), by("Test gaps", 1)],
+            by: vec![
+                SourceCount {
+                    source: CoverageSource::Reviewer,
+                    files: 4,
+                },
+                SourceCount {
+                    source: CoverageSource::Automatic,
+                    files: 1,
+                },
+                SourceCount {
+                    source: CoverageSource::plugin("dev.example.tests", "Test gaps", 2),
+                    files: 1,
+                },
+            ],
             needs_look: 2,
         };
         assert_eq!(
             progress.footer(),
-            "5 of 9 reviewed · 4 by you · 1 by Test gaps · 2 need another look"
+            "6 of 9 reviewed · 4 by you · 1 automatically · 1 by Test gaps · 2 need another look"
+        );
+        assert_eq!(
+            progress.phrase(),
+            "6 of 9 files reviewed (4 by you, manually · 1 automatically · 1 by Test gaps) · 2 need another look"
         );
     }
 

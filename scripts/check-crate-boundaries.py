@@ -15,11 +15,24 @@ Registered packages:
 
 * `proofread-comparison` - the comparison foundation: no GPUI, script runtime,
   Git library or HTTP client, so the built-in text diff stays cheap to build.
+* `proofread-review-id` - review identity alone: no GPUI, script runtime, Git
+  library or HTTP client, so the layers keyed by a review stay cheap and the
+  identity has exactly one owner.
+* `proofread-coverage` - the pure coverage model. It names a review with
+  `proofread-review-id` and takes changed files from `proofread-comparison`; it
+  may not reach the review model (a coverage edit must not rebuild it, and a
+  review must not depend back on coverage and form a cycle) nor the window's
+  composition.
+* `proofread-review` - the review contracts. They own review data, not the
+  coverage record or the window: reaching `proofread-coverage` would rebuild
+  the review model whenever coverage changed and would make the coverage edit
+  measure no real split.
 * `proofread-text-diff` - the built-in tool reaches review data through
   `proofread-comparison` only; depending on `proofread-review` again would make
   the tracer's split meaningless and pull the whole review model into the tool,
   and depending back on `proofread` would give a feature the window's own
-  composition.
+  composition. It may not reach `proofread-coverage` either: the diff knows
+  comparison values, not review progress.
 
 Extend `RULES` as each boundary lands, and give the new package a real rule.
 
@@ -64,8 +77,21 @@ WINDOW_COMPOSITION = frozenset({"proofread"})
 
 RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-comparison": {"forbidden": HEAVY_PACKAGES},
+    "proofread-review-id": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION},
+    "proofread-coverage": {
+        "forbidden": HEAVY_PACKAGES
+        | WINDOW_COMPOSITION
+        | {"proofread-review"},
+        "required": frozenset({"proofread-comparison", "proofread-review-id"}),
+    },
+    "proofread-review": {
+        "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-coverage"},
+        "required": frozenset({"proofread-comparison", "proofread-review-id"}),
+    },
     "proofread-text-diff": {
-        "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-review"},
+        "forbidden": HEAVY_PACKAGES
+        | WINDOW_COMPOSITION
+        | {"proofread-review", "proofread-coverage"},
         "required": frozenset({"proofread-comparison"}),
     },
 }
@@ -452,6 +478,52 @@ def self_test() -> list[str]:
         metadata_for({"tool": [("foundation", None)], "foundation": []}, members=["tool"]),
         "tool: required package foundation is not a workspace member",
         synthetic,
+    )
+    layered = {
+        "model": {
+            "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"review"},
+            "required": frozenset({"foundation", "review-id"}),
+        },
+        "review": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"model"}},
+    }
+    expect(
+        "reaching the layer that may not depend back",
+        metadata_for(
+            {
+                "model": [("foundation", None), ("review-id", None), ("review", None)],
+                "foundation": [],
+                "review-id": [],
+                "review": [],
+            }
+        ),
+        "model: normal dependency on review 0.1.0",
+        layered,
+    )
+    expect(
+        "the dependency that would close the cycle",
+        metadata_for(
+            {
+                "model": [("foundation", None), ("review-id", None)],
+                "foundation": [],
+                "review": [("review-id", None), ("model", None)],
+                "review-id": [],
+            }
+        ),
+        "review: normal dependency on model 0.1.0",
+        layered,
+    )
+    expect(
+        "missing required identity layer",
+        metadata_for(
+            {
+                "model": [("foundation", None)],
+                "foundation": [],
+                "review-id": [],
+                "review": [],
+            }
+        ),
+        "model: normal dependency on review-id is missing",
+        layered,
     )
     broken = metadata_for({"tool": [("foundation", None)], "foundation": []})
     broken["packages"] = [package for package in broken["packages"] if package["name"] == "tool"]

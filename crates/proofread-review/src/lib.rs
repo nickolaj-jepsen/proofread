@@ -21,7 +21,6 @@
 mod artifact;
 mod branch;
 mod carry;
-mod coverage;
 mod draft;
 mod group;
 mod handoff;
@@ -38,10 +37,6 @@ pub use artifact::{
 };
 pub use branch::{BranchCommit, BranchComparison, BranchComparisonMode, PinnedRevision};
 pub use carry::{Carried, CarriedPlace, CarryReport, Shown, UnmatchedReason, carry};
-pub use coverage::{
-    ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage, Hold,
-    MAX_HOLDS, MAX_MARKS, ReviewCoverage, Reviewed, SideIdentity, SourceCount,
-};
 pub use draft::{
     ComparisonContext, ComposerPlace, Delivered, Delivery, Destination, DraftError, FileContext,
     Finding, FindingOrigin, FindingTarget, Inclusion, LineContext, MAX_FINDING_CHARS, MAX_FINDINGS,

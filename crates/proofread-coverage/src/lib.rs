@@ -20,10 +20,17 @@
 //! coverage off never erases a mark already made.
 //!
 //! Like the draft, this is plain data: nothing here reads a clock, a file or a
-//! repository. Its durability is the application core's concern.
+//! repository. Durability is the application's own store's concern.
+//!
+//! The model is owned here rather than by the review contracts: the window
+//! imports it directly for the reviewer's own marks, while a review's draft and
+//! the built-in diff do not need it, and a review never depends back on its
+//! coverage record. Review identity comes from
+//! `proofread-review-id` and the changed files from `proofread-comparison`, so
+//! a mark names the same review and the same change every caller sees.
 
-use crate::id::{FileId, ReviewId, ReviewKey, ReviewSourceId};
-use crate::{ChangedFile, Content, FileSide};
+use proofread_comparison::{ChangedFile, Content, FileId, FileSide};
+use proofread_review_id::{ReviewId, ReviewKey, ReviewSourceId};
 
 /// The most marks one review's record may hold.
 pub const MAX_MARKS: usize = 5_000;
@@ -172,24 +179,6 @@ impl CoverageSource {
         match self {
             Self::Plugin { run, .. } => Some(*run),
             _ => None,
-        }
-    }
-
-    /// How many files this source covered, in words for the total.
-    pub fn tally(&self, files: usize) -> String {
-        match self {
-            Self::Reviewer => format!("{files} by you, manually"),
-            Self::Automatic => format!("{files} automatically"),
-            Self::Plugin { title, .. } => format!("{files} by {title}"),
-        }
-    }
-
-    /// How many files this source covered, in the fewest words.
-    pub fn brief(&self, files: usize) -> String {
-        match self {
-            Self::Reviewer => format!("{files} by you"),
-            Self::Automatic => format!("{files} automatically"),
-            Self::Plugin { title, .. } => format!("{files} by {title}"),
         }
     }
 
@@ -497,17 +486,17 @@ pub enum FileCoverage<'a> {
     Earlier(&'a Reviewed),
 }
 
-/// How many files each source covered.
+/// How many files one source covered, as a total reports it.
+///
+/// The count is data, not words: a caller that shows it says who the source is
+/// and how many files it covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceCount {
-    /// Who made these marks, in words.
-    pub who: String,
-    /// How many of the counted files they cover.
+    /// Who made these marks. A count of one plugin's runs is represented by
+    /// the first of them, so the title and run that made the mark stay known.
+    pub source: CoverageSource,
+    /// How many of the counted files it covers.
     pub files: usize,
-    /// The count said with who made the marks ("2 automatically").
-    pub tally: String,
-    /// The same count in the fewest words ("2 by you", "1 by Test gaps").
-    pub brief: String,
 }
 
 /// A change the reviewer explicitly unreviewed, which analyzers may not mark
@@ -834,11 +823,15 @@ impl ReviewCoverage {
     }
 
     /// How many of `files` are covered, and by whom, counting each file once.
+    ///
+    /// The reviewer's own marks come first, then the automatic rule, then
+    /// plugins, and every run of one plugin is one count. The words for a
+    /// count belong to whoever shows it.
     pub fn total<'a>(
         &self,
         files: impl IntoIterator<Item = (&'a FileId, &'a ChangeIdentity)>,
     ) -> (usize, Vec<SourceCount>) {
-        let mut counts: Vec<(u8, CoverageSource, SourceCount)> = Vec::new();
+        let mut counts: Vec<(u8, SourceCount)> = Vec::new();
         let mut covered = 0;
         for (file, change) in files {
             if let FileCoverage::Reviewed(mark) = self.coverage_of(file, change) {
@@ -846,31 +839,21 @@ impl ReviewCoverage {
                 let group = mark.source.group();
                 match counts
                     .iter_mut()
-                    .find(|(_, source, _)| source.group() == group)
+                    .find(|(_, count)| count.source.group() == group)
                 {
-                    Some((_, _, count)) => count.files += 1,
+                    Some((_, count)) => count.files += 1,
                     None => counts.push((
                         mark.source.rank(),
-                        mark.source.clone(),
                         SourceCount {
-                            who: mark.source.who(),
+                            source: mark.source.clone(),
                             files: 1,
-                            tally: String::new(),
-                            brief: String::new(),
                         },
                     )),
                 }
             }
         }
-        counts.sort_by_key(|(rank, _, _)| *rank);
-        let counts = counts
-            .into_iter()
-            .map(|(_, source, mut count)| {
-                count.tally = source.tally(count.files);
-                count.brief = source.brief(count.files);
-                count
-            })
-            .collect();
+        counts.sort_by_key(|(rank, _)| *rank);
+        let counts = counts.into_iter().map(|(_, count)| count).collect();
         (covered, counts)
     }
 }
@@ -878,7 +861,7 @@ impl ReviewCoverage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SideFacts;
+    use proofread_comparison::SideFacts;
 
     fn record() -> ReviewCoverage {
         ReviewCoverage::new(
@@ -1127,10 +1110,8 @@ mod tests {
         assert_eq!(
             by,
             vec![SourceCount {
-                who: "you, manually".to_owned(),
+                source: CoverageSource::Reviewer,
                 files: 2,
-                tally: "2 by you, manually".to_owned(),
-                brief: "2 by you".to_owned()
             }]
         );
     }
@@ -1162,10 +1143,17 @@ mod tests {
             .collect();
         let (covered, by) = coverage.total(identities.iter().map(|(id, change)| (id, change)));
         assert_eq!(covered, 3);
-        let tallies: Vec<&str> = by.iter().map(|count| count.tally.as_str()).collect();
-        assert_eq!(tallies, ["1 by you, manually", "2 automatically"]);
-        let briefs: Vec<&str> = by.iter().map(|count| count.brief.as_str()).collect();
-        assert_eq!(briefs, ["1 by you", "2 automatically"]);
+        let counted: Vec<(CoverageSource, usize)> = by
+            .iter()
+            .map(|count| (count.source.clone(), count.files))
+            .collect();
+        assert_eq!(
+            counted,
+            [
+                (CoverageSource::Reviewer, 1),
+                (CoverageSource::Automatic, 2)
+            ]
+        );
     }
 
     #[test]
@@ -1359,7 +1347,7 @@ mod tests {
     }
 
     #[test]
-    fn the_total_names_every_source_and_counts_a_plugin_once_across_its_runs() {
+    fn the_total_lists_every_source_and_counts_a_plugin_once_across_its_runs() {
         let files: Vec<_> = (0..6)
             .map(|n| file(&format!("f{n}.txt"), "1\n", "2\n"))
             .collect();
@@ -1385,17 +1373,20 @@ mod tests {
         let changes: Vec<_> = files.iter().map(ChangeIdentity::of).collect();
         let (covered, by) = coverage.total(files.iter().map(ChangedFile::id).zip(changes.iter()));
         assert_eq!(covered, 5);
-        let tallies: Vec<_> = by.iter().map(|count| count.tally.as_str()).collect();
+        let counted: Vec<(CoverageSource, usize)> = by
+            .iter()
+            .map(|count| (count.source.clone(), count.files))
+            .collect();
         assert_eq!(
-            tallies,
+            counted,
             [
-                "1 by you, manually",
-                "1 automatically",
-                "2 by Lint",
-                "1 by Other"
-            ]
+                (CoverageSource::Reviewer, 1),
+                (CoverageSource::Automatic, 1),
+                (plugin("Lint", 1), 2),
+                (CoverageSource::plugin("dev.example.other", "Other", 1), 1),
+            ],
+            "one plugin's two runs are one count, led by the run that made the first mark"
         );
-        assert_eq!(by[2].who, "Lint (plugin, run 1)");
     }
 
     #[test]

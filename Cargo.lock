@@ -6590,6 +6590,7 @@ version = "0.1.0"
 dependencies = [
  "git2",
  "gpui-kit",
+ "proofread-coverage",
  "proofread-extensions",
  "proofread-git",
  "proofread-review",
@@ -6611,6 +6612,14 @@ dependencies = [
 [[package]]
 name = "proofread-comparison"
 version = "0.1.0"
+
+[[package]]
+name = "proofread-coverage"
+version = "0.1.0"
+dependencies = [
+ "proofread-comparison",
+ "proofread-review-id",
+]
 
 [[package]]
 name = "proofread-extensions"
@@ -6638,7 +6647,12 @@ name = "proofread-review"
 version = "0.1.0"
 dependencies = [
  "proofread-comparison",
+ "proofread-review-id",
 ]
+
+[[package]]
+name = "proofread-review-id"
+version = "0.1.0"
 
 [[package]]
 name = "proofread-sample"

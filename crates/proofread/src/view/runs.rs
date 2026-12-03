@@ -23,7 +23,8 @@ use gpui_kit::{
     ClickEvent, ElementId, InteractiveElement as _, ParentElement as _, Role, Styled as _,
     TestSupportExt as _, div,
 };
-use proofread_review::{CoverageMode, FileId, ReviewDraft};
+use proofread_coverage::CoverageMode;
+use proofread_review::{FileId, ReviewDraft};
 
 use super::*;
 use crate::coverage::now;

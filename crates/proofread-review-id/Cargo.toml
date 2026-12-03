@@ -1,0 +1,11 @@
+[package]
+name = "proofread-review-id"
+description = "Proofread's review identities: the source, the review, and the key that names one review."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

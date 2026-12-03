@@ -10,7 +10,8 @@
 use crate::words::short_revision;
 use std::collections::BTreeSet;
 
-use proofread_review::{ChangeIdentity, Comparison, FileId};
+use proofread_coverage::ChangeIdentity;
+use proofread_review::{Comparison, FileId};
 
 /// One side of a review that moved, by the names a reviewer reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
