@@ -17,7 +17,7 @@ use gpui_kit::{
     AnyElement, App, BorderStyle, Bounds, ClickEvent, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, PathBuilder, Pixels, Point, Role, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window, canvas, div, point, prelude::FluentBuilder as _, px,
-    quad, rems, size,
+    quad, relative, rems, size,
 };
 use proofread_git::{CommitRef, HistoryEntry, RefKind};
 use proofread_review::ComparisonId;
@@ -44,6 +44,12 @@ const LANE_WIDTH_REMS: f32 = 14. / 12.;
 /// The resolved value never goes below one physical pixel, which is the one
 /// documented pixel boundary here: a thinner line would not be drawn.
 const STROKE_REMS: f32 = 2. / 12.;
+
+/// The most of the second line the refs take, so the author always shows.
+const REFS_SHARE: f32 = 0.72;
+
+/// The narrowest the author and age are cut to beside the refs, in rems.
+const META_MIN_REMS: f32 = 8.;
 
 /// The diameter of a commit's node, in rems.
 const DOT_REMS: f32 = 9. / 12.;
@@ -368,42 +374,188 @@ fn graph_cell(
         .into_any_element()
 }
 
-/// One reference beside its commit's subject: a pill tinted with the commit's
-/// lane colour, with a symbol for its kind, so names can be told apart by
-/// shape as well as by the words.
+/// What one pill beside a commit stands for.
+#[derive(Debug, PartialEq, Eq)]
+enum Pill<'a> {
+    /// A branch, a remote-tracking branch, one tag or a detached `HEAD`, with
+    /// the remote-tracking branches that name the same commit by the same
+    /// name (`origin/topic` beside `topic`), which are drawn inside it.
+    Ref {
+        reference: &'a CommitRef,
+        twins: Vec<&'a CommitRef>,
+        checked_out: bool,
+    },
+    /// Two or more tags, drawn as one pill with their count.
+    Tags(Vec<&'a CommitRef>),
+}
+
+/// A commit's refs as the pills its row draws, most telling first: the
+/// checked-out branch, the other local branches (each with its remote twins),
+/// the remote-tracking branches with no local twin here, then the tags.
 ///
-/// The checked-out branch (or a detached `HEAD`) is the one solid pill, so
-/// where the checkout stands is found at a glance.
+/// A row has room for few names, so a branch and its remote twin are one
+/// pill, and a commit with many tags (a release that tags every unit) shows
+/// one tag pill with a count instead of a pill per tag.
+fn pills<'a>(refs: &'a [CommitRef], checked_out: Option<&str>) -> Vec<Pill<'a>> {
+    let is_checked_out = |reference: &CommitRef| checked_out == Some(reference.name());
+    let local =
+        |reference: &&CommitRef| matches!(reference.kind(), RefKind::LocalBranch | RefKind::Head);
+    let remote = |reference: &&CommitRef| reference.kind() == RefKind::RemoteTracking;
+    let tags: Vec<&CommitRef> = refs
+        .iter()
+        .filter(|reference| reference.kind() == RefKind::Tag)
+        .collect();
+    let mut locals: Vec<&CommitRef> = refs.iter().filter(local).collect();
+    // A kind this version does not know is drawn as a branch is.
+    locals.extend(
+        refs.iter()
+            .filter(|reference| !local(reference) && !remote(reference))
+            .filter(|reference| reference.kind() != RefKind::Tag),
+    );
+    locals.sort_by_key(|reference| !is_checked_out(reference));
+    let twin_of = |remote: &CommitRef, local: &CommitRef| {
+        local.kind() == RefKind::LocalBranch
+            && remote
+                .display()
+                .split_once('/')
+                .is_some_and(|(_, name)| name == local.display())
+    };
+    let mut pills: Vec<Pill> = locals
+        .iter()
+        .map(|reference| Pill::Ref {
+            reference,
+            twins: refs
+                .iter()
+                .filter(remote)
+                .filter(|remote| twin_of(remote, reference))
+                .collect(),
+            checked_out: is_checked_out(reference),
+        })
+        .collect();
+    pills.extend(
+        refs.iter()
+            .filter(remote)
+            .filter(|remote| !locals.iter().any(|local| twin_of(remote, local)))
+            .map(|reference| Pill::Ref {
+                reference,
+                twins: Vec::new(),
+                checked_out: false,
+            }),
+    );
+    match tags.len() {
+        0 => {}
+        1 => pills.push(Pill::Ref {
+            reference: tags[0],
+            twins: Vec::new(),
+            checked_out: false,
+        }),
+        _ => pills.push(Pill::Tags(tags)),
+    }
+    pills
+}
+
+/// The most tag names a tag pill's tooltip lists before it says how many more.
+const TOOLTIP_TAGS: usize = 12;
+
+/// One pill beside a commit: tinted with the commit's lane colour, with a
+/// symbol for its kind, so names can be told apart by shape as well as by the
+/// words. The checked-out branch (or a detached `HEAD`) is the one solid pill
+/// and never gives up its width, so where the checkout stands is found at a
+/// glance; the others shrink to a few letters at least and clip their own
+/// content, so a crowded row cuts names instead of drawing them over each other.
 fn ref_pill(
     entry: &HistoryEntry,
-    reference: &CommitRef,
+    pill: &Pill,
     lane: Hsla,
-    checked_out: bool,
     theme: &gpui_kit::component::Theme,
 ) -> AnyElement {
-    let display = reference.display();
-    let (icon, name) = match reference.kind() {
-        RefKind::Tag => (Some(IconName::Tag), format!("tag {display}")),
-        RefKind::RemoteTracking => (Some(IconName::Cloud), display.clone()),
-        RefKind::Head => (None, display.clone()),
-        _ => (Some(IconName::GitBranch), display.clone()),
+    let commit = entry.comparison_id();
+    let (element_id, name, icon, text, twinned, solid, tooltip) = match pill {
+        Pill::Ref {
+            reference,
+            twins,
+            checked_out,
+        } => {
+            let display = reference.display();
+            let (icon, mut name) = match reference.kind() {
+                RefKind::Tag => (Some(IconName::Tag), format!("tag {display}")),
+                RefKind::RemoteTracking => (Some(IconName::Cloud), display.clone()),
+                RefKind::Head => (None, display.clone()),
+                _ => (Some(IconName::GitBranch), display.clone()),
+            };
+            if *checked_out {
+                name.push_str(" · checked out");
+            }
+            for twin in twins {
+                name.push_str(&format!(" · also {}", twin.display()));
+            }
+            let tooltip = (!twins.is_empty()).then(|| {
+                std::iter::once(display.clone())
+                    .chain(twins.iter().map(|twin| twin.display()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            (
+                identity::ref_chip(&commit, reference.name()),
+                name,
+                icon,
+                display,
+                !twins.is_empty(),
+                *checked_out,
+                tooltip,
+            )
+        }
+        Pill::Tags(tags) => {
+            let names: Vec<String> = tags.iter().map(|tag| tag.display()).collect();
+            let mut listed = names
+                .iter()
+                .take(TOOLTIP_TAGS)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            if names.len() > TOOLTIP_TAGS {
+                listed.push_str(&format!("\nand {} more", names.len() - TOOLTIP_TAGS));
+            }
+            (
+                identity::ref_chip(&commit, "refs/tags/"),
+                format!("{} tags: {}", names.len(), names.join(", ")),
+                Some(IconName::Tag),
+                names.len().to_string(),
+                false,
+                false,
+                Some(listed),
+            )
+        }
     };
-    let name = if checked_out {
-        format!("{name} · checked out")
+    let (fill, text_colour, icon_colour) = if solid {
+        (lane, theme.background, theme.background)
     } else {
-        name
+        (lane.opacity(crate::theme::REF_TINT), theme.foreground, lane)
     };
-    let (fill, text) = if checked_out {
-        (lane, theme.background)
-    } else {
-        (lane.opacity(crate::theme::REF_TINT), theme.foreground)
+    let symbol = |icon: IconName| {
+        Icon::new(icon)
+            .size(rems(10. / 12.))
+            .flex_shrink_0()
+            .text_color(icon_colour)
     };
     div()
-        .id(identity::ref_chip(&entry.comparison_id(), reference.name()))
+        .id(element_id)
         .test_support()
         .aria_label(name)
-        .min_w_0()
-        .max_w(rems(10.))
+        .when_some(tooltip, |this, tooltip| {
+            this.tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+            })
+        })
+        .map(|this| {
+            if solid {
+                this.flex_shrink_0()
+            } else {
+                this.min_w(rems(PILL_MIN_REMS))
+            }
+        })
+        .max_w(rems(16.))
+        .overflow_hidden()
         .flex()
         .items_center()
         .gap(rems(3. / 12.))
@@ -412,26 +564,27 @@ fn ref_pill(
         .rounded(theme.radius)
         .bg(fill)
         .text_size(crate::theme::SMALL)
-        .text_color(text)
-        .when(checked_out, |this| this.font_semibold())
-        .children(icon.map(|icon| {
-            Icon::new(icon)
-                .size(rems(10. / 12.))
-                .flex_shrink_0()
-                .text_color(if checked_out { text } else { lane })
-        }))
-        .child(div().min_w_0().truncate().child(display))
+        .text_color(text_colour)
+        .when(solid, |this| this.font_semibold())
+        .children(icon.map(symbol))
+        .child(div().min_w_0().truncate().child(text))
+        .when(twinned, |this| this.child(symbol(IconName::Cloud)))
         .into_any_element()
 }
+
+/// The narrowest a pill that is not the checkout's shrinks to: its symbol and
+/// a few letters of its name.
+const PILL_MIN_REMS: f32 = 3.5;
 
 /// One commit of the open repository: its graph cell, refs, and metadata.
 ///
 /// The graph is this row, not a picture beside a separate list: the lane the
 /// commit sits in, the edges into and out of it, and the commit's own labels are
 /// one element with one identity, so paging and re-rendering cannot separate
-/// them. The subject and the refs share the first line, the refs at its end so
-/// they can be scanned down one edge; the author and age are the second line.
-/// The short id is in the row's name and its tooltip.
+/// them. The subject has the first line to itself; the second is the author
+/// and age, then the refs at the line's end, so they can be scanned down one
+/// edge and take most of the line when a commit has several. The short id is
+/// in the row's name and its tooltip.
 ///
 /// `checked_out` is the full name of the ref the checkout stands on
 /// (`refs/heads/main`, or `HEAD` when detached): its commit's node is filled,
@@ -451,13 +604,14 @@ pub(crate) fn commit_row(
     let rem = window.rem_size();
     let row_height = rem * ROW_HEIGHT_REMS;
     let lane = crate::theme::look(cx).lane(graph.node_lane());
-    let is_checked_out = |reference: &CommitRef| checked_out == Some(reference.name());
-    let here = entry.refs().iter().any(is_checked_out);
-    let cell = graph_cell(entry, graph, gutter_lanes, here, cx, rem);
-    let refs: Vec<AnyElement> = entry
+    let here = entry
         .refs()
         .iter()
-        .map(|reference| ref_pill(entry, reference, lane, is_checked_out(reference), theme))
+        .any(|reference| checked_out == Some(reference.name()));
+    let cell = graph_cell(entry, graph, gutter_lanes, here, cx, rem);
+    let refs: Vec<AnyElement> = pills(entry.refs(), checked_out)
+        .iter()
+        .map(|pill| ref_pill(entry, pill, lane, theme))
         .collect();
     let id = entry.comparison_id();
     let age = clock::relative(Clock::now(cx), entry.authored_seconds());
@@ -509,54 +663,46 @@ pub(crate) fn commit_row(
                 .gap(px(1.))
                 .child(
                     div()
+                        .id(identity::row_subject(&entry.comparison_id()))
+                        .test_support()
+                        .aria_label(entry.subject().to_owned())
+                        .min_w_0()
+                        .truncate()
+                        .when(here, |this| this.font_semibold())
+                        .child(entry.subject().to_owned()),
+                )
+                .child(
+                    div()
                         .flex()
                         .items_center()
                         .gap_2()
                         .min_w_0()
                         .child(
                             div()
-                                .id(identity::row_subject(&entry.comparison_id()))
+                                .id(identity::row_meta(&entry.comparison_id()))
                                 .test_support()
-                                .aria_label(entry.subject().to_owned())
-                                .min_w_0()
+                                .aria_label(meta.clone())
                                 .flex_1()
+                                .min_w(rems(META_MIN_REMS))
                                 .truncate()
-                                .when(here, |this| this.font_semibold())
-                                .child(entry.subject().to_owned()),
+                                .text_size(crate::theme::SMALL)
+                                .text_color(theme.muted_foreground)
+                                .child(meta),
                         )
                         .when(!refs.is_empty(), |this| {
-                            // Names take at most half the line and each is cut
-                            // to its own width, so the subject always shows.
                             this.child(
+                                // Laid from the left, so when even the
+                                // narrowest pills do not fit, the last are cut
+                                // and the checkout's, which comes first, stays.
                                 div()
                                     .flex()
-                                    .flex_shrink_0()
                                     .gap_1()
                                     .min_w_0()
-                                    .max_w_1_2()
+                                    .max_w(relative(REFS_SHARE))
                                     .overflow_hidden()
                                     .children(refs),
                             )
                         }),
-                )
-                .child(
-                    div()
-                        .id(identity::row_meta(&entry.comparison_id()))
-                        .test_support()
-                        .aria_label(meta)
-                        .flex()
-                        .gap_2()
-                        .min_w_0()
-                        .text_size(crate::theme::SMALL)
-                        .text_color(theme.muted_foreground)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .child(entry.author().to_owned()),
-                        )
-                        .child(div().flex_shrink_0().child(age)),
                 ),
         )
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {

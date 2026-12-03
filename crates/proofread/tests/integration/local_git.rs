@@ -2905,8 +2905,9 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
     });
 
     cx.update_window(handle, |_, window, cx| {
-        // Both labels are shown on the tip's row, and neither has been inspected:
-        // opening a repository is not a request to inspect a ref.
+        // Both names are shown on the tip's row, and neither has been
+        // inspected: opening a repository is not a request to inspect a ref.
+        // The remote twin of the local branch is drawn inside its pill.
         assert_eq!(
             window
                 .find(proofread::identity::ref_chip(
@@ -2914,16 +2915,16 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
                     "refs/heads/main"
                 ))
                 .label(),
-            Some("main · checked out")
+            Some("main · checked out · also origin/main")
         );
-        assert_eq!(
+        assert!(
             window
-                .find(proofread::identity::ref_chip(
+                .try_find(proofread::identity::ref_chip(
                     &proofread_git_comparison(&head),
                     "refs/remotes/origin/main"
                 ))
-                .label(),
-            Some("origin/main")
+                .is_none(),
+            "a branch and its remote twin are one pill"
         );
         assert_eq!(
             window.find("proofread-repository-head").label(),
@@ -3066,14 +3067,16 @@ fn an_orphaned_head_still_shows_the_history_its_other_refs_reach(cx: &mut TestAp
                 ),
             "the row leads with its short id and subject"
         );
+        // The local branch and its cached remote twin name the same commit,
+        // so they are one pill, and both names are in it.
         assert_eq!(
             window
                 .find(proofread::identity::ref_chip(
                     &proofread_git_comparison(&newest),
-                    "refs/remotes/origin/main"
+                    "refs/heads/main"
                 ))
                 .label(),
-            Some("origin/main")
+            Some("main · also origin/main")
         );
         assert!(
             window
@@ -3935,14 +3938,9 @@ fn a_long_reference_name_is_cut_and_never_pushes_the_rest_off_the_row(cx: &mut T
             meta.right() <= row.right() && chip.right() <= row.right(),
             "nothing leaves the row: chip {chip:?} meta {meta:?} row {row:?}"
         );
-        let subject = window.find(proofread::identity::row_subject(&id)).bounds();
         assert!(
-            (chip.center().y - subject.center().y).abs() < px(2.),
-            "names share the subject's line: chip {chip:?} subject {subject:?}"
-        );
-        assert!(
-            subject.size.width >= row.size.width / 3.,
-            "the subject keeps its room beside the names: {subject:?} in {row:?}"
+            (chip.center().y - meta.center().y).abs() < px(2.),
+            "names share the author's line: chip {chip:?} meta {meta:?}"
         );
     })
     .expect("the newest row");
@@ -3953,6 +3951,7 @@ fn a_tag_is_named_as_a_tag_and_the_checked_out_branch_says_so(cx: &mut TestAppCo
     let (fixture, commits) = aged_fixture(&[300, 10]);
     fixture.branch_at("refs/tags/v1.0", commits[0]);
     fixture.branch_at("refs/heads/topic", commits[0]);
+    fixture.branch_at("refs/remotes/upstream/elsewhere", commits[0]);
     let handle = open_at_now(cx, &fixture, 2);
     cx.update_window(handle, |_, window, _| {
         let older = proofread_git_comparison(&commits[0]);
@@ -3966,7 +3965,7 @@ fn a_tag_is_named_as_a_tag_and_the_checked_out_branch_says_so(cx: &mut TestAppCo
         assert_eq!(
             label(&older, "refs/tags/v1.0").as_deref(),
             Some("tag v1.0"),
-            "a tag is told apart from a branch of the same look"
+            "one tag is a pill of its own, named as a tag"
         );
         assert_eq!(
             label(&older, "refs/heads/topic").as_deref(),
@@ -3974,23 +3973,74 @@ fn a_tag_is_named_as_a_tag_and_the_checked_out_branch_says_so(cx: &mut TestAppCo
             "a branch that is not checked out is its name"
         );
         assert_eq!(
+            label(&older, "refs/remotes/upstream/elsewhere").as_deref(),
+            Some("upstream/elsewhere"),
+            "a remote branch with no local twin is a pill of its own"
+        );
+        assert_eq!(
             label(&newer, "refs/heads/main").as_deref(),
             Some("main · checked out"),
             "the branch the checkout stands on is named as such"
         );
-        let names = window
-            .find(proofread::identity::ref_chip(&older, "refs/tags/v1.0"))
-            .bounds();
         let row = window
             .find(proofread::identity::commit_row(&older))
             .bounds();
+        let meta = window.find(proofread::identity::row_meta(&older)).bounds();
+        let branch = window
+            .find(proofread::identity::ref_chip(&older, "refs/heads/topic"))
+            .bounds();
         assert!(
-            names.right() <= row.right() && names.right() > row.right() - window.rem_size() * 8.,
-            "the names sit at the row's end, where they can be scanned down: \
-             {names:?} in {row:?}"
+            (branch.center().y - meta.center().y).abs() < px(2.),
+            "names share the author's line: {branch:?} {meta:?}"
+        );
+        assert!(
+            branch.left() >= meta.right() && branch.right() <= row.right(),
+            "the names follow the author and age, inside the row: \
+             {branch:?} {meta:?} {row:?}"
         );
     })
     .expect("the rows");
+}
+
+#[gpui_kit::test]
+fn many_tags_on_one_commit_are_one_pill_with_their_count(cx: &mut TestAppContext) {
+    let (fixture, commits) = aged_fixture(&[300, 10]);
+    for unit in 0..43 {
+        fixture.branch_at(&format!("refs/tags/unit-{unit:02}/v0.2.0"), commits[1]);
+    }
+    let handle = open_at_now(cx, &fixture, 2);
+    cx.update_window(handle, |_, window, _| {
+        let id = proofread_git_comparison(&commits[1]);
+        let pill = window.find(proofread::identity::ref_chip(&id, "refs/tags/"));
+        let name = pill.label().expect("the tag pill has a name").to_owned();
+        assert!(
+            name.starts_with("43 tags: unit-00/v0.2.0, unit-01/v0.2.0"),
+            "the pill names how many tags and which: {name}"
+        );
+        assert!(
+            window
+                .try_find(proofread::identity::ref_chip(
+                    &id,
+                    "refs/tags/unit-00/v0.2.0"
+                ))
+                .is_none(),
+            "no tag is a pill of its own beside the count"
+        );
+        let checked_out = window
+            .find(proofread::identity::ref_chip(&id, "refs/heads/main"))
+            .bounds();
+        let tags = pill.bounds();
+        assert!(
+            tags.left() >= checked_out.right(),
+            "the checkout's pill comes first and nothing is drawn over it: \
+             {checked_out:?} {tags:?}"
+        );
+        assert!(
+            checked_out.size.width >= window.rem_size() * 3.,
+            "the checkout's pill keeps its name: {checked_out:?}"
+        );
+    })
+    .expect("the tagged row");
 }
 
 #[gpui_kit::test]
