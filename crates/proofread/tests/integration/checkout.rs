@@ -2062,7 +2062,7 @@ fn a_late_checkout_outcome_does_not_replace_a_newer_repository_context(cx: &mut 
     })
     .expect("open the second repository while the checkout runs");
     settle_until(cx, handle, |window| {
-        window.find("proofread-repository-chooser").label() == Some(other.display_name().as_str())
+        window.find("proofread-titlebar-repository").label() == Some(other.display_name().as_str())
     });
     // Let the checkout finish, whatever it decided.
     settle_until(cx, handle, |window| {
@@ -2071,7 +2071,7 @@ fn a_late_checkout_outcome_does_not_replace_a_newer_repository_context(cx: &mut 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            window.find("proofread-repository-chooser").label(),
+            window.find("proofread-titlebar-repository").label(),
             Some(other.display_name().as_str()),
             "the repository the reviewer opened is still the one shown"
         );

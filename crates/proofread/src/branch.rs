@@ -372,18 +372,8 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
                 .gap_2()
                 .min_w_0()
                 .child(div().flex_1().min_w_0())
-                .child(check)
-                .child(
-                    Button::new("proofread-branch-exit")
-                        .xsmall()
-                        .ghost()
-                        .flex_shrink_0()
-                        .label("Close")
-                        .accessibility_label("Close branch review")
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.close_branch_review(cx)),
-                        ),
-                ),
+                // The way out is the repository's name in the title bar.
+                .child(check),
         )
         .child(
             div()

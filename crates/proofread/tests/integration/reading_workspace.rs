@@ -2879,7 +2879,7 @@ fn the_title_bar_names_the_repository_and_the_sidebar_keeps_the_branch_name_read
         window.render_frame(cx);
         assert!(
             window
-                .find("proofread-repository-chooser")
+                .find("proofread-titlebar-repository")
                 .label()
                 .is_some(),
             "the title bar names the repository"
@@ -2899,7 +2899,7 @@ fn the_title_bar_names_the_repository_and_the_sidebar_keeps_the_branch_name_read
             "the branch status stays inside the sidebar: {:?}",
             head.bounds()
         );
-        let chooser = window.find("proofread-repository-chooser").bounds();
+        let chooser = window.find("proofread-titlebar-repository").bounds();
         assert!(chooser.right() <= window.viewport_size().width);
     })
     .expect("read the title bar and the sidebar");
@@ -4070,13 +4070,14 @@ mod narrow_window {
             let words = picker_words(window);
             assert_ne!(words, first, "the button names the file that was chosen");
             assert!(words.contains("guide.txt"), "{words}");
-            // Marking it reviewed moves the count in the words.
+            // Marking it reviewed moves on to the next file, and the words
+            // count no marks.
             let before = words.clone();
             window.press("r", cx);
             window.render_frame(cx);
             assert_ne!(picker_words(window), before);
             assert!(
-                picker_words(window).contains(" reviewed"),
+                !picker_words(window).contains("reviewed"),
                 "{}",
                 picker_words(window)
             );
@@ -4400,19 +4401,13 @@ mod narrow_window {
             window.press("r", cx);
             window.render_frame(cx);
             assert_eq!(file_number(window), file + 1, "r goes to the next file");
-            assert!(
-                picker_words(window).contains("1 reviewed"),
-                "{}",
-                picker_words(window)
-            );
+            // Back on the file it left, its header says it is marked.
             window.press("[", cx);
+            window.render_frame(cx);
+            assert_eq!(marked_files(window), 1, "r marked the file it left");
             window.press("u", cx);
             window.render_frame(cx);
-            assert!(
-                picker_words(window).contains("0 reviewed"),
-                "{}",
-                picker_words(window)
-            );
+            assert_eq!(marked_files(window), 0, "u took the mark away");
         })
         .expect("n p [ ] r u");
         // c and Shift+C write on the line and on the file; Esc keeps the words.
@@ -4575,4 +4570,13 @@ mod narrow_window {
         })
         .expect("wide again");
     }
+}
+
+/// How many file headers on screen carry a checked Reviewed control.
+fn marked_files(window: &gpui_kit::Window) -> usize {
+    window
+        .find_all_by_label("Reviewed")
+        .iter()
+        .filter(|control| control.checked() == Some(true))
+        .count()
 }

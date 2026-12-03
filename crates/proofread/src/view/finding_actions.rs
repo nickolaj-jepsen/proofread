@@ -271,6 +271,8 @@ impl Proofread {
                     ),
                     selected: false,
                     hint: None,
+                    group: None,
+                    badge: None,
                     choice: PickerChoice::FindingAction {
                         finding: finding.id().clone(),
                         key: offer.key.clone(),

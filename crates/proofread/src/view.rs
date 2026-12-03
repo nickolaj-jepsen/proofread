@@ -15,7 +15,7 @@ use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, FocusableExt as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
-    command::{Command, CommandItem, CommandState},
+    command::{Command, CommandGroup, CommandItem, CommandState},
     dialog::{Dialog, DialogEntrance},
     empty::{
         Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
@@ -209,7 +209,7 @@ impl PickerKind {
             Self::Commands => "Commands",
             Self::FindingAction => "Finding actions",
             Self::PullRequest => "Review pull request",
-            Self::Reviews => "Reviews in progress",
+            Self::Reviews => "Reviews",
         }
     }
 
@@ -226,7 +226,7 @@ impl PickerKind {
             Self::Commands => "Type a command",
             Self::FindingAction => "Search the finding actions by name, plugin or finding",
             Self::PullRequest => "Paste the link to a pull request",
-            Self::Reviews => "Search the reviews in progress",
+            Self::Reviews => "Search reviews, pull requests and branches",
         }
     }
 }
@@ -253,9 +253,21 @@ struct PickerRow {
     label: String,
     /// Whether this destination is the context currently displayed.
     selected: bool,
-    /// Why a listed checkout cannot be used, when the catalog said so.
+    /// Why a listed checkout cannot be used, when the catalog said so; or the
+    /// row's second line.
     hint: Option<String>,
+    /// The heading the row is listed under, when the picker groups its rows.
+    group: Option<&'static str>,
+    /// One word at the row's end for where it stands.
+    badge: Option<Badge>,
     choice: PickerChoice,
+}
+
+/// The word at the end of a picker row, and whether it asks for the reader.
+#[derive(Clone, Copy)]
+struct Badge {
+    words: &'static str,
+    loud: bool,
 }
 
 /// What choosing a row does. It navigates; it never checks anything out.
@@ -287,6 +299,11 @@ enum PickerChoice {
     Review(String),
     /// Open the pull request at this address, which was waiting for a review.
     WaitingPullRequest(String),
+    /// Review this local branch against the repository's default branch, or
+    /// return to that review when there is one.
+    ReviewBranch(proofread_git::RefTip),
+    /// Run this registered command, as the palette would.
+    Run(&'static str),
     /// Ask a plugin's action about one finding.
     FindingAction {
         finding: proofread_review::FindingId,
@@ -3018,11 +3035,11 @@ impl Proofread {
         }
     }
 
-    /// The repository chooser and the repository's two write-adjacent commands.
+    /// The repository's place in the title bar: its name goes back to the
+    /// repository, and its chevron chooses another repository.
     ///
     /// What the history shows is chosen in the sidebar, so the title bar keeps
-    /// only the repository's name, as the control that switches repository, and
-    /// the commands that open a review or change the checkout.
+    /// only the repository's name.
     fn render_local_context(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let repository = {
@@ -3047,31 +3064,39 @@ impl Proofread {
             };
             summary.repository_name()
         };
-        // The repository is the title bar's first control, as the boards draw
-        // it: its name with a caret.
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .min_w_0()
-            .child(
-                Button::new("proofread-repository-chooser")
-                    .small()
-                    .ghost()
-                    .font_semibold()
-                    .dropdown_caret(true)
-                    .flex_shrink(3.)
-                    // Never squeezed out of the band: long names truncate, the
-                    // control keeps a usable width.
-                    .min_w(rems(2.))
-                    .max_w(rems(12.))
-                    .label(repository)
-                    .tooltip("Switch repository")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_picker(PickerKind::Repository, window, cx);
-                    })),
-            )
-            .into_any_element()
+        let reviewing = self.reviewing(cx);
+        let name = Button::new("proofread-titlebar-repository")
+            .small()
+            .ghost()
+            .font_semibold()
+            // Never squeezed out of the band: long names truncate, the
+            // control keeps a usable width.
+            .min_w(rems(2.))
+            .max_w(rems(12.))
+            .label(repository.clone())
+            .accessibility_label(repository)
+            .selected(!reviewing)
+            .when(reviewing, |this| this.tooltip("Back to the repository"))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.back_to_repository(window, cx);
+            }));
+        let chevron = Button::new("proofread-repository-switch")
+            .small()
+            .ghost()
+            .icon(gpui_kit::component::Icon::new(IconName::ChevronDown))
+            .accessibility_label("Switch repository")
+            .tooltip("Switch repository")
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_picker(PickerKind::Repository, window, cx);
+            }));
+        place_control(
+            "proofread-repository-place",
+            "Repository",
+            name,
+            chevron,
+            3.,
+            cx,
+        )
     }
 
     /// Open the standard Kit command picker inside Root's modal focus scope.
@@ -3132,6 +3157,8 @@ impl Proofread {
                         .summary()
                         .is_some_and(|summary| summary.path() == entry.path()),
                     hint: None,
+                    group: None,
+                    badge: None,
                     choice: PickerChoice::Repository(entry.path().to_path_buf()),
                 })
                 .collect(),
@@ -3155,6 +3182,8 @@ impl Proofread {
                             // an unavailable checkout is explained before it is
                             // chosen rather than only after a failed attempt.
                             hint: entry.problem().map(str::to_owned),
+                            group: None,
+                            badge: None,
                             choice: PickerChoice::Worktree {
                                 path: entry.path().to_path_buf(),
                                 name: entry.name().to_owned(),
@@ -3176,6 +3205,8 @@ impl Proofread {
                     label: format!("Inspect HEAD · {actual}"),
                     selected: local.target().is_none(),
                     hint: None,
+                    group: None,
+                    badge: None,
                     choice: PickerChoice::Ref(None),
                 }];
                 rows.extend(catalog.refs().iter().map(|entry| PickerRow {
@@ -3191,6 +3222,8 @@ impl Proofread {
                     ),
                     selected: local.target() == Some(entry.name()),
                     hint: None,
+                    group: None,
+                    badge: None,
                     choice: PickerChoice::Ref(Some(entry.clone())),
                 }));
                 rows
@@ -3259,6 +3292,8 @@ impl Proofread {
                 ),
                 selected: false,
                 hint: None,
+                group: None,
+                badge: None,
                 choice: if feature {
                     PickerChoice::BranchFeature(tip.clone())
                 } else {
@@ -3318,6 +3353,8 @@ impl Proofread {
                             entry.name()
                         )
                     }),
+                    group: None,
+                    badge: None,
                     choice: PickerChoice::Checkout(tip.clone()),
                 }
             })
@@ -3345,6 +3382,8 @@ impl Proofread {
             PickerChoice::WaitingPullRequest(address) => {
                 self.submit_pull_request(address, window, cx)
             }
+            PickerChoice::ReviewBranch(tip) => self.review_branch(tip, window, cx),
+            PickerChoice::Run(id) => self.run_command(id, window, cx),
             PickerChoice::FindingAction { finding, key } => {
                 self.run_finding_action(&finding, &key, cx)
             }
@@ -3381,6 +3420,8 @@ impl Proofread {
                     label: name,
                     selected: choice.current,
                     hint: choice.unavailable.clone(),
+                    group: None,
+                    badge: None,
                     choice: PickerChoice::Command(choice),
                 }
             })
@@ -3426,6 +3467,7 @@ impl Proofread {
                 let id = row.id.clone();
                 let active = row.selected;
                 let hint = row.hint.clone();
+                let badge = row.badge;
                 let (key, unavailable) = match &row.choice {
                     PickerChoice::Command(choice) => {
                         (choice.key.clone(), choice.unavailable.is_some())
@@ -3444,7 +3486,8 @@ impl Proofread {
                     PickerChoice::Ref(None) => "HEAD".to_owned(),
                     PickerChoice::Checkout(tip)
                     | PickerChoice::BranchTarget(tip)
-                    | PickerChoice::BranchFeature(tip) => {
+                    | PickerChoice::BranchFeature(tip)
+                    | PickerChoice::ReviewBranch(tip) => {
                         format!("{} {}", tip.name(), tip.short_oid())
                     }
                     PickerChoice::File { search, .. } => search.clone(),
@@ -3452,6 +3495,7 @@ impl Proofread {
                     PickerChoice::Filter(_)
                     | PickerChoice::Command(_)
                     | PickerChoice::Review(_)
+                    | PickerChoice::Run(_)
                     | PickerChoice::FindingAction { .. } => label.clone(),
                 };
                 CommandItem::new()
@@ -3461,14 +3505,19 @@ impl Proofread {
                     .disabled(unavailable)
                     .child(move |_, cx| {
                         // A command says its key, or why it cannot run now, in
-                        // its name, so neither is only a picture.
+                        // its name, so neither is only a picture; a row's
+                        // state word is in its name too.
+                        let named = match badge {
+                            Some(badge) => format!("{label} · {}", badge.words),
+                            None => label.clone(),
+                        };
                         let accessible = match (&hint, &key_text) {
                             (Some(hint), _) if unavailable => {
-                                format!("{label} · Unavailable: {hint}")
+                                format!("{named} · Unavailable: {hint}")
                             }
-                            (Some(hint), _) => format!("{label} · {hint}"),
-                            (None, Some(key)) => format!("{label} · {key}"),
-                            (None, None) => label.clone(),
+                            (Some(hint), _) => format!("{named} · {hint}"),
+                            (None, Some(key)) => format!("{named} · {key}"),
+                            (None, None) => named,
                         };
                         div()
                             .id(id.clone())
@@ -3497,21 +3546,61 @@ impl Proofread {
                                     )
                                 },
                             ))
+                            .when_some(badge, |this, badge| this.child(render_badge(badge, cx)))
                             .when_some(key.clone(), |this, key| {
                                 this.child(div().flex_shrink_0().child(Kbd::new(key)))
                             })
                     })
             })
             .collect::<Vec<_>>();
+        // Rows that name a heading are listed under it, in the order the
+        // headings first appear; the Kit reports a choice as its heading's
+        // index and its place under it, which `sections` turns back into the
+        // row it was.
+        let mut sections: Vec<(Option<&'static str>, Vec<usize>)> = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            match sections.iter_mut().find(|(group, _)| *group == row.group) {
+                Some((_, members)) => members.push(index),
+                None => sections.push((row.group, vec![index])),
+            }
+        }
+        let grouped = rows.iter().any(|row| row.group.is_some());
+        let row_of: Rc<dyn Fn(usize, usize) -> usize> = {
+            let sections: Vec<Vec<usize>> = sections
+                .iter()
+                .map(|(_, members)| members.clone())
+                .collect();
+            Rc::new(move |section, row| {
+                sections
+                    .get(section)
+                    .and_then(|members| members.get(row))
+                    .copied()
+                    .unwrap_or(row)
+            })
+        };
+        let mut items: Vec<Option<CommandItem>> = items.into_iter().map(Some).collect();
+        let groups: Vec<CommandGroup> = if grouped {
+            sections
+                .iter()
+                .map(|(heading, members)| {
+                    let group = CommandGroup::new()
+                        .items(members.iter().filter_map(|index| items[*index].take()));
+                    match heading {
+                        Some(heading) => group.label(*heading),
+                        None => group,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let items: Vec<CommandItem> = items.into_iter().flatten().collect();
         let empty_message = match kind {
             PickerKind::File => "No changed file matches.".to_owned(),
             PickerKind::Filter => "No file filter matches.".to_owned(),
             PickerKind::Commands => "No command matches.".to_owned(),
             PickerKind::FindingAction => "No finding action matches.".to_owned(),
-            PickerKind::Reviews => {
-                "No review in progress matches. A review is listed once it has a finding or a mark."
-                    .to_owned()
-            }
+            PickerKind::Reviews => "No review, pull request or branch matches.".to_owned(),
             PickerKind::Repository => {
                 "No visited repository matches. Type a path and choose Open.".to_owned()
             }
@@ -3568,10 +3657,11 @@ impl Proofread {
             .test_support()
             .capture_action({
                 let choose = choose.clone();
+                let row_of = row_of.clone();
                 let highlighted = command.clone();
                 move |_: &gpui_kit::base::actions::Confirm, window, cx| {
                     match highlighted.read(cx).selected_index() {
-                        Some(index) => choose(index.row, window, cx),
+                        Some(index) => choose(row_of(index.section, index.row), window, cx),
                         // Nothing is highlighted: the picker's own typed-text
                         // rule, if it has one, decides.
                         None => cx.propagate(),
@@ -3589,8 +3679,9 @@ impl Proofread {
             .rounded_md()
             .p_1()
             .child(
-                Command::new(&command)
-                    .items(items)
+                groups
+                    .into_iter()
+                    .fold(Command::new(&command).items(items), Command::group)
                     .placeholder(kind.placeholder())
                     .max_h(rems(20.))
                     .empty(move |state, _, cx| {
@@ -3632,7 +3723,10 @@ impl Proofread {
                     })
                     .on_confirm({
                         let choose = choose.clone();
-                        move |index, window, cx| choose(index.row, window, cx)
+                        let row_of = row_of.clone();
+                        move |index, window, cx| {
+                            choose(row_of(index.section, index.row), window, cx)
+                        }
                     }),
             );
         if kind == PickerKind::Repository {
@@ -3867,6 +3961,21 @@ impl Proofread {
         let commands = self.render_commands_control(cx);
         let switcher = self.render_review_switcher(cx);
         let theme = cx.theme();
+        // The repository, then the review in it: a path read left to right,
+        // each place reached by its name.
+        let mut places: Vec<AnyElement> = local_context.into_iter().collect();
+        if let Some(switcher) = switcher {
+            if !places.is_empty() {
+                places.push(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(theme.muted_foreground)
+                        .child("›")
+                        .into_any_element(),
+                );
+            }
+            places.push(switcher);
+        }
         let (context, provenance) = self.source_identity(cx);
         // A pull request that is open is named by the review switcher and its
         // own header. The source's name and "Extension data" are leftovers of
@@ -3911,10 +4020,7 @@ impl Proofread {
                         .child(APP_NAME),
                 )
             })
-            .when_some(local_context, |this, context| this.child(context))
-            // The review switcher sits beside the repository, as the boards
-            // draw it: what is open, then what it belongs to.
-            .children(switcher)
+            .children(places)
             .when(!is_local && !in_forge_review, |this| {
                 this.child(
                     div()
@@ -5905,4 +6011,58 @@ fn display_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// A place in the title bar, drawn as one outlined control: its name goes to
+/// the place, and only its chevron opens a list to choose another.
+///
+/// The two halves stay plain ghost buttons inside the outline, so each keeps
+/// its own role, name and tooltip; the name is drawn selected while the window
+/// shows that place.
+fn place_control(
+    id: &'static str,
+    name: &'static str,
+    go: Button,
+    choose: Button,
+    shrink: f32,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .role(Role::Group)
+        .test_support()
+        .aria_label(name)
+        .flex()
+        .items_center()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .child(go.min_w_0().flex_shrink(1.))
+        .child(div().w(px(1.)).h_full().flex_shrink_0().bg(theme.border))
+        .child(choose.flex_shrink_0())
+        .flex_shrink(shrink)
+        .into_any_element()
+}
+
+/// A picker row's state word: drawn as a tag when it asks for the reader,
+/// as quiet text when it only says where something stands.
+fn render_badge(badge: Badge, cx: &App) -> AnyElement {
+    if badge.loud {
+        gpui_kit::component::tag::Tag::warning()
+            .small()
+            .rounded_full()
+            .flex_shrink_0()
+            .child(badge.words)
+            .into_any_element()
+    } else {
+        div()
+            .flex_shrink_0()
+            .text_size(proofread_theme::SMALL)
+            .text_color(cx.theme().muted_foreground)
+            .child(badge.words)
+            .into_any_element()
+    }
 }

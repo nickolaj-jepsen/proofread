@@ -50,18 +50,17 @@ fn base_name(path: &str) -> &str {
 }
 
 impl ReviewDetail {
-    /// What the file picker button says: the file, where it is among the review's
-    /// files, and how many are reviewed ("drafts.rs · file 3/9 · 5 reviewed").
-    /// The second is the same with the file's whole path, which is what its
-    /// accessible name and its tooltip say.
+    /// What the file picker button says: the file and where it is among the
+    /// review's files ("drafts.rs · file 3/9"). The second is the same with the
+    /// file's whole path, which is what its accessible name and its tooltip say.
+    ///
+    /// It counts no marks: marking files is a help, not a step every review
+    /// has to finish.
     fn picker_label(&self, nav: &NavState) -> (String, String) {
         let path = self
             .selected()
             .map_or_else(String::new, |file| file.path.clone());
-        let mut position = format!("file {}/{}", nav.file, nav.file_count);
-        if let Some(progress) = self.coverage_progress() {
-            position.push_str(&format!(" · {} reviewed", progress.reviewed));
-        }
+        let position = format!("file {}/{}", nav.file, nav.file_count);
         (
             format!("{} · {position}", base_name(&path)),
             format!("{path} · {position}"),

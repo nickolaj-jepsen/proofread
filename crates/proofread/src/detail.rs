@@ -2635,7 +2635,7 @@ fn file_header(
                 )
                 .children(
                     info.and_then(|info| info.coverage.as_ref())
-                        .map(|coverage| reviewed_control(&path, coverage, detail)),
+                        .map(|coverage| reviewed_control(&path, coverage, detail, cx)),
                 ),
         );
     if let Some(coverage) = info.and_then(|info| info.coverage.as_ref()) {
@@ -2693,6 +2693,7 @@ fn reviewed_control(
     path: &str,
     coverage: &HeaderCoverage,
     detail: &Entity<ReviewDetail>,
+    cx: &App,
 ) -> impl IntoElement {
     let reviewed = coverage.mark.is_reviewed();
     let handler = {
@@ -2710,6 +2711,8 @@ fn reviewed_control(
         .items_center()
         .gap_2()
         .text_size(proofread_theme::SMALL)
+        // Muted: the header offers a mark, it does not ask every file for one.
+        .text_color(cx.theme().muted_foreground)
         .children(mark_words(&coverage.mark).map(|words| {
             div()
                 .id(format!("proofread-file-mark/{path}"))
@@ -3697,7 +3700,7 @@ impl ReviewDetail {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(reviewed_control(&file.path, &coverage, &detail))
+                .child(reviewed_control(&file.path, &coverage, &detail, cx))
                 .children(notes)
                 .into_any_element(),
         )

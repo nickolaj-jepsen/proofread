@@ -410,9 +410,16 @@ impl Proofread {
     }
 
     /// The footer of the Files view: the coverage total, with whose marks make
-    /// it up. Nothing while coverage is Off.
+    /// it up, once anything is marked or needs another look. Nothing while
+    /// coverage is Off or no file carries a mark: a review that does not use
+    /// marks is never told how many it has not made.
     pub(super) fn render_coverage_footer(&self, cx: &App) -> Option<AnyElement> {
-        let text = self.detail.read(cx).coverage_progress()?.footer();
+        let progress = self
+            .detail
+            .read(cx)
+            .coverage_progress()
+            .filter(|progress| progress.reviewed > 0 || progress.needs_look > 0)?;
+        let text = progress.footer();
         let theme = cx.theme();
         Some(
             div()
@@ -426,7 +433,7 @@ impl Proofread {
                 .border_t_1()
                 .border_color(theme.border)
                 .text_size(proofread_theme::SMALL)
-                .text_color(theme.foreground)
+                .text_color(theme.muted_foreground)
                 .child(text)
                 .into_any_element(),
         )

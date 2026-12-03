@@ -331,6 +331,8 @@ impl Proofread {
                 ),
                 selected: false,
                 hint: None,
+                group: None,
+                badge: None,
                 choice: PickerChoice::WaitingPullRequest(review.url().to_owned()),
             })
             .collect()

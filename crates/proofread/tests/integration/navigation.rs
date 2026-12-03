@@ -286,7 +286,7 @@ fn settle_until(
             window.render_frame(cx);
             let ids = [
                 "proofread-context",
-                "proofread-repository-chooser",
+                "proofread-titlebar-repository",
                 "proofread-repository-head",
                 "proofread-navigation-problem",
                 "proofread-picker-search",
@@ -731,7 +731,7 @@ fn the_title_bar_names_the_repository_and_the_sidebar_the_worktree_and_checked_o
 
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-repository-chooser").label(),
+            window.find("proofread-titlebar-repository").label(),
             Some(fixture.display_name().as_str()),
             "the title bar names the repository"
         );
@@ -824,7 +824,7 @@ fn switching_to_an_existing_worktree_opens_its_review_context_without_moving_any
             "the breadcrumb names the checkout that is now active"
         );
         assert_eq!(
-            window.find("proofread-repository-chooser").label(),
+            window.find("proofread-titlebar-repository").label(),
             Some(fixture.display_name().as_str()),
             "both checkouts remain one repository"
         );
@@ -1288,7 +1288,7 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     settle_until(cx, handle, |window| row_count(window) == 1);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-repository-chooser").label(),
+            window.find("proofread-titlebar-repository").label(),
             Some(second.display_name().as_str())
         );
     })
@@ -1297,7 +1297,7 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     // Both repositories are offered by name; typing narrows the picker to the
     // first one, and choosing that row returns to it without retyping a path.
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-repository-chooser", cx);
+        window.click("proofread-repository-switch", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(first.display_name().as_str(), cx);
@@ -1324,7 +1324,7 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     })
     .expect("confirm the first repository by name");
     settle_until(cx, handle, |window| {
-        window.find("proofread-repository-chooser").label() == Some(first.display_name().as_str())
+        window.find("proofread-titlebar-repository").label() == Some(first.display_name().as_str())
     });
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, _| {
@@ -1662,7 +1662,7 @@ fn choosing_a_worktree_that_became_another_repository_keeps_the_current_context(
             "the active branch did not change"
         );
         assert_eq!(
-            window.find("proofread-repository-chooser").label(),
+            window.find("proofread-titlebar-repository").label(),
             Some(fixture.display_name().as_str())
         );
         assert!(
@@ -1937,7 +1937,7 @@ fn assert_chrome_fits(window: &gpui_kit::Window, context: &str) {
     let band = window.find("proofread-titlebar").bounds();
     let ids = [
         "proofread-sidebar-toggle",
-        "proofread-repository-chooser",
+        "proofread-titlebar-repository",
         "proofread-commands",
     ];
     for id in ids {

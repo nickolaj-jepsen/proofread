@@ -199,8 +199,8 @@ impl Proofread {
         cx.notify();
     }
 
-    /// The reviews in progress, as the sidebar lists them: each with how far the
-    /// reviewer got and when, or why it could not be reopened.
+    /// The reviews in progress, as the sidebar lists them: each with where it
+    /// stands and when it was touched, or why it could not be reopened.
     fn sidebar_review_entries(&self, cx: &gpui_kit::App) -> Vec<Entry> {
         let reviews = self.review_entries(cx);
         if reviews.is_empty() {
@@ -216,7 +216,7 @@ impl Proofread {
                 selected: review.on_screen,
                 indent: false,
                 expanded: None,
-                second_line: Some(review.detail(now)),
+                second_line: Some(review.standing(now)),
                 retry: review.failure.is_some() && review.known.unopenable.is_none(),
                 action: RowAction::Review(review.id),
             })

@@ -308,9 +308,8 @@ fn needs_a_waiting_list(this: &Proofread, cx: &App) -> Option<String> {
 }
 
 fn needs_reviews_in_progress(this: &Proofread, cx: &App) -> Option<String> {
-    this.review_entries(cx)
-        .is_empty()
-        .then(|| "No review has a finding or a mark on this device yet.".to_owned())
+    (this.review_entries(cx).is_empty() && this.local.read(cx).summary().is_none())
+        .then(|| "Open a repository, or review a pull request by its address.".to_owned())
 }
 
 fn in_a_review_beside_a_repository(this: &Proofread, cx: &App) -> Option<String> {

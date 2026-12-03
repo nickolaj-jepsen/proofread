@@ -16,9 +16,20 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::review_index;
+use crate::review_state::{Facts, ReviewState, state_of};
 use proofread_clock::Clock;
 use proofread_review_index::{Covered, KnownReview, ReviewIndex};
 use proofread_workspace_store::SavedSubject;
+
+/// The review picker's headings, in the order it lists them.
+const NEEDS_YOU: &str = "Needs you";
+const STARTED: &str = "Started";
+const OTHER_BRANCHES: &str = "Other branches, by last change";
+const START: &str = "Start a review";
+
+/// How long a review that was opened and holds nothing written stays listed:
+/// long enough to come back to, short enough that a glance is forgotten.
+const SEEN_KEPT_SECONDS: i64 = 14 * 24 * 60 * 60;
 
 /// The reviews this window knows work was done in, and which of them could not
 /// be reopened.
@@ -77,17 +88,18 @@ pub(super) struct ReviewEntry {
     pub(super) on_screen: bool,
     /// Why it could not be reopened, when it could not.
     pub(super) failure: Option<String>,
+    /// Where it stands, in one word.
+    pub(super) state: Option<ReviewState>,
 }
 
 impl ReviewEntry {
-    /// What the row says after the name: why it cannot be opened, or how far
-    /// the reviewer got and when they last touched it.
+    /// What the row says after the name and its state: why it cannot be
+    /// opened, or when the reviewer last touched it.
     pub(super) fn detail(&self, now: i64) -> String {
         let age = proofread_clock::relative(now, self.known.touched);
-        match (&self.failure, &self.known.covered) {
-            (Some(reason), _) => format!("could not be reopened: {reason} · {age}"),
-            (None, Some(covered)) => format!("{} · {age}", covered.phrase),
-            (None, None) => age,
+        match &self.failure {
+            Some(reason) => format!("could not be reopened: {reason} · {age}"),
+            None => age,
         }
     }
 
@@ -99,9 +111,15 @@ impl ReviewEntry {
         }
     }
 
-    /// The row's accessible name.
-    pub(super) fn words(&self, now: i64) -> String {
-        format!("{} · {}", review_index::name(&self.known), self.detail(now))
+    /// What a list says under the review's name: where it stands, and when it
+    /// was last touched or why it cannot be reopened.
+    pub(super) fn standing(&self, now: i64) -> String {
+        match self.state {
+            Some(state) if self.failure.is_none() => {
+                format!("{} · {}", state.words(), self.detail(now))
+            }
+            _ => self.detail(now),
+        }
     }
 }
 
@@ -124,10 +142,12 @@ impl Proofread {
     }
 
     /// The reviews in progress, most recently touched first: those with a
-    /// finding or a mark on this device, the one on screen, and any that could
-    /// not be reopened.
+    /// finding or a mark on this device, those opened in the last
+    /// [`SEEN_KEPT_SECONDS`] with nothing written, the one on screen, and any
+    /// that could not be reopened.
     pub(super) fn review_entries(&self, cx: &App) -> Vec<ReviewEntry> {
         let open = self.open_review_key(cx);
+        let now = Clock::now(cx);
         // With coverage Off there are no counters anywhere, including what an
         // earlier run wrote down for a review that is not on screen.
         let counted = self.review.coverage.mode().is_shown();
@@ -138,7 +158,8 @@ impl Proofread {
                 let key = known.key();
                 let on_screen = open.as_ref() == Some(&key);
                 let failure = self.reviews.failures.get(&key).cloned();
-                (known.work || on_screen || failure.is_some()).then(|| ReviewEntry {
+                let seen_lately = now - known.touched <= SEEN_KEPT_SECONDS;
+                (known.work || seen_lately || on_screen || failure.is_some()).then(|| ReviewEntry {
                     id: key.review().as_str().to_owned(),
                     known: KnownReview {
                         covered: known.covered.clone().filter(|_| counted),
@@ -146,9 +167,49 @@ impl Proofread {
                     },
                     on_screen,
                     failure,
+                    state: state_of(Facts {
+                        opened: true,
+                        newer: self.moved_on(known, cx),
+                        requested: false,
+                        unsent: known.unsent,
+                        sent: known.sent,
+                    }),
                 })
             })
             .collect()
+    }
+
+    /// How many reviews ask something of the reviewer: those whose branch moved
+    /// and the pull requests that ask for their review.
+    fn needs_you_count(&self, cx: &App) -> usize {
+        self.review_entries(cx)
+            .iter()
+            .filter(|entry| entry.state.is_some_and(ReviewState::asks_for_you))
+            .count()
+            + self.waiting_reviews(cx).len()
+    }
+
+    /// Whether the branch a review is of has moved past the revision it was
+    /// read at, as far as the open repository's refs say. A pull request's
+    /// newer revision is only known once it is opened and checked.
+    fn moved_on(&self, known: &KnownReview, cx: &App) -> bool {
+        let SavedSubject::Branch(branch) = known.review.subject() else {
+            return false;
+        };
+        let local = self.local.read(cx);
+        if local
+            .summary()
+            .is_none_or(|summary| summary.id().as_str() != branch.repository)
+        {
+            return false;
+        }
+        local.catalog().is_some_and(|catalog| {
+            catalog
+                .refs()
+                .iter()
+                .find(|tip| tip.display() == branch.feature.name())
+                .is_some_and(|tip| tip.oid() != branch.feature.id())
+        })
     }
 
     /// The review the title bar names, with its record.
@@ -182,6 +243,20 @@ impl Proofread {
                 .coverage
                 .record()
                 .is_some_and(|record| !record.marks().is_empty());
+        let unsent = self
+            .review
+            .findings
+            .standings()
+            .values()
+            .filter(|standing| !standing.was_sent())
+            .count();
+        let sent = self
+            .review
+            .findings
+            .ledger()
+            .records()
+            .iter()
+            .any(|record| record.is_sent());
         let covered = self.review.coverage.progress().map(|progress| Covered {
             reviewed: progress.reviewed,
             files: progress.files,
@@ -192,6 +267,8 @@ impl Proofread {
             worktree,
             touched: 0,
             work,
+            unsent,
+            sent,
             covered,
             unopenable: None,
         };
@@ -403,81 +480,228 @@ impl Proofread {
         }
     }
 
-    /// The picker's rows: the reviews in progress, each with its total.
+    /// The review picker's rows: what asks for the reviewer first (a review
+    /// whose branch moved, a pull request that asks for their review), then
+    /// the reviews they started, then the repository's other branches by when
+    /// they last changed, then the two ways to start a review of anything else.
+    ///
+    /// No row counts marked files: each says, in one word, where it stands.
     pub(super) fn review_rows(&self, cx: &App) -> Vec<PickerRow> {
         let now = Clock::now(cx);
-        self.review_entries(cx)
-            .into_iter()
-            .map(|entry| PickerRow {
-                id: format!("proofread-review-choice/{}", entry.id),
-                label: entry.words(now),
-                selected: entry.on_screen,
+        let entries = self.review_entries(cx);
+        let badge = |state: ReviewState| Badge {
+            words: state.words(),
+            loud: state.asks_for_you(),
+        };
+        let entry_row = |entry: &ReviewEntry| PickerRow {
+            id: format!("proofread-review-choice/{}", entry.id),
+            label: review_index::name(&entry.known),
+            selected: entry.on_screen,
+            hint: Some(entry.detail(now)),
+            group: Some(if entry.state.is_some_and(ReviewState::asks_for_you) {
+                NEEDS_YOU
+            } else {
+                STARTED
+            }),
+            // A review that cannot be reopened says why, not where it stood.
+            badge: entry.state.filter(|_| entry.failure.is_none()).map(badge),
+            choice: PickerChoice::Review(entry.id.clone()),
+        };
+        let mut needs: Vec<PickerRow> = Vec::new();
+        let mut started: Vec<PickerRow> = Vec::new();
+        for entry in &entries {
+            let row = entry_row(entry);
+            if row.group == Some(NEEDS_YOU) {
+                needs.push(row);
+            } else {
+                started.push(row);
+            }
+        }
+        needs.extend(
+            self.waiting_reviews(cx)
+                .into_iter()
+                .map(|review| PickerRow {
+                    id: format!("proofread-waiting-choice/{}", review.number()),
+                    label: format!("#{} {}", review.number(), review.title()),
+                    selected: false,
+                    hint: Some(review.author().to_owned()),
+                    group: Some(NEEDS_YOU),
+                    badge: Some(badge(ReviewState::Requested)),
+                    choice: PickerChoice::WaitingPullRequest(review.url().to_owned()),
+                }),
+        );
+        let mut rows = needs;
+        rows.extend(started);
+        rows.extend(self.branch_rows_to_review(&entries, now, cx));
+        rows.extend([
+            PickerRow {
+                id: "proofread-review-start/pull-request".to_owned(),
+                label: "Review a pull request by its address…".to_owned(),
+                selected: false,
                 hint: None,
-                choice: PickerChoice::Review(entry.id),
+                group: Some(START),
+                badge: None,
+                choice: PickerChoice::Run("review-pull-request"),
+            },
+            PickerRow {
+                id: "proofread-review-start/branches".to_owned(),
+                label: "Compare any two branches…".to_owned(),
+                selected: false,
+                hint: None,
+                group: Some(START),
+                badge: None,
+                choice: PickerChoice::Run("compare-branches"),
+            },
+        ]);
+        rows
+    }
+
+    /// The open repository's local branches that no review was started for,
+    /// most recently changed first, each to be reviewed against the default
+    /// branch.
+    fn branch_rows_to_review(&self, entries: &[ReviewEntry], now: i64, cx: &App) -> Vec<PickerRow> {
+        let local = self.local.read(cx);
+        let Some(catalog) = local.catalog() else {
+            return Vec::new();
+        };
+        let Some(target) = catalog
+            .default_branch()
+            .and_then(|name| catalog.refs().iter().find(|tip| tip.name() == name))
+        else {
+            return Vec::new();
+        };
+        let started = |tip: &proofread_git::RefTip| {
+            entries
+                .iter()
+                .any(|entry| match entry.known.review.subject() {
+                    SavedSubject::Branch(branch) => {
+                        branch.feature.name() == tip.display()
+                            && branch.target.name() == target.display()
+                    }
+                    SavedSubject::PullRequest(_) => false,
+                })
+        };
+        catalog
+            .branch_activity()
+            .iter()
+            .filter(|activity| !started(activity.tip()))
+            .map(|activity| {
+                let tip = activity.tip();
+                let age = proofread_clock::relative(now, activity.committed_seconds());
+                let hint = match activity.ahead() {
+                    Some(1) => format!("1 commit ahead of {} · {age}", target.display()),
+                    Some(ahead) => {
+                        format!("{ahead} commits ahead of {} · {age}", target.display())
+                    }
+                    None => age,
+                };
+                PickerRow {
+                    id: format!("proofread-branch-choice/{}", tip.name()),
+                    label: tip.display().to_owned(),
+                    selected: false,
+                    hint: Some(hint),
+                    group: Some(OTHER_BRANCHES),
+                    badge: None,
+                    choice: PickerChoice::ReviewBranch(tip.clone()),
+                }
             })
             .collect()
     }
 
-    /// The control in the title bar: the review the window has open, with how
-    /// far the reviewer is, which returns to it, and the switcher that lists
-    /// the others.
-    pub(super) fn render_review_switcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let any = !self.review_entries(cx).is_empty();
-        let named = self.named_review().map(|known| {
-            let progress = known
-                .covered
-                .as_ref()
-                .filter(|_| self.review.coverage.mode().is_shown())
-                .map(|covered| format!(" · {} of {}", covered.reviewed, covered.files))
-                .unwrap_or_default();
-            format!("Review {}{progress}", review_index::short_name(known))
+    /// Review a branch against the repository's default branch: the review
+    /// already started for that pair when there is one, else a new one read
+    /// from the merge base, as Compare branches would.
+    pub(super) fn review_branch(
+        &mut self,
+        feature: proofread_git::RefTip,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = {
+            let local = self.local.read(cx);
+            let Some(catalog) = local.catalog() else {
+                return;
+            };
+            let Some(target) = catalog
+                .default_branch()
+                .and_then(|name| catalog.refs().iter().find(|tip| tip.name() == name))
+            else {
+                return;
+            };
+            target.clone()
+        };
+        let existing = self.review_entries(cx).into_iter().find(|entry| {
+            matches!(
+                entry.known.review.subject(),
+                SavedSubject::Branch(branch)
+                    if branch.feature.name() == feature.display()
+                        && branch.target.name() == target.display()
+            )
         });
-        if named.is_none() && !any {
+        if let Some(entry) = existing {
+            self.replace_review(entry.known, window, cx);
+            return;
+        }
+        self.review.branch_target = Some(target);
+        self.choose_branch_feature(feature, cx);
+    }
+
+    /// The review's place in the title bar: its name returns to the review the
+    /// window has open, and its chevron lists the others.
+    ///
+    /// It names the review and nothing else: how many files carry a mark is the
+    /// file list's business, not the way around the application's.
+    pub(super) fn render_review_switcher(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let named = self.named_review().map(review_index::short_name);
+        // With no review named, the picker still lists the branches to review
+        // and the ways to start one, so the chevron is always there for a
+        // repository.
+        if named.is_none()
+            && self.local.read(cx).summary().is_none()
+            && self.review_entries(cx).is_empty()
+        {
             return None;
         }
+        let waiting = self.needs_you_count(cx);
+        let choose = Button::new("proofread-review-switch")
+            .small()
+            .ghost()
+            .icon(Icon::new(IconName::ChevronDown))
+            .when(waiting > 0, |this| {
+                this.label(format!("{waiting} need you"))
+            })
+            .accessibility_label(if waiting > 0 {
+                format!("Switch review · {waiting} need you")
+            } else {
+                "Switch review".to_owned()
+            })
+            .tooltip("Switch review")
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.run_command("switch-review", window, cx);
+            }));
+        let Some(name) = named else {
+            return Some(choose.flex_shrink_0().into_any_element());
+        };
         let reviewing = self.reviewing(cx);
-        let mut row = div()
-            .id("proofread-review-switcher")
-            .role(Role::Group)
-            .test_support()
-            .aria_label("Review switcher")
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap_1();
-        if let Some(name) = named {
-            row = row.child(
-                Button::new("proofread-titlebar-review")
-                    .small()
-                    .ghost()
-                    .min_w_0()
-                    .label(name.clone())
-                    .accessibility_label(name)
-                    .tooltip(if reviewing {
-                        "The review on screen"
-                    } else {
-                        "Return to this review, at the revisions it was pinned to"
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.return_to_named_review(window, cx);
-                    })),
-            );
-        }
-        Some(
-            row.child(
-                Button::new("proofread-review-switch")
-                    .small()
-                    .ghost()
-                    .flex_shrink_0()
-                    .icon(Icon::new(IconName::ChevronDown))
-                    .accessibility_label("Switch review")
-                    .tooltip("Reviews in progress on this device")
-                    .disabled(!any)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.run_command("switch-review", window, cx);
-                    })),
-            )
-            .into_any_element(),
-        )
+        let go = Button::new("proofread-titlebar-review")
+            .small()
+            .ghost()
+            .label(name.clone())
+            .accessibility_label(format!("Review {name}"))
+            .selected(reviewing)
+            .when(!reviewing, |this| {
+                this.tooltip("Return to this review, at the revisions it was pinned to")
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.return_to_named_review(window, cx);
+            }));
+        Some(place_control(
+            "proofread-review-switcher",
+            "Review",
+            go,
+            choose,
+            2.,
+            cx,
+        ))
     }
 }

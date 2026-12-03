@@ -389,6 +389,8 @@ impl Proofread {
                     label: entry.label(),
                     selected: selected == Some(index),
                     hint: None,
+                    group: None,
+                    badge: None,
                     choice: PickerChoice::File {
                         id: entry.id().clone(),
                         search: entry.search_text(),

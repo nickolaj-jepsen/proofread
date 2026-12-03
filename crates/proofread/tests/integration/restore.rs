@@ -382,7 +382,7 @@ fn settle_until(
             window.render_frame(cx);
             let ids = [
                 "proofread-context",
-                "proofread-repository-chooser",
+                "proofread-titlebar-repository",
                 "proofread-repository-head",
                 "proofread-repository-unusable",
                 "proofread-repository-loading",
@@ -483,7 +483,7 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     restarted
         .update_window(handle, |_, window, _| {
             assert_eq!(
-                window.find("proofread-repository-chooser").label(),
+                window.find("proofread-titlebar-repository").label(),
                 Some(fixture.display_name().as_str()),
                 "the repository the reviewer was in is restored"
             );
@@ -499,7 +499,7 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     // path by hand.
     restarted
         .update_window(handle, |_, window, cx| {
-            window.click("proofread-repository-chooser", cx);
+            window.click("proofread-repository-switch", cx);
             window.render_frame(cx);
             assert!(
                 window
@@ -549,7 +549,7 @@ fn a_workspace_file_saved_before_the_store_moved_is_restored_and_updated_in_plac
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window.find("proofread-repository-chooser").label(),
+            window.find("proofread-titlebar-repository").label(),
             Some(fixture.display_name().as_str()),
             "the repository saved in the old file is restored"
         );
@@ -1028,7 +1028,7 @@ fn a_missing_saved_checkout_does_not_prevent_opening_another_repository(cx: &mut
     restarted
         .update_window(handle, |_, window, _| {
             assert_eq!(
-                window.find("proofread-repository-chooser").label(),
+                window.find("proofread-titlebar-repository").label(),
                 Some(other.display_name().as_str()),
                 "the repository the reviewer opened replaced the stale one"
             );
@@ -1070,7 +1070,7 @@ fn a_late_restore_never_replaces_a_repository_the_reviewer_opened(cx: &mut TestA
         })
         .expect("open another repository immediately");
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-repository-chooser").label() == Some(chosen.display_name().as_str())
+        window.find("proofread-titlebar-repository").label() == Some(chosen.display_name().as_str())
     });
     // Give any remaining startup work the time and frames it would need to
     // arrive, then check again: an answer about the saved repository must not
@@ -1081,7 +1081,7 @@ fn a_late_restore_never_replaces_a_repository_the_reviewer_opened(cx: &mut TestA
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 assert_eq!(
-                    window.find("proofread-repository-chooser").label(),
+                    window.find("proofread-titlebar-repository").label(),
                     Some(chosen.display_name().as_str()),
                     "the reviewer's own choice is still the open repository"
                 );
@@ -1162,7 +1162,7 @@ fn a_restart_never_approves_a_plugin_again(cx: &mut TestAppContext) {
         window
             .try_find(format!("proofread-repository/{}", fixture.path().display()))
             .is_some()
-            || window.find("proofread-repository-chooser").label()
+            || window.find("proofread-titlebar-repository").label()
                 == Some(fixture.display_name().as_str())
     });
     restarted
@@ -1269,7 +1269,8 @@ fn a_repository_opened_by_a_relative_path_restores_after_a_restart(cx: &mut Test
     .expect("open a repository by a relative path");
     settle_until(cx, handle, |window| row_count(window) == 3);
     settle_until(cx, handle, |window| {
-        window.find("proofread-repository-chooser").label() == Some(fixture.display_name().as_str())
+        window.find("proofread-titlebar-repository").label()
+            == Some(fixture.display_name().as_str())
     });
     cx.run_until_parked();
 
@@ -1304,7 +1305,8 @@ fn a_repository_opened_by_a_relative_path_restores_after_a_restart(cx: &mut Test
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-repository-chooser").label() == Some(fixture.display_name().as_str())
+        window.find("proofread-titlebar-repository").label()
+            == Some(fixture.display_name().as_str())
     });
     settle_until(&mut restarted, handle, |window| row_count(window) == 3);
     restarted
@@ -1387,7 +1389,8 @@ fn a_normal_close_waits_for_the_queued_layout_then_the_window_goes(cx: &mut Test
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-repository-chooser").label() == Some(fixture.display_name().as_str())
+        window.find("proofread-titlebar-repository").label()
+            == Some(fixture.display_name().as_str())
     });
     settle_until(&mut restarted, handle, |window| {
         (pane_width(window, "proofread-list-column").as_f32() - dragged.as_f32()).abs() <= 1.
@@ -1537,7 +1540,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
         })
         .expect("open a repository through the command");
         settle_until(cx, handle, |window| {
-            window.find("proofread-repository-chooser").label()
+            window.find("proofread-titlebar-repository").label()
                 == Some(fixture.display_name().as_str())
         });
         settle_until(cx, handle, |window| row_count(window) == 1);
@@ -1552,12 +1555,12 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-repository-chooser").label()
+        window.find("proofread-titlebar-repository").label()
             == Some(fixtures[8].display_name().as_str())
     });
     restarted
         .update_window(handle, |_, window, cx| {
-            window.click("proofread-repository-chooser", cx);
+            window.click("proofread-repository-switch", cx);
             window.render_frame(cx);
             for fixture in &newest_first {
                 assert!(
@@ -1586,7 +1589,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
         })
         .expect("choose a restored recent repository");
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-repository-chooser").label()
+        window.find("proofread-titlebar-repository").label()
             == Some(fixtures[4].display_name().as_str())
     });
     settle_until(&mut restarted, handle, |window| row_count(window) == 1);
@@ -1597,7 +1600,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
     let mut third = cx.new_app();
     let handle = open_app(&mut third, &root);
     settle_until(&mut third, handle, |window| {
-        window.find("proofread-repository-chooser").label()
+        window.find("proofread-titlebar-repository").label()
             == Some(fixtures[4].display_name().as_str())
     });
     let expected: Vec<&Fixture> = std::iter::once(&fixtures[4])
@@ -1610,7 +1613,7 @@ fn recent_repositories_restore_in_order_without_growing_past_the_navigator(
         .collect();
     third
         .update_window(handle, |_, window, cx| {
-            window.click("proofread-repository-chooser", cx);
+            window.click("proofread-repository-switch", cx);
             window.render_frame(cx);
             for fixture in &expected {
                 assert!(
@@ -1773,7 +1776,7 @@ fn a_symlinked_dot_dot_path_restores_the_repository_it_actually_opened(cx: &mut 
             assert_the_physical_project(window);
             // The restored recent is the checkout that was opened; the
             // repository the lexical path would have named is not offered.
-            window.click("proofread-repository-chooser", cx);
+            window.click("proofread-repository-switch", cx);
             window.render_frame(cx);
             assert!(
                 window
@@ -2267,7 +2270,8 @@ fn a_failed_state_save_still_lets_the_deferred_close_finish_and_keeps_the_old_st
     let mut restarted = cx.new_app();
     let handle = open_app(&mut restarted, &root);
     settle_until(&mut restarted, handle, |window| {
-        window.find("proofread-repository-chooser").label() == Some(fixture.display_name().as_str())
+        window.find("proofread-titlebar-repository").label()
+            == Some(fixture.display_name().as_str())
     });
 }
 
@@ -2917,7 +2921,7 @@ fn a_branch_that_moved_while_the_app_was_closed_is_still_read_at_the_pinned_revi
                 "the files are the ones that were read, not the rewritten ones"
             );
             assert!(
-                window.try_find("proofread-files-coverage").is_some(),
+                window.try_find("proofread-file-name-filter").is_some(),
                 "the Files tab is the one showing, so its rows can be looked through"
             );
             assert!(!sees(window, "Added: src/new.rs"));
@@ -3807,7 +3811,7 @@ fn review_and_mark(cx: &mut TestAppContext, handle: AnyWindowHandle, feature: &s
 }
 
 #[gpui_kit::test]
-fn the_sidebar_lists_the_reviews_in_progress_with_their_totals_most_recent_first(
+fn the_sidebar_lists_the_reviews_in_progress_with_where_each_stands_most_recent_first(
     cx: &mut TestAppContext,
 ) {
     let reading = reading();
@@ -3827,13 +3831,10 @@ fn the_sidebar_lists_the_reviews_in_progress_with_their_totals_most_recent_first
         let extra = window
             .try_find(in_progress_row("extra"))
             .expect("the second review is listed");
-        assert_eq!(
-            topic.label(),
-            Some("topic into main · 1 of 2 files reviewed (1 by you, manually) · 1 hour ago")
-        );
+        assert_eq!(topic.label(), Some("topic into main · Seen · 1 hour ago"));
         assert_eq!(
             extra.label(),
-            Some("extra into main · 1 of 1 file reviewed (1 by you, manually) · 10 minutes ago")
+            Some("extra into main · Seen · 10 minutes ago")
         );
         assert!(
             extra.bounds().origin.y < topic.bounds().origin.y,
@@ -3983,9 +3984,7 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
             );
             assert_eq!(
                 extra.label(),
-                Some(
-                    "extra into main · 1 of 1 file reviewed (1 by you, manually) · 10 minutes ago"
-                )
+                Some("extra into main · Seen · 10 minutes ago")
             );
         })
         .expect("the restarted window");
@@ -3994,9 +3993,7 @@ fn a_restart_reopens_the_review_that_was_chosen_and_still_lists_the_others(
 const TITLE_BAR_REVIEW: &str = "proofread-titlebar-review";
 
 #[gpui_kit::test]
-fn the_title_bar_names_the_open_review_and_its_total_in_every_view_and_returns_to_it(
-    cx: &mut TestAppContext,
-) {
+fn the_title_bar_names_the_open_review_in_every_view_and_returns_to_it(cx: &mut TestAppContext) {
     let reading = reading();
     let root = Root::new();
     let handle = open_app(cx, &root);
@@ -4005,8 +4002,8 @@ fn the_title_bar_names_the_open_review_and_its_total_in_every_view_and_returns_t
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, TITLE_BAR_REVIEW).as_deref(),
-            Some("Review topic into main · 1 of 2"),
-            "the review and how far the reader is, in the review view"
+            Some("Review topic into main"),
+            "the review, and no count of marked files, in the review view"
         );
         assert!(
             window.try_find("proofread-sidebar").is_none(),
@@ -4025,7 +4022,7 @@ fn the_title_bar_names_the_open_review_and_its_total_in_every_view_and_returns_t
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, TITLE_BAR_REVIEW).as_deref(),
-            Some("Review topic into main · 1 of 2"),
+            Some("Review topic into main"),
             "the review is named in the repository view too"
         );
     })
@@ -4070,10 +4067,7 @@ fn the_title_bar_switcher_lists_the_reviews_in_progress_and_choosing_one_replace
         let extra = window
             .try_find("proofread-review-choice/git/branch/main..extra")
             .expect("the second review is offered");
-        assert_eq!(
-            topic.label(),
-            Some("topic into main · 1 of 2 files reviewed (1 by you, manually) · 1 hour ago")
-        );
+        assert_eq!(topic.label(), Some("topic into main · Seen · 1 hour ago"));
         assert!(
             extra.bounds().origin.y < topic.bounds().origin.y,
             "most recent first"
@@ -4087,7 +4081,7 @@ fn the_title_bar_switcher_lists_the_reviews_in_progress_and_choosing_one_replace
     })
     .expect("open the switcher");
     settle_until(cx, handle, |window| {
-        label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review topic into main · 1 of 2")
+        label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review topic into main")
             && label_of(window, "proofread-files-coverage").is_some()
             && label_of(window, "proofread-branch-feature")
                 .is_some_and(|label| label.starts_with("Feature topic"))
@@ -4101,16 +4095,16 @@ fn the_palette_lists_switching_review_and_going_back_to_the_repository(cx: &mut 
     let handle = open_app(cx, &root);
     open_reading_repository(cx, handle, reading.path());
     cx.update_window(handle, |_, window, cx| {
-        for (query, id) in [
-            ("switch", "switch-review"),
-            ("back to", "back-to-repository"),
-        ] {
-            let label = support::command_label(window, cx, query, id);
-            assert!(
-                label.is_some_and(|label| label.contains("Unavailable")),
-                "{id} says why it cannot run before there is a review"
-            );
-        }
+        assert_eq!(
+            support::command_label(window, cx, "switch review", "switch-review").as_deref(),
+            Some("Switch review…"),
+            "with a repository open there are branches to review before any review exists"
+        );
+        let back = support::command_label(window, cx, "back to", "back-to-repository");
+        assert!(
+            back.is_some_and(|label| label.contains("Unavailable")),
+            "going back says why it cannot run before there is a review"
+        );
     })
     .expect("no review yet");
     review_and_mark(cx, handle, "topic", NOW);
@@ -4407,8 +4401,8 @@ fn a_pull_request_is_left_for_the_repository_and_returned_to_from_the_title_bar(
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, TITLE_BAR_REVIEW).as_deref(),
-            Some("Review #12 · 1 of 1"),
-            "the pull request is named by its number, with the total"
+            Some("Review #12"),
+            "the pull request is named by its number"
         );
         assert!(window.try_find("proofread-sidebar").is_none());
     })
@@ -4423,7 +4417,7 @@ fn a_pull_request_is_left_for_the_repository_and_returned_to_from_the_title_bar(
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             label_of(window, TITLE_BAR_REVIEW).as_deref(),
-            Some("Review #12 · 1 of 1"),
+            Some("Review #12"),
             "the title bar still names it"
         );
         window.click(TITLE_BAR_REVIEW, cx);
@@ -4497,7 +4491,7 @@ fn each_review_keeps_its_own_open_tab_across_a_switch(cx: &mut TestAppContext) {
     })
     .expect("choose the first review");
     settle_until(cx, handle, |window| {
-        label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review topic into main · 1 of 2")
+        label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review topic into main")
             && open_tab(window, "Findings")
     });
     cx.update_window(handle, |_, window, cx| {
@@ -4507,7 +4501,7 @@ fn each_review_keeps_its_own_open_tab_across_a_switch(cx: &mut TestAppContext) {
     })
     .expect("choose the second review");
     settle_until(cx, handle, |window| {
-        label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review extra into main · 1 of 1")
+        label_of(window, TITLE_BAR_REVIEW).as_deref() == Some("Review extra into main")
             && open_tab(window, "Threads")
     });
 }
@@ -4733,4 +4727,77 @@ fn a_review_with_only_a_coverage_file_is_listed_with_why_it_cannot_be_continued(
             assert!(window.try_find(in_progress_row("topic")).is_some());
         })
         .expect("still listed");
+}
+
+#[gpui_kit::test]
+fn the_review_picker_offers_the_other_branches_and_choosing_one_reviews_it_against_the_default_branch(
+    cx: &mut TestAppContext,
+) {
+    let reading = reading();
+    let root = Root::new();
+    let handle = open_app(cx, &root);
+    open_reading_repository(cx, handle, reading.path());
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-review-switch").is_some()
+            && window.try_find("proofread-sidebar-all-commits").is_some()
+    });
+
+    // Before any review exists, the chevron still lists the branches to review,
+    // each with how far it is ahead of main, and the ways to start a review.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-switch", cx);
+        window.render_frame(cx);
+        let topic = window
+            .try_find("proofread-branch-choice/refs/heads/topic")
+            .expect("a branch with work of its own is offered");
+        assert!(
+            topic
+                .label()
+                .is_some_and(|label| label.starts_with("topic · 1 commit ahead of main")),
+            "{:?}",
+            topic.label()
+        );
+        assert!(
+            window
+                .try_find("proofread-branch-choice/refs/heads/main")
+                .is_none(),
+            "the default branch is what the others are reviewed against, not a choice"
+        );
+        assert!(
+            window.try_find("proofread-review-start/branches").is_some(),
+            "comparing any two branches is still one choice away"
+        );
+        window.click("proofread-branch-choice/refs/heads/topic", cx);
+    })
+    .expect("choose a branch in the review picker");
+    settle_until(cx, handle, |window| {
+        label_of(window, "proofread-branch-feature")
+            .is_some_and(|label| label.starts_with("Feature topic"))
+            && label_of(window, "proofread-branch-target")
+                .is_some_and(|label| label.starts_with("Target main"))
+    });
+
+    // Once opened it is a review that was started, said in one word, and no
+    // longer one of the other branches.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-switch", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-branch-choice/refs/heads/topic")
+                .is_none(),
+            "a branch with a review is listed once"
+        );
+        let started = window
+            .try_find("proofread-review-choice/git/branch/main..topic")
+            .expect("the review that was opened");
+        assert!(
+            started
+                .label()
+                .is_some_and(|label| label.starts_with("topic into main · Seen")),
+            "{:?}",
+            started.label()
+        );
+    })
+    .expect("the review picker again");
 }

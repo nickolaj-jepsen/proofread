@@ -1548,10 +1548,10 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
     let (github, _environment, handle, _view) = reviewer_with_account(cx);
     let coverage = cx
         .update_window(handle, |_, window, _| {
-            label_of(window, "proofread-files-coverage")
+            !window.find_all_by_label("Reviewed").is_empty()
         })
         .unwrap();
-    assert!(coverage.is_some(), "coverage is shown for a pull request");
+    assert!(coverage, "coverage is offered for a pull request");
     start_reply(cx, handle, REPLY);
 
     // Asking to review the reply sends nothing: it only asks the provider to
@@ -1638,8 +1638,8 @@ fn a_reply_is_confirmed_then_posted_once_to_the_thread_it_answers(cx: &mut TestA
         );
         assert_eq!(
             label_of(window, "proofread-files-coverage"),
-            coverage,
-            "a reply is not coverage"
+            None,
+            "a reply is not coverage: nothing is marked, so there is no total"
         );
     })
     .unwrap();
@@ -2595,7 +2595,7 @@ fn open_and_cover_everything(
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && label_of(window, "proofread-files-coverage").is_some()
+            && window.try_find("proofread-file-name-filter").is_some()
     });
     // The first file is on show: mark it and the next.
     press(cx, handle, "r");
@@ -2785,7 +2785,7 @@ fn open_and_wait(
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && label_of(window, "proofread-files-coverage").is_some()
+            && window.try_find("proofread-file-name-filter").is_some()
     });
     (environment, handle, view)
 }
@@ -4735,7 +4735,7 @@ fn a_pull_request_with_a_review_in_progress_is_listed_once(cx: &mut TestAppConte
     .unwrap();
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
-            && label_of(window, "proofread-files-coverage").is_some()
+            && window.try_find("proofread-file-name-filter").is_some()
     });
     // Reading it makes it a review in progress.
     press(cx, handle, "r");
@@ -4933,7 +4933,7 @@ mod threads_in_place {
         let (_github, _environment, handle, _view) = open_with_discussion(cx);
         settle_until(cx, handle, |window| {
             window.try_find("proofread-thread/github/1001").is_some()
-                && label_of(window, "proofread-files-coverage").is_some()
+                && window.try_find("proofread-file-name-filter").is_some()
         });
         // Mark the first file Reviewed: it collapses to its header.
         press(cx, handle, "r");

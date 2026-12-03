@@ -58,6 +58,10 @@ pub struct KnownReview {
     pub touched: i64,
     /// Whether it has a finding or a mark: what makes it a review in progress.
     pub work: bool,
+    /// How many of its findings were not sent.
+    pub unsent: usize,
+    /// Whether anything of it was sent to its forge.
+    pub sent: bool,
     pub covered: Option<Covered>,
     /// Why the review cannot be opened again, when what its files carry does
     /// not say how. Only a review found from a draft or coverage file written
@@ -127,6 +131,8 @@ impl ReviewIndex {
                 .and_then(|path| path.to_str().map(str::to_owned)),
             touched: known.touched,
             work: known.work,
+            unsent: known.unsent,
+            sent: known.sent,
             reviewed: known.covered.as_ref().map(|covered| covered.reviewed),
             files: known.covered.as_ref().map(|covered| covered.files),
             coverage: known.covered.as_ref().map(|covered| covered.phrase.clone()),
@@ -332,6 +338,8 @@ fn derive(source: &str, review: &str, found: Found) -> Option<KnownReview> {
         worktree,
         touched: found.touched,
         work: true,
+        unsent: 0,
+        sent: false,
         covered: None,
         unopenable,
     })
@@ -360,6 +368,8 @@ fn read(path: &std::path::Path) -> Option<KnownReview> {
             .filter(|path| path.is_absolute()),
         touched: document.touched,
         work: document.work,
+        unsent: document.unsent,
+        sent: document.sent,
         covered,
         unopenable: None,
     })
@@ -376,6 +386,10 @@ struct Document {
     touched: i64,
     #[serde(default)]
     work: bool,
+    #[serde(default)]
+    unsent: usize,
+    #[serde(default)]
+    sent: bool,
     #[serde(default)]
     reviewed: Option<usize>,
     #[serde(default)]
@@ -416,6 +430,8 @@ mod tests {
             worktree: Some(PathBuf::from("/work/project")),
             touched,
             work: true,
+            unsent: 1,
+            sent: false,
             covered: Some(Covered {
                 reviewed: 1,
                 files: 2,
@@ -542,22 +558,38 @@ mod tests {
             worktree: None,
             touched: 1_765_000_100,
             work: false,
+            unsent: 0,
+            sent: false,
             covered: None,
             unopenable: None,
         };
+        // A record from before what was sent was kept has nothing unsent and
+        // nothing sent.
+        let mut branch = known("topic", 1_765_000_000);
+        branch.unsent = 0;
         let listed = index(&directory).all();
-        assert_eq!(listed, vec![pull_request, known("topic", 1_765_000_000)]);
+        assert_eq!(listed, vec![pull_request, branch]);
 
-        // Written again, each record is the same bytes under the same name.
+        // Written again, each record is the same bytes under the same name,
+        // with what was sent after `work`.
         let rewritten = TempDir::new().expect("a directory");
         for known in &listed {
             index(&rewritten).save(known).expect("save");
         }
         for (name, bytes) in [BRANCH_RECORD, PULL_REQUEST_RECORD] {
+            let mut lines: Vec<&str> = bytes.lines().collect();
+            let work = lines
+                .iter()
+                .position(|line| line.starts_with("  \"work\":"))
+                .expect("the earlier record says whether it holds work");
+            lines.splice(
+                work + 1..work + 1,
+                ["  \"unsent\": 0,", "  \"sent\": false,"],
+            );
             assert_eq!(
                 std::fs::read_to_string(rewritten.path().join("reviews").join(name))
                     .expect("the record under its earlier name"),
-                bytes
+                lines.join("\n")
             );
         }
     }
@@ -610,6 +642,7 @@ mod tests {
 
         let mut expected = known("topic", 1_765_000_000);
         expected.worktree = None;
+        expected.unsent = 0;
         expected.covered = None;
         expected.unopenable =
             Some("its checkout, /work/project, is not on this device any more".to_owned());

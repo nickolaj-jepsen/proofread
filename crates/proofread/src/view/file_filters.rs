@@ -86,6 +86,8 @@ impl Proofread {
             label: "Filter: All files".to_owned(),
             selected: active.is_none(),
             hint: None,
+            group: None,
+            badge: None,
             choice: PickerChoice::Filter(None),
         }];
         for filter in self.file_filters_offered(cx) {
@@ -98,6 +100,8 @@ impl Proofread {
                 ),
                 selected: active == Some(filter.key().as_str()),
                 hint: None,
+                group: None,
+                badge: None,
                 choice: PickerChoice::Filter(Some(filter.key())),
             });
         }

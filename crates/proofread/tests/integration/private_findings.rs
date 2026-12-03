@@ -1063,7 +1063,7 @@ fn a_finding_need_not_be_a_defect_and_records_what_it_was_written_against(cx: &m
         );
         assert_eq!(
             label_of(window, "proofread-files-coverage").as_deref(),
-            Some("0 of 3 reviewed")
+            None
         );
     })
     .expect("the files");
@@ -2557,7 +2557,7 @@ mod composer {
                         .map(|words| words.split('.').next().unwrap_or_default().to_owned()),
                     support::is_chosen(window, "proofread-files-view-continuous"),
                     support::is_chosen(window, "proofread-diff-layout-unified"),
-                    sees_part(window, "0 of 4 reviewed"),
+                    sees_part(window, " of 4 reviewed"),
                 )
             })
             .expect("what is on screen");
@@ -2580,7 +2580,7 @@ mod composer {
                     .map(|words| words.split('.').next().unwrap_or_default().to_owned()),
                 support::is_chosen(window, "proofread-files-view-continuous"),
                 support::is_chosen(window, "proofread-diff-layout-unified"),
-                sees_part(window, "0 of 4 reviewed"),
+                sees_part(window, " of 4 reviewed"),
             );
             assert_eq!(
                 after, before,

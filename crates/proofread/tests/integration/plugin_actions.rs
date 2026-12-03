@@ -583,7 +583,7 @@ fn row_of(window: &Window, path: &str) -> Option<ElementSnapshot> {
     assert!(
         window.try_find("proofread-findings-tab").is_none()
             && (window.try_find("proofread-file-list").is_some()
-                || window.try_find("proofread-files-coverage").is_some()),
+                || window.try_find("proofread-file-name-filter").is_some()),
         "the Files tab must be showing to read its rows"
     );
     window
@@ -748,7 +748,7 @@ fn a_plugin_filter_is_chosen_by_keyboard_and_the_list_says_what_it_hides(cx: &mu
                 .is_some_and(|name| name.starts_with("Show: all.") && name.contains("Now: All files")),
             "the list's header offers the filter control, reading `Show: all` and named with what it shows now"
         );
-        assert_eq!(total(window).as_deref(), Some("0 of 5 reviewed"));
+        assert_eq!(total(window).as_deref(), None);
     })
     .unwrap();
 
@@ -766,7 +766,7 @@ fn a_plugin_filter_is_chosen_by_keyboard_and_the_list_says_what_it_hides(cx: &mu
         assert!(summary.contains("Hidden: 3 not reviewed."), "{summary}");
         assert_eq!(
             total(window).as_deref(),
-            Some("0 of 5 reviewed"),
+            None,
             "the coverage total still counts every file"
         );
         let note = filter_note(window).unwrap();

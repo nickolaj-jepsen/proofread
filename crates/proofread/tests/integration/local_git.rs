@@ -1877,7 +1877,7 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
         // The chrome's breadcrumb names the repository and says where the data
         // came from; the checked-out branch is shown as the worktree's fact.
         assert_eq!(
-            window.find("proofread-repository-chooser").label(),
+            window.find("proofread-titlebar-repository").label(),
             Some(
                 fixture
                     .path()

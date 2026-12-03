@@ -97,6 +97,8 @@ mod tests {
                 worktree: None,
                 touched: 10,
                 work: true,
+                unsent: 0,
+                sent: false,
                 covered: None,
                 unopenable: None,
             })
@@ -249,6 +251,8 @@ mod tests {
             worktree: None,
             touched: 0,
             work: false,
+            unsent: 0,
+            sent: false,
             covered: None,
             unopenable: None,
         };

@@ -566,7 +566,7 @@ fn a_reviewed_file_is_unmarked_without_moving_and_marking_twice_adds_nothing(
     open_file(cx, handle, &reviewed(LIB));
     press(cx, handle, "u");
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
+        assert_eq!(total(window).as_deref(), None);
         assert_eq!(
             selected_row(window).as_deref(),
             Some(LIB),
@@ -650,7 +650,7 @@ fn the_pointer_marks_with_the_reviewed_control_of_a_header_and_a_collapsed_heade
     cx.update_window(handle, |_, window, _| {
         assert!(!sees(window, &reviewed(LIB)));
         assert!(is_open(window, "src/lib.rs"));
-        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
+        assert_eq!(total(window).as_deref(), None);
     })
     .expect("unmarked by pointer");
 }
@@ -918,7 +918,7 @@ fn the_files_footer_totals_the_reviewed_files_with_who_marked_them(cx: &mut Test
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             label_of(window, "proofread-files-coverage").as_deref(),
-            Some("0 of 3 reviewed")
+            None
         );
         assert!(
             window.try_find("proofread-coverage-strip").is_none(),
@@ -957,7 +957,7 @@ fn reading_stepping_and_writing_findings_never_mark_a_file(cx: &mut TestAppConte
     support::open_list_tab_in(cx, handle, 1);
     support::open_list_tab_in(cx, handle, 0);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
+        assert_eq!(total(window).as_deref(), None);
         assert!(sees_part(window, "A question about this file."));
         assert!(
             !visible_labels(window)
@@ -1125,7 +1125,7 @@ fn marks_are_there_after_a_restart_collapsed_and_the_mode_is_the_documents(
         .update_window(last, |_, window, _| {
             assert_eq!(
                 total(window).as_deref(),
-                Some("0 of 1 reviewed"),
+                None,
                 "a different review has its own marks"
             );
         })
@@ -1141,7 +1141,7 @@ fn manual_is_the_default_when_nothing_was_chosen_and_the_review_has_no_mode_cont
     let handle = data.open(cx);
     review_topic(cx, handle, &fixture);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
+        assert_eq!(total(window).as_deref(), None);
         assert!(
             window
                 .try_find("proofread-file-reviewed/src/lib.rs")
@@ -1166,7 +1166,7 @@ fn manual_is_the_default_when_nothing_was_chosen_and_the_review_has_no_mode_cont
     press(cx, handle, "end");
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
+        assert_eq!(total(window).as_deref(), None);
     })
     .expect("nothing is marked by reading");
 }
@@ -1190,7 +1190,7 @@ fn r_and_u_are_letters_in_a_text_field_and_keys_everywhere_else(cx: &mut TestApp
         window.render_frame(cx);
         assert_eq!(
             total(window).as_deref(),
-            Some("0 of 3 reviewed"),
+            None,
             "nothing was marked by typing"
         );
         assert!(is_open(window, "src/lib.rs"));
@@ -1399,7 +1399,7 @@ fn the_same_branch_names_in_two_repositories_have_separate_marks(cx: &mut TestAp
     compare(&mut restarted, reopened, "main", "topic");
     restarted
         .update_window(reopened, |_, window, _| {
-            assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
+            assert_eq!(total(window).as_deref(), None);
         })
         .expect("the other repository's review has no marks");
     assert_eq!(data.coverage_files().len(), 1);
@@ -1420,7 +1420,7 @@ fn a_mark_that_cannot_be_saved_says_so_and_is_not_shown_as_kept(cx: &mut TestApp
         let notice = label_of(window, "proofread-coverage-notice").unwrap_or_default();
         assert!(notice.contains("could not be saved"), "{notice}");
         assert!(!sees(window, &reviewed(BINARY)));
-        assert_eq!(total(window).as_deref(), Some("0 of 3 reviewed"));
+        assert_eq!(total(window).as_deref(), None);
         assert_eq!(
             selected_row(window).as_deref(),
             Some(BINARY),
@@ -1739,7 +1739,7 @@ fn a_short_file_is_marked_automatically_when_the_reviewer_moves_on_without_scrol
     review_reading(cx, handle, &fixture, scroll);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(selected_row(window).as_deref(), Some(SHORT_A));
-        assert_eq!(total(window).as_deref(), Some("0 of 7 reviewed"));
+        assert_eq!(total(window).as_deref(), None);
     })
     .expect("opened in Automatic");
 
@@ -1890,7 +1890,7 @@ fn in_one_scroll_a_file_is_marked_once_its_end_was_on_screen_and_its_last_line_h
         );
         assert_eq!(
             total(window).as_deref(),
-            Some("0 of 7 reviewed"),
+            None,
             "an end on screen is not enough while its last line is below the top"
         );
         assert_eq!(rule(window).as_deref(), Some("End shown: marks on leaving"));
@@ -1913,7 +1913,7 @@ fn in_one_scroll_a_file_is_marked_once_its_end_was_on_screen_and_its_last_line_h
             before = total(window);
             assert_eq!(
                 before.as_deref(),
-                Some("0 of 7 reviewed"),
+                None,
                 "nothing is marked while the first file is still at the top"
             );
             false
@@ -2029,11 +2029,7 @@ fn manual_and_off_mark_nothing_by_scrolling_past_files(cx: &mut TestAppContext) 
         open_file(&mut app, handle, SHORT_F);
         settle_frames(&mut app, handle);
         app.update_window(handle, |_, window, _| {
-            assert_eq!(
-                total(window).as_deref(),
-                (mode == "manual").then_some("0 of 7 reviewed"),
-                "{mode}"
-            );
+            assert_eq!(total(window).as_deref(), None, "{mode}");
             assert!(!sees_part(window, "reviewed automatically"), "{mode}");
         })
         .expect("nothing marked by passing files");
@@ -2262,7 +2258,7 @@ fn leaving_the_review_by_the_reviewers_action_marks_the_file_it_was_on_in_that_r
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             total(window).as_deref(),
-            Some("0 of 1 reviewed"),
+            None,
             "the other review has marks of its own: {:#?}",
             rows(window)
         );
@@ -2298,7 +2294,7 @@ fn quitting_with_a_file_on_screen_marks_nothing_and_the_file_can_still_be_left_l
     settle_frames(&mut restarted, reopened);
     restarted
         .update_window(reopened, |_, window, _| {
-            assert_eq!(total(window).as_deref(), Some("0 of 7 reviewed"));
+            assert_eq!(total(window).as_deref(), None);
         })
         .expect("nothing was marked by quitting");
     assert!(!coverage_text(&data).contains("automatic"));
@@ -2354,16 +2350,13 @@ fn an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_agai
     // whose end was on screen, so that one is marked too. In the one scroll
     // the second has not scrolled out of the top, so it is not.
     let others = usize::from(scroll == Scroll::Single);
+    // With nothing marked there is no total at all.
     let counted = |marked: usize| {
-        if marked == 0 {
-            "0 of 7 reviewed".to_owned()
-        } else {
-            format!("{marked} of 7 reviewed · {marked} automatically")
-        }
+        (marked > 0).then(|| format!("{marked} of 7 reviewed · {marked} automatically"))
     };
     press(cx, handle, "u");
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(total(window).as_deref(), Some(counted(others).as_str()));
+        assert_eq!(total(window).as_deref(), counted(others).as_deref());
         assert_eq!(selected_row(window).as_deref(), Some(SHORT_A));
         assert_eq!(rule(window).as_deref(), Some("Unmarked: not re-marked"));
     })
@@ -2384,7 +2377,7 @@ fn an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_agai
             "{:#?}",
             rows(window)
         );
-        assert_eq!(total(window).as_deref(), Some(counted(others).as_str()));
+        assert_eq!(total(window).as_deref(), counted(others).as_deref());
     })
     .expect("not marked again");
     // A new visit that shows the end again is a new reading, and counts.
@@ -2393,7 +2386,7 @@ fn an_automatic_mark_is_told_apart_and_unmarked_like_any_other_and_not_made_agai
     press(cx, handle, "down");
     cx.update_window(handle, |_, window, _| {
         assert!(sees(window, &automatically(SHORT_A)), "{:#?}", rows(window));
-        assert_eq!(total(window).as_deref(), Some(counted(others + 1).as_str()));
+        assert_eq!(total(window).as_deref(), counted(others + 1).as_deref());
     })
     .expect("a later visit marks it again");
 }
@@ -2456,7 +2449,7 @@ fn switching_modes(cx: &mut TestAppContext, scroll: Scroll) {
     open_file(cx, handle, LONG_B);
     settle_frames(cx, handle);
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(total(window).as_deref(), Some("0 of 7 reviewed"));
+        assert_eq!(total(window).as_deref(), None);
         assert!(
             window.try_find("proofread-coverage-rule").is_none(),
             "Manual has no rule to tell"
@@ -2607,7 +2600,7 @@ fn reading_writing_and_opening_panels_never_mark_by_themselves(
             selected_row(window).as_deref(),
             Some(&*format!("{SHORT_A}, 1 finding"))
         );
-        assert_eq!(total(window).as_deref(), Some("0 of 7 reviewed"));
+        assert_eq!(total(window).as_deref(), None);
         assert_eq!(rule(window).as_deref(), Some("End shown: marks on leaving"));
     })
     .expect("nothing was marked yet");

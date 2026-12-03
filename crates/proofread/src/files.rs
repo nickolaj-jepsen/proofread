@@ -808,10 +808,11 @@ fn coverage_cell(
             .role(Role::Label)
             .test_support()
             .aria_label(lane.name)
+            // A mark is quiet; a file that needs another look is not.
             .text_color(if lane.reviewed {
-                theme.success
-            } else {
                 theme.muted_foreground
+            } else {
+                theme.foreground
             })
             .when_some(lane.icon, |this, icon| {
                 this.child(Icon::new(icon).size_3p5())

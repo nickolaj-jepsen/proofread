@@ -630,7 +630,9 @@ fn a_branch_review_can_be_started_and_switched_from_the_keyboard(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn closing_a_branch_review_returns_to_the_commit_that_was_selected(cx: &mut TestAppContext) {
+fn the_repository_name_leaves_a_branch_review_for_the_commit_that_was_selected(
+    cx: &mut TestAppContext,
+) {
     let fixture = diverged();
     let handle = open_and_settle(cx, &fixture);
     settle_until(cx, handle, |window, _| {
@@ -665,9 +667,9 @@ fn closing_a_branch_review_returns_to_the_commit_that_was_selected(cx: &mut Test
     .expect("the branch review");
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-branch-exit", cx);
+        window.click("proofread-titlebar-repository", cx);
     })
-    .expect("close the branch review");
+    .expect("go back to the repository by its name");
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-branch-review").is_none()
             && label_of(window, "proofread-commit-subject").as_deref()
