@@ -1,7 +1,9 @@
 //! Proofread's review contracts: explicit comparisons, snapshots, and files.
 //!
-//! This crate is the boundary between review data and its presentation. It
-//! depends on neither GPUI nor a Git library: a source supplies approved
+//! Comparison values and the tool contract are owned by `proofread-comparison`
+//! and re-exported here, so review callers keep one import path. This crate is
+//! the boundary between review data and its presentation. It depends on neither
+//! GPUI nor a Git library: a source supplies approved
 //! content, and a [`ComparisonTool`] turns that data into a presentation. The
 //! model never reads a repository, index, or file path to obtain content, so
 //! another comparison source can supply the same shapes without going through
@@ -19,7 +21,6 @@
 mod artifact;
 mod branch;
 mod carry;
-mod comparison;
 mod coverage;
 mod draft;
 mod group;
@@ -30,7 +31,6 @@ mod run;
 mod source;
 mod submission;
 mod thread;
-mod tool;
 
 pub use artifact::{
     ARTIFACT_CONTRACT_VERSION, ArtifactInput, ArtifactProblem, ArtifactSide,
@@ -38,10 +38,6 @@ pub use artifact::{
 };
 pub use branch::{BranchCommit, BranchComparison, BranchComparisonMode, PinnedRevision};
 pub use carry::{Carried, CarriedPlace, CarryReport, Shown, UnmatchedReason, carry};
-pub use comparison::{
-    ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,
-    ReadLater, SideFacts, Snapshot, UnloadedContent,
-};
 pub use coverage::{
     ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage, Hold,
     MAX_HOLDS, MAX_MARKS, ReviewCoverage, Reviewed, SideIdentity, SourceCount,
@@ -63,6 +59,13 @@ pub use id::{
     ComparisonId, DraftId, FileId, FindingId, GroupId, ReviewId, ReviewKey, ReviewSourceId,
     SnapshotId,
 };
+pub use proofread_comparison::{
+    ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,
+    ReadLater, SideFacts, Snapshot, UnloadedContent,
+};
+pub use proofread_comparison::{
+    ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,
+};
 pub use review::{Review, ReviewMetadata, ReviewRevision, ReviewSet};
 pub use run::{
     MAX_DETAILED_RUNS, MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_RUNS, MAX_UNDO_LINES,
@@ -77,7 +80,4 @@ pub use thread::{
     ConversationItem, ConversationKind, LineAnchor, MAX_CONVERSATION, MAX_THREAD_COMMENTS,
     MAX_THREADS, Placement, SharedThread, ThreadComment, ThreadId, ThreadLocation, ThreadSet,
     Truncation,
-};
-pub use tool::{
-    ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,
 };

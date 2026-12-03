@@ -22,8 +22,8 @@
 //! Like the draft, this is plain data: nothing here reads a clock, a file or a
 //! repository. Its durability is the application core's concern.
 
-use crate::comparison::{ChangedFile, Content, FileSide};
 use crate::id::{FileId, ReviewId, ReviewKey, ReviewSourceId};
+use crate::{ChangedFile, Content, FileSide};
 
 /// The most marks one review's record may hold.
 pub const MAX_MARKS: usize = 5_000;
@@ -878,7 +878,7 @@ impl ReviewCoverage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comparison::SideFacts;
+    use crate::SideFacts;
 
     fn record() -> ReviewCoverage {
         ReviewCoverage::new(

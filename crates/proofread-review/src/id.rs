@@ -87,20 +87,9 @@ impl ReviewKey {
     }
 }
 
-review_id! {
-    /// One explicit original/modified snapshot pair.
-    ComparisonId
-}
-
-review_id! {
-    /// One side of a comparison: what the review was compared from or to.
-    SnapshotId
-}
-
-review_id! {
-    /// A changed file inside a comparison, stable across reordering.
-    FileId
-}
+/// The comparison identities, owned by `proofread-comparison` and re-exported
+/// here so review callers keep one import path.
+pub use proofread_comparison::{ComparisonId, FileId, SnapshotId};
 
 review_id! {
     /// One provider-supplied review group, stable across reordering.

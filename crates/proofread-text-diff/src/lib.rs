@@ -4,9 +4,9 @@
 //! It computes a unified patch per file, which the workspace renders with GPUI
 //! Kit's `Diff` component in split mode. Nothing here depends on GPUI or Git:
 //! another tool can replace or precede it through
-//! [`proofread_review::ComparisonTools`].
+//! [`proofread_comparison::ComparisonTools`].
 
-use proofread_review::{
+use proofread_comparison::{
     ChangedFile, ChangedLines, Comparison, ComparisonTool, FileSide, LineSpan, PreparedComparison,
     PreparedFile,
 };
@@ -541,7 +541,7 @@ fn push_line(lines: &mut Vec<String>, sign: char, line: Line<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_review::{
+    use proofread_comparison::{
         ChangedFile, ComparisonId, Content, FileId, SideFacts, Snapshot, SnapshotId,
     };
 

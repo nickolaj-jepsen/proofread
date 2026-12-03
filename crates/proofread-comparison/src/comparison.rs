@@ -194,8 +194,11 @@ impl UnloadedContent {
 /// review layer never opens a repository, index, or working file to obtain it,
 /// so a Git adapter, a plugin, or built-in sample data can supply the same
 /// shapes.
+///
+/// The set is closed: the review layer derives its content identities from
+/// every variant, so adding one is a deliberate workspace-wide change rather
+/// than an additive one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Content {
     /// Text supplied by the source.
     Text(Arc<str>),

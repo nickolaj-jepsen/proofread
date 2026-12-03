@@ -22,12 +22,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::carry::Carried;
-use crate::comparison::{ChangedFile, Comparison, Content, FileSide};
 use crate::id::{
     ComparisonId, DraftId, FileId, FindingId, ReviewId, ReviewKey, ReviewSourceId, SnapshotId,
 };
 use crate::run::{MAX_DETAILED_RUNS, MAX_RUNS, RunRecord, RunUndone};
 use crate::submission::Verdict;
+use crate::{ChangedFile, Comparison, Content, FileSide};
 
 /// The most characters one finding may hold.
 pub const MAX_FINDING_CHARS: usize = 8_000;

@@ -11,8 +11,8 @@
 //! host and a tool exchange, so a tool loaded later cannot be fed a shape it
 //! does not understand.
 
-use crate::comparison::{ChangedFile, Comparison, Content, FileVersion};
 use crate::id::{ComparisonId, FileId, SnapshotId};
+use crate::{ChangedFile, Comparison, Content, FileVersion};
 
 /// The version of the artifact request/result contract.
 ///
@@ -217,7 +217,7 @@ fn ensure_bound(path: &str, side: &str, version: &FileVersion) -> Result<(), Art
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comparison::{ChangedFile, Comparison, Content, FileSide, Snapshot};
+    use crate::{ChangedFile, Comparison, Content, FileSide, Snapshot};
 
     fn comparison(files: impl IntoIterator<Item = ChangedFile>) -> Comparison {
         Comparison::new(

@@ -86,8 +86,6 @@ fn opaque_side(side: &FileSide) -> Option<Opaque> {
         } else {
             Opaque::NotLoaded
         }),
-        // A kind of content this reader does not know is not text either.
-        _ => Some(Opaque::NotLoaded),
     }
 }
 
@@ -280,7 +278,6 @@ fn describe_side(side: &FileSide) -> String {
             "{}, content not loaded",
             kind_and_size(unloaded.media_type(), unloaded.schema(), unloaded.size())
         ),
-        _ => "not loaded".to_owned(),
     }
 }
 

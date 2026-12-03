@@ -7,7 +7,7 @@
 //! forge's pull request, or a plugin can supply the same shape and the
 //! workspace presents it through the same reader.
 
-use crate::comparison::Comparison;
+use crate::Comparison;
 
 /// How a target and a feature revision become one original/modified pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

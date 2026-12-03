@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use crate::comparison::Comparison;
+use crate::Comparison;
 use crate::draft::Side;
 use crate::id::ReviewId;
 
@@ -385,8 +385,8 @@ impl ThreadSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comparison::{ChangedFile, Content, FileSide, Snapshot};
     use crate::id::{ComparisonId, FileId, SnapshotId};
+    use crate::{ChangedFile, Content, FileSide, Snapshot};
 
     const HEAD: &str = "9f8e7d6c";
     const OLD_HEAD: &str = "1111aaaa";

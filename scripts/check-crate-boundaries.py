@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""Reject crate boundaries that Cargo would otherwise allow.
+
+Proofread's split is only real where the compiler and CI hold it. This guard
+walks Cargo's *resolved* dependency graph (`cargo metadata --all-features`) over
+normal edges and rejects the edges each registered workspace member may never
+take, however indirect or renamed the dependency is. Nodes are walked by
+package ID, so two versions of one package are never merged; forbidden packages
+are matched by their real package name, never by the alias a manifest gives
+them. All workspace features are resolved, so an optional dependency counts
+too. Build and dev dependencies are not library edges and are ignored; a crate's
+own manifest is never inspected.
+
+Registered packages:
+
+* `proofread-comparison` - the comparison foundation: no GPUI, script runtime,
+  Git library or HTTP client, so the built-in text diff stays cheap to build.
+* `proofread-text-diff` - the built-in tool reaches review data through
+  `proofread-comparison` only; depending on `proofread-review` again would make
+  the tracer's split meaningless and pull the whole review model into the tool,
+  and depending back on `proofread` would give a feature the window's own
+  composition.
+
+Extend `RULES` as each boundary lands, and give the new package a real rule.
+
+Run from the checkout root: `python3 scripts/check-crate-boundaries.py`
+(`--self-test` checks this guard itself; `just check` runs both).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
+
+# Packages whose presence in a registered package's normal closure means GPUI,
+# the script runtime, Git objects or an HTTP client was pulled into a layer that
+# must not have it. A URL or HTTP parser is fine (`url`, `http`, `httparse`);
+# these are the adapters and their real published names. GPUI arrives under
+# several package names (`gpui-base`, `gpui-shell`, `gpui-kit`, `gpui-pre`,
+# `gpui-pre-http-client`, `gpui-pre-reqwest`), so it and the script runtime are
+# matched as families to cover the alternatives as they are added.
+HEAVY_PACKAGES = frozenset(
+    {
+        "curl",
+        "git2",
+        "gpui*",
+        "hyper*",
+        "isahc",
+        "libgit2*",
+        "quickjs*",
+        "reqwest",
+        "surf",
+        "ureq",
+    }
+)
+
+# Window composition: feature crates point at their narrow inputs, never back
+# at the crate that composes the window.
+WINDOW_COMPOSITION = frozenset({"proofread"})
+
+RULES: dict[str, dict[str, frozenset[str]]] = {
+    "proofread-comparison": {"forbidden": HEAVY_PACKAGES},
+    "proofread-text-diff": {
+        "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-review"},
+        "required": frozenset({"proofread-comparison"}),
+    },
+}
+
+
+class GuardError(Exception):
+    """The metadata cannot support the check at all."""
+
+
+@dataclass(frozen=True)
+class Graph:
+    """Cargo's normal-edge graph, keyed by package ID so versions stay apart."""
+
+    packages: dict[str, tuple[str, str]]  # package ID -> (name, version)
+    edges: dict[str, frozenset[str]]  # package ID -> IDs it reaches directly
+    members: frozenset[str]  # package IDs of the workspace members
+
+    def name(self, package_id: str) -> str:
+        return self.packages[package_id][0]
+
+    def label(self, package_id: str) -> str:
+        name, version = self.packages[package_id]
+        return f"{name} {version}"
+
+
+def normal_edges(metadata: dict) -> Graph:
+    """Parse cargo metadata into its resolved graph over normal edges."""
+    packages = metadata.get("packages") or []
+    resolve = metadata.get("resolve") or {}
+    nodes = resolve.get("nodes") or []
+    if not nodes:
+        raise GuardError("cargo metadata reported no resolved nodes")
+    if not packages:
+        raise GuardError("cargo metadata reported no packages")
+    details: dict[str, tuple[str, str]] = {}
+    for package in packages:
+        package_id, name = package.get("id"), package.get("name")
+        if not package_id or not name:
+            raise GuardError("cargo metadata has a package without an id or name")
+        details[package_id] = (name, package.get("version") or "?")
+    node_ids = {node.get("id") for node in nodes}
+    members = frozenset(metadata.get("workspace_members") or ())
+    if not members:
+        raise GuardError("cargo metadata reports no workspace members")
+    for member in sorted(members):
+        if member not in details or member not in node_ids:
+            raise GuardError(f"workspace member {member} has no declared package and node")
+    edges: dict[str, frozenset[str]] = {}
+    for node in nodes:
+        package_id = node.get("id")
+        if package_id not in details:
+            raise GuardError(f"resolved node {package_id} has no declared package")
+        reached = set()
+        for dep in node.get("deps") or []:
+            kinds = dep.get("dep_kinds") or [{}]
+            if not any(kind.get("kind") is None for kind in kinds):
+                continue  # build or dev dependency: not a library edge
+            dep_id = dep.get("pkg")
+            if dep_id not in details or dep_id not in node_ids:
+                raise GuardError(
+                    f"{details[package_id][0]} depends on {dep_id}, "
+                    "which has no declared package and node"
+                )
+            reached.add(dep_id)
+        edges[package_id] = frozenset(reached)
+    if not any(edges.values()):
+        raise GuardError("resolved graph has no normal dependency edges to inspect")
+    return Graph(packages=details, edges=edges, members=members)
+
+
+def closure(graph: Graph, start: str) -> frozenset[str]:
+    """Every package reachable from `start` over normal edges, excluding it."""
+    seen: set[str] = set()
+    stack = list(graph.edges.get(start, ()))
+    while stack:
+        package_id = stack.pop()
+        if package_id in seen:
+            continue
+        seen.add(package_id)
+        stack.extend(graph.edges.get(package_id, ()))
+    seen.discard(start)
+    return frozenset(seen)
+
+
+def forbidden_labels(
+    graph: Graph, patterns: frozenset[str], reached: frozenset[str]
+) -> list[str]:
+    """Labels of reached packages whose real name matches a forbidden pattern."""
+    return sorted(
+        graph.label(package_id)
+        for package_id in reached
+        if any(fnmatchcase(graph.name(package_id), pattern) for pattern in patterns)
+    )
+
+
+def violations(
+    graph: Graph, rules: dict[str, dict[str, frozenset[str]]]
+) -> list[str]:
+    problems: list[str] = []
+    for package, rule in rules.items():
+        starts = sorted(
+            member for member in graph.members if graph.name(member) == package
+        )
+        if not starts:
+            problems.append(f"{package}: registered package is not a workspace member")
+            continue
+        required = {
+            name: sorted(member for member in graph.members if graph.name(member) == name)
+            for name in rule.get("required", ())
+        }
+        for name, targets in required.items():
+            if not targets:
+                problems.append(
+                    f"{package}: required package {name} is not a workspace member"
+                )
+        for start in starts:
+            reached = closure(graph, start)
+            patterns = rule.get("forbidden", frozenset())
+            for label in forbidden_labels(graph, patterns, reached):
+                problems.append(f"{package}: normal dependency on {label}")
+            for name, targets in required.items():
+                if targets and not any(target in reached for target in targets):
+                    problems.append(f"{package}: normal dependency on {name} is missing")
+    return list(dict.fromkeys(problems))
+
+
+def check_cargo_metadata() -> list[str]:
+    try:
+        result = subprocess.run(
+            ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError as error:
+        raise GuardError("cargo is not on PATH; run this inside `nix develop`") from error
+    if result.returncode != 0:
+        raise GuardError(result.stderr.strip() or "cargo metadata failed")
+    try:
+        metadata = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise GuardError(f"cargo metadata output is not JSON: {error}") from error
+    return violations(normal_edges(metadata), RULES)
+
+
+def _package_name(package: object) -> str:
+    return package[0] if isinstance(package, tuple) else package
+
+
+def _split_dep(entry: tuple) -> tuple[str, object, str | None]:
+    """`(package, kind)` or `(alias, package, kind)`; the alias is only a name."""
+    if len(entry) == 2:
+        package, kind = entry
+        return _package_name(package), package, kind
+    return entry
+
+
+def metadata_for(
+    edges: dict[object, list[tuple]],
+    members: list[object] | None = None,
+) -> dict:
+    """Synthetic cargo metadata.
+
+    `edges` maps a package to its dependencies, each `(package, edge kind)` or
+    `(alias, package, edge kind)`. A package is a name, or a `(name, version)`
+    tuple when one name is resolved at more than one version. `members` lists
+    the workspace members, all packages by default.
+    """
+    keys: list[object] = list(edges)
+    for deps in edges.values():
+        keys.extend(_split_dep(entry)[1] for entry in deps)
+    ids: dict[object, str] = {}
+    packages = []
+    for key in keys:
+        if key in ids:
+            continue
+        name, version = key if isinstance(key, tuple) else (key, "0.1.0")
+        package_id = f"path+file:///synthetic/{name}/{version}#{version}"
+        ids[key] = package_id
+        packages.append({"id": package_id, "name": name, "version": version})
+    nodes = [
+        {
+            "id": ids[key],
+            "deps": [
+                {
+                    "name": alias,
+                    # A dependency resolves by package ID: a rename is only a
+                    # manifest alias, so the guard judges the real package name.
+                    "pkg": ids[dep],
+                    "dep_kinds": [{"kind": kind, "target": None}],
+                }
+                for alias, dep, kind in map(_split_dep, deps)
+            ],
+        }
+        for key, deps in ((key, edges.get(key, ())) for key in dict.fromkeys(keys))
+    ]
+    return {
+        "packages": packages,
+        "resolve": {"nodes": nodes},
+        "workspace_members": [
+            ids[key] for key in (list(edges) if members is None else members)
+        ],
+    }
+
+
+def self_test() -> list[str]:
+    """The guard's own checks; returns failure messages."""
+    failures: list[str] = []
+
+    def expect(label: str, metadata: dict, wanted, rules=None) -> None:
+        try:
+            found = violations(normal_edges(metadata), rules if rules is not None else RULES)
+        except GuardError as error:
+            found = [f"guard error: {error}"]
+        if wanted == "none":
+            if found:
+                failures.append(f"self-test {label}: unexpected {found}")
+            return
+        wanted = [wanted] if isinstance(wanted, str) else wanted
+        for message in wanted:
+            if not any(message in problem for problem in found):
+                failures.append(f"self-test {label}: expected {message!r}, got {found}")
+        for problem in found:
+            if not any(message in problem for message in wanted):
+                failures.append(f"self-test {label}: unexpected {problem}")
+
+    synthetic = {
+        "tool": {"forbidden": HEAVY_PACKAGES, "required": frozenset({"foundation"})},
+    }
+
+    expect(
+        "indirect forbidden edge",
+        metadata_for(
+            {
+                "tool": [("foundation", None), ("middle", None)],
+                "foundation": [],
+                "middle": [("reqwest", None)],
+            }
+        ),
+        "tool: normal dependency on reqwest 0.1.0",
+        synthetic,
+    )
+    expect(
+        "renamed forbidden dependency",
+        metadata_for(
+            {
+                # The manifest calls the package `fetch`; the real package is
+                # what must be judged, and reported.
+                "tool": [("foundation", None), ("fetch", "reqwest", None)],
+                "foundation": [],
+                "reqwest": [],
+            }
+        ),
+        "tool: normal dependency on reqwest 0.1.0",
+        synthetic,
+    )
+    expect(
+        "innocent package under a forbidden alias",
+        metadata_for(
+            {
+                "tool": [("foundation", None), ("reqwest", "url", None)],
+                "foundation": [],
+                "url": [],
+            }
+        ),
+        "none",
+        synthetic,
+    )
+    expect(
+        "forbidden families and allowed parsers",
+        metadata_for(
+            {
+                "tool": [
+                    ("foundation", None),
+                    ("gpui-base", None),
+                    ("gpui-pre-http-client", None),
+                    ("gpui-pre-reqwest", None),
+                    ("quickjs-jit", None),
+                    ("quickjs-jit-core", None),
+                    ("libgit2-sys", None),
+                    ("http", None),
+                    ("httparse", None),
+                    ("url", None),
+                ],
+                "foundation": [],
+                "gpui-base": [],
+                "gpui-pre-http-client": [],
+                "gpui-pre-reqwest": [],
+                "quickjs-jit": [],
+                "quickjs-jit-core": [],
+                "libgit2-sys": [],
+                "http": [],
+                "httparse": [],
+                "url": [],
+            }
+        ),
+        [
+            "tool: normal dependency on gpui-base 0.1.0",
+            "tool: normal dependency on gpui-pre-http-client 0.1.0",
+            "tool: normal dependency on gpui-pre-reqwest 0.1.0",
+            "tool: normal dependency on quickjs-jit 0.1.0",
+            "tool: normal dependency on quickjs-jit-core 0.1.0",
+            "tool: normal dependency on libgit2-sys 0.1.0",
+        ],
+        synthetic,
+    )
+    expect(
+        "ignored build and dev edges",
+        metadata_for(
+            {
+                "tool": [
+                    ("foundation", None),
+                    ("fetch", "reqwest", "dev"),
+                    ("git2", "build"),
+                ],
+                "foundation": [],
+                "reqwest": [],
+                "git2": [],
+            }
+        ),
+        "none",
+        synthetic,
+    )
+    expect(
+        "divergent versions keep their own edges",
+        metadata_for(
+            {
+                "tool": [("foundation", None), (("middle", "2.0.0"), None)],
+                "foundation": [],
+                ("middle", "1.0.0"): [("reqwest", None)],
+                ("middle", "2.0.0"): [],
+                "reqwest": [],
+            }
+        ),
+        "none",
+        synthetic,
+    )
+    expect(
+        "forbidden edge through the used version",
+        metadata_for(
+            {
+                "tool": [("foundation", None), (("middle", "1.0.0"), None)],
+                "foundation": [],
+                ("middle", "1.0.0"): [("reqwest", None)],
+                ("middle", "2.0.0"): [],
+                "reqwest": [],
+            }
+        ),
+        "tool: normal dependency on reqwest 0.1.0",
+        synthetic,
+    )
+    expect(
+        "missing registered package",
+        metadata_for({"foundation": [("other", None)], "other": []}),
+        "tool: registered package is not a workspace member",
+        synthetic,
+    )
+    expect(
+        "empty resolved graph",
+        metadata_for({}),
+        "guard error: cargo metadata reported no resolved nodes",
+        synthetic,
+    )
+    expect(
+        "no normal edges",
+        metadata_for({"tool": [], "foundation": []}),
+        "guard error: resolved graph has no normal dependency edges to inspect",
+        synthetic,
+    )
+    expect(
+        "no workspace members",
+        metadata_for({"tool": [("foundation", None)], "foundation": []}, members=[]),
+        "guard error: cargo metadata reports no workspace members",
+        synthetic,
+    )
+    expect(
+        "missing required dependency",
+        metadata_for({"tool": [("other", None)], "foundation": [], "other": []}),
+        "tool: normal dependency on foundation is missing",
+        synthetic,
+    )
+    expect(
+        "required package outside the workspace",
+        metadata_for({"tool": [("foundation", None)], "foundation": []}, members=["tool"]),
+        "tool: required package foundation is not a workspace member",
+        synthetic,
+    )
+    broken = metadata_for({"tool": [("foundation", None)], "foundation": []})
+    broken["packages"] = [package for package in broken["packages"] if package["name"] == "tool"]
+    expect("undeclared resolved package", broken, "guard error:", synthetic)
+    expect(
+        "clean graph",
+        metadata_for({"tool": [("foundation", None)], "foundation": []}),
+        "none",
+        synthetic,
+    )
+    return failures
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Check the guard's own detection against synthetic metadata.",
+    )
+    arguments = parser.parse_args()
+    if arguments.self_test:
+        failures = self_test()
+        for failure in failures:
+            print(failure, file=sys.stderr)
+        if failures:
+            return 1
+        print("crate-boundary guard: self-test passed")
+        return 0
+    try:
+        problems = check_cargo_metadata()
+    except GuardError as error:
+        print(f"crate-boundary guard: {error}", file=sys.stderr)
+        return 1
+    for problem in problems:
+        print(f"crate-boundary guard: {problem}", file=sys.stderr)
+    if problems:
+        return 1
+    print(
+        "crate-boundary guard: "
+        + ", ".join(sorted(RULES))
+        + " hold their normal dependency boundaries"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

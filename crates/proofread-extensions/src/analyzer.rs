@@ -624,7 +624,6 @@ fn side_json(side: &FileSide, budget: &mut usize) -> Value {
             "path": path, "content": "not-loaded", "media_type": unloaded.media_type(),
             "size": unloaded.size(),
         }),
-        _ => json!({ "path": path, "content": "not-loaded" }),
     }
 }
 

@@ -167,6 +167,7 @@
               clippy
               just
               pkg-config
+              python3
               rustc
               rustfmt
               wayland

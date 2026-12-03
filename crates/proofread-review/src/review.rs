@@ -10,8 +10,8 @@
 //! Selection uses the stable [`ComparisonId`]: given an identity, a set finds
 //! that comparison and the review it belongs to regardless of display order.
 
+use crate::Comparison;
 use crate::branch::PinnedRevision;
-use crate::comparison::Comparison;
 use crate::id::{ComparisonId, ReviewId};
 use crate::source::ReviewSource;
 
@@ -249,9 +249,9 @@ impl ReviewSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comparison::{ChangedFile, Content, FileSide, Snapshot};
     use crate::id::{FileId, ReviewSourceId, SnapshotId};
     use crate::source::SourceProvenance;
+    use crate::{ChangedFile, Content, FileSide, Snapshot};
 
     fn comparison(id: &str) -> Comparison {
         Comparison::new(

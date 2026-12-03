@@ -8,7 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-proofread-review = { path = "../proofread-review" }
+proofread-comparison = { path = "../proofread-comparison" }
 
 [dev-dependencies]
 proofread-sample = { path = "../proofread-sample" }

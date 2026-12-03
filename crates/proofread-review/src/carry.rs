@@ -13,12 +13,12 @@
 //! it is never converted to a file or comparison finding and never attached to
 //! a near-miss line. The reviewer decides what becomes of it.
 
-use crate::comparison::{ChangedFile, Comparison};
 use crate::draft::{
     ComparisonContext, Destination, DraftError, FileContext, Finding, FindingTarget, LineContext,
     ReviewDraft, Side, text_lines,
 };
 use crate::id::FindingId;
+use crate::{ChangedFile, Comparison};
 
 /// Why a finding could not be placed in the updated comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -459,9 +459,9 @@ impl ReviewDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comparison::{Content, FileSide, Snapshot};
     use crate::draft::{Delivered, Inclusion};
     use crate::id::{ComparisonId, FileId, ReviewId, ReviewSourceId, SnapshotId};
+    use crate::{Content, FileSide, Snapshot};
 
     fn file(
         id: &str,

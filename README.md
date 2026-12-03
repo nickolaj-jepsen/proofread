@@ -297,7 +297,7 @@ A review is one `POST /repos/{owner}/{repo}/pulls/{n}/reviews` with `commit_id` 
 Run the same commands as CI from the checkout (or just the recipes if already in the shell):
 
 ```sh
-nix develop -c just check  # Rust formatting and Clippy, including test targets
+nix develop -c just check  # Formatting, Clippy (all targets) and the crate-boundary guard
 nix develop -c just test   # workspace tests
 ```
 

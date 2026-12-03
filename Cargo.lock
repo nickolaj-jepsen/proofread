@@ -6609,6 +6609,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "proofread-comparison"
+version = "0.1.0"
+
+[[package]]
 name = "proofread-extensions"
 version = "0.1.0"
 dependencies = [
@@ -6632,6 +6636,9 @@ dependencies = [
 [[package]]
 name = "proofread-review"
 version = "0.1.0"
+dependencies = [
+ "proofread-comparison",
+]
 
 [[package]]
 name = "proofread-sample"
@@ -6644,7 +6651,7 @@ dependencies = [
 name = "proofread-text-diff"
 version = "0.1.0"
 dependencies = [
- "proofread-review",
+ "proofread-comparison",
  "proofread-sample",
 ]
 

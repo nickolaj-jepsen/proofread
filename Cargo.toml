@@ -2,6 +2,7 @@
 members = [
     "crates/proofread",
     "crates/proofread-app",
+    "crates/proofread-comparison",
     "crates/proofread-extensions",
     "crates/proofread-git",
     "crates/proofread-review",
