@@ -3619,6 +3619,95 @@ fn the_drafts_of_two_pull_requests_stay_apart_across_restarts(cx: &mut TestAppCo
         .expect("the second pull request");
 }
 
+/// The draft of pull request 12 as a build from before the draft store moved
+/// crates wrote it: the file name is that build's digest of the review's key,
+/// and the bytes are what it saved for one file finding. Both are spelled out
+/// here, not produced or located by the current store.
+const SEEDED_DRAFT_NAME: &str = "18159c94cadc4c4259e1c8a75df26533.json";
+const SEEDED_DRAFT: &str = r#"{
+  "version": 1,
+  "source": "forge/github",
+  "review": "forge/github/review/octo/proofread#12",
+  "next": 2,
+  "findings": [
+    {
+      "id": "finding-1",
+      "text": "Seeded before the move",
+      "against": {
+        "comparison": "forge/github/comparison/octo/proofread#12@b0a1c2d3e4f5..9f8e7d6c5b4a",
+        "original": "forge/github/comparison/octo/proofread#12@b0a1c2d3e4f5..9f8e7d6c5b4a/original/5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7",
+        "modified": "forge/github/comparison/octo/proofread#12@b0a1c2d3e4f5..9f8e7d6c5b4a/modified/9f8e7d6c5b4a39281706f5e4d3c2b1a099887766",
+        "base": "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233",
+        "head": "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766"
+      },
+      "target": {
+        "kind": "file",
+        "file": {
+          "file": "src/lib.rs",
+          "path": "src/lib.rs",
+          "old_path": null
+        }
+      }
+    }
+  ]
+}"#;
+const SEEDED_REPLIES_NAME: &str = "18159c94cadc4c4259e1c8a75df26533.replies.json";
+const SEEDED_REPLIES: &str = r#"{
+  "version": 1,
+  "source": "forge/github",
+  "review": "forge/github/review/octo/proofread#12",
+  "replies": {
+    "github/1001": "An unsent reply"
+  }
+}"#;
+
+/// A `drafts/` tree written before the draft store moved crates, seeded at the
+/// literal location beside `workspace.json`, is read for its review, and a
+/// later save goes to the same file and leaves its replies sidecar alone.
+#[gpui_kit::test]
+fn a_draft_saved_before_the_store_moved_is_restored_and_updated_in_place(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let root = Root::new();
+    let drafts = root.dir.path().join("state/drafts");
+    std::fs::create_dir_all(&drafts).expect("the drafts directory");
+    let draft = drafts.join(SEEDED_DRAFT_NAME);
+    let replies = drafts.join(SEEDED_REPLIES_NAME);
+    std::fs::write(&draft, SEEDED_DRAFT).expect("seed the old draft");
+    std::fs::write(&replies, SEEDED_REPLIES).expect("seed the old replies");
+
+    let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
+    open_pull_request(cx, handle);
+    settle_until(cx, handle, |window| sees(window, "Findings · 1"));
+    open_draft(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert!(sees_part(window, "Seeded before the move"));
+    })
+    .expect("the seeded finding");
+
+    write_with_keys(cx, handle, "whole change", "Written after the move");
+    cx.run_until_parked();
+    let text = std::fs::read_to_string(&draft).expect("the same draft file");
+    assert!(
+        text.contains("Seeded before the move") && text.contains("Written after the move"),
+        "the save went to the seeded file: {text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&replies).expect("the replies sidecar"),
+        SEEDED_REPLIES,
+        "saving the draft leaves its replies alone"
+    );
+    let names: Vec<String> = drafts_of(&root)
+        .into_iter()
+        .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .all(|name| name.starts_with("18159c94cadc4c4259e1c8a75df26533.")),
+        "no second draft of the review appeared: {names:?}"
+    );
+}
+
 #[gpui_kit::test]
 fn a_restart_after_an_update_shows_the_same_carried_and_flagged_coverage(cx: &mut TestAppContext) {
     let reading = reading();
