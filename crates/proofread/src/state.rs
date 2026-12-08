@@ -36,8 +36,21 @@ impl StateStore {
     /// reviewer's work will not be kept, and nothing is written to a
     /// temporary or working directory.
     pub fn from_environment() -> Option<Self> {
-        let directory = proofread_extensions::current_app_directory(
+        Self::from_lookup(proofread_extensions::Platform::current(), &|name| {
+            std::env::var_os(name)
+        })
+    }
+
+    /// [`StateStore::from_environment`] with `lookup` in place of the process
+    /// environment.
+    fn from_lookup(
+        platform: proofread_extensions::Platform,
+        lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Option<Self> {
+        let directory = proofread_extensions::app_directory(
+            platform,
             proofread_extensions::DirectoryKind::State,
+            lookup,
         )?;
         Some(Self::at(directory.join("workspace.json")))
     }
@@ -76,5 +89,19 @@ mod tests {
                 store.path()
             );
         }
+    }
+
+    /// The store moved crates but still reads and replaces the file it always
+    /// has: `$XDG_STATE_HOME/proofread/workspace.json`.
+    #[test]
+    fn the_state_file_stays_at_its_xdg_path() {
+        let lookup = |name: &str| match name {
+            "XDG_STATE_HOME" => Some("/x/state".into()),
+            "HOME" => Some("/home/r".into()),
+            _ => None,
+        };
+        let store = StateStore::from_lookup(proofread_extensions::Platform::Unix, &lookup)
+            .expect("an absolute state directory");
+        assert_eq!(store.path(), Path::new("/x/state/proofread/workspace.json"));
     }
 }

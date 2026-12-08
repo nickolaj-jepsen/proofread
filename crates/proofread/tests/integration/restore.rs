@@ -516,6 +516,79 @@ fn a_restart_restores_the_last_repository_worktree_and_actual_branch(cx: &mut Te
     assert_eq!(fixture.snapshot(), before_main);
 }
 
+/// A workspace file written by a build from before the store moved crates is
+/// read from, and later saved to, the literal `$XDG_STATE_HOME/proofread/
+/// workspace.json` location: the bytes are seeded by hand at a path spelled out
+/// here, not produced or located by the current writer or resolver.
+#[gpui_kit::test]
+fn a_workspace_file_saved_before_the_store_moved_is_restored_and_updated_in_place(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, [_, second, _]) = history_fixture();
+    let (_checkout, linked) = fixture.link_worktree("review", second);
+    let xdg_state_home = TempDir::new().expect("an isolated XDG_STATE_HOME");
+    let file = xdg_state_home.path().join("proofread/workspace.json");
+    std::fs::create_dir_all(file.parent().expect("a directory")).expect("the state directory");
+    let repository = format!("{}/.git", fixture.path().display());
+    let seeded = format!(
+        "{{\n  \"version\": 2,\n  \"recent_repositories\": [\n    {{\n      \"repository\": {repository:?},\n      \"name\": {name:?},\n      \"worktree\": {worktree:?}\n    }}\n  ],\n  \"active\": {{\n    \"repository\": {repository:?},\n    \"worktree\": {worktree:?}\n  }},\n  \"layout\": {{\n    \"history_width_rem\": 31.5\n  }}\n}}",
+        name = fixture.display_name(),
+        worktree = fixture.path().display().to_string(),
+    );
+    std::fs::write(&file, &seeded).expect("seed the old bytes");
+
+    cx.update(proofread::init);
+    let sources = ExtensionSources::at(
+        xdg_state_home.path().join("plugins"),
+        xdg_state_home.path().join("data"),
+    );
+    let store = StateStore::at(&file);
+    let (handle, _view) = cx
+        .update(|cx| proofread::open_with_state(sources, Some(store), cx))
+        .expect("open the window");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-repository-chooser").label(),
+            Some(fixture.display_name().as_str()),
+            "the repository saved in the old file is restored"
+        );
+    })
+    .expect("render the restored window");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-w", cx);
+        window.render_frame(cx);
+    })
+    .expect("open the worktree picker");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-worktree/review").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-worktree/review", cx);
+    })
+    .expect("choose the linked worktree");
+    settle_until(cx, handle, |window| {
+        support::worktree_is_current(window, "review")
+    });
+    cx.run_until_parked();
+
+    let text = std::fs::read_to_string(&file).expect("the same file is still there");
+    assert_ne!(text, seeded, "the later save replaced the seeded bytes");
+    assert!(
+        text.contains(&linked.to_string_lossy().to_string()),
+        "the later save went to the same file: {text}"
+    );
+    assert!(
+        text.contains("31.5"),
+        "the seeded layout is carried through the save: {text}"
+    );
+    let siblings = std::fs::read_dir(file.parent().expect("a directory"))
+        .expect("readable")
+        .count();
+    assert_eq!(siblings, 1, "no second state file appeared beside it");
+}
+
 #[gpui_kit::test]
 fn a_restart_restores_the_history_width_the_reviewer_dragged(cx: &mut TestAppContext) {
     let root = Root::new();
