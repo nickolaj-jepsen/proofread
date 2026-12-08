@@ -17,8 +17,8 @@ use proofread_review::{
 };
 use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UNDO_LINES};
 
-use crate::drafts::DraftStore;
 use crate::publications::{Journal, Ledger, Standing};
+use proofread_review_store::DraftStore;
 
 /// Where one finding stands, ready to draw on its card: the first thing said,
 /// the link when it is on the forge, and what else the reviewer should read.
@@ -1523,7 +1523,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::TempDir::new().unwrap();
         let state = crate::state::StateStore::at(dir.path().join("workspace.json"));
-        let store = DraftStore::beside(&state);
+        let store = crate::review_files::drafts(&state);
         let mut findings = Findings::with_store(Some(store), Journal::default());
         findings.follow(Some(scope()));
         findings.contribute(&[item("a", "one")], &[], &context(), &who(1));

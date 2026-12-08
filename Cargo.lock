@@ -6595,6 +6595,7 @@ dependencies = [
  "proofread-extensions",
  "proofread-git",
  "proofread-review",
+ "proofread-review-store",
  "proofread-sample",
  "proofread-text-diff",
  "proofread-workspace-store",
@@ -6662,6 +6663,17 @@ dependencies = [
 [[package]]
 name = "proofread-review-id"
 version = "0.1.0"
+
+[[package]]
+name = "proofread-review-store"
+version = "0.1.0"
+dependencies = [
+ "proofread-atomic-file",
+ "proofread-review",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "proofread-sample"

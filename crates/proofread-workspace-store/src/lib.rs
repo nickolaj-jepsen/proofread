@@ -8,7 +8,7 @@
 //! request is written, because those belong to the session that produced them
 //! and to owners that outlive a restart only by being read again. The findings
 //! of a review are not here either: they live in the review's own draft file
-//! (`drafts.rs`), which this record only points at.
+//! (`proofread-review-store`), which this record only points at.
 //!
 //! The file lives in the standard per-user state directory, outside every
 //! repository, and is written atomically: a torn write can lose the latest

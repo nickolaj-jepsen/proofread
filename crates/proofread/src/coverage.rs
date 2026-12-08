@@ -29,7 +29,7 @@ use proofread_review::{ComparisonId, FileId, ReviewKey};
 use serde::{Deserialize, Serialize};
 
 use crate::findings::ReviewScope;
-use crate::review_files::ReviewFiles;
+use crate::review_files::{self, ReviewFiles};
 use crate::state::StateStore;
 use proofread_atomic_file::replace_atomically;
 
@@ -59,7 +59,7 @@ impl CoverageStore {
         let parent = state.path().parent();
         let sibling = |name: &str| parent.map_or_else(|| PathBuf::from(name), |p| p.join(name));
         Self {
-            files: ReviewFiles::beside(state, "coverage"),
+            files: review_files::beside(state, "coverage"),
             preferences: sibling("preferences.json"),
         }
     }

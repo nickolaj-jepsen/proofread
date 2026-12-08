@@ -1,0 +1,20 @@
+[package]
+name = "proofread-review-store"
+description = "Proofread's per-review files: private drafts and their sidecars, read and written headlessly in an explicit directory."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+proofread-atomic-file = { path = "../proofread-atomic-file" }
+proofread-review = { path = "../proofread-review" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[lints]
+workspace = true

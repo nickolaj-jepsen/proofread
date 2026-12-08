@@ -23,6 +23,10 @@ Registered packages:
 * `proofread-workspace-store` - the workspace document and its load/save. Path
   resolution stays in composition: it may not link `proofread-extensions`, the
   window, or coverage.
+* `proofread-review-store` - per-review file naming and the private drafts with
+  their sidecars, in a directory composition hands down. It may not link
+  `proofread-extensions`, the window, or the workspace document: a review's
+  files are found by its key, not through the workspace.
 * `proofread-coverage` - the pure coverage model. It names a review with
   `proofread-review-id` and takes changed files from `proofread-comparison`; it
   may not reach the review model (a coverage edit must not rebuild it, and a
@@ -86,12 +90,18 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-atomic-file": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION
-        | {"proofread-review", "proofread-workspace-store"},
+        | {"proofread-review", "proofread-workspace-store", "proofread-review-store"},
     },
     "proofread-workspace-store": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION
         | {"proofread-extensions", "proofread-coverage"},
+        "required": frozenset({"proofread-atomic-file", "proofread-review"}),
+    },
+    "proofread-review-store": {
+        "forbidden": HEAVY_PACKAGES
+        | WINDOW_COMPOSITION
+        | {"proofread-extensions", "proofread-workspace-store"},
         "required": frozenset({"proofread-atomic-file", "proofread-review"}),
     },
     "proofread-coverage": {

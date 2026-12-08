@@ -22,7 +22,6 @@
 //! workspace, which finds its draft through the same review identity.
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
 use std::path::PathBuf;
 
 use proofread_review::{
@@ -34,8 +33,7 @@ use proofread_review::{
 use serde::{Deserialize, Serialize};
 
 use crate::review_files::ReviewFiles;
-use crate::state::StateStore;
-use proofread_atomic_file::replace_atomically;
+use proofread_atomic_file::{read_bounded, replace_atomically};
 
 /// The only document version this build writes and understands.
 const DRAFT_VERSION: u32 = 1;
@@ -48,19 +46,21 @@ const MAX_FIELD: usize = 4096;
 
 /// Where this device keeps its private review drafts.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DraftStore {
+pub struct DraftStore {
     files: ReviewFiles,
 }
 
 impl DraftStore {
-    /// The drafts directory that belongs to the application state at `state`.
-    ///
-    /// It is a sibling of the workspace file, so one state directory holds
-    /// both and a host that supplies no state keeps no drafts either.
-    pub(crate) fn beside(state: &StateStore) -> Self {
-        Self {
-            files: ReviewFiles::beside(state, "drafts"),
-        }
+    /// The name of the drafts directory, beside the workspace file: the
+    /// layout earlier builds wrote, so composition and the review index find
+    /// the same files.
+    pub const DIRECTORY: &str = "drafts";
+
+    /// The drafts kept in `files`. Composition places them in
+    /// [`Self::DIRECTORY`] beside the workspace file, so one state directory
+    /// holds both and a host that supplies no state keeps no drafts either.
+    pub fn new(files: ReviewFiles) -> Self {
+        Self { files }
     }
 
     /// The file a review's draft lives in.
@@ -69,21 +69,15 @@ impl DraftStore {
     }
 
     /// The draft saved for a review, or an empty one.
-    pub(crate) fn load(&self, key: &ReviewKey) -> ReviewDraft {
+    pub fn load(&self, key: &ReviewKey) -> ReviewDraft {
         self.read(key)
             .unwrap_or_else(|| ReviewDraft::new(key.source().clone(), key.review().clone()))
     }
 
     fn read(&self, key: &ReviewKey) -> Option<ReviewDraft> {
-        let file = std::fs::File::open(self.files.path(key, "json")).ok()?;
         // Bound the read before allocating: a file that grew past the cap is
         // refused even if it looked small a moment ago.
-        let mut text = String::new();
-        let mut bounded = file.take(MAX_DRAFT_BYTES as u64 + 1);
-        bounded.read_to_string(&mut text).ok()?;
-        if text.len() > MAX_DRAFT_BYTES {
-            return None;
-        }
+        let text = read_bounded(&self.file(key), MAX_DRAFT_BYTES)?;
         let document: Document = serde_json::from_str(&text).ok()?;
         if document.version != DRAFT_VERSION
             || document.source != key.source().as_str()
@@ -190,7 +184,7 @@ impl DraftStore {
     ///
     /// An error means this change was not remembered; the previous draft on
     /// disk is intact, and the session carries on with the draft in memory.
-    pub(crate) fn save(&self, draft: &ReviewDraft) -> std::io::Result<()> {
+    pub fn save(&self, draft: &ReviewDraft) -> std::io::Result<()> {
         let text =
             serde_json::to_string_pretty(&Document::of(draft)).map_err(std::io::Error::other)?;
         if text.len() > MAX_DRAFT_BYTES {
@@ -210,14 +204,7 @@ impl DraftStore {
     }
 
     fn read_choices(&self, key: &ReviewKey) -> Option<Choices> {
-        let file = std::fs::File::open(self.choices_file(key)).ok()?;
-        let mut text = String::new();
-        file.take(MAX_DRAFT_BYTES as u64 + 1)
-            .read_to_string(&mut text)
-            .ok()?;
-        if text.len() > MAX_DRAFT_BYTES {
-            return None;
-        }
+        let text = read_bounded(&self.choices_file(key), MAX_DRAFT_BYTES)?;
         let choices: Choices = serde_json::from_str(&text).ok()?;
         (choices.source == key.source().as_str() && choices.review == key.review().as_str())
             .then_some(choices)
@@ -298,7 +285,7 @@ impl Choices {
 }
 
 /// The most characters one unsent reply may hold.
-pub(crate) const MAX_REPLY_CHARS: usize = 20_000;
+pub const MAX_REPLY_CHARS: usize = 20_000;
 
 /// The most unsent replies one review keeps.
 const MAX_REPLIES: usize = 200;
@@ -316,16 +303,9 @@ impl DraftStore {
 
     /// The replies saved for a review, by thread identity: the unsent text and
     /// the attempts to send that were never confirmed.
-    pub(crate) fn load_replies(&self, key: &ReviewKey) -> SavedReplies {
+    pub fn load_replies(&self, key: &ReviewKey) -> SavedReplies {
         let read = || -> Option<RepliesDocument> {
-            let file = std::fs::File::open(self.replies_file(key)).ok()?;
-            let mut text = String::new();
-            file.take(MAX_DRAFT_BYTES as u64 + 1)
-                .read_to_string(&mut text)
-                .ok()?;
-            if text.len() > MAX_DRAFT_BYTES {
-                return None;
-            }
+            let text = read_bounded(&self.replies_file(key), MAX_DRAFT_BYTES)?;
             let document: RepliesDocument = serde_json::from_str(&text).ok()?;
             ((OLDEST_REPLIES_VERSION..=REPLIES_VERSION).contains(&document.version)
                 && document.source == key.source().as_str()
@@ -361,11 +341,7 @@ impl DraftStore {
     }
 
     /// Replace the replies saved for a review. Having none removes the file.
-    pub(crate) fn save_replies(
-        &self,
-        key: &ReviewKey,
-        saved: &SavedReplies,
-    ) -> std::io::Result<()> {
+    pub fn save_replies(&self, key: &ReviewKey, saved: &SavedReplies) -> std::io::Result<()> {
         let file = self.replies_file(key);
         if saved.texts.is_empty() && saved.attempts.is_empty() {
             return match std::fs::remove_file(&file) {
@@ -399,25 +375,25 @@ impl DraftStore {
 
 /// What this device keeps about the replies to one review's threads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SavedReplies {
+pub struct SavedReplies {
     /// The private text of each unsent reply, by thread.
-    pub(crate) texts: BTreeMap<String, String>,
+    pub texts: BTreeMap<String, String>,
     /// The threads where a send was attempted and never confirmed.
-    pub(crate) attempts: BTreeMap<String, ReplyAttempt>,
+    pub attempts: BTreeMap<String, ReplyAttempt>,
 }
 
 /// A reply the reviewer confirmed sending whose outcome was never learned: it
 /// may be on the forge. Kept with the reply's text so it survives a restart.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ReplyAttempt {
+pub struct ReplyAttempt {
     /// When the send was started, in seconds since the Unix epoch.
-    pub(crate) at: u64,
+    pub at: u64,
     /// The account it was sent as, when the provider said which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) account: Option<String>,
+    pub account: Option<String>,
     /// Exactly the text that was sent.
-    pub(crate) text: String,
+    pub text: String,
 }
 
 /// The oldest replies-document version, which has no attempts.
@@ -1336,6 +1312,45 @@ mod tests {
         assert_eq!(store.load_replies(&saved.key()), SavedReplies::default());
     }
 
+    /// Files as the build before the store moved crates wrote them, at the
+    /// names it gave them: nothing here is produced by this crate's writer or
+    /// its path helper, so a changed name, field or version fails the load.
+    #[test]
+    fn replies_and_choices_written_before_the_store_moved_still_load() {
+        let dir = TempDir::new().unwrap();
+        let drafts = dir.path().join("drafts");
+        std::fs::create_dir_all(&drafts).unwrap();
+        std::fs::write(
+            drafts.join("18159c94cadc4c4259e1c8a75df26533.json"),
+            r#"{"version":1,"source":"forge/github","review":"forge/github/review/octo/proofread#12","next":1,"findings":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            drafts.join("18159c94cadc4c4259e1c8a75df26533.replies.json"),
+            r#"{"version":1,"source":"forge/github","review":"forge/github/review/octo/proofread#12","replies":{"github/1001":"An unsent reply"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            drafts.join("18159c94cadc4c4259e1c8a75df26533.choices.json"),
+            r#"{"version":1,"source":"forge/github","review":"forge/github/review/octo/proofread#12","verdict":"request-changes"}"#,
+        )
+        .unwrap();
+
+        let key = ReviewKey::new(
+            ReviewSourceId::new("forge/github"),
+            ReviewId::new("forge/github/review/octo/proofread#12"),
+        );
+        let store = store(&dir);
+        assert_eq!(
+            store.load_replies(&key).texts,
+            BTreeMap::from([("github/1001".to_owned(), "An unsent reply".to_owned())])
+        );
+        assert_eq!(
+            store.load(&key).verdict(),
+            Some(proofread_review::Verdict::RequestChanges)
+        );
+    }
+
     #[test]
     fn a_damaged_replies_file_is_no_replies_not_a_failure() {
         let dir = TempDir::new().unwrap();
@@ -1448,7 +1463,7 @@ mod tests {
     }
 
     fn store(dir: &TempDir) -> DraftStore {
-        DraftStore::beside(&StateStore::at(dir.path().join("workspace.json")))
+        DraftStore::new(ReviewFiles::in_directory(dir.path().join("drafts")))
     }
 
     #[test]
@@ -2222,7 +2237,7 @@ mod path_pin {
     /// digest or name would orphan what is already on disk.
     #[test]
     fn a_reviews_file_keeps_the_name_earlier_builds_gave_it() {
-        let store = DraftStore::beside(&StateStore::at("/state/workspace.json"));
+        let store = DraftStore::new(ReviewFiles::in_directory("/state/drafts"));
         let key = ReviewKey::new(ReviewSourceId::new("git/repo"), ReviewId::new("main..two"));
         assert_eq!(
             store.file(&key),

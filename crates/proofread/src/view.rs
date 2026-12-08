@@ -47,7 +47,6 @@ use crate::branch::{self, BranchReview};
 use crate::close_guard::CloseGuard;
 use crate::coverage::{Coverage, CoverageStore};
 use crate::detail::{ChangeTotals, DetailPosition, ReadingChoices, ReviewDetail};
-use crate::drafts::DraftStore;
 use crate::files;
 use crate::findings::Findings;
 use crate::follow::{self, FollowOrigin, FollowScope};
@@ -787,8 +786,10 @@ impl Proofread {
         // Private drafts live beside the workspace state, one file per review.
         let journal = self.review.findings.ledger().journal().clone();
         journal.set_store(Some(PublicationStore::beside(&store)));
-        self.review.findings = Findings::with_store(Some(DraftStore::beside(&store)), journal);
-        self.review.discussion = DiscussionState::with_store(Some(DraftStore::beside(&store)));
+        self.review.findings =
+            Findings::with_store(Some(crate::review_files::drafts(&store)), journal);
+        self.review.discussion =
+            DiscussionState::with_store(Some(crate::review_files::drafts(&store)));
         self.review.coverage = Coverage::with_store(Some(CoverageStore::beside(&store)));
         self.open_review_records(&store);
         self.state_store = Some(store);

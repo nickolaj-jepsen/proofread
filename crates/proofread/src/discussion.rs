@@ -26,8 +26,8 @@ use proofread_review::{
     ThreadLocation,
 };
 
-use crate::drafts::{DraftStore, ReplyAttempt, SavedReplies};
 use crate::findings::ReviewScope;
+use proofread_review_store::{DraftStore, ReplyAttempt, SavedReplies};
 
 /// The words that say, wherever a thread is read, that it is shared and where
 /// it comes from.

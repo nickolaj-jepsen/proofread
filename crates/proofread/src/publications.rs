@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use proofread_review::{FindingId, ReviewKey, Side, Verdict};
 use serde::{Deserialize, Serialize};
 
-use crate::review_files::ReviewFiles;
+use crate::review_files::{self, ReviewFiles};
 use crate::state::StateStore;
 use proofread_atomic_file::replace_atomically;
 
@@ -301,7 +301,7 @@ impl PublicationStore {
     /// The publications directory that belongs to the state at `state`.
     pub(crate) fn beside(state: &StateStore) -> Self {
         Self {
-            files: ReviewFiles::beside(state, "publications"),
+            files: review_files::beside(state, "publications"),
         }
     }
 

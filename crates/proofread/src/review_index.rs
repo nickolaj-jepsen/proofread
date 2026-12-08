@@ -19,9 +19,10 @@ use proofread_review::ReviewKey;
 use serde::{Deserialize, Serialize};
 
 use crate::findings::branch_draft_key;
-use crate::review_files::ReviewFiles;
+use crate::review_files::{self, ReviewFiles};
 use crate::state::{ReviewField, SavedReview, SavedSubject, StateStore};
 use proofread_atomic_file::replace_atomically;
+use proofread_review_store::DraftStore;
 
 /// The only document version this build writes and understands.
 const INDEX_VERSION: u32 = 1;
@@ -126,9 +127,9 @@ impl ReviewIndex {
     /// none of them.
     pub(crate) fn beside(state: &StateStore) -> Self {
         Self {
-            files: ReviewFiles::beside(state, "reviews"),
-            drafts: ReviewFiles::beside(state, "drafts"),
-            coverage: ReviewFiles::beside(state, "coverage"),
+            files: review_files::beside(state, "reviews"),
+            drafts: review_files::beside(state, DraftStore::DIRECTORY),
+            coverage: review_files::beside(state, "coverage"),
         }
     }
 

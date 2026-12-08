@@ -15,7 +15,6 @@ mod composer;
 mod coverage;
 mod detail;
 mod discussion;
-mod drafts;
 mod files;
 mod filters;
 mod finding_card;

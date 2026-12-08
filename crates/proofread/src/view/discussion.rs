@@ -46,9 +46,9 @@ use crate::detail::DetailEvent;
 use crate::discussion::{
     self, Replies, ReplyOutcome, ReplySettle, ShownThread, UnconfirmedReply, first_words,
 };
-use crate::drafts::MAX_REPLY_CHARS;
 use crate::findings::ReviewScope;
 use crate::thread_card::{self, Card, Confirmation, ReplyStage, ReplyView};
+use proofread_review_store::MAX_REPLY_CHARS;
 
 /// What the workspace holds about the discussion of the review on screen.
 #[derive(Default)]
@@ -792,7 +792,7 @@ impl Proofread {
         let attempt = match self.extensions.read(cx).forge_write() {
             Some(ForgeWrite::Confirm(prepared)) => Some((
                 prepared.thread().clone(),
-                crate::drafts::ReplyAttempt {
+                proofread_review_store::ReplyAttempt {
                     at: crate::coverage::now(),
                     account: prepared.account().map(str::to_owned),
                     text: self
@@ -1283,11 +1283,11 @@ impl Proofread {
 }
 
 impl DiscussionState {
-    pub(super) fn store(&self) -> Option<crate::drafts::DraftStore> {
+    pub(super) fn store(&self) -> Option<proofread_review_store::DraftStore> {
         self.replies.store()
     }
 
-    pub(super) fn with_store(store: Option<crate::drafts::DraftStore>) -> Self {
+    pub(super) fn with_store(store: Option<proofread_review_store::DraftStore>) -> Self {
         Self {
             replies: Replies::with_store(store),
             ..Self::default()

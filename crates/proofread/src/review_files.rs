@@ -1,75 +1,48 @@
-//! Where a review's private files live on this device.
+//! Where a review's private files live on this device: composition's half.
 //!
-//! Drafts, coverage and publication history each keep one file per review in a
-//! directory beside the workspace file. The name is a digest of the review's
-//! key, so it is always a safe, bounded file name; the key itself is stored
-//! inside the file and checked on reading. The names are a promise to earlier
-//! builds: changing the digest or the layout would orphan what is on disk.
+//! Each per-review store keeps its files in a directory beside the workspace
+//! file. Composition computes that directory from the state it was given and
+//! hands it down; the file names inside it belong to
+//! [`proofread_review_store::ReviewFiles`], the one implementation every store
+//! shares, so the layout earlier builds wrote cannot diverge between them.
 
 use std::path::PathBuf;
 
-use proofread_review::ReviewKey;
+use proofread_review_store::DraftStore;
+pub(crate) use proofread_review_store::ReviewFiles;
 
 use crate::state::StateStore;
 
-/// One directory holding one file per review.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReviewFiles {
-    directory: PathBuf,
+/// The directory called `name` beside the workspace file of `state`, so one
+/// state directory holds every store and a host that supplies no state keeps
+/// none.
+pub(crate) fn beside(state: &StateStore, name: &str) -> ReviewFiles {
+    let directory = state
+        .path()
+        .parent()
+        .map_or_else(|| PathBuf::from(name), |parent| parent.join(name));
+    ReviewFiles::in_directory(directory)
 }
 
-impl ReviewFiles {
-    /// The directory called `name` beside the workspace file of `state`, so one
-    /// state directory holds every store and a host that supplies no state
-    /// keeps none.
-    pub(crate) fn beside(state: &StateStore, name: &str) -> Self {
-        let directory = state
-            .path()
-            .parent()
-            .map_or_else(|| PathBuf::from(name), |parent| parent.join(name));
-        Self { directory }
-    }
-
-    /// The directory itself, for a store that keeps its files in one place.
-    #[cfg(test)]
-    pub(crate) fn in_directory(directory: &std::path::Path) -> Self {
-        Self {
-            directory: directory.to_path_buf(),
-        }
-    }
-
-    /// Every `.json` file in the directory, stray temporary files left out.
-    pub(crate) fn entries(&self) -> Vec<PathBuf> {
-        let Ok(entries) = std::fs::read_dir(&self.directory) else {
-            return Vec::new();
-        };
-        entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "json")
-                    && path
-                        .file_name()
-                        .is_some_and(|name| !name.to_string_lossy().starts_with('.'))
-            })
-            .collect()
-    }
-
-    /// The file of `key` with `extension` (`json`, or `replies.json` for a
-    /// sibling of the draft).
-    pub(crate) fn path(&self, key: &ReviewKey, extension: &str) -> PathBuf {
-        let name = format!("{}\u{1f}{}", key.source().as_str(), key.review().as_str());
-        let high = digest(name.as_bytes(), 0xcbf2_9ce4_8422_2325);
-        let low = digest(name.as_bytes(), 0x8422_2325_cbf2_9ce4);
-        self.directory
-            .join(format!("{high:016x}{low:016x}.{extension}"))
-    }
+/// The private drafts that belong to the application state at `state`.
+pub(crate) fn drafts(state: &StateStore) -> DraftStore {
+    DraftStore::new(beside(state, DraftStore::DIRECTORY))
 }
 
-/// FNV-1a over `bytes` from `seed`.
-fn digest(bytes: &[u8], seed: u64) -> u64 {
-    bytes.iter().fold(seed, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The directory is a promise to earlier builds: the drafts sit in
+    /// `drafts/` beside the workspace file.
+    #[test]
+    fn a_stores_directory_is_beside_the_workspace_file() {
+        assert_eq!(
+            beside(
+                &StateStore::at("/state/workspace.json"),
+                DraftStore::DIRECTORY
+            ),
+            ReviewFiles::in_directory("/state/drafts")
+        );
+    }
 }
