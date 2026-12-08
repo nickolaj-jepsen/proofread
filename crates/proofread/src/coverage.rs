@@ -30,7 +30,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::findings::ReviewScope;
 use crate::review_files::ReviewFiles;
-use crate::state::{StateStore, replace_atomically};
+use crate::state::StateStore;
+use proofread_atomic_file::replace_atomically;
 
 /// The only coverage document version this build writes and understands.
 const COVERAGE_VERSION: u32 = 1;

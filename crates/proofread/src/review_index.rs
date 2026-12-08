@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::findings::branch_draft_key;
 use crate::review_files::ReviewFiles;
-use crate::state::{ReviewField, SavedReview, SavedSubject, StateStore, replace_atomically};
+use crate::state::{ReviewField, SavedReview, SavedSubject, StateStore};
+use proofread_atomic_file::replace_atomically;
 
 /// The only document version this build writes and understands.
 const INDEX_VERSION: u32 = 1;

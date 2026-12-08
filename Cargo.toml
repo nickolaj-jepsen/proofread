@@ -2,6 +2,7 @@
 members = [
     "crates/proofread",
     "crates/proofread-app",
+    "crates/proofread-atomic-file",
     "crates/proofread-comparison",
     "crates/proofread-coverage",
     "crates/proofread-extensions",
@@ -10,6 +11,7 @@ members = [
     "crates/proofread-review-id",
     "crates/proofread-sample",
     "crates/proofread-text-diff",
+    "crates/proofread-workspace-store",
 ]
 resolver = "3"
 

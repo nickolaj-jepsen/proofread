@@ -18,6 +18,11 @@ Registered packages:
 * `proofread-review-id` - review identity alone: no GPUI, script runtime, Git
   library or HTTP client, so the layers keyed by a review stay cheap and the
   identity has exactly one owner.
+* `proofread-atomic-file` - atomic replacement alone, so every store can share
+  one implementation without depending on another store's document.
+* `proofread-workspace-store` - the workspace document and its load/save. Path
+  resolution stays in composition: it may not link `proofread-extensions`, the
+  window, or coverage.
 * `proofread-coverage` - the pure coverage model. It names a review with
   `proofread-review-id` and takes changed files from `proofread-comparison`; it
   may not reach the review model (a coverage edit must not rebuild it, and a
@@ -78,6 +83,17 @@ WINDOW_COMPOSITION = frozenset({"proofread"})
 RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-comparison": {"forbidden": HEAVY_PACKAGES},
     "proofread-review-id": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION},
+    "proofread-atomic-file": {
+        "forbidden": HEAVY_PACKAGES
+        | WINDOW_COMPOSITION
+        | {"proofread-review", "proofread-workspace-store"},
+    },
+    "proofread-workspace-store": {
+        "forbidden": HEAVY_PACKAGES
+        | WINDOW_COMPOSITION
+        | {"proofread-extensions", "proofread-coverage"},
+        "required": frozenset({"proofread-atomic-file", "proofread-review"}),
+    },
     "proofread-coverage": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION

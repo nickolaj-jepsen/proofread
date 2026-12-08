@@ -26,7 +26,8 @@ use proofread_review::{FindingId, ReviewKey, Side, Verdict};
 use serde::{Deserialize, Serialize};
 
 use crate::review_files::ReviewFiles;
-use crate::state::{StateStore, replace_atomically};
+use crate::state::StateStore;
+use proofread_atomic_file::replace_atomically;
 
 /// The only document version this build writes and understands.
 const VERSION: u32 = 1;
