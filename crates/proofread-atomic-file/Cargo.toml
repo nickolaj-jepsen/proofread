@@ -1,6 +1,6 @@
 [package]
 name = "proofread-atomic-file"
-description = "Proofread's atomic file replacement: write a file without ever leaving it half written."
+description = "Proofread's atomic file replacement and bounded reading: write a file without ever leaving it half written, read one without trusting its size."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,8 +1,9 @@
-//! Atomic file replacement, shared by every owner that keeps a document on disk.
+//! Atomic file replacement and bounded reading, shared by every owner that
+//! keeps a document on disk.
 //!
 //! A torn write can lose the latest change but never the file already there.
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -43,6 +44,18 @@ pub fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The text of `path`, or nothing when it cannot be opened, is not UTF-8, or
+/// holds more than `limit` bytes.
+///
+/// The read is bounded before allocating: a file that grew past the cap is
+/// refused even if it looked small a moment ago.
+pub fn read_bounded(path: &Path, limit: usize) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut text = String::new();
+    file.take(limit as u64 + 1).read_to_string(&mut text).ok()?;
+    (text.len() <= limit).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +85,15 @@ mod tests {
     #[test]
     fn a_path_with_no_directory_or_name_is_refused() {
         assert!(replace_atomically(Path::new("/"), b"x").is_err());
+    }
+
+    #[test]
+    fn a_file_of_exactly_the_limit_is_read_and_one_byte_more_is_refused() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let file = directory.path().join("document.json");
+        std::fs::write(&file, "12345").unwrap();
+        assert_eq!(read_bounded(&file, 5).as_deref(), Some("12345"));
+        std::fs::write(&file, "123456").unwrap();
+        assert_eq!(read_bounded(&file, 5), None);
     }
 }

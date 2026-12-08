@@ -16,10 +16,9 @@
 //! by design — a missing, unreadable, oversized, malformed, or newer-versioned
 //! file means "nothing saved", never a failed start.
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use proofread_atomic_file::replace_atomically;
+use proofread_atomic_file::{read_bounded, replace_atomically};
 use proofread_review::BranchComparisonMode;
 use serde::{Deserialize, Serialize};
 
@@ -92,16 +91,9 @@ impl WorkspaceStore {
     /// saved state. Nothing is repaired or overwritten here; the next committed
     /// context replaces the file through the ordinary write path.
     pub fn load(&self) -> SavedWorkspace {
-        let Ok(file) = std::fs::File::open(&self.path) else {
+        let Some(text) = read_bounded(&self.path, MAX_STATE_BYTES) else {
             return SavedWorkspace::default();
         };
-        // Bound the read before allocating: a file that grew past the cap is
-        // refused even though the earlier metadata may have looked small.
-        let mut text = String::new();
-        let mut bounded = file.take(MAX_STATE_BYTES as u64 + 1);
-        if bounded.read_to_string(&mut text).is_err() || text.len() > MAX_STATE_BYTES {
-            return SavedWorkspace::default();
-        }
         let Ok(document) = serde_json::from_str::<Document>(&text) else {
             return SavedWorkspace::default();
         };
