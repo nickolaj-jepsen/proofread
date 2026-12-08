@@ -6639,8 +6639,16 @@ dependencies = [
  "gpui-kit",
  "gpui-pre-reqwest",
  "gpui-shell",
+ "proofread-forge-protocol",
  "proofread-review",
  "serde_json",
+]
+
+[[package]]
+name = "proofread-forge-protocol"
+version = "0.1.0"
+dependencies = [
+ "url",
 ]
 
 [[package]]

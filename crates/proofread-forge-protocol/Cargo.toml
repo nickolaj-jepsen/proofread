@@ -1,0 +1,15 @@
+[package]
+name = "proofread-forge-protocol"
+description = "Proofread's forge answers read headlessly: a provider's plain-data answer checked against the request it answers, with no script runtime, HTTP client or account."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# A URL parser, not a client: the same `url` the host's HTTP client re-exports.
+url = "2.5"
+
+[lints]
+workspace = true

@@ -6,6 +6,7 @@ members = [
     "crates/proofread-comparison",
     "crates/proofread-coverage",
     "crates/proofread-extensions",
+    "crates/proofread-forge-protocol",
     "crates/proofread-git",
     "crates/proofread-review",
     "crates/proofread-review-id",

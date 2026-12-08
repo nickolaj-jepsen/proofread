@@ -40,18 +40,20 @@ use proofread_review::{
 mod commits;
 mod discussion;
 mod later;
+mod plain;
 mod revisions;
 mod submission;
 mod waiting;
 
 pub use commits::{CommitList, ForgeCommit, ForgeCommits, MAX_COMMITS};
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
+pub use proofread_forge_protocol::{MAX_WAITING, WaitingList, WaitingReview};
 pub use revisions::{ForgeRevisions, ForgeUpdate, RevisionCheck};
 pub use submission::{
     ForgeSubmission, PreparedSubmission, ReviewMoved, SentFinding, SentReview, SubmissionAttempt,
     SubmitRefusal, WrittenComment,
 };
-pub use waiting::{ForgeWaiting, MAX_WAITING, WaitingList, WaitingRead, WaitingReview};
+pub use waiting::{ForgeWaiting, WaitingRead};
 
 use crate::accounts::{AccountStore, Secret};
 use crate::exchange::{self, BodyUse, ProviderRequest, ProviderResponse};
@@ -1266,7 +1268,7 @@ pub(crate) fn translate_answer(
         discussion::COMMENT_SCHEMA => discussion::translate_comment(value, request),
         revisions::REVISIONS_SCHEMA => revisions::translate_revisions(value, request),
         commits::COMMITS_SCHEMA => commits::translate_commits(value, request),
-        waiting::WAITING_SCHEMA => waiting::translate_waiting(value, request),
+        proofread_forge_protocol::WAITING_SCHEMA => waiting::translate_waiting(value, request),
         submission::SUBMITTED_SCHEMA => submission::translate_submitted(value, request),
         FAILURE_SCHEMA => {
             only(
@@ -1295,7 +1297,7 @@ pub(crate) fn translate_answer(
             discussion::COMMENT_SCHEMA,
             revisions::REVISIONS_SCHEMA,
             commits::COMMITS_SCHEMA,
-            waiting::WAITING_SCHEMA,
+            proofread_forge_protocol::WAITING_SCHEMA,
             submission::SUBMITTED_SCHEMA
         )),
     }

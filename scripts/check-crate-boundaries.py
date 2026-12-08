@@ -32,6 +32,10 @@ Registered packages:
   may not reach the review model (a coverage edit must not rebuild it, and a
   review must not depend back on coverage and form a cycle) nor the window's
   composition.
+* `proofread-forge-protocol` - a forge provider's answers read as plain data
+  against the request they answer. It may not reach GPUI, the script runtime,
+  Git or an HTTP client (a URL parser is fine), nor the extension host or the
+  window: an answer read there cannot gain an account, the network or a view.
 * `proofread-review` - the review contracts. They own review data, not the
   coverage record or the window: reaching `proofread-coverage` would rebuild
   the review model whenever coverage changed and would make the coverage edit
@@ -109,6 +113,9 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
         | WINDOW_COMPOSITION
         | {"proofread-review"},
         "required": frozenset({"proofread-comparison", "proofread-review-id"}),
+    },
+    "proofread-forge-protocol": {
+        "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-extensions"},
     },
     "proofread-review": {
         "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-coverage"},

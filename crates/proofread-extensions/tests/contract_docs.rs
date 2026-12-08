@@ -3,8 +3,9 @@
 //!
 //! The host's side is read from the host itself, not from a second list kept
 //! here: the host module's function list is [`HOST_MODULE_DECLARATIONS`], the
-//! schema names are the `"proofread.<name>/<n>"` literals of the crate's
-//! non-test source, and the native element names are its `*COMPONENT` constants.
+//! schema names are the `"proofread.<name>/<n>"` literals of the host's
+//! non-test source (this crate's, and that of the crates it delegates answer
+//! families to), and the native element names are its `*COMPONENT` constants.
 //! The documentation's side is every such name a page mentions.
 
 use std::collections::BTreeSet;
@@ -43,8 +44,13 @@ fn all_docs() -> String {
         .join("\n")
 }
 
-/// The host's non-test source: every file of the crate's `src`, each cut at its
-/// unit tests.
+/// The crates whose source is the host's: this one, and those it delegates the
+/// reading of answer families to. A crate that is not there fails the scan
+/// rather than leaving its names out.
+const HOST_CRATES: &[&str] = &[".", "../proofread-forge-protocol"];
+
+/// The host's non-test source: every file of each host crate's `src`, each cut
+/// at its unit tests.
 fn host_sources() -> Vec<(String, String)> {
     fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(dir).expect("read src") {
@@ -57,10 +63,14 @@ fn host_sources() -> Vec<(String, String)> {
         }
     }
     let mut files = Vec::new();
-    walk(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
+    for crate_dir in HOST_CRATES {
+        walk(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(crate_dir)
+                .join("src"),
+            &mut files,
+        );
+    }
     files.sort();
     files
         .into_iter()
