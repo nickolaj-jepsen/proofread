@@ -5,7 +5,7 @@ Use the pinned development shell. [README.md](README.md) is the source for setup
 | If you change… | Start verification here |
 | --- | --- |
 | Desktop bootstrap or packaging (`proofread-app`, `flake.nix`) | Launch the app; build the Nix package for wrapper/library changes. |
-| Windows, navigation, or persisted UI state (`proofread`) | `proofread` integration modules such as `navigation`, `workspace_layout`, and `restore`. |
+| Windows, navigation, or persisted UI state (`proofread`, `proofread-workspace-store`, `proofread-atomic-file`) | `proofread` integration modules such as `navigation`, `workspace_layout`, and `restore`; `proofread-workspace-store` tests for the workspace document; `proofread-atomic-file` tests for atomic writes and bounded reads. |
 | The command palette, the pickers or the commands registry (`proofread` `view/commands.rs`, the picker in `view.rs`) | `proofread` modules `navigation` (palette, sidebar starters), `sample_review` (unavailable commands), `private_findings` (Ctrl+K from a text field), `checkout`, `github_pull_request`. |
 | Reading a branch review: file list, change labels, narrow windows (`proofread`) | `proofread` module `reading_workspace`, then `branch_review` and `github_pull_request`. |
 | The review header, the title bar's switcher, reviews in progress or "Continue review" (`proofread` `view/switcher`, `review_header`, `review_index`) | `proofread` modules `restore` (the switcher, the sidebar's list, a review that cannot be reopened) and `branch_review` (the header, the sidebar's collapse), then `github_pull_request`. |

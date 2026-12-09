@@ -1,7 +1,7 @@
 //! Stable review identities.
 //!
-//! Each identity is a newtype around its domain value, so a comparison can
-//! never be passed where a snapshot or file identity is expected. They are
+//! Each identity is a newtype around its domain value, so a group, draft or
+//! finding identity can never be passed where another is expected. They are
 //! cheap to clone and hash, and they are what navigation and selection store
 //! instead of row indexes.
 //!

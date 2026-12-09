@@ -1,6 +1,6 @@
 [package]
 name = "proofread-review"
-description = "Proofread's review contracts: explicit comparisons, snapshots, files, and comparison tools."
+description = "Proofread's review contracts: sources, groups, drafts, findings, threads, and submissions, built on `proofread-comparison`."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
