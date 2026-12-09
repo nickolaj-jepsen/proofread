@@ -37,7 +37,8 @@
 //! carried text the reviewer wrote, that text must appear unchanged as a string
 //! in `body`, so a provider cannot show one thing and send another.
 //!
-//! `proofread.forge-comment/1`: `{schema, request, provider, comment}`.
+//! `proofread.forge-comment/1` is read by
+//! `proofread_forge_protocol::translate_comment`, which documents its shape.
 //!
 //! A third write, **`submit`**, sends a review: selected findings, a summary and
 //! a verdict. It uses the same `proofread.forge-write/1` answer with a stricter
@@ -52,7 +53,7 @@ use proofread_review::{
     Truncation,
 };
 
-use proofread_forge_protocol::{body_text, flag};
+use proofread_forge_protocol::{body_text, flag, short_text};
 
 use super::commits::ForgeCommits;
 use super::*;
@@ -62,9 +63,6 @@ pub(crate) const THREADS_SCHEMA: &str = "proofread.forge-threads/1";
 
 /// The schema of a provider's answer that prepares one write.
 pub(crate) const WRITE_SCHEMA: &str = "proofread.forge-write/1";
-
-/// The schema of a provider's answer that describes a created comment.
-pub(crate) const COMMENT_SCHEMA: &str = "proofread.forge-comment/1";
 
 const MAX_AUTHOR: usize = 100;
 const MAX_TIME: usize = 40;
@@ -249,21 +247,6 @@ pub(super) enum Slot {
 // ---------------------------------------------------------------------------
 // Translation
 // ---------------------------------------------------------------------------
-
-fn short_text(
-    fields: &[(String, Value)],
-    name: &str,
-    at: &str,
-    max: usize,
-) -> Result<String, String> {
-    let value = as_string(field(fields, name, at)?, &format!("{at} {name}"))?;
-    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
-        return Err(format!(
-            "{at} {name} must be a non-empty, at most {max}-character printable string"
-        ));
-    }
-    Ok(value.to_owned())
-}
 
 fn comment_from(fields: &[(String, Value)], at: &str) -> Result<ThreadComment, String> {
     let url = match optional(fields, "url") {
@@ -573,17 +556,7 @@ pub(crate) fn read_prepared(value: &Value, request: &ForgeRequest) -> Result<Ans
 
 /// Reads the description of the comment a forge created.
 pub(crate) fn read_comment(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    let at = "the created comment";
-    let fields = as_object(value, at)?;
-    only(fields, &["schema", "request", "provider", "comment"], at)?;
-    echo(fields, request, at)?;
-    let comment = as_object(field(fields, "comment", at)?, "comment")?;
-    only(
-        comment,
-        &["id", "author", "created_at", "body", "url"],
-        "comment",
-    )?;
-    Ok(Answer::Comment(comment_from(comment, "comment")?))
+    proofread_forge_protocol::translate_comment(value, &expected(request)).map(Answer::Comment)
 }
 
 // ---------------------------------------------------------------------------

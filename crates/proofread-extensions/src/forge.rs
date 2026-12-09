@@ -1288,7 +1288,7 @@ pub(crate) fn translate_answer(
         }
         discussion::THREADS_SCHEMA => discussion::read_threads(value, request),
         discussion::WRITE_SCHEMA => discussion::read_prepared(value, request),
-        discussion::COMMENT_SCHEMA => discussion::read_comment(value, request),
+        proofread_forge_protocol::COMMENT_SCHEMA => discussion::read_comment(value, request),
         proofread_forge_protocol::REVISIONS_SCHEMA => revisions::read_revisions(value, request),
         proofread_forge_protocol::COMMITS_SCHEMA => commits::read_commits(value, request),
         proofread_forge_protocol::WAITING_SCHEMA => waiting::read_waiting(value, request),
@@ -1317,7 +1317,7 @@ pub(crate) fn translate_answer(
              `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}`, `{}`, `{}`, `{}` or `{}`",
             discussion::THREADS_SCHEMA,
             discussion::WRITE_SCHEMA,
-            discussion::COMMENT_SCHEMA,
+            proofread_forge_protocol::COMMENT_SCHEMA,
             proofread_forge_protocol::REVISIONS_SCHEMA,
             proofread_forge_protocol::COMMITS_SCHEMA,
             proofread_forge_protocol::WAITING_SCHEMA,

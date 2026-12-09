@@ -6651,6 +6651,7 @@ dependencies = [
 name = "proofread-forge-protocol"
 version = "0.1.0"
 dependencies = [
+ "proofread-review",
  "url",
 ]
 

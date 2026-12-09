@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# The review records a discussion answer is read into: headless, one owner.
+proofread-review = { path = "../proofread-review" }
 # A URL parser, not a client: the same `url` the host's HTTP client re-exports.
 url = "2.5"
 

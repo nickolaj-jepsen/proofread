@@ -1,7 +1,7 @@
 //! Reading one field of a provider's answer: the bounded text and identities
 //! the answer families share.
 
-use crate::value::{Value, as_string, describe};
+use crate::value::{Value, as_string, describe, field};
 
 /// The longest name of a revision (a branch, a tag) an answer may carry.
 pub const MAX_REVISION_NAME: usize = 120;
@@ -58,6 +58,23 @@ pub fn optional<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Val
         .find(|(key, _)| key == name)
         .map(|(_, value)| value)
         .filter(|value| !matches!(value, Value::Null))
+}
+
+/// The field `name`: a non-empty, untrimmed single line of at most `max`
+/// characters with no control characters.
+pub fn short_text(
+    fields: &[(String, Value)],
+    name: &str,
+    at: &str,
+    max: usize,
+) -> Result<String, String> {
+    let value = as_string(field(fields, name, at)?, &format!("{at} {name}"))?;
+    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
+        return Err(format!(
+            "{at} {name} must be a non-empty, at most {max}-character printable string"
+        ));
+    }
+    Ok(value.to_owned())
 }
 
 /// A boolean.

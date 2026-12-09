@@ -4,23 +4,27 @@
 //! at its own edge to plain data ([`Value`]) and hands it here with the
 //! identity of the request it must answer ([`Request`]). What is read here is
 //! only that data: no account, credential, network or window is reachable, so
-//! an answer cannot gain any of them by being read.
+//! an answer cannot gain any of them by being read. A discussion answer is
+//! read into the review's own headless records (`proofread-review`), so a
+//! comment or thread has one owner and is not copied across this edge.
 //!
 //! The answer families move here one at a time; the rest are still read by
 //! the host in `proofread-extensions`, from the same plain data and with the
 //! same value helpers ([`as_object`], [`field`], [`only`], [`echo`] and the
 //! rest), so every answer is converted once, at the host's edge.
 
+mod comment;
 mod commits;
 mod fields;
 mod revisions;
 mod value;
 mod waiting;
 
+pub use comment::{COMMENT_SCHEMA, translate_comment};
 pub use commits::{COMMITS_SCHEMA, CommitList, ForgeCommit, MAX_COMMITS, translate_commits};
 pub use fields::{
     MAX_REVISION_ID, MAX_REVISION_NAME, body_text, flag, identity, is_identity, one_line, optional,
-    text,
+    short_text, text,
 };
 pub use revisions::{ForgeRevisions, REVISIONS_SCHEMA, translate_revisions};
 pub use value::{
