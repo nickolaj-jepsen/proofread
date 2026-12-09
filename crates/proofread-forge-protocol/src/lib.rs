@@ -11,9 +11,13 @@
 //! same value helpers ([`as_object`], [`field`], [`only`], [`echo`] and the
 //! rest), so every answer is converted once, at the host's edge.
 
+mod fields;
+mod revisions;
 mod value;
 mod waiting;
 
+pub use fields::{MAX_REVISION_ID, MAX_REVISION_NAME, identity, is_identity, text};
+pub use revisions::{ForgeRevisions, REVISIONS_SCHEMA, translate_revisions};
 pub use value::{
     MAX_TEXT_BYTES, MAX_VALUES, Operation, Request, Value, as_array, as_object, as_string,
     describe, echo, field, only,

@@ -1490,10 +1490,29 @@ mod tests {
     }
 
     fn moved(base: &str, head: &str) -> ForgeRevisions {
-        ForgeRevisions {
-            base: ("main".to_owned(), base.to_owned()),
-            head: ("topic".to_owned(), head.to_owned()),
-        }
+        use proofread_forge_protocol::{Operation, Request, Value, translate_revisions};
+        let side = |name: &str, id: &str| {
+            Value::Object(vec![
+                ("name".to_owned(), Value::String(name.to_owned())),
+                ("id".to_owned(), Value::String(id.to_owned())),
+            ])
+        };
+        let answer = Value::Object(vec![
+            (
+                "schema".to_owned(),
+                Value::String(proofread_forge_protocol::REVISIONS_SCHEMA.to_owned()),
+            ),
+            ("request".to_owned(), Value::Number(7.)),
+            ("provider".to_owned(), Value::String("github".to_owned())),
+            ("base".to_owned(), side("main", base)),
+            ("head".to_owned(), side("topic", head)),
+        ]);
+        let request = Request {
+            generation: 7,
+            provider: "github",
+            operation: Operation::Other,
+        };
+        translate_revisions(&answer, &request).expect("a valid revisions answer")
     }
 
     fn current(state: &ForgeState) -> u64 {

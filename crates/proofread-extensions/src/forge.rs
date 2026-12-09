@@ -31,7 +31,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::{App, Global};
 use gpui_shell::ComponentDataValue;
-use proofread_forge_protocol::{Value, as_array, as_object, as_string, describe, field, only};
+use proofread_forge_protocol::{
+    MAX_REVISION_ID, MAX_REVISION_NAME, Value, as_array, as_object, as_string, describe, field,
+    identity, is_identity, only, text,
+};
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
     ReviewId, ReviewMetadata, ReviewRevision, ReviewSet, ReviewSource, ReviewSourceId, SideFacts,
@@ -48,8 +51,8 @@ mod waiting;
 
 pub use commits::{CommitList, ForgeCommit, ForgeCommits, MAX_COMMITS};
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
-pub use proofread_forge_protocol::{MAX_WAITING, WaitingList, WaitingReview};
-pub use revisions::{ForgeRevisions, ForgeUpdate, RevisionCheck};
+pub use proofread_forge_protocol::{ForgeRevisions, MAX_WAITING, WaitingList, WaitingReview};
+pub use revisions::{ForgeUpdate, RevisionCheck};
 pub use submission::{
     ForgeSubmission, PreparedSubmission, ReviewMoved, SentFinding, SentReview, SubmissionAttempt,
     SubmitRefusal, WrittenComment,
@@ -131,8 +134,6 @@ const MAX_DESCRIPTION: usize = 8000;
 const MAX_REVISIONS: usize = 6;
 
 const MAX_REVISION_ROLE: usize = 24;
-const MAX_REVISION_NAME: usize = 120;
-const MAX_REVISION_ID: usize = 64;
 
 /// The largest file side the host retains from a fetched response; a larger
 /// side is described as not loaded with its real size.
@@ -1286,7 +1287,7 @@ pub(crate) fn translate_answer(
         discussion::THREADS_SCHEMA => discussion::read_threads(value, request),
         discussion::WRITE_SCHEMA => discussion::read_prepared(value, request),
         discussion::COMMENT_SCHEMA => discussion::read_comment(value, request),
-        revisions::REVISIONS_SCHEMA => revisions::read_revisions(value, request),
+        proofread_forge_protocol::REVISIONS_SCHEMA => revisions::read_revisions(value, request),
         commits::COMMITS_SCHEMA => commits::read_commits(value, request),
         proofread_forge_protocol::WAITING_SCHEMA => waiting::read_waiting(value, request),
         submission::SUBMITTED_SCHEMA => submission::read_submitted(value, request),
@@ -1315,7 +1316,7 @@ pub(crate) fn translate_answer(
             discussion::THREADS_SCHEMA,
             discussion::WRITE_SCHEMA,
             discussion::COMMENT_SCHEMA,
-            revisions::REVISIONS_SCHEMA,
+            proofread_forge_protocol::REVISIONS_SCHEMA,
             commits::COMMITS_SCHEMA,
             proofread_forge_protocol::WAITING_SCHEMA,
             submission::SUBMITTED_SCHEMA
@@ -1971,41 +1972,6 @@ fn optional<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> 
         .find(|(key, _)| key == name)
         .map(|(_, value)| value)
         .filter(|value| !matches!(value, Value::Null))
-}
-
-fn identity(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
-    let value = as_string(value, &format!("{at} {name}"))?;
-    if value.chars().count() > max || !is_identity(value) {
-        return Err(format!(
-            "{at} {name} must be a bounded identity (letters, digits, `.`, `-`, `_`, `:`, \
-             `@`, `/`, `#`, `+`); got {value:?}"
-        ));
-    }
-    Ok(value.to_owned())
-}
-
-fn text(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
-    let value = as_string(value, &format!("{at} {name}"))?;
-    let trimmed = value.trim();
-    if trimmed.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
-        return Err(format!(
-            "{at} {name} must be a non-empty, at most {max}-character printable string"
-        ));
-    }
-    Ok(trimmed.to_owned())
-}
-
-/// Whether `value` is an identity this contract carries.
-fn is_identity(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
-                || matches!(ch, '.' | '-' | '_' | ':' | '@' | '/' | '#' | '+')
-        })
-        && value
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric())
 }
 
 /// The application-global holder of the forge bridge.

@@ -6,8 +6,9 @@
 //!
 //! - **`revisions`** asks only where the review is now: the provider answers
 //!   with fetches (a single GET of the review itself) and then with
-//!   `proofread.forge-revisions/1`: `{schema, request, provider, base: {name,
-//!   id}, head: {name, id}}`. It touches nothing on screen.
+//!   `proofread.forge-revisions/1`, which
+//!   `proofread_forge_protocol::translate_revisions` reads and documents. It
+//!   touches nothing on screen.
 //! - **an update** is the ordinary `open` operation at the revisions the
 //!   reviewer chose to move to. Its answer is *staged*, not displayed: the review
 //!   on screen stays what it was until the workspace applies the staged one in a
@@ -17,29 +18,6 @@ use proofread_review::ReviewSet;
 
 use super::discussion::{Job, Slot};
 use super::*;
-
-/// The schema of a provider's answer with where a review is now.
-pub(crate) const REVISIONS_SCHEMA: &str = "proofread.forge-revisions/1";
-
-/// Where a review's base and head are now, by the names and ids the provider
-/// gave.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ForgeRevisions {
-    pub(super) base: (String, String),
-    pub(super) head: (String, String),
-}
-
-impl ForgeRevisions {
-    /// The base's name and full id.
-    pub fn base(&self) -> (&str, &str) {
-        (&self.base.0, &self.base.1)
-    }
-
-    /// The head's name and full id.
-    pub fn head(&self) -> (&str, &str) {
-        (&self.head.0, &self.head.1)
-    }
-}
 
 /// What the last look for a newer revision found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,27 +52,9 @@ pub(crate) struct Staged {
     pub(crate) provider: String,
 }
 
+/// Reads a provider's answer with where the review is now.
 pub(crate) fn read_revisions(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    let at = "the revisions";
-    let fields = as_object(value, at)?;
-    only(
-        fields,
-        &["schema", "request", "provider", "base", "head"],
-        at,
-    )?;
-    echo(fields, request, at)?;
-    let side = |name: &str| -> Result<(String, String), String> {
-        let at = format!("the revisions' {name}");
-        let fields = as_object(field(fields, name, &at)?, &at)?;
-        only(fields, &["name", "id"], &at)?;
-        let name_text = text(field(fields, "name", &at)?, "name", &at, MAX_REVISION_NAME)?;
-        let id = identity(field(fields, "id", &at)?, "id", &at, MAX_REVISION_ID)?;
-        Ok((name_text, id))
-    };
-    Ok(Answer::Revisions(ForgeRevisions {
-        base: side("base")?,
-        head: side("head")?,
-    }))
+    proofread_forge_protocol::translate_revisions(value, &expected(request)).map(Answer::Revisions)
 }
 
 impl ForgeState {
