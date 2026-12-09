@@ -3,15 +3,34 @@
 
   inputs.crane.url = "github:ipetkov/crane";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/0dc498bfe49baeb18b0f9891e800b53bb2603193";
+  # Rust 1.100, which the pinned nixpkgs does not have yet. Return to nixpkgs'
+  # rustc once it does.
+  inputs.rust-overlay.url = "github:oxalica/rust-overlay/0e754f122e4ba67a11066ca5e6c469e421a083cc";
+  inputs.rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
 
   outputs =
-    { crane, nixpkgs, ... }:
+    {
+      crane,
+      nixpkgs,
+      rust-overlay,
+      ...
+    }:
     let
       systems = [
         "x86_64-linux"
         "aarch64-linux"
       ];
       eachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+
+      # One Rust toolchain for the shell and the package.
+      rustToolchain =
+        pkgs:
+        (rust-overlay.lib.mkRustBin { } pkgs).stable."1.100.1".minimal.override {
+          extensions = [
+            "clippy"
+            "rustfmt"
+          ];
+        };
 
       # Libraries the GPUI Linux backend links against or loads at runtime,
       # plus the libgit2 the local Git adapter links through libgit2-sys.
@@ -46,7 +65,7 @@
       proofread =
         pkgs:
         let
-          craneLib = crane.mkLib pkgs;
+          craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
           common = {
             pname = "proofread";
             version = "0.1.0";
@@ -163,13 +182,10 @@
           buildInputs =
             with pkgs;
             [
-              cargo
-              clippy
+              (rustToolchain pkgs)
               just
               pkg-config
               python3
-              rustc
-              rustfmt
               wayland
               wayland-protocols
             ]
