@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use proofread_coverage::{ChangeIdentity, CoverageSource, ReviewCoverage};
 use proofread_review::{FileId, Finding, FindingId, ReviewDraft, RunEffect, RunOutcome, RunRecord};
 
-use crate::publications::Standing;
+use crate::standing::Standing;
 use proofread_clock::describe_time;
 
 /// Everything outside the run's record that its effects are judged against.

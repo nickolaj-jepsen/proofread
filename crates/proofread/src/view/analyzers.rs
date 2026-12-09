@@ -28,8 +28,8 @@ use proofread_review::{ComparisonContext, RunOutcome, RunRecord};
 
 use super::*;
 use crate::analyzers::{self, Applied, Started};
-use crate::coverage::now;
-use crate::findings::{Contributor, ReviewScope};
+use crate::findings::Contributor;
+use crate::scope::ReviewScope;
 
 /// A run that was started and has not ended yet.
 struct ActiveAnalysis {
@@ -186,7 +186,7 @@ impl Proofread {
             run,
             started,
             analyzer,
-            at: now(),
+            at: proofread_clock::now(),
         });
         Ok(())
     }
@@ -218,7 +218,7 @@ impl Proofread {
         };
         let active = self.review.analyzers.runs.remove(position);
         let title = active.analyzer.title().to_owned();
-        let finished = now();
+        let finished = proofread_clock::now();
         let record = |outcome: RunOutcome, applied: &Applied| RunRecord {
             number: active.run,
             plugin: active.analyzer.plugin().to_owned(),

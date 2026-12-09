@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use proofread_review::ThreadId;
 use proofread_review_store::{DraftStore, ReplyAttempt, SavedReplies};
 
-use crate::findings::ReviewScope;
+use crate::scope::ReviewScope;
 
 /// The reviewer's unsent replies of the review on screen.
 ///

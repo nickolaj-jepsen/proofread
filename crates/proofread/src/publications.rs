@@ -25,6 +25,7 @@ use proofread_review_store::{
 };
 
 use crate::review_files;
+use crate::standing::Standing;
 use crate::state::StateStore;
 
 /// The publication records that belong to the application state at `state`.
@@ -41,66 +42,6 @@ pub(crate) fn place_words(place: &Place) -> String {
             Side::Modified => format!("{path}, line {line}"),
             Side::Original => format!("{path}, line {line}, original side"),
         },
-    }
-}
-
-/// What one finding's standing is, from the records.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Standing {
-    /// Each confirmed publication that carries it, oldest first.
-    pub(crate) sent: Vec<(SubmissionAttempt, PublishedCopy)>,
-    /// Each attempt that may have carried it and is not confirmed.
-    pub(crate) uncertain: Vec<SubmissionAttempt>,
-}
-
-impl Standing {
-    pub(crate) fn of(records: &[SubmissionAttempt], finding: &FindingId) -> Self {
-        let mut standing = Self::default();
-        for record in records {
-            let Some(copy) = record.findings.iter().find(|copy| copy.finding == *finding) else {
-                continue;
-            };
-            if record.is_sent() {
-                standing.sent.push((record.clone(), copy.clone()));
-            } else if record.is_uncertain() {
-                standing.uncertain.push(record.clone());
-            }
-        }
-        standing
-    }
-
-    /// Whether the finding went to the forge, as far as is known.
-    pub(crate) fn was_sent(&self) -> bool {
-        !self.sent.is_empty()
-    }
-
-    /// Whether the finding's words are not the words last sent.
-    pub(crate) fn edited_since(&self, text: &str) -> bool {
-        self.sent.last().is_some_and(|(_, copy)| copy.text != text)
-    }
-
-    /// What the reviewer must read before sending it again, when anything.
-    pub(crate) fn resend_warning(&self) -> Option<String> {
-        let mut words = Vec::new();
-        if let Some((record, _)) = self.sent.last() {
-            words.push(format!(
-                "Already sent to {} on {}. Sending it again posts a second copy; {} is not \
-                 asked to deduplicate.",
-                record.provider_title,
-                proofread_clock::describe_time(record.at()),
-                record.provider_title
-            ));
-        }
-        if let Some(record) = self.uncertain.last() {
-            words.push(format!(
-                "An earlier attempt on {} to send it may have reached {}. Check the pull request \
-                 ({}) first, and settle that attempt in the publication history.",
-                proofread_clock::describe_time(record.attempted_at),
-                record.provider_title,
-                record.address
-            ));
-        }
-        (!words.is_empty()).then(|| words.join(" "))
     }
 }
 
@@ -213,7 +154,7 @@ impl Journal {
             return Err("no review is open to record it against".to_owned());
         };
         inner.sequence += 1;
-        let now = crate::coverage::now();
+        let now = proofread_clock::now();
         let id = format!("attempt-{now}-{}-{}", std::process::id(), inner.sequence);
         let prepared = attempt.prepared();
         let record = SubmissionAttempt {
@@ -275,7 +216,7 @@ impl Journal {
         let mut inner = self.0.borrow_mut();
         let (id, key) = inner.in_flight.take()?;
         let store = inner.store.clone()?;
-        let now = crate::coverage::now();
+        let now = proofread_clock::now();
         let result = store
             .update(&key, |records| {
                 let record = records
@@ -353,7 +294,7 @@ impl Ledger {
                     .as_ref()
                     .filter(|(_, live_key)| live_key == key)
                     .map(|(id, _)| id.as_str());
-                store.open(key, live, crate::coverage::now())
+                store.open(key, live, proofread_clock::now())
             }
             _ => Loaded::default(),
         };
@@ -400,7 +341,7 @@ impl Ledger {
         let (Some(key), Some(store)) = (self.key.clone(), self.journal.store()) else {
             return Err("There is no history to settle this in.".to_owned());
         };
-        let now = crate::coverage::now();
+        let now = proofread_clock::now();
         let (ids, records) = store.update(&key, |records| {
             let record = records
                 .iter_mut()

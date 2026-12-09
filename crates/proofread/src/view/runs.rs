@@ -27,8 +27,7 @@ use proofread_coverage::CoverageMode;
 use proofread_review::{FileId, ReviewDraft};
 
 use super::*;
-use crate::coverage::now;
-use crate::findings::{Finish, past};
+use crate::findings::{DraftUndo, Finish, past};
 use crate::runs::{self, Plan, Step, World};
 
 /// What the runs part of the view shows.
@@ -210,11 +209,24 @@ impl Proofread {
                 )),
             }
         }
+        let draft_steps: Vec<(DraftUndo, String)> = plan
+            .steps
+            .iter()
+            .filter_map(|(step, line)| {
+                let undo = match step {
+                    Step::RemoveFinding(id) => DraftUndo::RemoveFinding(id.clone()),
+                    Step::RestoreRevised(before) => DraftUndo::RestoreRevised(before.clone()),
+                    Step::PutBack(before) => DraftUndo::PutBack(before.clone()),
+                    Step::RemoveMark(_) => return None,
+                };
+                Some((undo, line.clone()))
+            })
+            .collect();
         let applied = self.review.findings.undo_steps(
-            &plan.steps,
+            &draft_steps,
             Some(Finish {
                 number,
-                at: now(),
+                at: proofread_clock::now(),
                 done_before: done_before.clone(),
                 kept: plan.kept.clone(),
                 not_done: not_done.clone(),

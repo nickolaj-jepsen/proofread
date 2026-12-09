@@ -36,6 +36,15 @@ fn system_seconds() -> i64 {
         })
 }
 
+/// Seconds since the Unix epoch, from the system clock, for stamping a record.
+///
+/// Unlike [`Clock::now`] it never reads the held clock.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
 /// How long ago `then` was, in the words a reviewer reads.
 ///
 /// A moment ahead of `now` (a clock that disagrees with the author's) reads as

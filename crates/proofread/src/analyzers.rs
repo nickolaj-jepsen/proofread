@@ -11,7 +11,8 @@ use crate::words::plural;
 use proofread_review::ComparisonId;
 
 use crate::coverage::MarkTally;
-use crate::findings::{Contributed, ReviewScope};
+use crate::findings::Contributed;
+use crate::scope::ReviewScope;
 
 /// What a run was started on, as it was when the reviewer pressed Run.
 #[derive(Clone, Debug, PartialEq, Eq)]

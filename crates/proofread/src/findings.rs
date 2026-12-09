@@ -13,11 +13,13 @@ use std::rc::Rc;
 use proofread_review::{
     CarryReport, Comparison, ComparisonContext, ComposerPlace, Delivered, Delivery, Destination,
     DraftError, FileId, Finding, FindingId, FindingOrigin, FindingTarget, Inclusion, ReviewDraft,
-    ReviewKey, RunEffect, RunRecord, Side,
+    RunEffect, RunRecord, Side,
 };
 use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UNDO_LINES};
 
-use crate::publications::{Journal, Ledger, Standing};
+use crate::publications::{Journal, Ledger};
+use crate::scope::ReviewScope;
+use crate::standing::Standing;
 use proofread_review_store::DraftStore;
 use proofread_ui_findings::finding_card::{Stand, Stands};
 use proofread_ui_findings::words::side_word;
@@ -157,22 +159,16 @@ fn clip(text: &str) -> String {
     clipped
 }
 
-/// The review a draft belongs to, and the revisions it was pinned to.
-///
-/// It is derived from what the workspace shows and is the draft's key: a
-/// different review is a different draft, and a review that moves to newer
-/// revisions keeps its draft.
+/// One change an undo makes to the draft, as plain data: the run that planned
+/// it is not named here.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReviewScope {
-    pub(crate) key: ReviewKey,
-    pub(crate) base_revision: String,
-    pub(crate) head_revision: String,
-}
-
-impl ReviewScope {
-    pub(crate) fn same_review(&self, other: &Self) -> bool {
-        self.key == other.key
-    }
+pub(crate) enum DraftUndo {
+    /// Remove a finding.
+    RemoveFinding(FindingId),
+    /// Put a finding that was updated back as it was.
+    RestoreRevised(Box<Finding>),
+    /// Put a finding that was withdrawn back as it was.
+    PutBack(Box<Finding>),
 }
 
 /// The draft the workspace has open, and what the reviewer last learned about
@@ -574,10 +570,9 @@ impl Findings {
     /// different from the file. Publication records are not read or written.
     pub(crate) fn undo_steps(
         &mut self,
-        steps: &[(crate::runs::Step, String)],
+        steps: &[(DraftUndo, String)],
         finish: Option<Finish>,
     ) -> UndoApplied {
-        use crate::runs::Step;
         let mut applied = UndoApplied::default();
         let Some(draft) = self.draft.as_mut() else {
             applied
@@ -588,7 +583,7 @@ impl Findings {
         let backup = draft.clone();
         for (step, line) in steps {
             let outcome = match step {
-                Step::RemoveFinding(id) => match draft.remove(id) {
+                DraftUndo::RemoveFinding(id) => match draft.remove(id) {
                     Some(removed) => {
                         if let Some(origin) = removed.origin() {
                             draft.forget_contribution(origin.plugin(), origin.key());
@@ -597,17 +592,16 @@ impl Findings {
                     }
                     None => Err("it is no longer in the draft"),
                 },
-                Step::RestoreRevised(before) => draft
+                DraftUndo::RestoreRevised(before) => draft
                     .put_back_revised((**before).clone())
                     .map_err(|_| "it is no longer in the draft"),
-                Step::PutBack(before) => draft.put_back((**before).clone()).map_err(|why| {
+                DraftUndo::PutBack(before) => draft.put_back((**before).clone()).map_err(|why| {
                     if why == DraftError::Full {
                         "the draft holds as many findings as it can"
                     } else {
                         "a finding with that identity is already there"
                     }
                 }),
-                Step::RemoveMark(_) => continue,
             };
             match outcome {
                 Ok(()) => applied.done.push(past(line)),
@@ -1073,7 +1067,6 @@ fn absent_key(draft: &proofread_review::ReviewDraft, plugin: &str, key: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runs::Step;
     use proofread_extensions::ContributedFinding;
     use proofread_review::{
         ChangedFile, ComparisonId, Content, FileSide, ReviewId, ReviewSourceId, Snapshot,
@@ -1095,7 +1088,7 @@ mod tests {
 
     fn scope() -> ReviewScope {
         ReviewScope {
-            key: ReviewKey::new(ReviewSourceId::new("s"), ReviewId::new("r")),
+            key: proofread_review::ReviewKey::new(ReviewSourceId::new("s"), ReviewId::new("r")),
             base_revision: "a".into(),
             head_revision: "b".into(),
         }
@@ -1313,7 +1306,7 @@ mod tests {
             .unwrap()
             .id()
             .clone();
-        findings.undo_steps(&[(Step::RemoveFinding(late), String::new())], None);
+        findings.undo_steps(&[(DraftUndo::RemoveFinding(late), String::new())], None);
         findings.record_run_in(&scope(), record_of(3, "p", Some(third.effects), true));
         // Another plugin's key.
         findings.contribute(&[item("theirs", "t")], &[], &context(), &other(4));
@@ -1399,7 +1392,7 @@ mod tests {
         let drafts = dir.path().join("drafts");
         std::fs::set_permissions(&drafts, std::fs::Permissions::from_mode(0o500)).unwrap();
         let applied = findings.undo_steps(
-            &[(Step::RemoveFinding(id), "remove the finding a".into())],
+            &[(DraftUndo::RemoveFinding(id), "remove the finding a".into())],
             None,
         );
         std::fs::set_permissions(&drafts, std::fs::Permissions::from_mode(0o700)).unwrap();

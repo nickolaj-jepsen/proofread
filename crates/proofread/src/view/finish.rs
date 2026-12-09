@@ -65,8 +65,8 @@ use proofread_review::{
 };
 
 use super::*;
-use crate::findings::ReviewScope;
 use crate::publications::Outcome;
+use crate::scope::ReviewScope;
 use proofread_clock::describe_time;
 use proofread_keys::{bound_key, key_cap, key_text};
 

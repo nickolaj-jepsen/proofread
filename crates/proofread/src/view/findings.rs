@@ -11,7 +11,7 @@ use proofread_review_id::branch_draft_key;
 use super::*;
 use crate::composer::Scope;
 use crate::detail::{DetailEvent, LinePick};
-use crate::findings::ReviewScope;
+use crate::scope::ReviewScope;
 
 impl Proofread {
     /// The review the workspace shows, when it is one a draft can belong to:

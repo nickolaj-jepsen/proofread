@@ -24,8 +24,8 @@ use proofread_review_id::branch_draft_key;
 
 use super::*;
 use crate::detail::DetailPosition;
-use crate::findings::ReviewScope;
 use crate::revisions::Applied;
+use crate::scope::ReviewScope;
 use proofread_review_index::KnownReview;
 use proofread_workspace_store::{
     SavedBranch, SavedPlace, SavedPullRequest, SavedReview, SavedRevision, SavedSubject,

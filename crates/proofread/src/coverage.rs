@@ -14,7 +14,6 @@
 //! sent.
 
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use proofread_atomic_file::read_bounded;
 use proofread_coverage::{
@@ -25,8 +24,8 @@ use proofread_review::{ComparisonId, FileId, ReviewKey};
 use proofread_review_store::CoverageStore as MarkStore;
 use serde::Deserialize;
 
-use crate::findings::ReviewScope;
 use crate::review_files;
+use crate::scope::ReviewScope;
 use crate::state::StateStore;
 
 /// The only preferences document version this build writes and understands.
@@ -82,13 +81,6 @@ impl CoverageStore {
 struct Preferences {
     version: u32,
     coverage: String,
-}
-
-/// Seconds since the Unix epoch, now.
-pub(crate) fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// What the workspace knows of one file's coverage, for the row and the header.
@@ -537,7 +529,13 @@ impl Coverage {
                 tally.unknown += 1;
                 continue;
             };
-            match next.mark(self.mode, file.clone(), change, source.clone(), now()) {
+            match next.mark(
+                self.mode,
+                file.clone(),
+                change,
+                source.clone(),
+                proofread_clock::now(),
+            ) {
                 Ok(true) => {
                     tally.recorded += 1;
                     tally.recorded_files.push(file.clone());
@@ -585,7 +583,13 @@ impl Coverage {
         if let Some(store) = &self.store {
             let mut record = store.load(review);
             if matches!(
-                record.mark(self.mode, file.clone(), change, source, now()),
+                record.mark(
+                    self.mode,
+                    file.clone(),
+                    change,
+                    source,
+                    proofread_clock::now()
+                ),
                 Ok(true)
             ) {
                 // Not kept is not said: the reviewer is elsewhere, and what was
@@ -606,7 +610,13 @@ impl Coverage {
             return Ok(false);
         };
         let mut next = record.clone();
-        let added = next.mark(self.mode, file.clone(), change, source, now())?;
+        let added = next.mark(
+            self.mode,
+            file.clone(),
+            change,
+            source,
+            proofread_clock::now(),
+        )?;
         if added && !self.keep(&next) {
             return Ok(false);
         }
@@ -624,7 +634,7 @@ impl Coverage {
         };
         let mut next = record.clone();
         let removed = next
-            .unmark_by_reviewer(self.mode, file, &change, now())?
+            .unmark_by_reviewer(self.mode, file, &change, proofread_clock::now())?
             .is_some();
         if removed && !self.keep(&next) {
             return Ok(false);

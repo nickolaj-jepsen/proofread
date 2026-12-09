@@ -11,7 +11,7 @@
 
 use proofread_review::{ComparisonId, FindingId};
 
-use crate::findings::ReviewScope;
+use crate::scope::ReviewScope;
 
 /// What an invocation was made on, as it was when the reviewer pressed it.
 #[derive(Clone, Debug, PartialEq, Eq)]

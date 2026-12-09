@@ -42,8 +42,8 @@ use proofread_review::{
 
 use super::*;
 use crate::detail::DetailEvent;
-use crate::findings::ReviewScope;
 use crate::replies::Replies;
+use crate::scope::ReviewScope;
 use proofread_clock::Clock;
 use proofread_review_store::{MAX_REPLY_CHARS, ReplyAttempt};
 use proofread_ui_discussion::discussion::{
@@ -801,7 +801,7 @@ impl Proofread {
             Some(ForgeWrite::Confirm(prepared)) => Some((
                 prepared.thread().clone(),
                 ReplyAttempt {
-                    at: crate::coverage::now(),
+                    at: proofread_clock::now(),
                     account: prepared.account().map(str::to_owned),
                     text: self
                         .review
