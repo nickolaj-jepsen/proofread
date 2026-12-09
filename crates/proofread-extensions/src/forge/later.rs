@@ -1,8 +1,8 @@
 //! Reading a file's content when the reviewer opens the file.
 //!
 //! A provider may list every file of a large review without reading any of its
-//! content: it declares a side as `{later: {path, accept?}}` (see the forge
-//! module), and the side arrives as text *not loaded yet*, with the path to read
+//! content: it declares a side as `{later: {path, accept?}}` (see `reviews.rs` in
+//! `proofread-forge-protocol`), and the side arrives as text *not loaded yet*, with the path to read
 //! it from and the content identity the provider declared for it. Nothing is
 //! read until the reviewer opens that file; then the host follows the path
 //! itself, with the same rules and the same account as any fetch (a read-only
@@ -179,7 +179,7 @@ impl ForgeState {
                 );
                 return true;
             }
-            contents[slot] = Some(read_content(response));
+            contents[slot] = Some(proofread_forge_protocol::fetched_content(response));
         }
         // The review may have been replaced while this was read: only what is
         // still waiting at the path that was read is filled in.
@@ -214,25 +214,5 @@ impl ForgeState {
             self.touch();
         }
         true
-    }
-}
-
-/// What one side's response holds, as review content: text, opaque bytes, or a
-/// description of a side too large to keep.
-fn read_content(response: &ProviderResponse) -> Content {
-    let Some(body) = response.body.as_deref() else {
-        return Content::unloaded_unknown_size(Content::TEXT_MEDIA_TYPE, Content::TEXT_SCHEMA);
-    };
-    let text = std::str::from_utf8(body).ok();
-    let (media, schema) = match text {
-        Some(_) => (Content::TEXT_MEDIA_TYPE, Content::TEXT_SCHEMA),
-        None => (BLOB_MEDIA, BLOB_SCHEMA),
-    };
-    if body.len() > MAX_SIDE_BYTES {
-        return Content::unloaded(media, schema, body.len() as u64);
-    }
-    match text {
-        Some(text) => Content::text(text),
-        None => Content::artifact(media, schema, body.to_vec()),
     }
 }

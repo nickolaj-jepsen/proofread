@@ -19,7 +19,7 @@
 use proofread_review::MAX_ARTIFACT_SIDE_BYTES;
 
 /// The one content encoding this boundary carries.
-pub(crate) const CONTENT_ENCODING_BASE64: &str = "base64";
+pub const CONTENT_ENCODING_BASE64: &str = "base64";
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -27,12 +27,12 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 ///
 /// Used as a cheap upper bound before any decoding work: canonical base64 is
 /// four characters per three bytes, rounded up to a whole quantum.
-pub(crate) fn max_encoded_len(bytes: usize) -> usize {
+fn max_encoded_len(bytes: usize) -> usize {
     bytes.div_ceil(3) * 4
 }
 
 /// Encodes bytes as canonical, padded base64.
-pub(crate) fn encode(bytes: &[u8]) -> String {
+pub fn encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(max_encoded_len(bytes.len()));
     for chunk in bytes.chunks(3) {
         let b0 = u32::from(chunk[0]);
@@ -176,7 +176,7 @@ mod tests {
     use super::*;
 
     fn budget() -> usize {
-        crate::forge::MAX_RESULT_BYTES
+        crate::reviews::MAX_RESULT_BYTES
     }
 
     #[test]

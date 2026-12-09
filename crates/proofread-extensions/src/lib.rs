@@ -242,7 +242,6 @@ mod host;
 mod slot;
 mod sources;
 mod surface;
-mod wire;
 
 pub use action::{
     ACTION_COMPONENT, ACTION_CONTRACT_VERSION, ACTION_EFFECTS, ACTION_HOST_FUNCTION,

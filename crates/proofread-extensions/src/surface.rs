@@ -312,8 +312,10 @@ fn invoke_compute(
         [
             ComponentCallbackArgument::String(side.media_type().to_owned()),
             ComponentCallbackArgument::String(side.schema().to_owned()),
-            ComponentCallbackArgument::String(crate::wire::CONTENT_ENCODING_BASE64.to_owned()),
-            ComponentCallbackArgument::String(crate::wire::encode(side.bytes())),
+            ComponentCallbackArgument::String(
+                proofread_forge_protocol::wire::CONTENT_ENCODING_BASE64.to_owned(),
+            ),
+            ComponentCallbackArgument::String(proofread_forge_protocol::wire::encode(side.bytes())),
         ]
     };
     let original = side(input.original());
