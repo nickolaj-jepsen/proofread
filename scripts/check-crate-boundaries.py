@@ -48,6 +48,10 @@ Registered packages:
   window, the extension host or any store: a look or a clock cannot gain data
   or capabilities. `proofread-clock` links `gpui-kit` only for the `Global`
   trait and `App`.
+* `proofread-keys` - the key the interface shows for an action, read from the
+  live keymap (the `KEYS_RULE`): the UI rule, and no other `proofread-*` crate
+  at all. It reads only the keymap; bindings, key contexts and actions stay
+  with the window, and a key cap needs no review data.
 * `proofread-ui-repositories` - the history pane (the `UI_GIT_RULE`): the UI
   rule, except that it draws the local Git adapter's own records
   (`HistoryEntry`, `CommitRef`, `RefKind`) rather than a copy of them, so it
@@ -150,6 +154,10 @@ UI_GIT_RULE = {
     "required": frozenset({"proofread-git", "proofread-theme"}),
 }
 
+# The keys the interface shows are read from the live keymap alone: the UI rule,
+# and no other Proofread crate, so the reading never learns review data.
+KEYS_RULE = {"forbidden": UI_RULE["forbidden"] | {"proofread-*"}}
+
 # Workspace members deliberately without a rule: the window composition, the
 # app, and the adapters that own the heavy dependencies.
 UNGUARDED = frozenset(
@@ -221,6 +229,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     },
     "proofread-theme": UI_RULE,
     "proofread-clock": UI_RULE,
+    "proofread-keys": KEYS_RULE,
     "proofread-ui-repositories": UI_GIT_RULE,
     "proofread-coverage": {
         "forbidden": HEAVY_PACKAGES

@@ -9,6 +9,7 @@ members = [
     "crates/proofread-extensions",
     "crates/proofread-forge-protocol",
     "crates/proofread-git",
+    "crates/proofread-keys",
     "crates/proofread-repository-session",
     "crates/proofread-review",
     "crates/proofread-review-id",

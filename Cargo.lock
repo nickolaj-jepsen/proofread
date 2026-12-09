@@ -6595,6 +6595,7 @@ dependencies = [
  "proofread-coverage",
  "proofread-extensions",
  "proofread-git",
+ "proofread-keys",
  "proofread-repository-session",
  "proofread-review",
  "proofread-review-files",
@@ -6674,6 +6675,13 @@ dependencies = [
  "git2",
  "proofread-review",
  "tempfile",
+]
+
+[[package]]
+name = "proofread-keys"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
 ]
 
 [[package]]

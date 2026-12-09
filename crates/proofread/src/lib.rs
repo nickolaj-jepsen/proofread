@@ -22,7 +22,9 @@ mod findings;
 mod follow;
 mod groups;
 pub mod identity;
-mod keys;
+// Temporary re-export: the keys moved to `proofread-keys`; callers still name
+// `crate::keys` until the re-exports are contracted.
+use proofread_keys as keys;
 mod lines;
 mod local_git;
 mod presentation;
