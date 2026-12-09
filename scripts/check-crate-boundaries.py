@@ -18,12 +18,15 @@ Registered packages:
 * `proofread-review-id` - review identity alone: no GPUI, script runtime, Git
   library or HTTP client, so the layers keyed by a review stay cheap and the
   identity has exactly one owner.
+* `proofread-review-files` - the names of a review's files in a directory, from
+  `proofread-review-id` alone: a per-review store can name its files without
+  linking drafts or the review model.
 * `proofread-atomic-file` - atomic replacement and bounded reads alone, so every store can share
   one implementation without depending on another store's document.
 * `proofread-workspace-store` - the workspace document and its load/save. Path
   resolution stays in composition: it may not link `proofread-extensions`, the
   window, or coverage.
-* `proofread-review-store` - per-review file naming and the private drafts with
+* `proofread-review-store` - the private drafts with
   their sidecars, in a directory composition hands down. It may not link
   `proofread-extensions`, the window, or the workspace document: a review's
   files are found by its key, not through the workspace.
@@ -108,6 +111,17 @@ UNGUARDED = frozenset(
 RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-comparison": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION},
     "proofread-review-id": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION},
+    "proofread-review-files": {
+        "forbidden": HEAVY_PACKAGES
+        | WINDOW_COMPOSITION
+        | {
+            "proofread-extensions",
+            "proofread-workspace-store",
+            "proofread-review-store",
+            "proofread-review",
+        },
+        "required": frozenset({"proofread-review-id"}),
+    },
     "proofread-atomic-file": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION
@@ -123,7 +137,9 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION
         | {"proofread-extensions", "proofread-workspace-store", "proofread-coverage"},
-        "required": frozenset({"proofread-atomic-file", "proofread-review"}),
+        "required": frozenset(
+            {"proofread-atomic-file", "proofread-review", "proofread-review-files"}
+        ),
     },
     "proofread-coverage": {
         "forbidden": HEAVY_PACKAGES

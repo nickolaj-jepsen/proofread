@@ -3,13 +3,13 @@
 //! Each per-review store keeps its files in a directory beside the workspace
 //! file. Composition computes that directory from the state it was given and
 //! hands it down; the file names inside it belong to
-//! [`proofread_review_store::ReviewFiles`], the one implementation every store
+//! [`proofread_review_files::ReviewFiles`], the one implementation every store
 //! shares, so the layout earlier builds wrote cannot diverge between them.
 
 use std::path::PathBuf;
 
+pub(crate) use proofread_review_files::ReviewFiles;
 use proofread_review_store::DraftStore;
-pub(crate) use proofread_review_store::ReviewFiles;
 
 use crate::state::StateStore;
 

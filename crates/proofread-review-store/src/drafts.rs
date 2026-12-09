@@ -32,8 +32,8 @@ use proofread_review::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::review_files::ReviewFiles;
 use proofread_atomic_file::{read_bounded, replace_atomically};
+use proofread_review_files::ReviewFiles;
 
 /// The only document version this build writes and understands.
 const DRAFT_VERSION: u32 = 1;

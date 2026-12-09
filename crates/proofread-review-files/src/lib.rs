@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use proofread_review::ReviewKey;
+use proofread_review_id::ReviewKey;
 
 /// One directory holding one file per review.
 #[derive(Clone, Debug, PartialEq, Eq)]

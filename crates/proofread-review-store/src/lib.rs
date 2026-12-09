@@ -6,7 +6,5 @@
 //! this crate needs neither the workspace document nor the window.
 
 mod drafts;
-mod review_files;
 
 pub use drafts::{DraftStore, MAX_REPLY_CHARS, ReplyAttempt, SavedReplies};
-pub use review_files::ReviewFiles;

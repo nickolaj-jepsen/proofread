@@ -1,0 +1,14 @@
+[package]
+name = "proofread-review-files"
+description = "Proofread's per-review file names: one file per review in a directory, named by a digest of the review's key."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+proofread-review-id = { path = "../proofread-review-id" }
+
+[lints]
+workspace = true
