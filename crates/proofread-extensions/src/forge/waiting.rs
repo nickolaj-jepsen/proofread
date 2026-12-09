@@ -4,8 +4,8 @@
 //! The answer, `proofread.forge-waiting/1`, is read by
 //! `proofread_forge_protocol::translate_waiting`, which documents its wire
 //! shape and limits. The host converts the runtime's answer to plain data at
-//! its edge, as it converts every answer; here it names the request the answer
-//! must answer, and keeps the read's state.
+//! its edge, as it converts every answer, and names the request the answer
+//! must answer; here it keeps the read's state.
 
 use super::discussion::{Job, Slot};
 use super::*;
@@ -44,11 +44,6 @@ impl WaitingRead {
     pub fn state(&self) -> &ForgeWaiting {
         &self.state
     }
-}
-
-/// Reads a provider's answer with the reviews waiting for the reviewer.
-pub(crate) fn read_waiting(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    proofread_forge_protocol::translate_waiting(value, &expected(request)).map(Answer::Waiting)
 }
 
 impl ForgeState {
@@ -123,13 +118,6 @@ impl ForgeState {
     }
 }
 
-/// [`read_waiting`] of the runtime's `value`, converted as
-/// [`translate_answer`] converts it.
-#[cfg(test)]
-fn translate_waiting(value: &ComponentDataValue, request: &ForgeRequest) -> Result<Answer, String> {
-    read_waiting(&super::plain::plain(value)?, request)
-}
-
 #[cfg(test)]
 mod tests {
     use proofread_forge_protocol::WAITING_SCHEMA;
@@ -192,7 +180,7 @@ mod tests {
     }
 
     fn translated(value: &ComponentDataValue) -> Result<WaitingList, String> {
-        match translate_waiting(value, &request())? {
+        match translate_answer(value, &request(), &[])? {
             Answer::Waiting(list) => Ok(list),
             other => panic!("not a waiting list: {other:?}"),
         }
@@ -204,7 +192,7 @@ mod tests {
         other.operation = ForgeOperation::Revisions {
             url: "https://github.com/octo/proofread/pull/12".to_owned(),
         };
-        let error = translate_waiting(&answer(vec![row(0)]), &other).expect_err("refused");
+        let error = translate_answer(&answer(vec![row(0)]), &other, &[]).expect_err("refused");
         assert!(error.contains("waiting"), "{error}");
     }
 

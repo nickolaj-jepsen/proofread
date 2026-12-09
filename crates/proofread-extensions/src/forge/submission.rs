@@ -46,14 +46,6 @@ use proofread_review::{FindingId, Submission, SubmittedPlace, Verdict};
 use super::discussion::{Job, PreparedWrite, SendJob, Slot, Write, explain_rejection};
 use super::*;
 
-/// The schema of a provider's answer that says which review the forge created.
-pub(crate) use proofread_forge_protocol::SUBMITTED_SCHEMA;
-
-/// Reads the description of the review the forge created.
-pub(crate) fn read_submitted(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    proofread_forge_protocol::translate_submitted(value, &expected(request)).map(Answer::Submitted)
-}
-
 /// The operation the provider receives, as the JSON the plugin parses.
 pub(super) fn operation_json(url: &str, submission: &Submission) -> serde_json::Value {
     use serde_json::json;
@@ -808,7 +800,7 @@ impl ForgeState {
 mod tests {
     use super::*;
     use crate::accounts::AccountStore;
-    use proofread_forge_protocol::event_of;
+    use proofread_forge_protocol::{SUBMITTED_SCHEMA, event_of};
     use proofread_review::{
         ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, Destination, FileId,
         FileSide, FindingTarget, ReviewDraft, ReviewId, ReviewSourceId, Side, Snapshot, SnapshotId,

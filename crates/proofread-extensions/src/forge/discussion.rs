@@ -202,22 +202,6 @@ pub(super) enum Slot {
 // Translation
 // ---------------------------------------------------------------------------
 
-/// Reads a provider's discussion answer.
-pub(crate) fn read_threads(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    proofread_forge_protocol::translate_threads(value, &expected(request)).map(Answer::Threads)
-}
-
-/// Reads a provider's description of one write; a submission's body is read
-/// back against what the reviewer selected.
-pub(crate) fn read_prepared(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    proofread_forge_protocol::translate_write(value, &expected(request)).map(Answer::Prepared)
-}
-
-/// Reads the description of the comment a forge created.
-pub(crate) fn read_comment(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    proofread_forge_protocol::translate_comment(value, &expected(request)).map(Answer::Comment)
-}
-
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------

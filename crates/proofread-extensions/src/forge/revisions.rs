@@ -52,11 +52,6 @@ pub(crate) struct Staged {
     pub(crate) provider: String,
 }
 
-/// Reads a provider's answer with where the review is now.
-pub(crate) fn read_revisions(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    proofread_forge_protocol::translate_revisions(value, &expected(request)).map(Answer::Revisions)
-}
-
 impl ForgeState {
     /// The last look for a newer revision of the opened review.
     pub(crate) fn revision_check(&self) -> Option<&RevisionCheck> {

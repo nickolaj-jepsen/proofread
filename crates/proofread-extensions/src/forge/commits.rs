@@ -30,11 +30,6 @@ pub enum ForgeCommits {
     Failed(ForgeFailure),
 }
 
-/// Reads a provider's commits answer.
-pub(crate) fn read_commits(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    proofread_forge_protocol::translate_commits(value, &expected(request)).map(Answer::Commits)
-}
-
 impl ForgeState {
     /// The commits of the opened review, when it is one a provider lists.
     pub(crate) fn commits(&self) -> Option<&ForgeCommits> {

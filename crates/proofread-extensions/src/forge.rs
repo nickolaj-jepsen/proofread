@@ -33,8 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui_kit::{App, Global};
 use gpui_shell::ComponentDataValue;
 use proofread_forge_protocol::{
-    BodyUse, FAILURE_SCHEMA, FETCH_SCHEMA, MAX_REVISION_ID, ProviderRequest, ProviderResponse,
-    REVIEWS_SCHEMA, Value, as_object, as_string, field, is_identity,
+    BodyUse, MAX_REVISION_ID, ProviderRequest, ProviderResponse, is_identity,
 };
 use proofread_review::{ComparisonId, FileId, FileSide, ReviewId, ReviewSet, Submission, Verdict};
 
@@ -62,6 +61,7 @@ pub use waiting::{ForgeWaiting, WaitingRead};
 use crate::accounts::{AccountStore, Secret};
 use crate::exchange;
 pub(crate) use discussion::SendJob;
+pub(crate) use proofread_forge_protocol::Answer;
 
 /// The function a plugin calls from its view's `init` to declare its forge
 /// provider. It returns the load-session token the plugin passes to
@@ -377,28 +377,6 @@ pub(crate) struct FetchJob {
     pub(crate) base: String,
     pub(crate) token: Option<Secret>,
     pub(crate) requests: Vec<ProviderRequest>,
-}
-
-/// What a provider's answer means.
-#[derive(Debug)]
-pub(crate) enum Answer {
-    Reviews(ReviewSet),
-    Fetch(Vec<ProviderRequest>),
-    Failure(ForgeFailure),
-    /// The discussion of an opened review.
-    Threads(proofread_review::ThreadSet),
-    /// One write the provider prepared, for the reviewer to confirm.
-    Prepared(discussion::PreparedWrite),
-    /// The comment the forge created from an accepted reply.
-    Comment(proofread_review::ThreadComment),
-    /// Where an opened review is now.
-    Revisions(ForgeRevisions),
-    /// The commits of an opened review.
-    Commits(CommitList),
-    /// The reviews waiting for the reviewer in one repository.
-    Waiting(WaitingList),
-    /// The review the forge created from an accepted submission.
-    Submitted(proofread_forge_protocol::CreatedReview),
 }
 
 /// Everything the forge bridge owns, in one place.
@@ -1076,48 +1054,20 @@ impl ForgeState {
 /// some requests, or the reason it cannot supply a review.
 ///
 /// This is the host's edge: the runtime's answer is converted to plain data
-/// once, within the runtime's own bounds on one answer, and every family reads
-/// only that.
+/// once, within the runtime's own bounds on one answer, and
+/// `proofread_forge_protocol::translate_answer` reads only that, against the
+/// request it must answer.
 pub(crate) fn translate_answer(
     value: &ComponentDataValue,
     request: &ForgeRequest,
     responses: &[ProviderResponse],
 ) -> Result<Answer, String> {
-    let value = &plain::plain(value)?;
-    let fields = as_object(value, "the answer")?;
-    let schema = as_string(field(fields, "schema", "the answer")?, "schema")?;
-    match schema {
-        REVIEWS_SCHEMA => proofread_forge_protocol::translate_reviews(
-            value,
-            &expected(request),
-            &request.title,
-            responses,
-        )
-        .map(Answer::Reviews),
-        FETCH_SCHEMA => {
-            proofread_forge_protocol::translate_fetch(value, &expected(request)).map(Answer::Fetch)
-        }
-        proofread_forge_protocol::THREADS_SCHEMA => discussion::read_threads(value, request),
-        proofread_forge_protocol::WRITE_SCHEMA => discussion::read_prepared(value, request),
-        proofread_forge_protocol::COMMENT_SCHEMA => discussion::read_comment(value, request),
-        proofread_forge_protocol::REVISIONS_SCHEMA => revisions::read_revisions(value, request),
-        proofread_forge_protocol::COMMITS_SCHEMA => commits::read_commits(value, request),
-        proofread_forge_protocol::WAITING_SCHEMA => waiting::read_waiting(value, request),
-        submission::SUBMITTED_SCHEMA => submission::read_submitted(value, request),
-        FAILURE_SCHEMA => proofread_forge_protocol::translate_failure(value, &expected(request))
-            .map(Answer::Failure),
-        other => Err(format!(
-            "the answer schema is `{other}`, expected `{REVIEWS_SCHEMA}`, `{FETCH_SCHEMA}`, \
-             `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}`, `{}`, `{}`, `{}` or `{}`",
-            proofread_forge_protocol::THREADS_SCHEMA,
-            proofread_forge_protocol::WRITE_SCHEMA,
-            proofread_forge_protocol::COMMENT_SCHEMA,
-            proofread_forge_protocol::REVISIONS_SCHEMA,
-            proofread_forge_protocol::COMMITS_SCHEMA,
-            proofread_forge_protocol::WAITING_SCHEMA,
-            submission::SUBMITTED_SCHEMA
-        )),
-    }
+    proofread_forge_protocol::translate_answer(
+        &plain::plain(value)?,
+        &expected(request),
+        &request.title,
+        responses,
+    )
 }
 
 /// The request an answer must answer, as the protocol crate reads it.
@@ -1174,7 +1124,7 @@ impl ForgeBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_forge_protocol::MAX_FILES;
+    use proofread_forge_protocol::{MAX_FILES, REVIEWS_SCHEMA};
     use proofread_review::{ReviewSource, ReviewSourceId, SourceProvenance};
 
     #[test]
@@ -1347,6 +1297,15 @@ mod tests {
             Answer::Reviews(set) => Ok(set),
             other => Err(format!("not a review set: {other:?}")),
         }
+    }
+
+    #[test]
+    fn a_review_sets_source_is_titled_with_the_requests_title_not_its_provider_id() {
+        let (_state, request) = request();
+        assert_ne!(request.title, request.provider());
+        let value = result(&request, vec![]);
+        let set = translate_result(&value, &request).expect("a valid answer");
+        assert_eq!(set.source().title(), request.title);
     }
 
     #[test]
@@ -1720,57 +1679,6 @@ mod tests {
         assert_eq!(
             failure.message(),
             "Couldn't reach GitHub: the connection was refused."
-        );
-    }
-
-    #[test]
-    fn answers_are_reviews_a_fetch_or_a_typed_failure_for_the_current_request() {
-        let (_state, request, _) = opening_state();
-        let fetch = object(vec![
-            ("schema", string(FETCH_SCHEMA)),
-            ("request", number(request.generation() as f64)),
-            ("provider", string("github")),
-            (
-                "requests",
-                array(vec![object(vec![
-                    ("id", string("pull")),
-                    ("path", string("/repos/octo/proofread/pulls/12")),
-                ])]),
-            ),
-        ]);
-        assert!(matches!(
-            translate_answer(&fetch, &request, &[]),
-            Ok(Answer::Fetch(requests)) if requests.len() == 1
-        ));
-
-        let failure = |kind: &str, generation: f64| {
-            object(vec![
-                ("schema", string(FAILURE_SCHEMA)),
-                ("request", number(generation)),
-                ("provider", string("github")),
-                ("kind", string(kind)),
-                ("message", string("GitHub needs an account.")),
-            ])
-        };
-        let current = request.generation() as f64;
-        for (kind, expected) in [
-            ("account-required", ForgeFailureKind::AccountRequired),
-            ("account-rejected", ForgeFailureKind::AccountRejected),
-            ("not-found", ForgeFailureKind::NotFound),
-            ("unavailable", ForgeFailureKind::Unreachable),
-            ("failed", ForgeFailureKind::Other),
-        ] {
-            match translate_answer(&failure(kind, current), &request, &[]) {
-                Ok(Answer::Failure(failure)) => assert_eq!(failure.kind(), expected),
-                _ => panic!("{kind} is a failure kind"),
-            }
-        }
-        assert!(translate_answer(&failure("bogus", current), &request, &[]).is_err());
-        assert!(
-            translate_answer(&failure("not-found", current + 1.), &request, &[])
-                .unwrap_err()
-                .contains("generation"),
-            "an answer for another generation is refused"
         );
     }
     /// A comparison that names where a side is read from when its file opens.

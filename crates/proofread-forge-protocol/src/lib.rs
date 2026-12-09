@@ -8,11 +8,12 @@
 //! read into the review's own headless records (`proofread-review`), so a
 //! comment or thread has one owner and is not copied across this edge.
 //!
-//! The answer families move here one at a time; the rest are still read by
-//! the host in `proofread-extensions`, from the same plain data and with the
-//! same value helpers ([`as_object`], [`field`], [`only`], [`echo`] and the
-//! rest), so every answer is converted once, at the host's edge.
+//! Every answer family is read here: [`translate_answer`] reads an answer by
+//! its schema, so the host converts each answer once, at its edge, and makes
+//! one call. The host keeps what acts on an answer: the fetch transport with
+//! the reviewer's account, approval, a plugin's lifecycle and the window.
 
+mod answer;
 mod comment;
 mod commits;
 mod failure;
@@ -28,6 +29,7 @@ mod waiting;
 pub mod wire;
 mod write;
 
+pub use answer::{Answer, translate_answer};
 pub use comment::{COMMENT_SCHEMA, translate_comment};
 pub use commits::{COMMITS_SCHEMA, CommitList, ForgeCommit, MAX_COMMITS, translate_commits};
 pub use failure::{FAILURE_SCHEMA, ForgeFailure, ForgeFailureKind, translate_failure};
