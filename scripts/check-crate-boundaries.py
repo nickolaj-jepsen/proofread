@@ -18,7 +18,7 @@ Registered packages:
 * `proofread-review-id` - review identity alone: no GPUI, script runtime, Git
   library or HTTP client, so the layers keyed by a review stay cheap and the
   identity has exactly one owner.
-* `proofread-atomic-file` - atomic replacement alone, so every store can share
+* `proofread-atomic-file` - atomic replacement and bounded reads alone, so every store can share
   one implementation without depending on another store's document.
 * `proofread-workspace-store` - the workspace document and its load/save. Path
   resolution stays in composition: it may not link `proofread-extensions`, the
@@ -47,7 +47,12 @@ Registered packages:
   composition. It may not reach `proofread-coverage` either: the diff knows
   comparison values, not review progress.
 
-Extend `RULES` as each boundary lands, and give the new package a real rule.
+The guard is closed-world: every workspace member must either be registered in
+`RULES` or be named in `UNGUARDED`, the members deliberately left without a
+rule (the window, the app, and the adapters that may reach anything). A new
+member that is neither fails the check, as does an `UNGUARDED` name that is no
+longer a member. Extend `RULES` as each boundary lands, and give the new
+package a real rule.
 
 Run from the checkout root: `python3 scripts/check-crate-boundaries.py`
 (`--self-test` checks this guard itself; `just check` runs both).
@@ -88,8 +93,20 @@ HEAVY_PACKAGES = frozenset(
 # at the crate that composes the window.
 WINDOW_COMPOSITION = frozenset({"proofread"})
 
+# Workspace members deliberately without a rule: the window composition, the
+# app, and the adapters that own the heavy dependencies.
+UNGUARDED = frozenset(
+    {
+        "proofread",
+        "proofread-app",
+        "proofread-extensions",
+        "proofread-git",
+        "proofread-sample",
+    }
+)
+
 RULES: dict[str, dict[str, frozenset[str]]] = {
-    "proofread-comparison": {"forbidden": HEAVY_PACKAGES},
+    "proofread-comparison": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION},
     "proofread-review-id": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION},
     "proofread-atomic-file": {
         "forbidden": HEAVY_PACKAGES
@@ -105,7 +122,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-review-store": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION
-        | {"proofread-extensions", "proofread-workspace-store"},
+        | {"proofread-extensions", "proofread-workspace-store", "proofread-coverage"},
         "required": frozenset({"proofread-atomic-file", "proofread-review"}),
     },
     "proofread-coverage": {
@@ -221,9 +238,19 @@ def forbidden_labels(
 
 
 def violations(
-    graph: Graph, rules: dict[str, dict[str, frozenset[str]]]
+    graph: Graph,
+    rules: dict[str, dict[str, frozenset[str]]],
+    unguarded: frozenset[str] = frozenset(),
 ) -> list[str]:
     problems: list[str] = []
+    member_names = {graph.name(member) for member in graph.members}
+    for name in sorted(member_names - set(rules) - unguarded):
+        problems.append(
+            f"{name}: workspace member has no rule; register it in RULES "
+            "or list it in UNGUARDED"
+        )
+    for name in sorted(unguarded - member_names):
+        problems.append(f"{name}: listed in UNGUARDED but is not a workspace member")
     for package, rule in rules.items():
         starts = sorted(
             member for member in graph.members if graph.name(member) == package
@@ -267,7 +294,7 @@ def check_cargo_metadata() -> list[str]:
         metadata = json.loads(result.stdout)
     except json.JSONDecodeError as error:
         raise GuardError(f"cargo metadata output is not JSON: {error}") from error
-    return violations(normal_edges(metadata), RULES)
+    return violations(normal_edges(metadata), RULES, UNGUARDED)
 
 
 def _package_name(package: object) -> str:
@@ -334,9 +361,13 @@ def self_test() -> list[str]:
     """The guard's own checks; returns failure messages."""
     failures: list[str] = []
 
-    def expect(label: str, metadata: dict, wanted, rules=None) -> None:
+    def expect(label: str, metadata: dict, wanted, rules=None, unguarded=None) -> None:
         try:
-            found = violations(normal_edges(metadata), rules if rules is not None else RULES)
+            graph = normal_edges(metadata)
+            rules = rules if rules is not None else RULES
+            if unguarded is None:  # only the closed-world tests judge membership
+                unguarded = frozenset(graph.name(m) for m in graph.members) - set(rules)
+            found = violations(graph, rules, unguarded)
         except GuardError as error:
             found = [f"guard error: {error}"]
         if wanted == "none":
@@ -481,6 +512,20 @@ def self_test() -> list[str]:
         metadata_for({"foundation": [("other", None)], "other": []}),
         "tool: registered package is not a workspace member",
         synthetic,
+    )
+    expect(
+        "unregistered workspace member",
+        metadata_for({"tool": [("foundation", None)], "foundation": [], "feature": []}),
+        "feature: workspace member has no rule",
+        synthetic,
+        frozenset({"foundation"}),
+    )
+    expect(
+        "stale unguarded name",
+        metadata_for({"tool": [("foundation", None)], "foundation": []}),
+        "gone: listed in UNGUARDED but is not a workspace member",
+        synthetic,
+        frozenset({"foundation", "gone"}),
     )
     expect(
         "empty resolved graph",
