@@ -8,6 +8,7 @@
 //! workflow: inspecting a ref or opening another worktree changes nothing.
 
 use crate::support;
+use proofread_ui_repositories::identity as history_identity;
 
 use std::path::{Path, PathBuf};
 
@@ -928,7 +929,7 @@ fn inspecting_a_cached_remote_ref_navigates_its_history_and_leaves_the_branch_ch
         );
         assert_eq!(
             window
-                .find(proofread::identity::commit_row(
+                .find(history_identity::commit_row(
                     &proofread_review::ComparisonId::new(format!("git/{root}"))
                 ))
                 .selected(),
@@ -1089,7 +1090,7 @@ fn closing_a_picker_restores_focus_and_keeps_the_selected_context_marked(cx: &mu
             Some("branch main"),
             "the selected context did not change"
         );
-        let first_row = window.find(proofread::identity::commit_row(
+        let first_row = window.find(history_identity::commit_row(
             &proofread_review::ComparisonId::new(format!(
                 "git/{}",
                 fixture.repository.head().unwrap().target().unwrap()
@@ -2053,7 +2054,7 @@ fn the_way_of_reading_stays_while_the_history_moves_from_commit_to_commit(cx: &m
     // its position starts at its first file.
     cx.update_window(handle, |_, window, cx| {
         window.click(
-            proofread::identity::commit_row(&proofread_review::ComparisonId::new(format!(
+            history_identity::commit_row(&proofread_review::ComparisonId::new(format!(
                 "git/{root}"
             ))),
             cx,
@@ -2078,7 +2079,7 @@ fn the_way_of_reading_stays_while_the_history_moves_from_commit_to_commit(cx: &m
         window.render_frame(cx);
         assert!(shown(window, "notes.txt") && !shown(window, "Cargo.toml"));
         window.click(
-            proofread::identity::commit_row(&proofread_review::ComparisonId::new(format!(
+            history_identity::commit_row(&proofread_review::ComparisonId::new(format!(
                 "git/{head}"
             ))),
             cx,

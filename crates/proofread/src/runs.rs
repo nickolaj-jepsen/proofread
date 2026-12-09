@@ -15,14 +15,16 @@
 //! the reason. Nothing here, and nothing an undo does, reads or changes a
 //! publication record or anything on GitHub.
 
-use crate::words::{plural, short_revision};
+use crate::words::plural;
+use proofread_review::short_revision;
+use proofread_ui_findings::words as finding_words;
 use std::collections::BTreeMap;
 
 use proofread_coverage::{ChangeIdentity, CoverageSource, ReviewCoverage};
 use proofread_review::{FileId, Finding, FindingId, ReviewDraft, RunEffect, RunOutcome, RunRecord};
 
-use crate::clock::describe_time;
 use crate::publications::Standing;
+use proofread_clock::describe_time;
 
 /// Everything outside the run's record that its effects are judged against.
 pub(crate) struct World<'a> {
@@ -227,7 +229,7 @@ fn quote(text: &str) -> String {
 }
 
 fn place_of(finding: &Finding) -> String {
-    crate::findings::place(finding)
+    finding_words::place(finding)
 }
 
 /// The finding the record's effect is about, as the draft has it now.

@@ -19,11 +19,8 @@ use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UND
 
 use crate::publications::{Journal, Ledger, Standing};
 use proofread_review_store::DraftStore;
-// Temporary re-export: the card's inputs and words moved to
-// `proofread-ui-findings`; callers still name `crate::findings::…` until the
-// re-exports are contracted.
-pub(crate) use proofread_ui_findings::finding_card::{ActionOffer, FindingHandler, Stand, Stands};
-pub(crate) use proofread_ui_findings::words::{edited_note, place, side_word, update_note};
+use proofread_ui_findings::finding_card::{Stand, Stands};
+use proofread_ui_findings::words::side_word;
 
 /// Which plugin run is contributing findings, and when.
 pub(crate) struct Contributor {
@@ -247,7 +244,7 @@ impl Findings {
                     stand.words = format!(
                         "On {} since {}",
                         record.provider_title,
-                        crate::clock::describe_date(record.at())
+                        proofread_clock::describe_date(record.at())
                     );
                     stand.link = Some(record.link().to_owned());
                     stand.provider = Some(record.provider_title.clone());
@@ -272,7 +269,7 @@ impl Findings {
                     stand.notes.push(format!(
                         "An attempt on {} to send it to {} got no answer, so it may be on {}. \
                          Check the pull request: {}",
-                        crate::clock::describe_time(record.attempted_at),
+                        proofread_clock::describe_time(record.attempted_at),
                         record.provider_title,
                         record.provider_title,
                         record.address
@@ -996,7 +993,12 @@ pub(crate) fn released_words(released: &[String]) -> Option<String> {
     }
     let quoted: Vec<String> = released
         .iter()
-        .map(|text| format!("“{}”", crate::discussion::first_words(text, 40)))
+        .map(|text| {
+            format!(
+                "“{}”",
+                proofread_ui_discussion::discussion::first_words(text, 40)
+            )
+        })
         .collect();
     let (count, verb) = match released.len() {
         1 => ("1 finding".to_owned(), "is no longer placed and was"),

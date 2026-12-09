@@ -12,11 +12,11 @@ use gpui_kit::{Focusable as _, Subscription};
 use proofread_review::{
     ComparisonContext, ComposerPlace, DraftError, FileId, FindingId, FindingTarget, Shown,
 };
+use proofread_ui_findings::words as finding_words;
 
 use super::*;
 use crate::composer::{ComposerView, Scope, Site, Switch};
 use crate::detail::LinePick;
-use crate::findings;
 
 /// What the composer is writing.
 pub(super) enum Purpose {
@@ -421,7 +421,7 @@ impl Proofread {
                 (
                     "Edit finding".to_owned(),
                     None,
-                    Some(findings::place(finding)),
+                    Some(finding_words::place(finding)),
                     quoted,
                     suggestion.clone(),
                 )

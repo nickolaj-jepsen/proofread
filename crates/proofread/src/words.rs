@@ -7,8 +7,3 @@ pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
         count => format!("{count} {many}"),
     }
 }
-
-// Temporary re-export: shortening a revision id is the review model's
-// (`proofread_review::short_revision`); callers still name `crate::words` until
-// the re-exports are contracted.
-pub(crate) use proofread_review::short_revision;

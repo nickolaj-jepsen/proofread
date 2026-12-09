@@ -419,8 +419,12 @@ impl Coverage {
         }
         let record = self.record.as_ref()?;
         let change = self.change_of(file)?;
-        let describe =
-            |mark: &Reviewed| (mark.source().who(), crate::clock::describe_time(mark.at()));
+        let describe = |mark: &Reviewed| {
+            (
+                mark.source().who(),
+                proofread_clock::describe_time(mark.at()),
+            )
+        };
         Some(match record.coverage_of(file, change) {
             FileCoverage::Unreviewed => FileMark::Unreviewed,
             FileCoverage::Reviewed(mark) => {

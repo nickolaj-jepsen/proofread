@@ -9,6 +9,7 @@
 //! message said so.
 
 use crate::support;
+use proofread_ui_repositories::identity as history_identity;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -2167,7 +2168,7 @@ fn a_finished_checkout_refreshes_the_branch_beneath_a_newer_inspected_scope(
         );
         assert_eq!(
             window
-                .find(proofread::identity::commit_row(
+                .find(history_identity::commit_row(
                     &proofread_review::ComparisonId::new(format!("git/{root}"))
                 ))
                 .selected(),
@@ -2561,7 +2562,7 @@ fn a_checkout_behind_an_inspected_merge_keeps_the_scope_commit_and_chosen_parent
     // the comparison's baseline.
     inspect_ref_now(cx, handle, "main");
     let comparison = proofread_review::ComparisonId::new(format!("git/{merge}"));
-    let row = proofread::identity::commit_row(&comparison);
+    let row = history_identity::commit_row(&comparison);
     settle_until(cx, handle, |window| window.try_find(row.clone()).is_some());
     cx.update_window(handle, |_, window, cx| {
         window.click(row.clone(), cx);

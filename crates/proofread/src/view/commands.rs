@@ -30,8 +30,8 @@ use gpui_kit::{
 
 use super::{ActiveSource, PickerKind, Proofread, SourceKind};
 use crate::close_guard;
-use crate::keys::bound_key;
 use crate::{OpenCommandPalette, WORKSPACE_KEY_CONTEXT};
+use proofread_keys::bound_key;
 
 /// What the registry knows about one command.
 pub(super) struct CommandDef {

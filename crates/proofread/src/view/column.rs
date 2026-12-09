@@ -227,7 +227,7 @@ impl Proofread {
                                 .px(gpui_kit::rems(6. / 12.))
                                 .rounded_full()
                                 .bg(cx.theme().secondary)
-                                .text_size(crate::theme::SMALL)
+                                .text_size(proofread_theme::SMALL)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(count.to_string()),
                         )
@@ -338,7 +338,7 @@ impl Proofread {
             .aria_label(text.clone())
             .px_3()
             .py_2()
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .text_color(cx.theme().muted_foreground)
             .whitespace_normal()
             .child(text)
@@ -390,7 +390,7 @@ impl Proofread {
                             .py_2()
                             .border_b_1()
                             .border_color(theme.border)
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .whitespace_normal()
                             .child(review.description().to_owned()),
                     );
@@ -425,7 +425,7 @@ impl Proofread {
                 .py_1()
                 .border_t_1()
                 .border_color(theme.border)
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.foreground)
                 .child(text)
                 .into_any_element(),

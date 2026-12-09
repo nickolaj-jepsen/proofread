@@ -25,6 +25,7 @@
 //! what the last copy or save said do not.
 
 use crate::words::plural;
+use proofread_ui_findings::words as finding_words;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
@@ -45,7 +46,7 @@ use proofread_review::{
 
 use super::finish::{FinishDestination, FinishPanel, SUMMARY_PAUSE};
 use super::*;
-use crate::clock::describe_time;
+use proofread_clock::describe_time;
 
 /// The handoff side's two text fields: the outcome the reviewer types and the
 /// read-only preview of the document.
@@ -647,7 +648,7 @@ impl Proofread {
             return Some(blocked(format!(
                 "A finding or a reply is still open in its editor. Save it ({}) or \
                      cancel it first; nothing is lost either way.",
-                crate::keys::save_text(cx)
+                proofread_keys::save_text(cx)
             )));
         }
         if self.review.handoff.typing_pending {
@@ -730,7 +731,7 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(if danger {
                     theme.danger
                 } else {
@@ -760,7 +761,7 @@ impl Proofread {
                 .child(
                     line("proofread-finish-handoff-format", format_words)
                         .flex_1()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(if format.is_some() {
                             theme.muted_foreground
                         } else {
@@ -803,7 +804,7 @@ impl Proofread {
                         revisions.base.id()
                     ),
                 )
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .into_any_element(),
             );
@@ -901,7 +902,7 @@ impl Proofread {
             Textarea::new(&panel.handoff.preview)
                 .readonly(true)
                 .font_family(theme.mono_font_family.clone())
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .accessibility_id("proofread-finish-handoff-preview")
                 .aria_label("Handoff preview")
                 .h(rems(14.))
@@ -909,7 +910,7 @@ impl Proofread {
         );
         body.push(
             div()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(
                     "Copying or saving sends nothing, starts no agent and records no delivery: \
@@ -946,7 +947,7 @@ impl Proofread {
                         .aria_label(format!("Detail: {detail}"))
                         .min_w_0()
                         .whitespace_normal()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(format!("Detail: {detail}")),
                 );
@@ -1016,7 +1017,7 @@ impl Proofread {
             .findings
             .inclusion(Destination::Handoff, &id)
             .is_some_and(|state| state == Inclusion::In);
-        let place = crate::findings::place(finding);
+        let place = finding_words::place(finding);
         let provider = self.opened_provider_title(cx);
         // A handoff records no delivery, so a finding the forge has is as good
         // as any; a line that was not found is quoted as it was written.
@@ -1072,7 +1073,7 @@ impl Proofread {
                     .flex_1()
                     .child(
                         div()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .font_medium()
                             .text_color(theme.muted_foreground)
                             .child(place),
@@ -1088,7 +1089,7 @@ impl Proofread {
                         div()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .text_color(theme.muted_foreground)
                             .child(note)
                     })),

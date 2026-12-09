@@ -22,10 +22,10 @@ use gpui_kit::{
 
 use super::finish::FinishDestination;
 use super::*;
-use crate::clock::describe_time;
 use crate::publications::{
     By, Place, State, StateSymbol, SubmissionAttempt, state_symbol, state_words,
 };
+use proofread_clock::describe_time;
 
 impl Proofread {
     /// Show the publication history: open the panel on the GitHub review and
@@ -101,7 +101,7 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(if alert {
                     theme.danger
                 } else {
@@ -175,7 +175,7 @@ impl Proofread {
                 .whitespace_normal()
                 .text_base()
                 .when(strong, |this| this.font_medium())
-                .when(!strong, |this| this.text_size(crate::theme::SMALL))
+                .when(!strong, |this| this.text_size(proofread_theme::SMALL))
                 .text_color(if warn {
                     theme.warning
                 } else if strong {

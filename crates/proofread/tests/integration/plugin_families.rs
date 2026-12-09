@@ -9,6 +9,7 @@
 //! here from the fixture's documented data, independently of the bridge.
 
 use crate::support;
+use proofread_ui_repositories::identity as history_identity;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -176,7 +177,7 @@ fn select_provider(cx: &mut TestAppContext, handle: AnyWindowHandle) {
 }
 
 fn comparison_row(id: &str) -> gpui_kit::ElementId {
-    proofread::identity::commit_row(&proofread_review::ComparisonId::new(id))
+    history_identity::commit_row(&proofread_review::ComparisonId::new(id))
 }
 
 fn group_row(id: &str) -> gpui_kit::ElementId {
@@ -568,7 +569,7 @@ fn unloading_the_one_plugin_clears_all_three_families_and_the_sample_recovers(
         assert!(window.find("proofread-file-indicator").visible());
         assert!(
             window
-                .find(proofread::identity::commit_row(
+                .find(history_identity::commit_row(
                     &proofread_review::ComparisonId::new("sample/commit/4f2a1c9")
                 ))
                 .visible(),

@@ -312,7 +312,7 @@ impl Proofread {
             .aria_label(text.clone())
             .min_w_0()
             .whitespace_normal()
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .text_color(if muted {
                 theme.muted_foreground
             } else {
@@ -680,12 +680,12 @@ impl Proofread {
                         if let Some(wrote) = &entry.wrote {
                             item = item.child(
                                 div()
-                                    .text_size(crate::theme::SMALL)
+                                    .text_size(proofread_theme::SMALL)
                                     .text_color(muted)
                                     .child(format!("It wrote: \u{201c}{wrote}\u{201d}")),
                             );
                         }
-                        item = item.child(div().text_size(crate::theme::SMALL).child(now));
+                        item = item.child(div().text_size(proofread_theme::SMALL).child(now));
                         content = content.child(item);
                     }
                     if !inspection.refused.is_empty() {

@@ -77,7 +77,7 @@ impl ReviewDetail {
         cx: &mut Context<Self>,
     ) -> Vec<gpui_kit::AnyElement> {
         let (picker_label, picker_name) = self.picker_label(nav);
-        let key = crate::keys::bound_key(&GoToFile, cx);
+        let key = proofread_keys::bound_key(&GoToFile, cx);
         let picker = div()
             .id("proofread-narrow-file")
             .flex()

@@ -2,7 +2,7 @@
 //!
 //! The extension host fetches the discussion and prepares replies; this module
 //! is where the reviewer sees and decides. A thread is a card in the diff at its
-//! line (`crate::thread_card`), a row in the Threads tab of the list column, and
+//! line (`proofread_ui_discussion::thread_card`), a row in the Threads tab of the list column, and
 //! the reply is written under it. Everything here is explicit:
 //!
 //! - A reply is a **reply**, never a finding. It has its own action ("Reply on
@@ -41,15 +41,15 @@ use proofread_review::{
 };
 
 use super::*;
-use crate::clock::Clock;
 use crate::detail::DetailEvent;
-use crate::discussion::{
-    self, ReplyOutcome, ReplySettle, ShownThread, UnconfirmedReply, first_words,
-};
 use crate::findings::ReviewScope;
 use crate::replies::Replies;
-use crate::thread_card::{self, Card, Confirmation, ReplyStage, ReplyView};
+use proofread_clock::Clock;
 use proofread_review_store::{MAX_REPLY_CHARS, ReplyAttempt};
+use proofread_ui_discussion::discussion::{
+    self, ReplyOutcome, ReplySettle, ShownThread, UnconfirmedReply, first_words,
+};
+use proofread_ui_discussion::thread_card::{self, Card, Confirmation, ReplyStage, ReplyView};
 
 /// What the workspace holds about the discussion of the review on screen.
 #[derive(Default)]
@@ -1094,7 +1094,7 @@ impl Proofread {
                             .aria_label("Outdated threads: no place in this review as pinned")
                             .px_3()
                             .pt_2()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .font_medium()
                             .text_color(theme.foreground)
                             .child("Outdated · no place in this review as pinned"),
@@ -1129,7 +1129,7 @@ impl Proofread {
                             .aria_label("Conversation and review summaries, read-only")
                             .px_3()
                             .pt_2()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .font_medium()
                             .text_color(theme.foreground)
                             .child("Conversation and review summaries · read-only, plain text"),
@@ -1160,7 +1160,7 @@ impl Proofread {
                     .gap_2()
                     .px_3()
                     .py_1()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(div().min_w_0().flex_1().truncate().child(heading))
                     .child(
@@ -1196,7 +1196,7 @@ impl Proofread {
             .aria_label(text.clone())
             .px_3()
             .py_2()
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .text_color(if alert {
                 theme.danger
             } else {
@@ -1251,7 +1251,7 @@ impl Proofread {
                 .items_start()
                 .min_w_0()
                 .w_full()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .child(
                     div()
                         .flex()

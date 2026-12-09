@@ -51,12 +51,13 @@ use crate::files;
 use crate::findings::Findings;
 use crate::follow::{self, FollowOrigin, FollowScope};
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
-use crate::history;
 use crate::identity;
 use crate::local_git::{self, KnownRepository, LocalGit, LocalGitEvent, LocalRepositoryState};
-use crate::review_source::{self, ActiveSource, ReviewSection};
+use crate::review_source::{self, ActiveSource};
 use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
+use proofread_ui_repositories::history;
+use proofread_ui_repositories::history::ReviewSection;
 
 mod analyzers;
 mod column;
@@ -3037,7 +3038,7 @@ impl Proofread {
                     .role(Role::Status)
                     .test_support()
                     .aria_label(name.clone())
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(name)
                     .into_any_element();
@@ -3488,7 +3489,7 @@ impl Proofread {
                                 |this, hint| {
                                     this.child(
                                         div()
-                                            .text_size(crate::theme::SMALL)
+                                            .text_size(proofread_theme::SMALL)
                                             .text_color(cx.theme().muted_foreground)
                                             .child(hint),
                                     )
@@ -3664,7 +3665,7 @@ impl Proofread {
                 })
                 .child(
                     div()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(cx.theme().muted_foreground)
                         .child(
                             "Enter opens the highlighted repository, or the path you typed. \
@@ -3683,7 +3684,7 @@ impl Proofread {
                         .role(Role::Alert)
                         .test_support()
                         .aria_label(problem.clone())
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(cx.theme().danger)
                         .child(problem),
                 );
@@ -3714,7 +3715,7 @@ impl Proofread {
                     .role(Role::Status)
                     .test_support()
                     .aria_label(problem.to_owned())
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(problem.to_owned()),
             );
@@ -3728,7 +3729,7 @@ impl Proofread {
                     .role(Role::Status)
                     .test_support()
                     .aria_label(line.clone())
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .child(line),
             );
@@ -3919,7 +3920,7 @@ impl Proofread {
                         .role(Role::Status)
                         .test_support()
                         .aria_label(context.to_owned())
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(context.to_owned()),
                 )
@@ -3931,7 +3932,7 @@ impl Proofread {
                         .role(Role::Status)
                         .test_support()
                         .aria_label(STATE_UNAVAILABLE_NOTICE)
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.danger)
                         .min_w_0()
                         .overflow_hidden()
@@ -3946,7 +3947,7 @@ impl Proofread {
                         .role(Role::Label)
                         .test_support()
                         .aria_label(label)
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(label),
                 )
@@ -4229,7 +4230,7 @@ impl Proofread {
             .read(cx)
             .graph_rows()
             .iter()
-            .map(crate::graph::GraphRow::lanes)
+            .map(proofread_ui_repositories::graph::GraphRow::lanes)
             .max()
             .unwrap_or(1);
         let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(vec![size(px(0.), row_height); rows]);
@@ -4252,7 +4253,7 @@ impl Proofread {
                     .summary()
                     .and_then(|summary| crate::local_git::checked_out_ref(summary.head()));
                 let selected = this.selected.clone();
-                let now = crate::clock::Clock::now(cx);
+                let now = proofread_clock::Clock::now(cx);
                 let mut built = Vec::with_capacity(range.len());
                 for index in range {
                     let (Some(entry), Some(graph_row)) = (entries.get(index), graph.get(index))
@@ -4302,7 +4303,7 @@ impl Proofread {
                                     .role(Role::Alert)
                                     .test_support()
                                     .aria_label(notice.clone())
-                                    .text_size(crate::theme::SMALL)
+                                    .text_size(proofread_theme::SMALL)
                                     .text_color(theme.danger)
                                     .child(notice),
                             )
@@ -4314,7 +4315,7 @@ impl Proofread {
                                     .role(Role::Status)
                                     .test_support()
                                     .aria_label(format!("Checking out {branch}…"))
-                                    .text_size(crate::theme::SMALL)
+                                    .text_size(proofread_theme::SMALL)
                                     .text_color(theme.muted_foreground)
                                     .child(format!("Checking out {branch}…")),
                             )
@@ -4326,7 +4327,7 @@ impl Proofread {
                                     .role(Role::Alert)
                                     .test_support()
                                     .aria_label(notice.clone())
-                                    .text_size(crate::theme::SMALL)
+                                    .text_size(proofread_theme::SMALL)
                                     .text_color(theme.danger)
                                     .child(notice),
                             )
@@ -4775,7 +4776,7 @@ impl Proofread {
                     .gap_2()
                     .min_w_0()
                     .truncate()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(
                         div()
@@ -4826,7 +4827,7 @@ impl Proofread {
                             .max_h_12()
                             .overflow_y_scrollbar()
                             .whitespace_normal()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .text_color(theme.muted_foreground)
                             .child(metadata.body().to_owned()),
                     ),
@@ -4838,7 +4839,7 @@ impl Proofread {
                     .test_support()
                     .aria_label(target.clone())
                     .truncate()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(target),
             )
@@ -5277,7 +5278,7 @@ fn render_forge_metadata(
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .text_color(theme.muted_foreground)
                             .child(target),
                     )
@@ -5315,7 +5316,7 @@ fn render_forge_metadata(
                     .role(Role::Alert)
                     .test_support()
                     .aria_label(problem.clone())
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.danger)
                     .child(problem),
             )
@@ -5329,7 +5330,7 @@ fn render_forge_metadata(
                     .role(Role::Status)
                     .test_support()
                     .aria_label(note.clone())
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(note),
             )
@@ -5341,7 +5342,7 @@ fn render_forge_metadata(
                     .role(Role::Status)
                     .test_support()
                     .aria_label(MODES_UNKNOWN)
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(MODES_UNKNOWN),
             )
@@ -5363,7 +5364,7 @@ fn render_forge_metadata(
                             .max_h(rems(9.))
                             .overflow_y_scrollbar()
                             .whitespace_normal()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .text_color(theme.foreground)
                             .child(review.description().to_owned()),
                     ),
@@ -5424,7 +5425,7 @@ fn history_message(
         .min_w_0()
         .gap_2()
         .p_3()
-        .text_size(crate::theme::SMALL)
+        .text_size(proofread_theme::SMALL)
         .text_color(if alert {
             theme.danger
         } else {
@@ -5635,7 +5636,7 @@ fn render_commit_metadata(
                     .test_support()
                     .aria_label(body.clone())
                     .whitespace_normal()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(body.clone()),
             )
@@ -5654,7 +5655,7 @@ fn render_commit_metadata(
                     .test_support()
                     .aria_label(body.clone())
                     .whitespace_normal()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(body.clone()),
             )
@@ -5703,7 +5704,7 @@ fn render_commit_metadata(
                         .id("proofread-commit-id")
                         .test_support()
                         .flex_shrink_0()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .aria_label(metadata.short_id().to_owned())
                         .child(metadata.short_id().to_owned()),
@@ -5728,7 +5729,7 @@ fn render_commit_metadata(
                             .test_support()
                             .flex_shrink_0()
                             .aria_label("Copied the commit id")
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .text_color(theme.muted_foreground)
                             .child("Copied"),
                     )
@@ -5759,7 +5760,7 @@ fn render_commit_metadata(
                 .flex_shrink_0()
                 .min_w_0()
                 .truncate()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .aria_label(format!(
                     "{} · {}",
@@ -5783,7 +5784,7 @@ fn render_commit_metadata(
             .flex_shrink_0()
             .aria_label(target.clone())
             .truncate()
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .text_color(theme.muted_foreground)
             .child(target),
     );
@@ -5813,7 +5814,7 @@ fn render_change_totals(totals: ChangeTotals, cx: &mut Context<Proofread>) -> An
         .items_center()
         .gap_3()
         .min_w_0()
-        .text_size(crate::theme::SMALL)
+        .text_size(proofread_theme::SMALL)
         .child(div().text_color(theme.muted_foreground).child(format!(
             "{} file{}",
             totals.files,
@@ -5884,7 +5885,7 @@ fn render_parent_choices(
         .items_center()
         .gap_2()
         .min_w_0()
-        .text_size(crate::theme::SMALL)
+        .text_size(proofread_theme::SMALL)
         .text_color(theme.muted_foreground)
         .child(div().flex_shrink_0().child("Compare with"))
         .child(

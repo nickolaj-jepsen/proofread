@@ -10,7 +10,7 @@
 use proofread_git::HistoryEntry;
 use proofread_review::{Comparison, ComparisonId, ReviewMetadata, ReviewSet};
 use proofread_sample::SampleReview;
-pub(crate) use proofread_ui_repositories::history::{ComparisonRow, ReviewHeader, ReviewSection};
+use proofread_ui_repositories::history::{ComparisonRow, ReviewHeader, ReviewSection};
 
 /// Which source the workspace is showing.
 #[derive(Clone, Debug, PartialEq, Eq)]

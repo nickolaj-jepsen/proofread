@@ -13,7 +13,8 @@ use proofread_review::{FindingId, handoff_finding};
 
 use super::*;
 use crate::actions::{self, Now, Pending};
-use crate::findings::ActionOffer;
+use proofread_ui_findings::finding_card::ActionOffer;
+use proofread_ui_findings::words as finding_words;
 
 impl Proofread {
     /// The actions loaded plugins offer on a finding, while a draft is open. A
@@ -264,8 +265,8 @@ impl Proofread {
                     ),
                     label: format!(
                         "{} · on {}: {}",
-                        actions::provided(&offer.title, &offer.provider),
-                        crate::findings::place(finding),
+                        finding_words::provided(&offer.title, &offer.provider),
+                        finding_words::place(finding),
                         crate::filters::short(finding.text(), 48)
                     ),
                     selected: false,

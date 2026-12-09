@@ -43,8 +43,8 @@ use proofread_repository_session::{
 };
 use proofread_review::{BranchComparison, ComparisonId, ComparisonTools, PinnedRevision};
 
-use crate::graph::{GraphLanes, GraphRow};
-use crate::presentation::ComparisonPresentation;
+use proofread_ui_reader::presentation::ComparisonPresentation;
+use proofread_ui_repositories::graph::{GraphLanes, GraphRow};
 
 pub(crate) use proofread_repository_session::KnownRepository;
 
@@ -471,7 +471,7 @@ impl LocalGit {
         {
             history.clear();
             graph.clear();
-            *lanes = crate::graph::GraphLanes::new();
+            *lanes = proofread_ui_repositories::graph::GraphLanes::new();
             ref_tips.clear();
             *has_more = true;
             *problem = None;
@@ -1489,7 +1489,7 @@ impl LocalGit {
                 };
                 history.clear();
                 graph.clear();
-                *lanes = crate::graph::GraphLanes::new();
+                *lanes = proofread_ui_repositories::graph::GraphLanes::new();
                 ref_tips.clear();
                 for entry in page.entries() {
                     graph.push(lanes.push(entry.oid(), entry.parents()));

@@ -42,14 +42,8 @@ pub(crate) use tool_controls::FollowControl;
 use crate::DETAIL_KEY_CONTEXT;
 use crate::composer::{self, ComposerView, Scope, Site};
 use crate::coverage::{CoverageView, FileMark};
-use crate::discussion::{self, ShownThread, ThreadHandler};
 use crate::files::FileEntry;
-use crate::finding_card::{self, CardHandlers, Frame};
-use crate::findings::{self, FindingHandler};
-use crate::keys::key_text;
-use crate::presentation::{ComparisonPresentation, ShownFile};
-use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
-use crate::thread_card::{ReplyView, StageKind};
+use crate::findings;
 use crate::{
     GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange, ShowPreviousFile, SwitchDiffLayout,
     SwitchFilesView,
@@ -57,6 +51,14 @@ use crate::{
 use gpui_kit::Action as _;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
+use proofread_keys::key_text;
+use proofread_ui_discussion::discussion::{self, ShownThread, ThreadHandler};
+use proofread_ui_discussion::thread_card::{ReplyView, StageKind};
+use proofread_ui_findings::finding_card::FindingHandler;
+use proofread_ui_findings::finding_card::{self, CardHandlers, Frame};
+use proofread_ui_findings::words as finding_words;
+use proofread_ui_reader::presentation::{ComparisonPresentation, ShownFile};
+use proofread_ui_reader::scroll::{self, Layout, ReadFile, ReadingScroll};
 
 /// How many comparisons' navigation positions are remembered at once.
 ///
@@ -381,9 +383,9 @@ pub struct ReviewDetail {
     /// is open (a commit, the sample) and findings are not offered.
     findings: Option<Vec<Finding>>,
     /// Where each of those findings stands.
-    stands: findings::Stands,
+    stands: finding_card::Stands,
     /// The actions loaded plugins offer on a finding, for its card.
-    actions: std::rc::Rc<Vec<findings::ActionOffer>>,
+    actions: std::rc::Rc<Vec<finding_card::ActionOffer>>,
     /// The GitHub threads of the review on screen, placed on this comparison,
     /// or `None` when the review has no thread discussion to show.
     threads: Option<Vec<ShownThread>>,
@@ -548,7 +550,7 @@ impl ReviewDetail {
             pending: None,
             error: None,
             findings: None,
-            stands: findings::Stands::default(),
+            stands: finding_card::Stands::default(),
             threads: None,
             card_focus: std::collections::HashMap::new(),
             change_scroll: gpui_kit::ScrollHandle::new(),
@@ -646,7 +648,7 @@ impl ReviewDetail {
     /// Offer these plugin actions on every finding's card.
     pub(crate) fn set_finding_actions(
         &mut self,
-        offers: Vec<findings::ActionOffer>,
+        offers: Vec<finding_card::ActionOffer>,
         cx: &mut Context<Self>,
     ) {
         if *self.actions != offers {
@@ -655,7 +657,7 @@ impl ReviewDetail {
         }
     }
 
-    pub(crate) fn set_stands(&mut self, stands: findings::Stands, cx: &mut Context<Self>) {
+    pub(crate) fn set_stands(&mut self, stands: finding_card::Stands, cx: &mut Context<Self>) {
         if self.stands != stands {
             self.stands = stands;
             cx.notify();
@@ -1851,7 +1853,7 @@ impl ReviewDetail {
                 .items_center()
                 .gap_x_2()
                 .gap_y_1()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(muted)
                 .children((!listed).then(|| {
                     // The file picker is the way to any file by name where no list
@@ -2005,7 +2007,7 @@ impl ReviewDetail {
             .flex()
             .flex_col()
             // The bar sits on the boards' panel surface, a step off the diff.
-            .bg(crate::theme::look(cx).panel)
+            .bg(proofread_theme::look(cx).panel)
             .border_b_1()
             .border_color(theme.border)
             .child(row)
@@ -2019,7 +2021,7 @@ impl ReviewDetail {
                     .aria_label(notice.clone())
                     .px_3()
                     .pb_1()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(notice)
             }))
@@ -2032,7 +2034,7 @@ impl ReviewDetail {
                     .aria_label(note.clone())
                     .px_3()
                     .pb_1()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(note)
             }))
@@ -2046,7 +2048,7 @@ impl ReviewDetail {
                     .aria_label(note.clone())
                     .px_3()
                     .pb_1()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.foreground)
                     .child(note)
             }))
@@ -2088,7 +2090,7 @@ impl ReviewDetail {
         };
         // The boards draw no key cap beside a switch: its key is in its name
         // for assistive technology and in its tooltip.
-        let name = match crate::keys::bound_key(spec.action, cx) {
+        let name = match proofread_keys::bound_key(spec.action, cx) {
             Some(key) => format!(
                 "{} · Key: {}",
                 spec.name,
@@ -2326,8 +2328,8 @@ fn remove_handler(detail: &Entity<ReviewDetail>) -> FindingHandler {
 
 fn card_handlers(
     detail: &Entity<ReviewDetail>,
-    stands: findings::Stands,
-    offers: std::rc::Rc<Vec<findings::ActionOffer>>,
+    stands: finding_card::Stands,
+    offers: std::rc::Rc<Vec<finding_card::ActionOffer>>,
 ) -> CardHandlers {
     let emit = |detail: &Entity<ReviewDetail>, event: fn(FindingId) -> DetailEvent| {
         let detail = detail.clone();
@@ -2540,7 +2542,7 @@ fn file_header(
                         .role(Role::Status)
                         .test_support()
                         .aria_label(info.kind.clone().unwrap_or_default())
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(info.brief.clone())
                 }))
@@ -2553,7 +2555,7 @@ fn file_header(
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.primary)
                         .child(Icon::new(IconName::CircleDot).size_3())
                         .child("Draft finding waiting")
@@ -2570,7 +2572,7 @@ fn file_header(
                                 .role(Role::Status)
                                 .test_support()
                                 .aria_label(format!("{words} in this file, folded away with it"))
-                                .text_size(crate::theme::SMALL)
+                                .text_size(proofread_theme::SMALL)
                                 .text_color(theme.foreground)
                                 .child(words)
                         }),
@@ -2587,7 +2589,7 @@ fn file_header(
                                 .role(Role::Status)
                                 .test_support()
                                 .aria_label(format!("{words} in this file, folded away with it"))
-                                .text_size(crate::theme::SMALL)
+                                .text_size(proofread_theme::SMALL)
                                 .text_color(theme.foreground)
                                 .child(words)
                         }),
@@ -2604,7 +2606,7 @@ fn file_header(
                         ))
                         .flex()
                         .gap_1()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .child(
                             div()
                                 .text_color(theme.success)
@@ -2622,7 +2624,7 @@ fn file_header(
                         .role(Role::Label)
                         .test_support()
                         .aria_label(note.clone().unwrap_or_default())
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .children(note),
                 )
@@ -2647,7 +2649,7 @@ fn file_header(
                     .role(Role::Status)
                     .test_support()
                     .aria_label(reason.clone())
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(reason.clone()),
             );
@@ -2659,7 +2661,7 @@ fn file_header(
                     .role(Role::Status)
                     .test_support()
                     .aria_label(reading.clone())
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.foreground)
                     .child(reading.clone()),
             );
@@ -2707,7 +2709,7 @@ fn reviewed_control(
         .flex()
         .items_center()
         .gap_2()
-        .text_size(crate::theme::SMALL)
+        .text_size(proofread_theme::SMALL)
         .children(mark_words(&coverage.mark).map(|words| {
             div()
                 .id(format!("proofread-file-mark/{path}"))
@@ -2746,7 +2748,7 @@ fn coverage_notes(
                 .role(Role::Status)
                 .test_support()
                 .aria_label(rule)
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(rule)
                 .into_any_element(),
@@ -2761,7 +2763,7 @@ fn coverage_notes(
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .child(
                     div()
                         .id("proofread-coverage-hold")
@@ -2799,7 +2801,7 @@ fn coverage_notes(
                 .role(Role::Status)
                 .test_support()
                 .aria_label(notice.clone())
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.foreground)
                 .child(notice.clone())
                 .into_any_element(),
@@ -2837,7 +2839,7 @@ fn change_controls(
         .flex()
         .items_center()
         .gap_1()
-        .text_size(crate::theme::SMALL)
+        .text_size(proofread_theme::SMALL)
         .child(
             div()
                 .id(format!("proofread-file-change/{path}"))
@@ -3409,7 +3411,7 @@ impl ReviewDetail {
                         line: *line,
                     };
                     (open.as_ref() != Some(&here)).then(|| {
-                        let side_word = findings::side_word(*side);
+                        let side_word = finding_words::side_word(*side);
                         DiffGutterMarker::new(
                             ElementId::Name(
                                 format!("{DRAFT_WAITING}{path}/{side_word}/{line}").into(),
@@ -3518,7 +3520,7 @@ impl ReviewDetail {
                 .gap_2()
                 .px_3()
                 .py_1()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child("A draft finding on the whole change is waiting")
                 .child(

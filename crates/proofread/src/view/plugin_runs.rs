@@ -85,7 +85,7 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(if alert {
                     theme.danger
                 } else {
@@ -141,7 +141,7 @@ impl Proofread {
                 .rounded_full()
                 .bg(theme.primary)
                 .text_color(theme.primary_foreground)
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .child(self.plugin_runs_count().to_string())
                 .into_any_element(),
         )

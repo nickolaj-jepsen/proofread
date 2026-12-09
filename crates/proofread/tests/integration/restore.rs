@@ -3790,7 +3790,7 @@ const NOW: i64 = 1_800_000_000;
 
 /// Hold the clock the window measures ages from at `seconds`.
 fn set_clock(cx: &mut TestAppContext, seconds: i64) {
-    cx.update(|cx| cx.set_global(proofread::Clock::fixed(seconds)));
+    cx.update(|cx| cx.set_global(proofread_clock::Clock::fixed(seconds)));
 }
 
 fn in_progress_row(feature: &str) -> String {

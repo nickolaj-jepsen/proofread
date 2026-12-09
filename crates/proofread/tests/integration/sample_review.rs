@@ -5,6 +5,7 @@
 //! owner state. No test sets an entity directly.
 
 use crate::support;
+use proofread_ui_repositories::identity as history_identity;
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
@@ -79,7 +80,7 @@ fn the_sample_action_opens_a_review_that_says_it_is_sample_data(cx: &mut TestApp
 
         // Every sample commit is listed, labelled from its own metadata.
         for commit in sample().commits() {
-            let row = window.find(proofread::identity::commit_row(commit.comparison().id()));
+            let row = window.find(history_identity::commit_row(commit.comparison().id()));
             let metadata = commit.metadata();
             assert_eq!(
                 row.label(),
@@ -187,7 +188,7 @@ fn clicking_a_commit_selects_it_and_shows_its_metadata_and_changes(cx: &mut Test
         open_sample(window, cx);
 
         // Opening the sample selects its first commit and shows that commit.
-        let first_row = window.find(proofread::identity::commit_row(first.comparison().id()));
+        let first_row = window.find(history_identity::commit_row(first.comparison().id()));
         assert_eq!(first_row.selected(), Some(true));
         assert_eq!(
             window.find("proofread-commit-subject").label(),
@@ -200,13 +201,13 @@ fn clicking_a_commit_selects_it_and_shows_its_metadata_and_changes(cx: &mut Test
 
         // Clicking another commit moves the persistent selection, the metadata
         // and the changes together.
-        let second_row = proofread::identity::commit_row(second.comparison().id());
+        let second_row = history_identity::commit_row(second.comparison().id());
         window.click(second_row.clone(), cx);
         window.render_frame(cx);
 
         assert_eq!(
             window
-                .find(proofread::identity::commit_row(first.comparison().id()))
+                .find(history_identity::commit_row(first.comparison().id()))
                 .selected(),
             Some(false)
         );
@@ -267,7 +268,7 @@ fn clicking_a_commit_selects_it_and_shows_its_metadata_and_changes(cx: &mut Test
 fn keyboard_navigation_moves_the_persistent_commit_selection(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
     let sample = sample();
-    let row = |ix: usize| proofread::identity::commit_row(sample.commits()[ix].comparison().id());
+    let row = |ix: usize| history_identity::commit_row(sample.commits()[ix].comparison().id());
     let subject = |ix: usize| sample.commits()[ix].metadata().subject();
 
     cx.update_window(handle, |_, window, cx| {
@@ -368,9 +369,7 @@ fn the_sample_command_is_reachable_from_the_keyboard_and_moves_focus_into_the_re
             "the keyboard lands in the commit list after the action"
         );
         assert_eq!(
-            window
-                .find(proofread::identity::commit_row(&first))
-                .selected(),
+            window.find(history_identity::commit_row(&first)).selected(),
             Some(true)
         );
     })
@@ -394,7 +393,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
 
     cx.update_window(handle, |_, window, cx| {
         open_sample(window, cx);
-        window.click(proofread::identity::commit_row(&third), cx);
+        window.click(history_identity::commit_row(&third), cx);
         window.render_frame(cx);
         window.render_frame(cx);
 
@@ -558,11 +557,11 @@ fn the_detail_scrolls_without_moving_history_or_the_selection(cx: &mut TestAppCo
 
     cx.update_window(handle, |_, window, cx| {
         open_sample(window, cx);
-        window.click(proofread::identity::commit_row(&third), cx);
+        window.click(history_identity::commit_row(&third), cx);
         window.render_frame(cx);
         window.render_frame(cx);
 
-        let row = proofread::identity::commit_row(&third);
+        let row = history_identity::commit_row(&third);
         let row_bounds = window.find(row.clone()).bounds();
         let metadata_bounds = window.find("proofread-commit-metadata").bounds();
         let caption_bounds = window.find("proofread-detail-caption").bounds();
@@ -634,7 +633,7 @@ fn the_detail_scrolls_without_moving_history_or_the_selection(cx: &mut TestAppCo
         window.render_frame(cx);
         window.render_frame(cx);
         assert_eq!(window.find(row.clone()).selected(), Some(true));
-        window.click(proofread::identity::commit_row(&commit_id(3)), cx);
+        window.click(history_identity::commit_row(&commit_id(3)), cx);
         window.render_frame(cx);
         window.click(row.clone(), cx);
         window.render_frame(cx);

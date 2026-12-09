@@ -9,14 +9,6 @@
 use gpui_kit::ElementId;
 use proofread_review::{ComparisonId, FileId, GroupId};
 
-// The history pane's identities are its own. This re-export is temporary, so
-// the integration tests keep compiling while they still name the ids through
-// this module; it goes once those tests name the history pane's crate.
-pub use proofread_ui_repositories::identity::{
-    commit_row, graph_cell, ref_chip, review_context, review_group, review_title, row_meta,
-    row_subject,
-};
-
 /// The identity of the file-list row for one changed file.
 ///
 /// The file's own identity, never its position, so the row keeps its selection

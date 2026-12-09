@@ -7,6 +7,7 @@
 //! their durable state is compared before and after the workflow.
 
 use crate::support;
+use proofread_ui_repositories::identity as history_identity;
 
 use std::path::{Path, PathBuf};
 
@@ -728,7 +729,7 @@ fn a_merge_offers_every_parent_and_starts_with_the_first(cx: &mut TestAppContext
         // an enabled parent control there would claim a choice that does not
         // exist.
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&merged.docs_side)),
+            history_identity::commit_row(&proofread_git_comparison(&merged.docs_side)),
             cx,
         );
     })
@@ -756,7 +757,7 @@ fn a_merge_offers_every_parent_and_starts_with_the_first(cx: &mut TestAppContext
             "a single-parent commit has no parent choices"
         );
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&merged.root)),
+            history_identity::commit_row(&proofread_git_comparison(&merged.root)),
             cx,
         );
     })
@@ -1017,7 +1018,7 @@ fn the_parent_can_be_chosen_by_keyboard(cx: &mut TestAppContext) {
         // A single-parent commit ignores the same command: there is no second
         // baseline to move to, and the target must not change.
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&merged.docs_side)),
+            history_identity::commit_row(&proofread_git_comparison(&merged.docs_side)),
             cx,
         );
     })
@@ -1306,7 +1307,7 @@ fn every_parent_choice_is_reachable_at_the_minimum_window_and_zoom(cx: &mut Test
         )
     };
     cx.update_window(handle, |_, window, cx| {
-        window.click(proofread::identity::commit_row(&row), cx);
+        window.click(history_identity::commit_row(&row), cx);
     })
     .expect("select the merge");
     settle_until(cx, handle, |window, _| {
@@ -1638,7 +1639,7 @@ fn a_commit_that_disappeared_reports_in_the_comparison_region(cx: &mut TestAppCo
     fixture.remove_loose_object(root);
     cx.update_window(handle, |_, window, cx| {
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&root)),
+            history_identity::commit_row(&proofread_git_comparison(&root)),
             cx,
         );
     })
@@ -1897,7 +1898,7 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
         // Both commits are listed newest first, from their own metadata.
         assert!(
             window
-                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                .find(history_identity::commit_row(&proofread_git_comparison(
                     &head
                 )))
                 .label()
@@ -1907,7 +1908,7 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
         );
         assert!(
             window
-                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                .find(history_identity::commit_row(&proofread_git_comparison(
                     &second
                 )))
                 .label()
@@ -1921,7 +1922,7 @@ fn opening_a_repository_lists_its_commits_and_shows_the_selected_commit(cx: &mut
         // Opening selects the newest commit and shows its real content.
         assert_eq!(
             window
-                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                .find(history_identity::commit_row(&proofread_git_comparison(
                     &head
                 )))
                 .selected(),
@@ -2107,11 +2108,11 @@ fn rapid_selection_shows_only_the_current_commit(cx: &mut TestAppContext) {
     // preparation can be applied.
     cx.update_window(handle, |_, window, cx| {
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&root)),
+            history_identity::commit_row(&proofread_git_comparison(&root)),
             cx,
         );
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&commits.second)),
+            history_identity::commit_row(&proofread_git_comparison(&commits.second)),
             cx,
         );
     })
@@ -2128,7 +2129,7 @@ fn rapid_selection_shows_only_the_current_commit(cx: &mut TestAppContext) {
         // review.
         assert_eq!(
             window
-                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                .find(history_identity::commit_row(&proofread_git_comparison(
                     &commits.second
                 )))
                 .selected(),
@@ -2229,7 +2230,7 @@ fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppC
         );
         assert!(
             window
-                .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+                .try_find(history_identity::commit_row(&proofread_git_comparison(
                     &root
                 )))
                 .is_none(),
@@ -2257,13 +2258,13 @@ fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppC
         window.press("end", cx);
         window.render_frame(cx);
         window
-            .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+            .try_find(history_identity::commit_row(&proofread_git_comparison(
                 &root,
             )))
             .is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
+        let row = window.find(history_identity::commit_row(&proofread_git_comparison(
             &root,
         )));
         assert!(
@@ -2410,7 +2411,7 @@ fn metadata_lines_stay_readable_for_normal_and_root_commits(cx: &mut TestAppCont
     // The root commit's target names the empty tree, and must stay readable too.
     cx.update_window(handle, |_, window, cx| {
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&commits.root)),
+            history_identity::commit_row(&proofread_git_comparison(&commits.root)),
             cx,
         );
     })
@@ -2529,7 +2530,7 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
         // parents: the graph is the rows, not a picture beside a linear list.
         assert_eq!(
             window
-                .find(proofread::identity::graph_cell(&proofread_git_comparison(
+                .find(history_identity::graph_cell(&proofread_git_comparison(
                     &merge
                 )))
                 .label(),
@@ -2539,7 +2540,7 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
         // a lane rather than being folded into the checked-out branch.
         assert_eq!(
             window
-                .find(proofread::identity::graph_cell(&proofread_git_comparison(
+                .find(history_identity::graph_cell(&proofread_git_comparison(
                     &released
                 )))
                 .label(),
@@ -2550,7 +2551,7 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
         // not step right to meet them.
         assert_eq!(
             window
-                .find(proofread::identity::graph_cell(&proofread_git_comparison(
+                .find(history_identity::graph_cell(&proofread_git_comparison(
                     &root
                 )))
                 .label(),
@@ -2561,7 +2562,7 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
         // branch and the remote-tracking ref are different labels.
         assert_eq!(
             window
-                .find(proofread::identity::ref_chip(
+                .find(history_identity::ref_chip(
                     &proofread_git_comparison(&merge),
                     "refs/heads/main"
                 ))
@@ -2570,7 +2571,7 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
         );
         assert_eq!(
             window
-                .find(proofread::identity::ref_chip(
+                .find(history_identity::ref_chip(
                     &proofread_git_comparison(&topic),
                     "refs/heads/topic"
                 ))
@@ -2579,7 +2580,7 @@ fn the_graph_shows_merges_branches_and_cached_remote_refs(cx: &mut TestAppContex
         );
         assert_eq!(
             window
-                .find(proofread::identity::ref_chip(
+                .find(history_identity::ref_chip(
                     &proofread_git_comparison(&released),
                     "refs/remotes/origin/release"
                 ))
@@ -2622,7 +2623,7 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window
-                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                .find(history_identity::commit_row(&proofread_git_comparison(
                     &merge
                 )))
                 .selected(),
@@ -2720,7 +2721,7 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
     cx.update_window(handle, |_, window, _| {
         assert!(
             window
-                .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+                .try_find(history_identity::commit_row(&proofread_git_comparison(
                     &root
                 )))
                 .is_none(),
@@ -2734,7 +2735,7 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
         // on the checked-out branch's tip, which is where ref-tip navigation
         // starts from.
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&fixture.head())),
+            history_identity::commit_row(&proofread_git_comparison(&fixture.head())),
             cx,
         );
         window.press("ctrl-down", cx);
@@ -2746,7 +2747,7 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
     cx.update_window(handle, |_, window, _| {
         assert!(support::is_inspecting(window, "refs/remotes/origin/legacy"));
         // The commit that was navigated to is revealed, not just selected.
-        let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
+        let row = window.find(history_identity::commit_row(&proofread_git_comparison(
             &root,
         )));
         assert_eq!(row.selected(), Some(true));
@@ -2758,7 +2759,7 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
         // continues the line that entered the first page.
         assert_eq!(
             window
-                .find(proofread::identity::graph_cell(&proofread_git_comparison(
+                .find(history_identity::graph_cell(&proofread_git_comparison(
                     &root
                 )))
                 .label(),
@@ -2822,9 +2823,7 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
         for oid in [&page_end, &oldest] {
             assert!(
                 window
-                    .try_find(proofread::identity::commit_row(&proofread_git_comparison(
-                        oid
-                    )))
+                    .try_find(history_identity::commit_row(&proofread_git_comparison(oid)))
                     .is_none(),
                 "a row below the viewport is not rendered"
             );
@@ -2840,13 +2839,13 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
     .expect("select the last commit of the page");
     settle_until(cx, handle, |window, _| {
         window
-            .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+            .try_find(history_identity::commit_row(&proofread_git_comparison(
                 &page_end,
             )))
             .is_some()
     });
     cx.update_window(handle, |_, window, _| {
-        let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
+        let row = window.find(history_identity::commit_row(&proofread_git_comparison(
             &page_end,
         )));
         assert!(
@@ -2861,7 +2860,7 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
         // topology stays attached to this commit rather than to a position.
         assert_eq!(
             window
-                .find(proofread::identity::graph_cell(&proofread_git_comparison(
+                .find(history_identity::graph_cell(&proofread_git_comparison(
                     &page_end
                 )))
                 .label(),
@@ -2910,7 +2909,7 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
         // The remote twin of the local branch is drawn inside its pill.
         assert_eq!(
             window
-                .find(proofread::identity::ref_chip(
+                .find(history_identity::ref_chip(
                     &proofread_git_comparison(&head),
                     "refs/heads/main"
                 ))
@@ -2919,7 +2918,7 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
         );
         assert!(
             window
-                .try_find(proofread::identity::ref_chip(
+                .try_find(history_identity::ref_chip(
                     &proofread_git_comparison(&head),
                     "refs/remotes/origin/main"
                 ))
@@ -2967,7 +2966,7 @@ fn assert_subject_spine(
             .iter()
             .map(|oid| {
                 window
-                    .find(proofread::identity::row_subject(&proofread_git_comparison(
+                    .find(history_identity::row_subject(&proofread_git_comparison(
                         oid,
                     )))
                     .bounds()
@@ -3058,7 +3057,7 @@ fn an_orphaned_head_still_shows_the_history_its_other_refs_reach(cx: &mut TestAp
         );
         assert!(
             window
-                .find(proofread::identity::commit_row(&proofread_git_comparison(
+                .find(history_identity::commit_row(&proofread_git_comparison(
                     &newest
                 )))
                 .label()
@@ -3071,7 +3070,7 @@ fn an_orphaned_head_still_shows_the_history_its_other_refs_reach(cx: &mut TestAp
         // so they are one pill, and both names are in it.
         assert_eq!(
             window
-                .find(proofread::identity::ref_chip(
+                .find(history_identity::ref_chip(
                     &proofread_git_comparison(&newest),
                     "refs/heads/main"
                 ))
@@ -3080,7 +3079,7 @@ fn an_orphaned_head_still_shows_the_history_its_other_refs_reach(cx: &mut TestAp
         );
         assert!(
             window
-                .try_find(proofread::identity::commit_row(&proofread_git_comparison(
+                .try_find(history_identity::commit_row(&proofread_git_comparison(
                     &root
                 )))
                 .is_some(),
@@ -3128,12 +3127,12 @@ fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
         .id();
     cx.update_window(handle, |_, window, cx| {
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&newest)),
+            history_identity::commit_row(&proofread_git_comparison(&newest)),
             cx,
         );
         window.press("ctrl-down", cx);
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&chosen)),
+            history_identity::commit_row(&proofread_git_comparison(&chosen)),
             cx,
         );
     })
@@ -3147,7 +3146,7 @@ fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
     });
 
     cx.update_window(handle, |_, window, _| {
-        let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
+        let row = window.find(history_identity::commit_row(&proofread_git_comparison(
             &chosen,
         )));
         assert_eq!(
@@ -3578,7 +3577,7 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
     // The older commit has a comparison of its own; it starts at its own first
     // file instead of inheriting the newest commit's second file.
     cx.update_window(handle, |_, window, cx| {
-        window.click(proofread::identity::commit_row(&root), cx);
+        window.click(history_identity::commit_row(&root), cx);
     })
     .expect("select the older commit");
     settle_until(cx, handle, |window, _| {
@@ -3598,7 +3597,7 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
     // Coming back restores the file AND the change: a position is not merely
     // "the second file", which a changed comparison could name differently.
     cx.update_window(handle, |_, window, cx| {
-        window.click(proofread::identity::commit_row(&head), cx);
+        window.click(history_identity::commit_row(&head), cx);
     })
     .expect("return to the newest commit");
     settle_until(cx, handle, |window, _| {
@@ -3622,7 +3621,7 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
         // Choosing the commit already on screen is not a navigation step: it
         // must not restart the read, so the region never shows a preparation
         // and the reviewer's file and change are still there.
-        window.click(proofread::identity::commit_row(&head), cx);
+        window.click(history_identity::commit_row(&head), cx);
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(
@@ -3646,7 +3645,7 @@ fn a_comparison_is_revisited_at_the_file_and_change_it_was_left_on(cx: &mut Test
 
     // And its own remembered position still survives the repetition.
     cx.update_window(handle, |_, window, cx| {
-        window.click(proofread::identity::commit_row(&root), cx);
+        window.click(history_identity::commit_row(&root), cx);
     })
     .expect("back to the older commit");
     settle_until(cx, handle, |window, _| {
@@ -3803,9 +3802,7 @@ fn leaving_the_review_forgets_the_places_it_remembered(cx: &mut TestAppContext) 
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
-            window
-                .find(proofread::identity::commit_row(&head))
-                .selected(),
+            window.find(history_identity::commit_row(&head)).selected(),
             Some(true),
             "the repository reopens at the commit its history starts from"
         );
@@ -3842,7 +3839,7 @@ fn aged_fixture(ages: &[i64]) -> (Fixture, Vec<git2::Oid>) {
 
 fn open_at_now(cx: &mut TestAppContext, fixture: &Fixture, rows: usize) -> AnyWindowHandle {
     let handle = open_proofread(cx);
-    cx.update(|cx| cx.set_global(proofread::Clock::fixed(NOW)));
+    cx.update(|cx| cx.set_global(proofread_clock::Clock::fixed(NOW)));
     cx.update_window(handle, |_, window, cx| {
         open_repository(window, cx, fixture.path());
     })
@@ -3869,7 +3866,7 @@ fn a_commit_row_reads_its_author_and_age_on_a_second_line(cx: &mut TestAppContex
         for (oid, age) in commits.iter().rev().zip(expected) {
             let id = proofread_git_comparison(oid);
             assert_eq!(
-                window.find(proofread::identity::row_meta(&id)).label(),
+                window.find(history_identity::row_meta(&id)).label(),
                 Some(format!("Ada Lovelace · {age}").as_str()),
             );
         }
@@ -3883,7 +3880,7 @@ fn a_commit_rows_full_id_and_date_are_in_its_name_without_opening_it(cx: &mut Te
     let handle = open_at_now(cx, &fixture, 2);
     let older = commits[0].to_string();
     cx.update_window(handle, |_, window, _| {
-        let row = window.find(proofread::identity::commit_row(&proofread_git_comparison(
+        let row = window.find(history_identity::commit_row(&proofread_git_comparison(
             &commits[0],
         )));
         let name = row.label().expect("the row has an accessible name");
@@ -3908,17 +3905,17 @@ fn a_long_reference_name_is_cut_and_never_pushes_the_rest_off_the_row(cx: &mut T
     let handle = open_at_now(cx, &fixture, 2);
     cx.update_window(handle, |_, window, _| {
         let id = proofread_git_comparison(&commits[1]);
-        let row = window.find(proofread::identity::commit_row(&id)).bounds();
-        let meta = window.find(proofread::identity::row_meta(&id)).bounds();
+        let row = window.find(history_identity::commit_row(&id)).bounds();
+        let meta = window.find(history_identity::row_meta(&id)).bounds();
         let chip = window
-            .find(proofread::identity::ref_chip(
+            .find(history_identity::ref_chip(
                 &id,
                 &format!("refs/heads/{long}"),
             ))
             .bounds();
         assert_eq!(
             window
-                .find(proofread::identity::ref_chip(
+                .find(history_identity::ref_chip(
                     &id,
                     &format!("refs/heads/{long}")
                 ))
@@ -3958,7 +3955,7 @@ fn a_tag_is_named_as_a_tag_and_the_checked_out_branch_says_so(cx: &mut TestAppCo
         let newer = proofread_git_comparison(&commits[1]);
         let label = |id: &proofread_review::ComparisonId, name: &str| {
             window
-                .find(proofread::identity::ref_chip(id, name))
+                .find(history_identity::ref_chip(id, name))
                 .label()
                 .map(str::to_owned)
         };
@@ -3982,12 +3979,10 @@ fn a_tag_is_named_as_a_tag_and_the_checked_out_branch_says_so(cx: &mut TestAppCo
             Some("main · checked out"),
             "the branch the checkout stands on is named as such"
         );
-        let row = window
-            .find(proofread::identity::commit_row(&older))
-            .bounds();
-        let meta = window.find(proofread::identity::row_meta(&older)).bounds();
+        let row = window.find(history_identity::commit_row(&older)).bounds();
+        let meta = window.find(history_identity::row_meta(&older)).bounds();
         let branch = window
-            .find(proofread::identity::ref_chip(&older, "refs/heads/topic"))
+            .find(history_identity::ref_chip(&older, "refs/heads/topic"))
             .bounds();
         assert!(
             (branch.center().y - meta.center().y).abs() < px(2.),
@@ -4011,7 +4006,7 @@ fn many_tags_on_one_commit_are_one_pill_with_their_count(cx: &mut TestAppContext
     let handle = open_at_now(cx, &fixture, 2);
     cx.update_window(handle, |_, window, _| {
         let id = proofread_git_comparison(&commits[1]);
-        let pill = window.find(proofread::identity::ref_chip(&id, "refs/tags/"));
+        let pill = window.find(history_identity::ref_chip(&id, "refs/tags/"));
         let name = pill.label().expect("the tag pill has a name").to_owned();
         assert!(
             name.starts_with("43 tags: unit-00/v0.2.0, unit-01/v0.2.0"),
@@ -4019,15 +4014,12 @@ fn many_tags_on_one_commit_are_one_pill_with_their_count(cx: &mut TestAppContext
         );
         assert!(
             window
-                .try_find(proofread::identity::ref_chip(
-                    &id,
-                    "refs/tags/unit-00/v0.2.0"
-                ))
+                .try_find(history_identity::ref_chip(&id, "refs/tags/unit-00/v0.2.0"))
                 .is_none(),
             "no tag is a pill of its own beside the count"
         );
         let checked_out = window
-            .find(proofread::identity::ref_chip(&id, "refs/heads/main"))
+            .find(history_identity::ref_chip(&id, "refs/heads/main"))
             .bounds();
         let tags = pill.bounds();
         assert!(
@@ -4090,7 +4082,7 @@ fn the_commit_header_copies_the_full_id_and_says_it_was_copied(cx: &mut TestAppC
     // Choosing another commit forgets that anything was copied.
     cx.update_window(handle, |_, window, cx| {
         window.click(
-            proofread::identity::commit_row(&proofread_git_comparison(&commits.second)),
+            history_identity::commit_row(&proofread_git_comparison(&commits.second)),
             cx,
         );
     })
@@ -4142,7 +4134,7 @@ fn the_bar_under_the_header_counts_the_files_and_the_lines_added_and_removed(
     ] {
         cx.update_window(handle, |_, window, cx| {
             window.click(
-                proofread::identity::commit_row(&proofread_git_comparison(commit)),
+                history_identity::commit_row(&proofread_git_comparison(commit)),
                 cx,
             );
         })

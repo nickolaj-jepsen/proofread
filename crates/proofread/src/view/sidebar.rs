@@ -206,7 +206,7 @@ impl Proofread {
         if reviews.is_empty() {
             return Vec::new();
         }
-        let now = crate::clock::Clock::now(cx);
+        let now = proofread_clock::Clock::now(cx);
         let mut entries = vec![Entry::Heading("Reviews in progress")];
         entries.extend(reviews.into_iter().map(|review| {
             Entry::Row(Row {
@@ -443,7 +443,7 @@ impl Proofread {
                             .px_3()
                             .pt_3()
                             .pb_1()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .font_medium()
                             .text_color(theme.muted_foreground)
                             .child(div().child(title))
@@ -472,7 +472,7 @@ impl Proofread {
                         .aria_label(text.clone())
                         .px_3()
                         .py_1()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(text),
                 ),
@@ -598,7 +598,7 @@ impl Proofread {
                     .role(Role::Status)
                     .test_support()
                     .aria_label(text.clone())
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(text),
             )
@@ -656,7 +656,7 @@ impl Proofread {
             .when(two_lines, |this| this.min_h_7().py_1())
             .rounded(theme.radius)
             .border_1()
-            .border_color(crate::theme::focus_outline(is_cursor, theme))
+            .border_color(proofread_theme::focus_outline(is_cursor, theme))
             .when(row.indent, |this| this.pl_6())
             .text_color(theme.foreground)
             .when(selected, |this| this.bg(theme.list_active))
@@ -692,7 +692,7 @@ impl Proofread {
                         this.child(
                             div()
                                 .min_w_0()
-                                .text_size(crate::theme::SMALL)
+                                .text_size(proofread_theme::SMALL)
                                 .text_color(if retry_id.is_some() {
                                     theme.danger
                                 } else {
@@ -722,7 +722,7 @@ impl Proofread {
                         .flex_shrink_0()
                         .max_w_24()
                         .truncate()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(detail),
                 )

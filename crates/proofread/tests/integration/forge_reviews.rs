@@ -10,6 +10,7 @@
 //! visible review without rebuilding the host.
 
 use crate::support;
+use proofread_ui_repositories::identity as history_identity;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -133,7 +134,7 @@ fn open(
 }
 
 fn row(id: &str) -> gpui_kit::ElementId {
-    proofread::identity::commit_row(&ComparisonId::new(id))
+    history_identity::commit_row(&ComparisonId::new(id))
 }
 
 fn open_sample(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
@@ -270,7 +271,7 @@ fn selecting_the_fixture_forge_source_lists_the_reviews_and_comparisons_it_suppl
         assert!(window.try_find("proofread-sample-notice").is_none());
 
         // Each review states its own identity, title, and context.
-        let review = window.find(proofread::identity::review_group(REVIEW_12));
+        let review = window.find(history_identity::review_group(REVIEW_12));
         assert_eq!(review.role(), Some(Role::Group));
         assert!(review.visible());
         let label = review.label().unwrap_or_default().to_string();
@@ -283,13 +284,13 @@ fn selecting_the_fixture_forge_source_lists_the_reviews_and_comparisons_it_suppl
         );
         assert_eq!(
             window
-                .find(proofread::identity::review_title(REVIEW_12))
+                .find(history_identity::review_title(REVIEW_12))
                 .label(),
             Some("Add the forge review fixture")
         );
         assert!(
             window
-                .find(proofread::identity::review_context(REVIEW_13))
+                .find(history_identity::review_context(REVIEW_13))
                 .label()
                 .unwrap_or_default()
                 .contains("octo/proofread#13")
@@ -618,7 +619,7 @@ fn changing_the_plugin_fixture_data_changes_the_visible_review_on_the_same_host(
         );
         assert!(
             window
-                .find(proofread::identity::review_group(REVIEW_12))
+                .find(history_identity::review_group(REVIEW_12))
                 .label()
                 .unwrap_or_default()
                 .contains("Add the renamed forge review fixture"),
@@ -925,7 +926,7 @@ fn assert_minimum_forge_surfaces(cx: &mut TestAppContext, handle: AnyWindowHandl
         assert!(window.find(row(COMPARISON_V1)).visible());
         assert!(
             window
-                .find(proofread::identity::review_group(REVIEW_12))
+                .find(history_identity::review_group(REVIEW_12))
                 .visible(),
             "a review's identity and context stay visible"
         );

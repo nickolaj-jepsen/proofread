@@ -12,10 +12,6 @@
 use proofread_review::{ComparisonId, FindingId};
 
 use crate::findings::ReviewScope;
-// Temporary re-export: an action's name as the reviewer reads it moved to
-// `proofread-ui-findings` with the card's menu; callers still name
-// `crate::actions::provided` until the re-exports are contracted.
-pub(crate) use proofread_ui_findings::words::provided;
 
 /// What an invocation was made on, as it was when the reviewer pressed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,10 +212,6 @@ mod tests {
     #[test]
     fn the_words_name_the_action_and_its_plugin_and_say_nothing_changed() {
         let pending = pending();
-        assert_eq!(
-            provided("Mark as nit", "Example review tools"),
-            "Mark as nit · from Example review tools (plugin)"
-        );
         for words in [
             dropped(&pending, "the finding was removed"),
             failed(&pending, "it broke"),

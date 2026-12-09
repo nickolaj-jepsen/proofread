@@ -427,7 +427,7 @@ impl Proofread {
                     .test_support()
                     .aria_label(full)
                     .min_w_0()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(div().whitespace_normal().child(text))
                     .when_some(detail_line, |this, line| {
@@ -443,7 +443,7 @@ impl Proofread {
                     .test_support()
                     .aria_label(note.clone())
                     .min_w_0()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.warning)
                     .child(div().whitespace_normal().child(note)),
             );

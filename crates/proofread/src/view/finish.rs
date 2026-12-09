@@ -36,7 +36,9 @@
 //! None of this touches coverage: a finding, a summary and a verdict mark no
 //! file.
 
-use crate::words::{plural, short_revision};
+use crate::words::plural;
+use proofread_review::short_revision;
+use proofread_ui_findings::words as finding_words;
 use std::cell::Cell;
 use std::time::Duration;
 
@@ -63,10 +65,10 @@ use proofread_review::{
 };
 
 use super::*;
-use crate::clock::describe_time;
 use crate::findings::ReviewScope;
-use crate::keys::{bound_key, key_cap, key_text};
 use crate::publications::Outcome;
+use proofread_clock::describe_time;
+use proofread_keys::{bound_key, key_cap, key_text};
 
 /// How long the summary must stay still before the request is prepared again.
 pub(crate) const SUMMARY_PAUSE: Duration = Duration::from_millis(700);
@@ -565,8 +567,8 @@ impl Proofread {
             return Some(format!(
                 "A finding or a reply is still open. Save it ({}), or close it ({} \
                      keeps what you typed), then finish the review.",
-                crate::keys::save_text(cx),
-                crate::keys::escape_text(cx)
+                proofread_keys::save_text(cx),
+                proofread_keys::escape_text(cx)
             ));
         }
         match self.stage(cx) {
@@ -913,7 +915,7 @@ impl Proofread {
                 .flatten();
             let row = |ticked| Row {
                 id: id.clone(),
-                place: crate::findings::place(finding),
+                place: finding_words::place(finding),
                 text: finding.text().to_owned(),
                 ticked,
                 warning: warning.clone(),
@@ -1104,7 +1106,7 @@ impl Proofread {
                                 .test_support()
                                 .aria_label("Finish review")
                                 .flex_1()
-                                .text_size(crate::theme::TITLE)
+                                .text_size(proofread_theme::TITLE)
                                 .font_semibold()
                                 .child("Finish review"),
                         )
@@ -1157,7 +1159,7 @@ impl Proofread {
                         .pb_2()
                         .min_w_0()
                         .whitespace_normal()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(why.clone())
                 }))
@@ -1258,7 +1260,7 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(if alert {
                     theme.danger
                 } else {
@@ -1322,7 +1324,7 @@ impl Proofread {
         if !uncertain.is_empty() {
             let attempts: Vec<String> = uncertain
                 .iter()
-                .map(|record| crate::clock::describe_time(record.attempted_at))
+                .map(|record| proofread_clock::describe_time(record.attempted_at))
                 .collect();
             body.push(
                 note(
@@ -1349,7 +1351,7 @@ impl Proofread {
                     .role(Role::Alert)
                     .test_support()
                     .aria_label(narrowed.clone())
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.warning)
                     .min_w_0()
                     .whitespace_normal()
@@ -1476,7 +1478,7 @@ impl Proofread {
                 .child("Summary")
                 .child(
                     div()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .font_normal()
                         .text_color(theme.muted_foreground)
                         .child("optional when findings are ticked"),
@@ -1661,7 +1663,7 @@ impl Proofread {
                     .bg(theme.muted)
                     .px_2()
                     .py_1()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .child(raw)
                     .into_any_element(),
             );
@@ -1877,7 +1879,7 @@ impl Proofread {
                     .flex_1()
                     .child(
                         div()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .font_medium()
                             .text_color(theme.muted_foreground)
                             .child(row.place.clone()),
@@ -1896,7 +1898,7 @@ impl Proofread {
                             ))
                             .min_w_0()
                             .whitespace_normal()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .text_color(theme.warning)
                             .child(note.to_owned())
                     })),

@@ -2,13 +2,13 @@
 //!
 //! The diff component can only extend its own selection one way and cannot step
 //! onto a removed line or into the next file, so Proofread steps through its own
-//! list of a file's lines ([`crate::lines`]) and hands the diff the line it
+//! list of a file's lines ([`proofread_ui_reader::lines`]) and hands the diff the line it
 //! chose. The view scrolls only when the chosen line is not on screen: the line
 //! carries a marker that reports whether it was painted, and the step that left
 //! it off screen brings it to the top.
 
 use super::*;
-use crate::lines::{self, Spot};
+use proofread_ui_reader::lines::{self, Spot};
 
 /// The identity of the marker on the end of the selection.
 pub(super) const CURSOR: &str = "proofread-cursor";

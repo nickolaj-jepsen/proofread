@@ -57,7 +57,7 @@ impl Proofread {
             .min_w_0()
             .flex_shrink_1()
             .truncate()
-            .text_size(crate::theme::TITLE)
+            .text_size(proofread_theme::TITLE)
             .font_semibold()
             .text_color(theme.foreground)
             .child(title);
@@ -65,7 +65,7 @@ impl Proofread {
             .flex_shrink_0()
             .rounded(theme.radius)
             .border_2()
-            .border_color(crate::theme::focus_outline(focused, theme))
+            .border_color(proofread_theme::focus_outline(focused, theme))
             .child(
                 // While a composer or the panel is open, its button is the
                 // screen's one primary.
@@ -220,7 +220,7 @@ pub(super) fn forge_header_identity(
                 .test_support()
                 .flex_shrink_0()
                 .aria_label(number.clone())
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(muted)
                 .child(number)
                 .into_any_element(),
@@ -241,7 +241,7 @@ pub(super) fn forge_header_identity(
                 .flex_shrink_0()
                 .items_center()
                 .gap_1()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(muted)
                 .child(chip(feature.name()))
                 .child("into")
@@ -264,7 +264,7 @@ pub(super) fn forge_header_identity(
                 })
                 .flex()
                 .gap_1()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(muted)
                 .child("at")
                 .child(
@@ -293,7 +293,7 @@ pub(super) fn forge_review_details(
             .aria_label(full)
             .min_w_0()
             .whitespace_normal()
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .text_color(theme.muted_foreground)
             .child(shown)
     };

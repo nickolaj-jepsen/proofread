@@ -402,7 +402,7 @@ impl Proofread {
                 .aria_label(text.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(muted)
                 .child(text)
         };
@@ -434,7 +434,7 @@ impl Proofread {
                     )
                     .min_w_0()
                     .whitespace_normal()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(muted)
                     .child(
                         "An analyzer is a plugin you trust with this review. It runs in the \
@@ -511,7 +511,7 @@ impl Proofread {
                             .child(div().text_base().child(analyzer.title().to_owned()))
                             .child(
                                 div()
-                                    .text_size(crate::theme::SMALL)
+                                    .text_size(proofread_theme::SMALL)
                                     .text_color(muted)
                                     .child(from),
                             ),

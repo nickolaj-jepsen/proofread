@@ -18,8 +18,10 @@ use gpui_kit::{FocusHandle, ScrollHandle};
 use proofread_review::{ComposerPlace, Finding, FindingId, FindingTarget, Shown};
 
 use super::*;
-use crate::finding_card;
-use crate::findings::{self, Stand};
+use crate::findings;
+use proofread_ui_findings::finding_card;
+use proofread_ui_findings::finding_card::Stand;
+use proofread_ui_findings::words as finding_words;
 
 /// What the Findings tab keeps for the review on screen: which finding is
 /// chosen, and what the list needs to follow the keyboard.
@@ -101,7 +103,7 @@ impl Row {
                 ComposerPlace::Change => "change".to_owned(),
                 ComposerPlace::File { path } => format!("file:{path}"),
                 ComposerPlace::Line { path, side, line } => {
-                    format!("line:{path}:{}:{line}", findings::side_word(*side))
+                    format!("line:{path}:{}:{line}", finding_words::side_word(*side))
                 }
                 ComposerPlace::Finding(id) => id.as_str().to_owned(),
             },
@@ -443,7 +445,7 @@ impl Proofread {
                     .aria_label(EMPTY)
                     .px_3()
                     .py_2()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .whitespace_normal()
                     .child(EMPTY),
@@ -549,7 +551,7 @@ impl Proofread {
     }
 
     /// The foot of the tab: how the draft stands, and the key that steps on.
-    fn findings_foot(&self, stands: &findings::Stands, cx: &mut Context<Self>) -> AnyElement {
+    fn findings_foot(&self, stands: &finding_card::Stands, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (mut not_sent, mut sent, mut unconfirmed) = (0, 0, 0);
         for stand in stands.values() {
@@ -585,7 +587,7 @@ impl Proofread {
             .py_1()
             .border_t_1()
             .border_color(theme.border)
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .text_color(theme.muted_foreground)
             .child(
                 div()
@@ -604,7 +606,7 @@ impl Proofread {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .children(crate::keys::key_cap(&crate::ShowNextFinding, cx))
+                    .children(proofread_keys::key_cap(&crate::ShowNextFinding, cx))
                     .child("next finding"),
             )
             .into_any_element()
@@ -614,7 +616,7 @@ impl Proofread {
     fn finding_row(
         &self,
         row: &Row,
-        stands: &findings::Stands,
+        stands: &finding_card::Stands,
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -645,14 +647,14 @@ impl Proofread {
                 for note in &stand.notes {
                     label.push_str(&format!(". {note}"));
                 }
-                if let Some(note) = findings::edited_note(finding) {
+                if let Some(note) = finding_words::edited_note(finding) {
                     label.push_str(&format!(". {note}"));
                 }
                 let chosen = self.review.column.findings.chosen.as_ref() == Some(&id);
                 let unmatched = finding.is_unmatched();
                 // What it was written against, and what an update did to it.
                 label.push_str(&format!(". {}", findings::written_against(finding)));
-                if let Some(note) = findings::update_note(finding) {
+                if let Some(note) = finding_words::update_note(finding) {
                     label.push_str(&format!(". {note}"));
                 }
                 (
@@ -726,7 +728,7 @@ impl Proofread {
             .gap_0p5()
             .px_3()
             .py_1()
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .hover(|style| style.bg(theme.list_hover))
             .on_click(go)
             .child(
@@ -785,7 +787,7 @@ impl Proofread {
         let can_place = matches!(finding.target(), FindingTarget::Line(..));
         let can_keep = !finding.is_kept_unmatched();
         let mut notes = vec![findings::written_against(finding)];
-        notes.extend(findings::update_note(finding));
+        notes.extend(finding_words::update_note(finding));
         let button = |kind: &str| {
             gpui_kit::ElementId::Name(format!("proofread-findings-{kind}/{}", id.as_str()).into())
         };
@@ -795,7 +797,7 @@ impl Proofread {
             .gap_1()
             .px_3()
             .pb_1()
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .children(notes.into_iter().enumerate().map(|(at, note)| {
                 div()
                     .id(gpui_kit::ElementId::Name(

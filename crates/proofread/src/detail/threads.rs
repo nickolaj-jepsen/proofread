@@ -9,8 +9,8 @@
 //! tab lists it and draws its card there.
 
 use super::*;
-use crate::clock::Clock;
-use crate::thread_card::{self, Card, Handlers};
+use proofread_clock::Clock;
+use proofread_ui_discussion::thread_card::{self, Card, Handlers};
 
 /// The identity of a thread's card in the diff.
 pub(super) fn card_id(id: &ThreadId) -> ElementId {

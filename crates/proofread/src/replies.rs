@@ -3,7 +3,7 @@
 //! were started and never confirmed.
 //!
 //! This is composition: it opens the review store for the review on screen.
-//! The thread card and its words in [`crate::discussion`] read only what this
+//! The thread card and its words in [`proofread_ui_discussion::discussion`] read only what this
 //! hands them.
 
 use std::collections::BTreeMap;

@@ -33,8 +33,8 @@ use proofread_review::ComparisonId;
 
 use crate::Proofread;
 use crate::detail::DetailPosition;
-use crate::history::{self, SelectHandler};
 use crate::identity;
+use proofread_ui_repositories::history::{self, SelectHandler};
 
 /// The history pane's title while a file's history is in scope.
 ///
@@ -290,7 +290,7 @@ pub(crate) fn body(
                                 .aria_label(scope.display().to_owned())
                                 .min_w_0()
                                 .truncate()
-                                .text_size(crate::theme::SMALL)
+                                .text_size(proofread_theme::SMALL)
                                 .font_medium()
                                 .text_color(theme.foreground)
                                 .child(scope.display().to_owned()),
@@ -318,7 +318,7 @@ pub(crate) fn body(
                         .aria_label(summary.clone())
                         .min_w_0()
                         .truncate()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(summary),
                 )
@@ -331,7 +331,7 @@ pub(crate) fn body(
                             .aria_label(bound.clone())
                             .min_w_0()
                             .whitespace_normal()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .text_color(theme.muted_foreground)
                             .child(bound),
                     )
@@ -345,7 +345,7 @@ pub(crate) fn body(
                             .aria_label(notice.clone())
                             .min_w_0()
                             .whitespace_normal()
-                            .text_size(crate::theme::SMALL)
+                            .text_size(proofread_theme::SMALL)
                             .text_color(theme.danger)
                             .child(notice),
                     )
@@ -370,7 +370,7 @@ pub(crate) fn body(
                 .min_h_0()
                 .gap_2()
                 .p_3()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .when_some(problem, |this, problem| {
                     this.child(
@@ -464,14 +464,14 @@ fn row(
                 .aria_label(entry.subject().to_owned())
                 .min_w_0()
                 .truncate()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .child(entry.subject().to_owned()),
         )
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(format!("{} · {transition}", entry.short_oid())),
         )

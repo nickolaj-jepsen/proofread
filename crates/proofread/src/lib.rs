@@ -9,7 +9,6 @@ mod analyzers;
 mod assets;
 mod branch;
 mod chosen;
-use proofread_clock as clock;
 mod close_guard;
 mod composer;
 mod coverage;
@@ -20,9 +19,6 @@ mod findings;
 mod follow;
 mod groups;
 pub mod identity;
-// Temporary re-export: the keys moved to `proofread-keys`; callers still name
-// `crate::keys` until the re-exports are contracted.
-use proofread_keys as keys;
 mod local_git;
 mod publications;
 mod replies;
@@ -32,26 +28,12 @@ mod review_source;
 mod revisions;
 mod runs;
 pub mod state;
-use proofread_theme as theme;
-use proofread_ui_repositories::{graph, history};
-// Temporary re-export: the thread card and its words moved to
-// `proofread-ui-discussion`; callers still name `crate::discussion` and
-// `crate::thread_card` until the re-exports are contracted.
-use proofread_ui_discussion::{discussion, thread_card};
-// Temporary re-export: a finding's card moved to `proofread-ui-findings`;
-// callers still name `crate::finding_card` until the re-exports are contracted.
-use proofread_ui_findings::finding_card;
-// Temporary re-export: the prepared comparison, its patch lines and the diff's
-// scroll moved to `proofread-ui-reader`; callers still name `crate::lines`,
-// `crate::presentation` and `crate::scroll` until the re-exports are contracted.
-use proofread_ui_reader::{lines, presentation, scroll};
 mod tools;
 #[cfg(test)]
 mod ui_sources;
 mod view;
 mod words;
 
-pub use clock::Clock;
 pub use proofread_extensions::ExtensionSources;
 // The reply's confirmation actions are declared beside the card that handles
 // them, in the window's `proofread` namespace; the window binds their keys.
@@ -345,7 +327,7 @@ pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     // Proofread's own light and dark themes, compact and neutral. The focus
     // ring is the text colour in both, so it contrasts with every surface.
-    theme::install(cx);
+    proofread_theme::install(cx);
     // The script runtime needs its base layer and style surface before a
     // plugin view can be instantiated.
     proofread_extensions::init(cx);
@@ -558,7 +540,7 @@ pub fn open_with_state(
 ) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
     let options = window_options(cx);
     gpui_kit::open_window(options, cx, |window, cx| {
-        theme::follow_system(window, cx);
+        proofread_theme::follow_system(window, cx);
         cx.new(|cx| Proofread::with_sources_and_state(sources, state, window, cx))
     })
 }

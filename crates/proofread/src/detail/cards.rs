@@ -7,7 +7,7 @@
 //! again. A finding on the whole change is the pinned strip's, not the diff's.
 
 use super::*;
-use crate::finding_card::{self, Frame};
+use proofread_ui_findings::finding_card::{self, Frame};
 
 /// What a finding's card focus handle is called in [`ReviewDetail::card_focus`],
 /// which thread cards share.

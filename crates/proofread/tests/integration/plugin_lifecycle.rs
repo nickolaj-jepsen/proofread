@@ -9,6 +9,7 @@
 //! supplied from the repository's fixture directory.
 
 use crate::support;
+use proofread_ui_repositories::identity as history_identity;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -217,7 +218,7 @@ fn open_commit(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, index: usi
         .comparison()
         .id()
         .clone();
-    window.click(proofread::identity::commit_row(&id), cx);
+    window.click(history_identity::commit_row(&id), cx);
     render(window, cx);
 }
 
@@ -238,7 +239,7 @@ fn select_tool(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
 
 /// A history row for one comparison identity.
 fn commit_row(id: &str) -> gpui_kit::ElementId {
-    proofread::identity::commit_row(&proofread_review::ComparisonId::new(id))
+    history_identity::commit_row(&proofread_review::ComparisonId::new(id))
 }
 
 /// The fixture's own `PRR1` record format, written here independently of the
@@ -834,7 +835,7 @@ fn work_that_began_before_the_unload_cannot_resurrect_plugin_data(cx: &mut TestA
             .clone();
         assert_eq!(
             window
-                .find(proofread::identity::commit_row(&selected))
+                .find(history_identity::commit_row(&selected))
                 .selected(),
             Some(true)
         );

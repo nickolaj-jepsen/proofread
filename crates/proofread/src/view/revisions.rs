@@ -20,8 +20,8 @@ use proofread_review::{BranchComparison, ComparisonContext, PinnedRevision};
 use super::*;
 use crate::detail::DetailPosition;
 use crate::local_git::LocalGitEvent;
-use crate::presentation::ComparisonPresentation;
 use crate::revisions::{Applied, Behind, Move, MoveKind, Origin, Progress, plan_update};
+use proofread_ui_reader::presentation::ComparisonPresentation;
 
 /// How often the workspace looks at the branches of the review on screen.
 ///
@@ -438,7 +438,7 @@ impl Proofread {
             .border_t_1()
             .border_color(theme.border)
             .bg(theme.muted)
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .text_color(theme.foreground)
             .child(
                 div()
@@ -526,7 +526,7 @@ impl Proofread {
             .border_1()
             .border_color(if alert { theme.danger } else { theme.border })
             .bg(theme.muted)
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .text_color(if alert {
                 theme.danger
             } else {
@@ -583,7 +583,7 @@ impl Proofread {
         if let Some(behind) = revisions.behind() {
             // A newer revision is a warning chip, as the boards draw it: the
             // review on screen is no longer the latest.
-            let look = crate::theme::look(cx);
+            let look = proofread_theme::look(cx);
             return Some(
                 Self::status_chip(
                     "proofread-revision-notice",

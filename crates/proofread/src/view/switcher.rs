@@ -15,9 +15,9 @@ use proofread_review::ReviewKey;
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::clock::{self, Clock};
 use crate::review_index;
 use crate::state::SavedSubject;
+use proofread_clock::Clock;
 use proofread_review_index::{Covered, KnownReview, ReviewIndex};
 
 /// The reviews this window knows work was done in, and which of them could not
@@ -83,7 +83,7 @@ impl ReviewEntry {
     /// What the row says after the name: why it cannot be opened, or how far
     /// the reviewer got and when they last touched it.
     pub(super) fn detail(&self, now: i64) -> String {
-        let age = clock::relative(now, self.known.touched);
+        let age = proofread_clock::relative(now, self.known.touched);
         match (&self.failure, &self.known.covered) {
             (Some(reason), _) => format!("could not be reopened: {reason} · {age}"),
             (None, Some(covered)) => format!("{} · {age}", covered.phrase),

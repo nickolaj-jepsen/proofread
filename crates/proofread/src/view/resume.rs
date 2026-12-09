@@ -15,7 +15,7 @@
 //! and the draft stays reachable. Resuming never reads a verdict into the
 //! draft and never changes or deletes it.
 
-use crate::words::short_revision;
+use proofread_review::short_revision;
 use std::path::PathBuf;
 
 use proofread_extensions::ForgeFailureKind;
@@ -612,7 +612,7 @@ impl Proofread {
                         .flex_shrink_0()
                         .px_3()
                         .py_2()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(text)
                         .into_any_element(),
@@ -666,7 +666,7 @@ impl Proofread {
                 .py_2()
                 .border_b_1()
                 .border_color(theme.border)
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.danger)
                 .child(div().min_w_0().whitespace_normal().child(text))
                 .child(buttons)

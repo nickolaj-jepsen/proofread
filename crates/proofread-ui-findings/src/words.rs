@@ -177,4 +177,12 @@ mod tests {
             "line 3 of src/lib.rs (modified side), not found in the updated review"
         );
     }
+
+    #[test]
+    fn an_action_is_named_with_its_plugin() {
+        assert_eq!(
+            provided("Mark as nit", "Example review tools"),
+            "Mark as nit · from Example review tools (plugin)"
+        );
+    }
 }
