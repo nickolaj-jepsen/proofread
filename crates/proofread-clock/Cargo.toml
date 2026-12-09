@@ -1,6 +1,6 @@
 [package]
 name = "proofread-clock"
-description = "Proofread's clock: the moment relative times are measured from, held as a global, and the words for how long ago."
+description = "Proofread's clock: the moment relative times are measured from, held as a global, the words for how long ago, and a recorded time or day in UTC."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

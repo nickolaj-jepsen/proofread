@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use super::finish::FinishDestination;
 use super::*;
-use crate::coverage::describe_time;
+use crate::clock::describe_time;
 use crate::publications::{
     By, Place, State, StateSymbol, SubmissionAttempt, state_symbol, state_words,
 };

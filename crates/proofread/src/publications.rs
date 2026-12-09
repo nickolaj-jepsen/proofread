@@ -87,7 +87,7 @@ impl Standing {
                 "Already sent to {} on {}. Sending it again posts a second copy; {} is not \
                  asked to deduplicate.",
                 record.provider_title,
-                crate::coverage::describe_time(record.at()),
+                crate::clock::describe_time(record.at()),
                 record.provider_title
             ));
         }
@@ -95,7 +95,7 @@ impl Standing {
             words.push(format!(
                 "An earlier attempt on {} to send it may have reached {}. Check the pull request \
                  ({}) first, and settle that attempt in the publication history.",
-                crate::coverage::describe_time(record.attempted_at),
+                crate::clock::describe_time(record.attempted_at),
                 record.provider_title,
                 record.address
             ));

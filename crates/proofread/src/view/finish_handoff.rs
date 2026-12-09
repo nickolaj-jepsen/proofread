@@ -45,7 +45,7 @@ use proofread_review::{
 
 use super::finish::{FinishDestination, FinishPanel, SUMMARY_PAUSE};
 use super::*;
-use crate::coverage::describe_time;
+use crate::clock::describe_time;
 
 /// The handoff side's two text fields: the outcome the reviewer types and the
 /// read-only preview of the document.

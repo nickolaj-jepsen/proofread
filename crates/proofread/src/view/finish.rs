@@ -63,7 +63,7 @@ use proofread_review::{
 };
 
 use super::*;
-use crate::coverage::describe_time;
+use crate::clock::describe_time;
 use crate::findings::ReviewScope;
 use crate::keys::{bound_key, key_cap, key_text};
 use crate::publications::Outcome;
@@ -1322,7 +1322,7 @@ impl Proofread {
         if !uncertain.is_empty() {
             let attempts: Vec<String> = uncertain
                 .iter()
-                .map(|record| crate::coverage::describe_time(record.attempted_at))
+                .map(|record| crate::clock::describe_time(record.attempted_at))
                 .collect();
             body.push(
                 note(

@@ -142,7 +142,7 @@ impl UnconfirmedReply {
         format!(
             "Sent, not confirmed: it may already be on {provider}. The send was started on \
              {}{account}: {}",
-            crate::coverage::describe_time(self.attempt.at),
+            crate::clock::describe_time(self.attempt.at),
             first_words(&self.attempt.text, 80)
         )
     }
@@ -152,7 +152,7 @@ impl UnconfirmedReply {
         format!(
             "An earlier send in this thread on {} was not confirmed, so that reply may already \
              be on {provider}. Sending again may post a second copy. Check the thread first.",
-            crate::coverage::describe_time(self.attempt.at)
+            crate::clock::describe_time(self.attempt.at)
         )
     }
 

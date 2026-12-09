@@ -260,7 +260,7 @@ impl Findings {
                     stand.words = format!(
                         "On {} since {}",
                         record.provider_title,
-                        crate::coverage::describe_date(record.at())
+                        crate::clock::describe_date(record.at())
                     );
                     stand.link = Some(record.link().to_owned());
                     stand.provider = Some(record.provider_title.clone());
@@ -285,7 +285,7 @@ impl Findings {
                     stand.notes.push(format!(
                         "An attempt on {} to send it to {} got no answer, so it may be on {}. \
                          Check the pull request: {}",
-                        crate::coverage::describe_time(record.attempted_at),
+                        crate::clock::describe_time(record.attempted_at),
                         record.provider_title,
                         record.provider_title,
                         record.address
