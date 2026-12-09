@@ -15,25 +15,25 @@ use proofread_review::{ChangedLines, Comparison, ComparisonTools, FileId, Side};
 
 /// One file of a comparison, as navigation sees it.
 #[derive(Clone, Debug)]
-pub(crate) struct ShownFile {
-    pub(crate) file: FileId,
-    pub(crate) path: String,
-    pub(crate) changes: Vec<ChangedLines>,
-    pub(crate) unsupported: Option<String>,
+pub struct ShownFile {
+    pub file: FileId,
+    pub path: String,
+    pub changes: Vec<ChangedLines>,
+    pub unsupported: Option<String>,
     /// What changed, when the change has no changed text line.
-    pub(crate) summary: Option<String>,
+    pub summary: Option<String>,
     /// The last source line the file's diff draws, which is where the end of
     /// the displayed diff is.
-    pub(crate) last_line: Option<(Side, usize)>,
+    pub last_line: Option<(Side, usize)>,
     /// Every line of the file's patch in the order the diff draws them, which
     /// is what moving the selected line steps through.
-    pub(crate) lines: std::sync::Arc<[crate::lines::PatchLine]>,
+    pub lines: std::sync::Arc<[crate::lines::PatchLine]>,
 }
 
 /// A comparison ready to draw: parsed diff documents plus the navigation facts
 /// (a file no text presentation covers is a header and its sentence).
 #[derive(Clone)]
-pub(crate) struct ComparisonPresentation {
+pub struct ComparisonPresentation {
     files: Vec<DiffFile>,
     shown: Vec<ShownFile>,
 }
@@ -43,10 +43,7 @@ impl ComparisonPresentation {
     ///
     /// This reads no repository and needs no window, so the caller may run it
     /// on the background executor.
-    pub(crate) fn prepare(
-        comparison: &Comparison,
-        tools: &ComparisonTools,
-    ) -> Result<Self, String> {
+    pub fn prepare(comparison: &Comparison, tools: &ComparisonTools) -> Result<Self, String> {
         let Some(tool) = tools.select(comparison) else {
             return Err("No comparison tool can present these changes.".to_owned());
         };
@@ -82,12 +79,12 @@ impl ComparisonPresentation {
 
     /// The diff documents, one for each file of the comparison and in its
     /// order. A file with no text is a header-only document.
-    pub(crate) fn files(&self) -> Vec<DiffFile> {
+    pub fn files(&self) -> Vec<DiffFile> {
         self.files.clone()
     }
 
     /// The navigation rows, in comparison order.
-    pub(crate) fn shown(&self) -> Vec<ShownFile> {
+    pub fn shown(&self) -> Vec<ShownFile> {
         self.shown.clone()
     }
 }
@@ -177,7 +174,7 @@ fn patch_path(path: &str) -> String {
 /// Every diff in the application is prepared here, the review's and a commit's
 /// on the repository view alike, so the language that colours a file is chosen
 /// in one place.
-pub(crate) fn parse_for_display(path: &str, patch: &str) -> Result<DiffFile, String> {
+pub fn parse_for_display(path: &str, patch: &str) -> Result<DiffFile, String> {
     let mut parsed =
         DiffFile::parse(patch).map_err(|error| format!("Couldn't prepare {path}: {error}"))?;
     match parsed.len() {
@@ -202,7 +199,7 @@ const SYNTAX_EXTENSIONS: [&str; 25] = [
     "mli", "erl", "hrl", "pl", "pm", "jl", "gradle", "groovy", "less", "rst", "tex", "vim",
 ];
 
-pub(crate) fn syntax_language(path: &str) -> Option<&'static str> {
+pub fn syntax_language(path: &str) -> Option<&'static str> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
     let language = match name.as_str() {
         "dockerfile" | "containerfile" => "dockerfile",
@@ -260,7 +257,7 @@ mod tests {
     #[test]
     fn a_prepared_comparison_hands_every_file_its_language() {
         let review = proofread_sample::SampleReview::new();
-        let tools = crate::tools::comparison_tools();
+        let tools = ComparisonTools::new().with(proofread_text_diff::TextComparisonTool::new());
         let mut known = 0;
         for commit in review.commits() {
             let prepared = ComparisonPresentation::prepare(commit.comparison(), &tools)

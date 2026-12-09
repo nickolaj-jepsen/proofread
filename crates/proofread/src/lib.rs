@@ -24,9 +24,7 @@ pub mod identity;
 // Temporary re-export: the keys moved to `proofread-keys`; callers still name
 // `crate::keys` until the re-exports are contracted.
 use proofread_keys as keys;
-mod lines;
 mod local_git;
-mod presentation;
 mod publications;
 mod replies;
 mod review_files;
@@ -34,7 +32,6 @@ mod review_index;
 mod review_source;
 mod revisions;
 mod runs;
-mod scroll;
 pub mod state;
 use proofread_theme as theme;
 use proofread_ui_repositories::{graph, history};
@@ -42,6 +39,10 @@ use proofread_ui_repositories::{graph, history};
 // `proofread-ui-discussion`; callers still name `crate::discussion` and
 // `crate::thread_card` until the re-exports are contracted.
 use proofread_ui_discussion::{discussion, thread_card};
+// Temporary re-export: the prepared comparison, its patch lines and the diff's
+// scroll moved to `proofread-ui-reader`; callers still name `crate::lines`,
+// `crate::presentation` and `crate::scroll` until the re-exports are contracted.
+use proofread_ui_reader::{lines, presentation, scroll};
 mod tools;
 #[cfg(test)]
 mod ui_sources;

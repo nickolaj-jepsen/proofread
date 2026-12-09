@@ -1,0 +1,20 @@
+[package]
+name = "proofread-ui-reader"
+description = "Proofread's diff reader: a comparison prepared for display, its patch lines and the diff's reading position and scroll."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+proofread-review = { path = "../proofread-review" }
+proofread-theme = { path = "../proofread-theme" }
+
+[dev-dependencies]
+proofread-sample = { path = "../proofread-sample" }
+proofread-text-diff = { path = "../proofread-text-diff" }
+
+[lints]
+workspace = true

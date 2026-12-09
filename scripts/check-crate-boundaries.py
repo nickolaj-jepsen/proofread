@@ -58,6 +58,13 @@ Registered packages:
   reports intents; reading a provider's answers, the reply records and posting
   stay with the window and the host. It must draw with `proofread-review`'s
   threads, `proofread-keys`' key caps and `proofread-theme`.
+* `proofread-ui-reader` - the diff the reviewer reads: a comparison prepared
+  for display, its patch lines and the diff's reading position and scroll (the
+  `READER_RULE`): the UI rule, and not the forge protocol, the local Git
+  adapter, the built-in text diff or the sample review either. It prepares a
+  comparison through the tools the window hands it, so the tools a build
+  registers and where a comparison comes from stay with the window. It must
+  read `proofread-review`'s comparisons and draw with `proofread-theme`.
 * `proofread-ui-repositories` - the history pane (the `UI_GIT_RULE`): the UI
   rule, except that it draws the local Git adapter's own records
   (`HistoryEntry`, `CommitRef`, `RefKind`) rather than a copy of them, so it
@@ -172,6 +179,21 @@ DISCUSSION_RULE = {
     "required": frozenset({"proofread-keys", "proofread-review", "proofread-theme"}),
 }
 
+# The diff reader prepares the comparison it is handed through the tools it is
+# handed: the UI rule, and not the forge protocol, the local Git adapter, the
+# built-in tool or the sample, so which tools exist and where a comparison
+# comes from stay the window's to choose.
+READER_RULE = {
+    "forbidden": UI_RULE["forbidden"]
+    | {
+        "proofread-forge-protocol",
+        "proofread-git",
+        "proofread-text-diff",
+        "proofread-sample",
+    },
+    "required": frozenset({"proofread-review", "proofread-theme"}),
+}
+
 # Workspace members deliberately without a rule: the window composition, the
 # app, and the adapters that own the heavy dependencies.
 UNGUARDED = frozenset(
@@ -245,6 +267,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-clock": UI_RULE,
     "proofread-keys": KEYS_RULE,
     "proofread-ui-discussion": DISCUSSION_RULE,
+    "proofread-ui-reader": READER_RULE,
     "proofread-ui-repositories": UI_GIT_RULE,
     "proofread-coverage": {
         "forbidden": HEAVY_PACKAGES

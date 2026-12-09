@@ -6606,6 +6606,7 @@ dependencies = [
  "proofread-text-diff",
  "proofread-theme",
  "proofread-ui-discussion",
+ "proofread-ui-reader",
  "proofread-ui-repositories",
  "proofread-workspace-store",
  "serde",
@@ -6771,6 +6772,17 @@ dependencies = [
  "proofread-clock",
  "proofread-keys",
  "proofread-review",
+ "proofread-theme",
+]
+
+[[package]]
+name = "proofread-ui-reader"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "proofread-review",
+ "proofread-sample",
+ "proofread-text-diff",
  "proofread-theme",
 ]
 

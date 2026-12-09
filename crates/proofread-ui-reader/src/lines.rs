@@ -14,14 +14,14 @@ use proofread_review::Side;
 /// both sides, a removed one on the original side only, an added one on the
 /// modified side only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PatchLine {
+pub struct PatchLine {
     original: Option<usize>,
     modified: Option<usize>,
 }
 
 impl PatchLine {
     /// The line's number on `side`, when it has one there.
-    pub(crate) fn on(self, side: Side) -> Option<usize> {
+    pub fn on(self, side: Side) -> Option<usize> {
         match side {
             Side::Original => self.original,
             Side::Modified => self.modified,
@@ -30,7 +30,7 @@ impl PatchLine {
 
     /// Where a selection on this line sits: an unchanged line is read on the
     /// modified side, a removed line on the original side.
-    pub(crate) fn spot(self) -> Option<Spot> {
+    pub fn spot(self) -> Option<Spot> {
         match (self.modified, self.original) {
             (Some(line), _) => Some(Spot {
                 side: Side::Modified,
@@ -47,14 +47,14 @@ impl PatchLine {
 
 /// One line the selection can be on: a side and a one-based number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Spot {
-    pub(crate) side: Side,
-    pub(crate) line: usize,
+pub struct Spot {
+    pub side: Side,
+    pub line: usize,
 }
 
 /// The lines of a unified patch body, in order. A line that says "no newline at
 /// end of file" is not a line.
-pub(crate) fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
+pub fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
     let mut lines = Vec::new();
     let mut original = 0usize;
     let mut modified = 0usize;
@@ -122,18 +122,18 @@ fn index_of(lines: &[PatchLine], from: Spot) -> Option<usize> {
 
 /// The line `delta` lines after (or before) `from`, or `None` where the patch
 /// ends or `from` is not in it.
-pub(crate) fn step(lines: &[PatchLine], from: Spot, delta: isize) -> Option<Spot> {
+pub fn step(lines: &[PatchLine], from: Spot, delta: isize) -> Option<Spot> {
     let index = index_of(lines, from)?.checked_add_signed(delta)?;
     lines.get(index)?.spot()
 }
 
 /// The first line of the patch, if it has any.
-pub(crate) fn first(lines: &[PatchLine]) -> Option<Spot> {
+pub fn first(lines: &[PatchLine]) -> Option<Spot> {
     lines.first().and_then(|line| line.spot())
 }
 
 /// The last line of the patch, if it has any.
-pub(crate) fn last(lines: &[PatchLine]) -> Option<Spot> {
+pub fn last(lines: &[PatchLine]) -> Option<Spot> {
     lines.last().and_then(|line| line.spot())
 }
 
