@@ -17,16 +17,18 @@ mod comment;
 mod commits;
 mod fields;
 mod revisions;
+mod threads;
 mod value;
 mod waiting;
 
 pub use comment::{COMMENT_SCHEMA, translate_comment};
 pub use commits::{COMMITS_SCHEMA, CommitList, ForgeCommit, MAX_COMMITS, translate_commits};
 pub use fields::{
-    MAX_REVISION_ID, MAX_REVISION_NAME, body_text, flag, identity, is_identity, one_line, optional,
-    short_text, text,
+    MAX_PATH, MAX_REVISION_ID, MAX_REVISION_NAME, body_text, flag, identity, is_identity, one_line,
+    optional, short_text, text,
 };
 pub use revisions::{ForgeRevisions, REVISIONS_SCHEMA, translate_revisions};
+pub use threads::{THREADS_SCHEMA, translate_threads};
 pub use value::{
     MAX_TEXT_BYTES, MAX_VALUES, Operation, Request, Value, as_array, as_object, as_string,
     describe, echo, field, only,

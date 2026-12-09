@@ -74,8 +74,9 @@
 //! no redirects and no retry. The answer is handed back to the provider
 //! (`written`) so it can describe the created comment
 //! (`proofread.forge-comment/1`). The shapes are documented on the `discussion`
-//! module of the forge bridge; a later write, such as submitting a review, is
-//! another prepared operation on this same path.
+//! module of the forge bridge, and on the `proofread-forge-protocol` readers it
+//! names; a later write, such as submitting a review, is another prepared
+//! operation on this same path.
 //!
 //! # The grouping bridge
 //!

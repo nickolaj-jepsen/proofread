@@ -9,6 +9,9 @@ pub const MAX_REVISION_NAME: usize = 120;
 /// The longest id of a revision or a commit an answer may carry.
 pub const MAX_REVISION_ID: usize = 64;
 
+/// The longest path of a file an answer may name.
+pub const MAX_PATH: usize = 200;
+
 /// The longest comment body or commit message the protocol accepts, in
 /// characters.
 const MAX_BODY: usize = 8_000;

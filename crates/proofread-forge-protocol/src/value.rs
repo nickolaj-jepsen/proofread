@@ -1,5 +1,7 @@
 //! The plain data an answer is read from, and the request it must answer.
 
+use proofread_review::ReviewId;
+
 /// One value of a provider's answer: the shapes a script can return, and
 /// nothing else.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,11 +29,13 @@ pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 /// What the request asked the provider to do, as far as reading its answer
 /// needs to know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operation {
+pub enum Operation<'a> {
     /// The reviews of one repository that wait for the reviewer.
     Waiting,
     /// The commits of an opened review.
     Commits,
+    /// The discussion of the opened review `review`.
+    Threads { review: &'a ReviewId },
     /// Any request whose answers are still read by the host.
     Other,
 }
@@ -42,7 +46,7 @@ pub enum Operation {
 pub struct Request<'a> {
     pub generation: u64,
     pub provider: &'a str,
-    pub operation: Operation,
+    pub operation: Operation<'a>,
 }
 
 /// Checks that an answer names the request's generation and provider.

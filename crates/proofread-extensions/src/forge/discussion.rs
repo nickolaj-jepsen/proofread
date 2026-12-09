@@ -18,17 +18,9 @@
 //!
 //! # Wire shapes
 //!
-//! A comment is `{id, author, created_at, body, url?}`: text exactly as
-//! written, never interpreted.
-//!
-//! `proofread.forge-threads/1`:
-//! `{schema, request, provider, threads: [{root, location, comments}],
-//! conversation: [{kind, state?, id, author, created_at, body, url?}],
-//! truncated: {threads, conversation, summaries}}` where `location` is
-//! `{kind: "file", path}` or `{kind: "line", path, current, original}`; a line
-//! anchor is `{side: "original" | "modified", line, revision}` and `current` is
-//! `null` when the forge no longer places the thread on a line. `kind` of a
-//! conversation item is `comment` or `summary` (with its `state`).
+//! `proofread.forge-threads/1` and `proofread.forge-comment/1` are read by
+//! `proofread_forge_protocol::translate_threads` and `translate_comment`,
+//! which document their shapes.
 //!
 //! `proofread.forge-write/1`:
 //! `{schema, request, provider, write: {method: "POST", path, body, accept?,
@@ -37,9 +29,6 @@
 //! carried text the reviewer wrote, that text must appear unchanged as a string
 //! in `body`, so a provider cannot show one thing and send another.
 //!
-//! `proofread.forge-comment/1` is read by
-//! `proofread_forge_protocol::translate_comment`, which documents its shape.
-//!
 //! A third write, **`submit`**, sends a review: selected findings, a summary and
 //! a verdict. It uses the same `proofread.forge-write/1` answer with a stricter
 //! reading of `body`, answers the created review with
@@ -47,28 +36,17 @@
 //! the operation. See the `submission` module for its wire shapes, validation
 //! and bounds.
 
-use proofread_review::{
-    ConversationItem, ConversationKind, LineAnchor, MAX_CONVERSATION, MAX_THREAD_COMMENTS,
-    MAX_THREADS, SharedThread, Side, ThreadComment, ThreadId, ThreadLocation, ThreadSet,
-    Truncation,
-};
+use proofread_review::{ThreadComment, ThreadId, ThreadSet};
 
-use proofread_forge_protocol::{body_text, flag, short_text};
+use proofread_forge_protocol::short_text;
 
 use super::commits::ForgeCommits;
 use super::*;
-
-/// The schema of a provider's answer with the discussion of a review.
-pub(crate) const THREADS_SCHEMA: &str = "proofread.forge-threads/1";
 
 /// The schema of a provider's answer that prepares one write.
 pub(crate) const WRITE_SCHEMA: &str = "proofread.forge-write/1";
 
 const MAX_AUTHOR: usize = 100;
-const MAX_TIME: usize = 40;
-const MAX_COMMENT_ID: usize = 40;
-const MAX_URL: usize = 300;
-const MAX_LINE: f64 = 10_000_000.;
 const MAX_WRITE_BODY: usize = 20_000;
 const MAX_DESTINATION: usize = 300;
 
@@ -248,193 +226,9 @@ pub(super) enum Slot {
 // Translation
 // ---------------------------------------------------------------------------
 
-fn comment_from(fields: &[(String, Value)], at: &str) -> Result<ThreadComment, String> {
-    let url = match optional(fields, "url") {
-        None => None,
-        Some(value) => {
-            let url = as_string(value, &format!("{at} url"))?;
-            if url.chars().count() > MAX_URL
-                || url.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-            {
-                return Err(format!("{at} url must be a plain address"));
-            }
-            Some(url.to_owned())
-        }
-    };
-    Ok(ThreadComment::new(
-        short_text(fields, "id", at, MAX_COMMENT_ID)?,
-        short_text(fields, "author", at, MAX_AUTHOR)?,
-        short_text(fields, "created_at", at, MAX_TIME)?,
-        body_text(field(fields, "body", at)?, at)?,
-        url,
-    ))
-}
-
-fn anchor(value: &Value, at: &str) -> Result<LineAnchor, String> {
-    let fields = as_object(value, at)?;
-    only(fields, &["side", "line", "revision"], at)?;
-    let side = match as_string(field(fields, "side", at)?, "side")? {
-        "original" => Side::Original,
-        "modified" => Side::Modified,
-        other => {
-            return Err(format!(
-                "{at} side must be `original` or `modified`, got {other:?}"
-            ));
-        }
-    };
-    let line = match field(fields, "line", at)? {
-        Value::Number(line)
-            if line.is_finite() && line.fract() == 0. && *line >= 1. && *line <= MAX_LINE =>
-        {
-            *line as usize
-        }
-        other => {
-            return Err(format!(
-                "{at} line must be a whole line number from 1, got {}",
-                describe(other)
-            ));
-        }
-    };
-    let revision = identity(
-        field(fields, "revision", at)?,
-        "revision",
-        at,
-        MAX_REVISION_ID,
-    )?;
-    Ok(LineAnchor::new(side, line, revision))
-}
-
-fn location(value: &Value, at: &str) -> Result<ThreadLocation, String> {
-    let fields = as_object(value, at)?;
-    let path = |fields: &[(String, Value)]| short_text(fields, "path", at, MAX_PATH);
-    match as_string(field(fields, "kind", at)?, "kind")? {
-        "file" => {
-            only(fields, &["kind", "path"], at)?;
-            Ok(ThreadLocation::File {
-                path: path(fields)?,
-            })
-        }
-        "line" => {
-            only(fields, &["kind", "path", "current", "original"], at)?;
-            let current = match optional(fields, "current") {
-                None => None,
-                Some(value) => Some(anchor(value, &format!("{at} current"))?),
-            };
-            Ok(ThreadLocation::Line {
-                path: path(fields)?,
-                current,
-                original: anchor(field(fields, "original", at)?, &format!("{at} original"))?,
-            })
-        }
-        other => Err(format!("{at} kind must be `line` or `file`, got {other:?}")),
-    }
-}
-
 /// Reads a provider's discussion answer.
 pub(crate) fn read_threads(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    let at = "the discussion";
-    let fields = as_object(value, at)?;
-    only(
-        fields,
-        &[
-            "schema",
-            "request",
-            "provider",
-            "threads",
-            "conversation",
-            "truncated",
-        ],
-        at,
-    )?;
-    echo(fields, request, at)?;
-    let ForgeOperation::Threads { review, .. } = &request.operation else {
-        return Err("a discussion answers only a request for one".to_owned());
-    };
-    let items = as_array(field(fields, "threads", at)?, "threads")?;
-    if items.len() > MAX_THREADS {
-        return Err(format!(
-            "the discussion carries {} threads; at most {MAX_THREADS} are accepted",
-            items.len()
-        ));
-    }
-    let mut threads: Vec<SharedThread> = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let at = format!("thread {index}");
-        let fields = as_object(item, &at)?;
-        only(fields, &["root", "location", "comments"], &at)?;
-        let root = short_text(fields, "root", &at, MAX_COMMENT_ID)?;
-        let id = ThreadId::new(&request.provider, &root);
-        if threads.iter().any(|thread| thread.id() == &id) {
-            return Err(format!("{at} repeats the thread `{root}`"));
-        }
-        let location = location(field(fields, "location", &at)?, &format!("{at} location"))?;
-        let comments = as_array(field(fields, "comments", &at)?, "comments")?;
-        if comments.is_empty() || comments.len() > MAX_THREAD_COMMENTS {
-            return Err(format!(
-                "{at} must carry from 1 to {MAX_THREAD_COMMENTS} comments"
-            ));
-        }
-        let comments = comments
-            .iter()
-            .enumerate()
-            .map(|(number, comment)| {
-                let at = format!("{at} comment {number}");
-                comment_from(as_object(comment, &at)?, &at)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if comments[0].id() != root {
-            return Err(format!("{at} does not begin with its root comment"));
-        }
-        threads.push(
-            SharedThread::new(id, location, comments)
-                .ok_or_else(|| format!("{at} has no comments"))?,
-        );
-    }
-
-    let items = as_array(field(fields, "conversation", at)?, "conversation")?;
-    if items.len() > MAX_CONVERSATION {
-        return Err(format!(
-            "the conversation carries {} items; at most {MAX_CONVERSATION} are accepted",
-            items.len()
-        ));
-    }
-    let mut conversation = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let at = format!("conversation item {index}");
-        let fields = as_object(item, &at)?;
-        only(
-            fields,
-            &["kind", "state", "id", "author", "created_at", "body", "url"],
-            &at,
-        )?;
-        let kind = match as_string(field(fields, "kind", &at)?, "kind")? {
-            "comment" => ConversationKind::Comment,
-            "summary" => ConversationKind::Summary {
-                state: short_text(fields, "state", &at, 40)?,
-            },
-            other => {
-                return Err(format!(
-                    "{at} kind must be `comment` or `summary`, got {other:?}"
-                ));
-            }
-        };
-        conversation.push(ConversationItem::new(kind, comment_from(fields, &at)?));
-    }
-
-    let cut = as_object(field(fields, "truncated", at)?, "truncated")?;
-    only(cut, &["threads", "conversation", "summaries"], "truncated")?;
-    let truncated = Truncation {
-        threads: flag(field(cut, "threads", "truncated")?, "threads")?,
-        conversation: flag(field(cut, "conversation", "truncated")?, "conversation")?,
-        summaries: flag(field(cut, "summaries", "truncated")?, "summaries")?,
-    };
-    Ok(Answer::Threads(ThreadSet::new(
-        request.provider.clone(),
-        review.clone(),
-        threads,
-        conversation,
-        truncated,
-    )))
+    proofread_forge_protocol::translate_threads(value, &expected(request)).map(Answer::Threads)
 }
 
 pub(super) fn to_json(value: &Value) -> serde_json::Value {

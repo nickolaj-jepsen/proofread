@@ -32,8 +32,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui_kit::{App, Global};
 use gpui_shell::ComponentDataValue;
 use proofread_forge_protocol::{
-    MAX_REVISION_ID, MAX_REVISION_NAME, Value, as_array, as_object, as_string, describe, field,
-    identity, is_identity, only, optional, text,
+    MAX_PATH, MAX_REVISION_ID, MAX_REVISION_NAME, Value, as_array, as_object, as_string, describe,
+    field, identity, is_identity, only, optional, text,
 };
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
@@ -144,9 +144,6 @@ const MAX_SIDE_BYTES: usize = 256 * 1024;
 /// The media type and schema of fetched bytes that are not text.
 const BLOB_MEDIA: &str = "application/octet-stream";
 const BLOB_SCHEMA: &str = "forge/blob";
-
-/// The longest path one file side may carry.
-const MAX_PATH: usize = 200;
 
 /// The longest media type or schema one side may declare.
 const MAX_CONTENT_IDENTITY: usize = 128;
@@ -1286,7 +1283,7 @@ pub(crate) fn translate_answer(
             let requests = exchange::read_requests(field(fields, "requests", "the fetch")?)?;
             Ok(Answer::Fetch(requests))
         }
-        discussion::THREADS_SCHEMA => discussion::read_threads(value, request),
+        proofread_forge_protocol::THREADS_SCHEMA => discussion::read_threads(value, request),
         discussion::WRITE_SCHEMA => discussion::read_prepared(value, request),
         proofread_forge_protocol::COMMENT_SCHEMA => discussion::read_comment(value, request),
         proofread_forge_protocol::REVISIONS_SCHEMA => revisions::read_revisions(value, request),
@@ -1315,7 +1312,7 @@ pub(crate) fn translate_answer(
         other => Err(format!(
             "the answer schema is `{other}`, expected `{RESULT_SCHEMA}`, `{FETCH_SCHEMA}`, \
              `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}`, `{}`, `{}`, `{}` or `{}`",
-            discussion::THREADS_SCHEMA,
+            proofread_forge_protocol::THREADS_SCHEMA,
             discussion::WRITE_SCHEMA,
             proofread_forge_protocol::COMMENT_SCHEMA,
             proofread_forge_protocol::REVISIONS_SCHEMA,
@@ -1327,14 +1324,25 @@ pub(crate) fn translate_answer(
 }
 
 /// The request an answer must answer, as the protocol crate reads it.
+///
+/// Every operation is named, so a new one cannot be read as another by
+/// default.
 fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
+    use proofread_forge_protocol::Operation;
     proofread_forge_protocol::Request {
         generation: request.generation,
         provider: &request.provider,
-        operation: match request.operation {
-            ForgeOperation::Waiting { .. } => proofread_forge_protocol::Operation::Waiting,
-            ForgeOperation::Commits { .. } => proofread_forge_protocol::Operation::Commits,
-            _ => proofread_forge_protocol::Operation::Other,
+        operation: match &request.operation {
+            ForgeOperation::Waiting { .. } => Operation::Waiting,
+            ForgeOperation::Commits { .. } => Operation::Commits,
+            ForgeOperation::Threads { review, .. } => Operation::Threads { review },
+            ForgeOperation::List
+            | ForgeOperation::Open { .. }
+            | ForgeOperation::Reply { .. }
+            | ForgeOperation::Written { .. }
+            | ForgeOperation::Revisions { .. }
+            | ForgeOperation::Submit { .. }
+            | ForgeOperation::Submitted { .. } => Operation::Other,
         },
     }
 }
@@ -2010,23 +2018,75 @@ mod tests {
             title: "GitHub".to_owned(),
             operation,
         };
-        let commits = request(ForgeOperation::Commits {
-            url: "https://example.test/pull/1".to_owned(),
-            pinned: None,
-        });
-        let waiting = request(ForgeOperation::Waiting {
-            repository: "owner/repo".to_owned(),
-        });
-        let other = request(ForgeOperation::Revisions {
-            url: "https://example.test/pull/1".to_owned(),
-        });
-        for (request, operation) in [
-            (&commits, Operation::Commits),
-            (&waiting, Operation::Waiting),
-            (&other, Operation::Other),
-        ] {
-            let expected = expected(request);
-            assert_eq!(expected.operation, operation);
+        let url = || "https://example.test/pull/1".to_owned();
+        let review = ReviewId::new("github:octo/proofread#1");
+        let submission = Submission::of_draft(
+            &proofread_review::ReviewDraft::new(ReviewSourceId::new("github"), review.clone()),
+            proofread_review::Destination::Forge,
+            &proofread_review::Delivered::none(),
+            Verdict::Approve,
+            "aaaa",
+            "bbbb",
+        )
+        .expect("an approval stands alone");
+        let mapping = [
+            (ForgeOperation::List, Operation::Other),
+            (
+                ForgeOperation::Waiting {
+                    repository: "owner/repo".to_owned(),
+                },
+                Operation::Waiting,
+            ),
+            (
+                ForgeOperation::Open {
+                    url: url(),
+                    pinned: None,
+                },
+                Operation::Other,
+            ),
+            (
+                ForgeOperation::Threads {
+                    url: url(),
+                    review: review.clone(),
+                },
+                Operation::Threads { review: &review },
+            ),
+            (
+                ForgeOperation::Reply {
+                    url: url(),
+                    root: "1001".to_owned(),
+                    text: "Thanks!".to_owned(),
+                },
+                Operation::Other,
+            ),
+            (
+                ForgeOperation::Written {
+                    url: url(),
+                    root: "1001".to_owned(),
+                },
+                Operation::Other,
+            ),
+            (ForgeOperation::Revisions { url: url() }, Operation::Other),
+            (
+                ForgeOperation::Commits {
+                    url: url(),
+                    pinned: None,
+                },
+                Operation::Commits,
+            ),
+            (
+                ForgeOperation::Submit {
+                    url: url(),
+                    submission,
+                },
+                Operation::Other,
+            ),
+            (ForgeOperation::Submitted { url: url() }, Operation::Other),
+        ];
+        for (operation, wanted) in mapping {
+            let request = request(operation);
+            let expected = expected(&request);
+            assert_eq!(expected.operation, wanted, "{:?}", request.operation);
             assert_eq!((expected.generation, expected.provider), (9, "github"));
         }
     }
