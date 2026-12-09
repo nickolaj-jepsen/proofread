@@ -65,7 +65,7 @@ impl ForgeCommit {
 
     /// The first seven characters of the id, for a row.
     pub fn short_id(&self) -> String {
-        self.id.chars().take(7).collect()
+        proofread_review::short_revision(&self.id)
     }
 
     /// The full ids of the commit's parents.
