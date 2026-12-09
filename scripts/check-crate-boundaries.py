@@ -767,6 +767,45 @@ def self_test() -> list[str]:
         "model: normal dependency on review-id is missing",
         layered,
     )
+    # The real UI rules, applied to small graphs: a rule that is dropped or
+    # loosened in `RULES` must fail here, not only in a synthetic dictionary.
+    def real_rule(crate: str, rule: dict, dependency: str | None, wanted) -> None:
+        needed = sorted(rule.get("required", ()))
+        deps = needed + ([dependency] if dependency else [])
+        edges: dict[object, list] = {crate: [(dep, None) for dep in deps]}
+        edges.update({dep: [] for dep in deps})
+        expect(
+            f"{crate} against {dependency or 'its required dependencies'}",
+            metadata_for(edges),
+            wanted,
+            {crate: rule},
+        )
+
+    def forbidden(crate: str, rule: dict, dependency: str) -> None:
+        real_rule(crate, rule, dependency, f"{crate}: normal dependency on {dependency} 0.1.0")
+
+    for crate, rule in (
+        ("proofread-theme", UI_RULE),
+        ("proofread-keys", KEYS_RULE),
+        ("proofread-ui-discussion", DISCUSSION_RULE),
+        ("proofread-ui-findings", FINDINGS_RULE),
+        ("proofread-ui-reader", READER_RULE),
+        ("proofread-ui-repositories", UI_GIT_RULE),
+    ):
+        if rule.get("required"):
+            real_rule(crate, rule, None, "none")
+        for name in ("gpui-shell", "quickjs-jit", "proofread", "proofread-extensions"):
+            forbidden(crate, rule, name)
+    forbidden("proofread-theme", UI_RULE, "git2")
+    forbidden("proofread-theme", UI_RULE, "libgit2-sys")
+    real_rule("proofread-ui-repositories", UI_GIT_RULE, "git2", "none")
+    real_rule("proofread-ui-repositories", UI_GIT_RULE, "libgit2-sys", "none")
+    forbidden("proofread-keys", KEYS_RULE, "proofread-review")
+    forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-forge-protocol")
+    for name in ("proofread-forge-protocol", "proofread-git", "proofread-text-diff", "proofread-sample"):
+        forbidden("proofread-ui-reader", READER_RULE, name)
+    for name in ("proofread-forge-protocol", "proofread-git", "proofread-ui-reader"):
+        forbidden("proofread-ui-findings", FINDINGS_RULE, name)
     broken = metadata_for({"tool": [("foundation", None)], "foundation": []})
     broken["packages"] = [package for package in broken["packages"] if package["name"] == "tool"]
     expect("undeclared resolved package", broken, "guard error:", synthetic)
