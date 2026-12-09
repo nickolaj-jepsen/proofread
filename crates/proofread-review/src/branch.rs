@@ -9,6 +9,12 @@
 
 use crate::Comparison;
 
+/// A revision id as a sentence names it: its first seven characters. The full
+/// id is the name wherever the id is the point.
+pub fn short_revision(id: &str) -> String {
+    id.chars().take(7).collect()
+}
+
 /// How a target and a feature revision become one original/modified pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BranchComparisonMode {
@@ -75,7 +81,7 @@ impl PinnedRevision {
 
     /// The abbreviated identity, as a reader recognises a revision.
     pub fn short_id(&self) -> String {
-        self.id.chars().take(7).collect()
+        short_revision(&self.id)
     }
 }
 
@@ -109,7 +115,7 @@ impl BranchCommit {
 
     /// The abbreviated identity, as a reader recognises a revision.
     pub fn short_id(&self) -> String {
-        self.id.chars().take(7).collect()
+        short_revision(&self.id)
     }
 
     /// The commit's first message line.

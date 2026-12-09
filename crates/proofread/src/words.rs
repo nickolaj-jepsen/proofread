@@ -8,8 +8,7 @@ pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
     }
 }
 
-/// A revision id as a sentence names it: its first seven characters. The full
-/// id is the name wherever the id is the point.
-pub(crate) fn short_revision(id: &str) -> String {
-    id.chars().take(7).collect()
-}
+// Temporary re-export: shortening a revision id is the review model's
+// (`proofread_review::short_revision`); callers still name `crate::words` until
+// the re-exports are contracted.
+pub(crate) use proofread_review::short_revision;

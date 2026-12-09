@@ -35,7 +35,9 @@ pub use artifact::{
     ARTIFACT_CONTRACT_VERSION, ArtifactInput, ArtifactProblem, ArtifactSide,
     MAX_ARTIFACT_SIDE_BYTES,
 };
-pub use branch::{BranchCommit, BranchComparison, BranchComparisonMode, PinnedRevision};
+pub use branch::{
+    BranchCommit, BranchComparison, BranchComparisonMode, PinnedRevision, short_revision,
+};
 pub use carry::{Carried, CarriedPlace, CarryReport, Shown, UnmatchedReason, carry};
 pub use draft::{
     ComparisonContext, ComposerPlace, Delivered, Delivery, Destination, DraftError, FileContext,
