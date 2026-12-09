@@ -3810,6 +3810,11 @@ fn a_file_whose_content_cannot_be_read_stays_listed_and_says_why(cx: &mut TestAp
             "{said}"
         );
         assert_eq!(
+            label_of(window, "proofread-file-reading/src/d00/file000.rs"),
+            Some(said),
+            "the file's header says it too"
+        );
+        assert_eq!(
             label_of(window, "proofread-file-indicator").as_deref(),
             Some("File 1 of 60"),
             "the file stays listed, and the others read"
