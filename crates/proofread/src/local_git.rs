@@ -9,21 +9,27 @@
 //! on the background executor and returns owned review data.
 //!
 //! Results are applied only when the request that produced them is still
-//! current: opening another repository increments the generation and cancels the
+//! current: opening another repository starts a new generation and cancels the
 //! previous open, history, and commit work, so a late answer for a repository or
 //! commit the workspace no longer shows is dropped instead of displayed.
+//!
+//! Those decisions — which result is current, the one checkout command and its
+//! settlement, what a write's read-back means for a read that overlapped it,
+//! the checkout status line and the visited repositories — belong to
+//! [`proofread_repository_session`]. This entity is its thin GPUI owner: it
+//! spawns the reads and the write, calls the Git adapter, feeds each answer to
+//! the session and emits [`LocalGitEvent`] from what it decides.
 //!
 //! # One write, owned separately from browsing
 //!
 //! Checking out an existing local branch is the workspace's only repository
 //! mutation. It is owned by this capability rather than by a view because a
 //! checkout that has started must not be abandoned when the browsing context it
-//! was requested from changes: the write tracker and its task are deliberately
-//! outside the request generation that cancels reads, and only the operation's
-//! own completion clears them. One checkout at a time is enough, and a second
-//! request while one is running is refused instead of queued.
+//! was requested from changes: the write's task is deliberately outside the
+//! request generation that cancels reads, and only the operation's own
+//! completion clears it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
@@ -32,10 +38,35 @@ use proofread_git::{
     ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog, RefKind, RefTip,
     RepositoryId, RepositoryOpen, RepositorySummary,
 };
+use proofread_repository_session::{
+    CheckoutChoice, CheckoutOperation, Close, HandedOff, Reopened, RepositorySession, WriteFinished,
+};
 use proofread_review::{BranchComparison, ComparisonId, ComparisonTools, PinnedRevision};
 
 use crate::graph::{GraphLanes, GraphRow};
 use crate::presentation::ComparisonPresentation;
+
+pub(crate) use proofread_repository_session::KnownRepository;
+
+/// The session's decisions over the Git adapter's own identity and summary.
+type Session = RepositorySession<RepositoryId, RepositorySummary>;
+type CheckoutKey = proofread_repository_session::CheckoutKey<RepositoryId>;
+type FreshReadback = proofread_repository_session::FreshReadback<RepositoryId, RepositorySummary>;
+type RunningCheckout = proofread_repository_session::RunningCheckout<RepositoryId>;
+
+/// The identity of the checkout a summary describes: its shared repository and
+/// the working directory Git reports, never the path that was typed.
+fn checkout_key(summary: &RepositorySummary) -> CheckoutKey {
+    CheckoutKey::new(summary.id().clone(), summary.workdir(), summary.path())
+}
+
+/// The checkout on screen, as the session compares a checkout answer with it.
+fn shown(state: &LocalRepositoryState) -> Option<(&RepositoryId, &Path)> {
+    match state {
+        LocalRepositoryState::Open { summary, .. } => Some((summary.id(), summary.path())),
+        _ => None,
+    }
+}
 
 /// What the workspace knows about the repository it is showing.
 #[derive(Clone)]
@@ -78,50 +109,6 @@ pub(crate) enum LocalRepositoryState {
     },
 }
 
-/// A repository visited recently, so the picker can return to it.
-///
-/// The list is navigation memory, not review state: it holds the canonical
-/// shared repository, its name, and the checkout to reopen. It begins empty in
-/// a fresh session; the composition may seed it from the workspace state a
-/// previous run committed, and every entry is opened through the ordinary
-/// `open` path, so nothing about a checkout is trusted from the record.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct KnownRepository {
-    repository: String,
-    path: PathBuf,
-    name: String,
-}
-
-impl KnownRepository {
-    /// A repository the picker offers, by its canonical shared identity.
-    pub(crate) fn new(
-        repository: impl Into<String>,
-        name: impl Into<String>,
-        path: impl Into<PathBuf>,
-    ) -> Self {
-        Self {
-            repository: repository.into(),
-            name: name.into(),
-            path: path.into(),
-        }
-    }
-
-    /// The canonical shared-repository identity, which outlives a checkout.
-    pub(crate) fn repository(&self) -> &str {
-        &self.repository
-    }
-
-    /// The checkout directory to open to return to this repository.
-    pub(crate) fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-
-    /// The name the picker shows for it: the shared repository's name.
-    pub(crate) fn name(&self) -> &str {
-        &self.name
-    }
-}
-
 /// The context one navigation request was started from, kept so a failed
 /// switch restores everything the workspace was showing instead of destroying a
 /// usable context.
@@ -135,137 +122,6 @@ struct PreviousContext {
     catalog_problem: Option<String>,
 }
 
-/// The checkout that is running, for the workspace to name while it waits.
-#[derive(Clone)]
-struct RunningCheckout {
-    /// The shared repository the checkout belongs to.
-    repository: RepositoryId,
-    /// The checkout's actual identity, captured from native data when the write
-    /// was requested, so its read-back truth is keyed without guessing.
-    checkout: CheckoutKey,
-    /// The checkout the write belongs to.
-    ///
-    /// The browsing context can be replaced while the write runs, so the write
-    /// remembers the checkout it started in instead of reading whatever is open
-    /// when it finishes.
-    path: PathBuf,
-    /// The branch name as the user reads it.
-    branch: String,
-    /// The user's navigation intent when the write was requested.
-    ///
-    /// An outcome may describe or re-read the context it came from, but it may
-    /// never replace a context the user chose after asking for it.
-    intent: u64,
-}
-
-/// The identity of one existing checkout, as a write's metadata names it.
-///
-/// It is the shared repository *and* the checkout's actual working directory as
-/// Git reports it — never the string the user typed. The same physical checkout
-/// can be opened as `.`, as a relative path, or as an absolute one, and a write's
-/// truth has to reach it under every accepted spelling. A bare repository has no
-/// working directory, so the path it was opened from is the best identity there.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct CheckoutKey {
-    repository: RepositoryId,
-    worktree: PathBuf,
-}
-
-impl CheckoutKey {
-    /// The identity of the checkout a summary describes.
-    fn of(summary: &RepositorySummary) -> Self {
-        Self {
-            repository: summary.id().clone(),
-            worktree: summary.workdir().unwrap_or(summary.path()).to_path_buf(),
-        }
-    }
-}
-
-/// The newest post-write truth about one checkout's `HEAD`.
-///
-/// A checkout changes the branch a worktree stands on, and a read can be in
-/// flight across that change: it captured the checkout before the write and
-/// arrived after it. The fresh summary is kept with the version it belongs to,
-/// so a later landing read adopts it instead of restoring the old branch.
-#[derive(Clone)]
-enum FreshReadback {
-    /// The checkout was read back and stands on this branch.
-    Summary {
-        version: u64,
-        checkout: CheckoutKey,
-        summary: RepositorySummary,
-    },
-    /// The checkout could not be read back. The state it showed before is no
-    /// longer known to be true, so it may not be presented as healthy.
-    Unavailable {
-        version: u64,
-        checkout: CheckoutKey,
-        path: PathBuf,
-        problem: String,
-    },
-}
-
-impl FreshReadback {
-    fn version(&self) -> u64 {
-        match self {
-            Self::Summary { version, .. } | Self::Unavailable { version, .. } => *version,
-        }
-    }
-
-    fn checkout(&self) -> &CheckoutKey {
-        match self {
-            Self::Summary { checkout, .. } | Self::Unavailable { checkout, .. } => checkout,
-        }
-    }
-}
-
-/// Whether a finished write may supersede the reads that are already in flight.
-///
-/// Only when the reviewer has asked for nothing newer: a pending worktree,
-/// repository, or scope request is theirs, and a write that superseded the read
-/// generation would drop it for ever.
-fn write_may_supersede(write_intent: u64, current_intent: u64) -> bool {
-    write_intent == current_intent
-}
-
-/// What a read must show, given the newest read-back a write recorded.
-///
-/// `started` is the write version the read began at. A record newer than that is
-/// the truth for the same checkout, so the read adopts it — a summary, or the
-/// fact that the checkout cannot be read at all, which must not be replaced by an
-/// older healthy looking state. A read that started at or after the record is at
-/// least as new, so the record is spent and the read speaks for itself. A record
-/// for another checkout is never adopted.
-fn adopt_fresh(
-    started: u64,
-    fresh: Option<&FreshReadback>,
-    read: &RepositorySummary,
-) -> (Option<FreshReadback>, bool) {
-    let Some(fresh) = fresh else {
-        return (None, false);
-    };
-    if fresh.checkout() != &CheckoutKey::of(read) {
-        return (None, false);
-    }
-    if fresh.version() > started {
-        (Some(fresh.clone()), false)
-    } else {
-        (None, true)
-    }
-}
-
-/// A status line about one checkout.
-///
-/// It is tied to the checkout it describes, so a reason from one repository or
-/// worktree is never shown beside another.
-struct CheckoutNotice {
-    repository: RepositoryId,
-    path: PathBuf,
-    message: String,
-}
-
-/// How many visited repositories the in-memory picker keeps.
-const MAX_KNOWN_REPOSITORIES: usize = 8;
 /// A comparison that was prepared, with its commit's facts and presentation.
 type PreparedComparison = (CommitReview, ComparisonPresentation);
 
@@ -374,31 +230,11 @@ pub(crate) enum LocalGitEvent {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CheckoutOperation(u64);
-
-/// A checkout command whose *actual* state is still being established.
-///
-/// The raw write is tracked separately (`checkout`) and is never abandoned; this
-/// records the settlement that follows it — the written checkout's own
-/// read-back, or the read-only open of the worktree that already owns the
-/// branch. A normal close waits for it, and it is released with an event even
-/// when the checkout is not the one on screen or could not be read back. At most
-/// one is outstanding: a second command is refused while one is running, so the
-/// operation id identifies it even if an abandoned handoff answers later.
-struct PendingSettlement {
-    operation: CheckoutOperation,
-    branch: String,
-    /// Only this read-only handoff may be superseded by user navigation.
-    handoff_generation: Option<u64>,
-}
-
 /// The local-repository capability owner.
 pub(crate) struct LocalGit {
     state: LocalRepositoryState,
-    /// Incremented whenever the repository context is replaced; results from an
-    /// older generation are dropped.
-    generation: u64,
+    /// Which results are current, the checkout command, and what it read back.
+    session: Session,
     /// The comparison currently being prepared, if any.
     preparing: Option<PreparingCommit>,
     /// The full name of the ref whose history is being inspected, or `None` for
@@ -417,40 +253,20 @@ pub(crate) struct LocalGit {
     /// Why the last navigation attempt failed, while the previous context stays
     /// usable. Cleared by the next successful navigation.
     notice: Option<String>,
-    /// Repositories visited in this session, most recent first.
-    repositories: Vec<KnownRepository>,
     /// The tools every comparison is prepared through, shared with the
     /// background executor.
     tools: Arc<ComparisonTools>,
-    /// The checkout request that is running, if one is.
+    /// The running checkout write.
     ///
     /// It is not cleared by a new browsing request: an operation that already
-    /// started writing keeps its owner and its task until it finishes.
-    checkout: Option<RunningCheckout>,
+    /// started writing keeps its task until it finishes.
     checkout_task: Option<Task<()>>,
-    /// The owned settlement a checkout command still owes after its write.
-    pending_settlement: Option<PendingSettlement>,
-    next_checkout_operation: u64,
-    /// What the last checkout could not do, or what it is waiting on.
-    checkout_notice: Option<CheckoutNotice>,
     /// The read that makes a written checkout's state current again.
     ///
     /// It is deliberately outside the request generation: a newer browse read
     /// may supersede its rows, but the checkout's actual `HEAD` is a fact that
     /// still has to reach the workspace.
     refresh_task: Option<Task<()>>,
-    /// How many times a write has published a fresh summary.
-    ///
-    /// A read that started before the current value can still describe the
-    /// branch the checkout stood on before the write.
-    mutation: u64,
-    /// The newest read-back truth about the checkout a write changed.
-    fresh: Option<FreshReadback>,
-    /// Incremented whenever the user asks for a different context.
-    ///
-    /// A checkout outcome is applied to the context it belongs to, which is not
-    /// necessarily the context on screen when it arrives.
-    intent: u64,
     open_task: Option<Task<()>>,
     /// Whether a history page is already being read.
     ///
@@ -477,24 +293,16 @@ impl LocalGit {
     pub(crate) fn new(tools: Arc<ComparisonTools>, _cx: &mut Context<Self>) -> Self {
         Self {
             state: LocalRepositoryState::Closed,
-            generation: 0,
+            session: Session::new(),
             preparing: None,
             target: None,
             catalog: None,
             catalog_problem: None,
             catalog_context: None,
             notice: None,
-            repositories: Vec::new(),
             tools,
-            checkout: None,
             checkout_task: None,
-            pending_settlement: None,
-            next_checkout_operation: 0,
-            checkout_notice: None,
             refresh_task: None,
-            mutation: 0,
-            fresh: None,
-            intent: 0,
             open_task: None,
             page_in_flight: false,
             history_task: None,
@@ -547,8 +355,8 @@ impl LocalGit {
         // The catalog belongs to the repository and checkout, so a different
         // repository always abandons the previous read.
         self.cancel_catalog();
-        let generation = self.generation;
-        let summary_version = self.mutation;
+        let generation = self.session.generation();
+        let summary_version = self.session.summary_version();
         self.state = LocalRepositoryState::Opening { path: path.clone() };
         self.target = None;
         self.catalog = None;
@@ -556,7 +364,7 @@ impl LocalGit {
         self.notice = None;
         // A status line about the checkout that was open belongs to it, not to
         // the repository the user is opening now.
-        self.checkout_notice = None;
+        self.session.clear_checkout_notice();
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
         self.open_task = Some(cx.spawn(async move |this, cx| {
@@ -601,8 +409,8 @@ impl LocalGit {
         // previous context keeps its loaded data and restarts the read if it is
         // restored without one.
         self.cancel_catalog();
-        let generation = self.generation;
-        let summary_version = self.mutation;
+        let generation = self.session.generation();
+        let summary_version = self.session.summary_version();
         self.notice = None;
         cx.notify();
         self.open_task = Some(cx.spawn(async move |this, cx| {
@@ -645,7 +453,7 @@ impl LocalGit {
         let previous = self.previous_context();
         self.begin_navigation(cx);
         self.begin_request();
-        let generation = self.generation;
+        let generation = self.session.generation();
         self.target = target.clone();
         self.notice = None;
         // The displayed history belonged to the previous target. Clearing it
@@ -708,55 +516,21 @@ impl LocalGit {
     /// outcome is reported through [`LocalGitEvent`] and the owner keeps it
     /// running even if the browsing context is replaced.
     pub(crate) fn checkout(&mut self, tip: &RefTip, cx: &mut Context<Self>) -> Result<(), String> {
-        let Some(summary) = self.summary().cloned() else {
-            return Err(self.refuse(
-                "Open a repository before checking out a branch.".to_owned(),
-                cx,
-            ));
+        let summary = self.summary().cloned();
+        let choice = summary.as_ref().map(|summary| CheckoutChoice {
+            display: tip.display(),
+            local_branch: tip.kind() == RefKind::LocalBranch
+                && tip.name().starts_with("refs/heads/"),
+            checked_out_here: matches!(
+                summary.head(),
+                HeadState::Branch { name } if format!("refs/heads/{name}") == tip.name()
+            ),
+        });
+        let refusal = self.session.checkout_refusal(choice.as_ref());
+        // The session refuses whenever no repository is open.
+        let Some(summary) = summary.filter(|_| refusal.is_none()) else {
+            return Err(self.refuse(refusal.unwrap_or_default(), cx));
         };
-        if let Some(running) = &self.checkout {
-            let running = running.branch.clone();
-            return Err(self.refuse(
-                format!(
-                    "`{running}` is still being checked out. Wait for it to finish before \
-                     choosing another branch."
-                ),
-                cx,
-            ));
-        }
-        // The command's required read-back is a single slot: a second write
-        // started before the first command's actual state was recorded would
-        // replace it and leave the truth about the first checkout unanswered.
-        // Explicit native commands are therefore serialized until the whole
-        // previous settlement is finished; ordinary navigation is not restricted.
-        if let Some(pending) = &self.pending_settlement {
-            let branch = pending.branch.clone();
-            return Err(self.refuse(
-                format!(
-                    "`{branch}` has been written and its actual state is still being read. \
-                     Wait for that to finish before choosing another branch."
-                ),
-                cx,
-            ));
-        }
-        if tip.kind() != RefKind::LocalBranch || !tip.name().starts_with("refs/heads/") {
-            let name = tip.display();
-            return Err(self.refuse(
-                format!(
-                    "`{name}` is a cached remote-tracking ref. Only existing local branches \
-                     can be checked out; opening one never creates a tracking branch."
-                ),
-                cx,
-            ));
-        }
-        if matches!(summary.head(), HeadState::Branch { name } if format!("refs/heads/{name}") == tip.name())
-        {
-            let name = tip.display();
-            return Err(self.refuse(
-                format!("`{name}` is already the branch checked out here."),
-                cx,
-            ));
-        }
         let request = CheckoutRequest::new(
             summary.path().to_path_buf(),
             summary.id().clone(),
@@ -765,16 +539,12 @@ impl LocalGit {
             tip.name().to_owned(),
             tip.oid().to_owned(),
         );
-        let branch = tip.display();
-        self.begin_settlement(branch.clone());
-        self.checkout = Some(RunningCheckout {
-            repository: summary.id().clone(),
-            checkout: CheckoutKey::of(&summary),
-            path: summary.path().to_path_buf(),
-            branch: branch.clone(),
-            intent: self.intent,
-        });
-        self.checkout_notice = None;
+        self.session.begin_checkout(
+            tip.display(),
+            summary.id().clone(),
+            checkout_key(&summary),
+            summary.path().to_path_buf(),
+        );
         cx.emit(LocalGitEvent::CheckoutStatusChanged);
         cx.notify();
         self.checkout_task = Some(cx.spawn(async move |this, cx| {
@@ -789,13 +559,7 @@ impl LocalGit {
 
     /// Record why a checkout could not even be started, and return the reason.
     fn refuse(&mut self, reason: String, cx: &mut Context<Self>) -> String {
-        if let Some(summary) = self.summary() {
-            self.checkout_notice = Some(CheckoutNotice {
-                repository: summary.id().clone(),
-                path: summary.path().to_path_buf(),
-                message: reason.clone(),
-            });
-        }
+        self.session.record_refusal(&reason, shown(&self.state));
         cx.emit(LocalGitEvent::CheckoutStatusChanged);
         cx.notify();
         reason
@@ -803,23 +567,19 @@ impl LocalGit {
 
     /// Whether a checkout is running.
     pub(crate) fn checkout_in_flight(&self) -> bool {
-        self.checkout.is_some()
+        self.session.checkout_in_flight()
     }
 
     /// The branch a running checkout is switching to, when it belongs to the
     /// checkout on screen.
     pub(crate) fn checkout_branch(&self) -> Option<&str> {
-        let running = self.checkout.as_ref()?;
-        self.shows_checkout(&running.repository, &running.path)
-            .then_some(running.branch.as_str())
+        self.session.checkout_branch(shown(&self.state))
     }
 
     /// What the last checkout could not do, or why a close was deferred, when
     /// it is about the checkout on screen.
     pub(crate) fn checkout_notice(&self) -> Option<&str> {
-        let notice = self.checkout_notice.as_ref()?;
-        self.shows_checkout(&notice.repository, &notice.path)
-            .then_some(notice.message.as_str())
+        self.session.checkout_notice(shown(&self.state))
     }
 
     /// Whether the workspace is showing exactly this checkout.
@@ -828,19 +588,9 @@ impl LocalGit {
     /// checkout answer belongs to. It is deliberately not the browse intent:
     /// inspecting another ref in the same checkout does not make that
     /// checkout's own state somebody else's answer.
-    fn shows_checkout(&self, repository: &RepositoryId, path: &std::path::Path) -> bool {
-        self.summary()
-            .is_some_and(|summary| summary.id() == repository && summary.path() == path)
-    }
-
-    /// Take ownership of the settlement the command about to start will need.
-    fn begin_settlement(&mut self, branch: String) {
-        self.next_checkout_operation = self.next_checkout_operation.wrapping_add(1);
-        self.pending_settlement = Some(PendingSettlement {
-            operation: CheckoutOperation(self.next_checkout_operation),
-            branch,
-            handoff_generation: None,
-        });
+    fn shows_checkout(&self, repository: &RepositoryId, path: &Path) -> bool {
+        shown(&self.state)
+            .is_some_and(|(shown, shown_path)| shown == repository && shown_path == path)
     }
 
     /// Release the owned settlement, whatever its outcome, and say so.
@@ -849,12 +599,7 @@ impl LocalGit {
     /// not the one on screen, or that it could not be read at all. A deferred
     /// normal close is waiting for this answer, not for a displayed status line.
     fn settle_owned_checkout(&mut self, operation: CheckoutOperation, cx: &mut Context<Self>) {
-        if self
-            .pending_settlement
-            .as_ref()
-            .is_some_and(|pending| pending.operation == operation)
-        {
-            self.pending_settlement = None;
+        if self.session.settle(operation) {
             cx.emit(LocalGitEvent::CheckoutSettled);
         }
     }
@@ -866,163 +611,71 @@ impl LocalGit {
     /// says which half is outstanding. Nothing is displayed as "writing" once the
     /// write is done.
     pub(crate) fn close_blocked_by_owned_operation(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.checkout.is_some() {
-            return self.close_blocked_by_checkout(cx);
+        match self
+            .session
+            .close_blocked_by_owned_operation(shown(&self.state))
+        {
+            Close::Allowed => false,
+            Close::Deferred => true,
+            Close::DeferredWithNotice => {
+                cx.emit(LocalGitEvent::CheckoutStatusChanged);
+                cx.notify();
+                true
+            }
         }
-        let Some(pending) = &self.pending_settlement else {
-            return false;
-        };
-        let branch = pending.branch.clone();
-        let (repository, path) = match self.summary() {
-            Some(summary) => (summary.id().clone(), summary.path().to_path_buf()),
-            None => return true,
-        };
-        self.checkout_notice = Some(CheckoutNotice {
-            repository,
-            path,
-            message: format!(
-                "Finishing the checkout of `{branch}`: its actual state is still being read. \
-                 The window stays open until it is known."
-            ),
-        });
-        cx.emit(LocalGitEvent::CheckoutStatusChanged);
-        cx.notify();
-        true
-    }
-
-    /// Stop a window close while a checkout is running.
-    ///
-    /// A checkout that has started writing cannot be abandoned by dropping the
-    /// browsing task or the window it was requested from, so the normal close is
-    /// vetoed and the workspace says why. Forced quit, a crash, or power loss
-    /// are outside what an in-process application can promise.
-    pub(crate) fn close_blocked_by_checkout(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(running) = &self.checkout else {
-            return false;
-        };
-        self.checkout_notice = Some(CheckoutNotice {
-            repository: running.repository.clone(),
-            path: running.path.clone(),
-            message: format!(
-                "Checking out `{}` is still running. The window stays open until it finishes.",
-                running.branch
-            ),
-        });
-        cx.emit(LocalGitEvent::CheckoutStatusChanged);
-        cx.notify();
-        true
     }
 
     fn finish_checkout(&mut self, outcome: CheckoutOutcome, cx: &mut Context<Self>) {
-        let Some(written) = self.checkout.take() else {
-            return;
-        };
-        self.checkout_task = None;
-        // Two different questions, asked separately. "Is this the checkout the
-        // answer belongs to?" decides whether the workspace may be told anything
-        // at all. "Did the reviewer ask for something newer?" decides only
-        // whether this answer may *navigate* them; it never suppresses the truth
-        // about the checkout they are still looking at.
-        let operation = self
-            .pending_settlement
-            .as_ref()
-            .map(|pending| pending.operation);
-        let same_checkout = self.shows_checkout(&written.repository, &written.path);
-        let same_intent = self.intent == written.intent;
         let occupied = match &outcome {
             CheckoutOutcome::Occupied { path, name, .. } => Some((path.clone(), name.clone())),
             _ => None,
         };
-        if let Some((owner, name)) = occupied {
-            if same_checkout {
-                if same_intent {
-                    // Nobody has asked for anything else, so the checkout that
-                    // owns the branch is opened — a read-only navigation that
-                    // happens before any working-tree gate.
-                    let before = self.generation;
-                    self.switch_worktree(owner.clone(), name, cx);
-                    if self.generation != before
-                        && let Some(pending) = &mut self.pending_settlement
-                    {
-                        pending.handoff_generation = Some(self.generation);
-                        self.checkout_notice =
-                            self.notice_for(&written.repository, &owner, outcome.explanation());
-                        cx.emit(LocalGitEvent::CheckoutStatusChanged);
-                        return;
+        let finished =
+            self.session
+                .finish_write(occupied, outcome.explanation(), shown(&self.state));
+        match finished {
+            WriteFinished::Stale => {}
+            WriteFinished::HandOff(handoff) => {
+                self.checkout_task = None;
+                // Nobody has asked for anything else, so the checkout that owns
+                // the branch is opened — a read-only navigation that happens
+                // before any working-tree gate.
+                let before = self.session.generation();
+                self.switch_worktree(handoff.owner().to_path_buf(), handoff.name().to_owned(), cx);
+                let generation = self.session.generation();
+                match self
+                    .session
+                    .hand_off(handoff, generation != before, generation)
+                {
+                    HandedOff::Opening => {}
+                    HandedOff::Answered { settled } => {
+                        if settled {
+                            cx.emit(LocalGitEvent::CheckoutSettled);
+                        }
                     }
-                    self.checkout_notice =
-                        self.notice_for(&written.repository, &owner, outcome.explanation());
-                } else {
-                    // The reviewer is reading something else in this same
-                    // checkout. Overriding that would be the hijack this guard
-                    // exists to prevent, but the explicit command must not
-                    // vanish without an answer either.
-                    self.checkout_notice = self.notice_for(
-                        &written.repository,
-                        &written.path,
-                        Some(format!(
-                            "`{}` is already checked out in `{name}`, so nothing was switched. \
-                             That checkout was not opened because you are inspecting something \
-                             else here; open it from the worktree picker when you are ready.",
-                            written.branch
-                        )),
-                    );
                 }
+                cx.emit(LocalGitEvent::CheckoutStatusChanged);
             }
-            // Nothing is going to be opened, so this command has nothing left to
-            // settle.
-            if let Some(operation) = operation {
-                self.settle_owned_checkout(operation, cx);
+            WriteFinished::Answered { settled } => {
+                self.checkout_task = None;
+                if settled {
+                    cx.emit(LocalGitEvent::CheckoutSettled);
+                }
+                cx.emit(LocalGitEvent::CheckoutStatusChanged);
             }
-            cx.emit(LocalGitEvent::CheckoutStatusChanged);
-            return;
+            WriteFinished::ReadBack(written) => {
+                self.checkout_task = None;
+                // Success or failure, the checkout's own state is read back and
+                // recorded, unconditionally: the record is this write's own
+                // truth and it is what makes a stale landing read adopt the new
+                // branch. What may then be *shown* or *navigated* is decided
+                // later, inside the read, from the native identity and ownership
+                // it returns — never from what happened to be displayed when the
+                // write finished.
+                self.refresh_checkout(written, cx);
+                cx.emit(LocalGitEvent::CheckoutStatusChanged);
+            }
         }
-        // Success or failure, the checkout's own state is read back and
-        // recorded, unconditionally: the record is this write's own truth and it
-        // is what makes a stale landing read adopt the new branch. What may then
-        // be *shown* or *navigated* is decided later, inside the read, from the
-        // native identity and ownership it returns — never from what happened to
-        // be displayed when the write finished.
-        self.refresh_checkout(written.clone(), cx);
-        // The re-read clears the status line; what the checkout could not do is
-        // stated afterwards, tied to its own checkout so it is only shown beside
-        // the state it describes.
-        self.checkout_notice =
-            self.notice_for(&written.repository, &written.path, outcome.explanation());
-        cx.emit(LocalGitEvent::CheckoutStatusChanged);
-    }
-
-    /// Record what a write's read-back found, before anything is shown.
-    ///
-    /// Both truths are stamped the same way: a checkout that could not be read is
-    /// as much a fact about this write as the branch it landed on, and an older
-    /// read must not be able to present the previous, healthy looking state as
-    /// current after it.
-    fn record_readback(&mut self, readback: FreshReadback) -> FreshReadback {
-        self.mutation = self.mutation.wrapping_add(1);
-        let version = self.mutation;
-        let stamped = match readback {
-            FreshReadback::Summary {
-                checkout, summary, ..
-            } => FreshReadback::Summary {
-                version,
-                checkout,
-                summary,
-            },
-            FreshReadback::Unavailable {
-                checkout,
-                path,
-                problem,
-                ..
-            } => FreshReadback::Unavailable {
-                version,
-                checkout,
-                path,
-                problem,
-            },
-        };
-        self.fresh = Some(stamped.clone());
-        stamped
     }
 
     /// Prefer the newest post-write summary over what a read captured earlier.
@@ -1036,8 +689,7 @@ impl LocalGit {
         let LocalRepositoryState::Open { summary, .. } = state else {
             return;
         };
-        let (adopt, clear) = adopt_fresh(started, self.fresh.as_ref(), summary);
-        match adopt {
+        match self.session.adopt(started, &checkout_key(summary)) {
             Some(FreshReadback::Summary { summary: fresh, .. }) => **summary = fresh,
             Some(FreshReadback::Unavailable { path, problem, .. }) => {
                 // The checkout the write found unreadable is this one, and this
@@ -1045,23 +697,8 @@ impl LocalGit {
                 // branch or a comparison for a state that is not known to exist.
                 *state = LocalRepositoryState::Failed { path, problem };
             }
-            None if clear => self.fresh = None,
             None => {}
         }
-    }
-
-    /// A status line about one checkout, when there is something to say.
-    fn notice_for(
-        &self,
-        repository: &RepositoryId,
-        path: &std::path::Path,
-        message: Option<String>,
-    ) -> Option<CheckoutNotice> {
-        message.map(|message| CheckoutNotice {
-            repository: repository.clone(),
-            path: path.to_path_buf(),
-            message,
-        })
     }
 
     /// Read a written checkout's actual state back into the workspace.
@@ -1080,24 +717,21 @@ impl LocalGit {
         // The checkout the write belongs to, never the one on screen: the truth
         // must be recorded even when the workspace is showing an `Opening` state
         // with no summary yet, or another repository entirely.
-        let path = written.path.clone();
+        let path = written.path().to_path_buf();
         let scope = self.target.clone();
         // A write's truth may never cancel a request the reviewer made after
         // asking for it. Only when nobody has asked for anything newer is it
         // allowed to supersede the reads that describe the checkout before the
         // write.
-        let announce = write_may_supersede(written.intent, self.intent);
+        let announce = self.session.read_back_supersedes(&written);
         if announce {
             self.begin_request();
         }
-        let generation = self.generation;
-        let repository = written.repository.clone();
-        let written_key = written.checkout.clone();
-        let written_path = written.path.clone();
-        let operation = self
-            .pending_settlement
-            .as_ref()
-            .map(|pending| pending.operation);
+        let generation = self.session.generation();
+        let repository = written.repository().clone();
+        let written_key = written.checkout().clone();
+        let written_path = written.path().to_path_buf();
+        let operation = self.session.pending_operation();
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             let (opened, page) = cx
                 .background_spawn(async move {
@@ -1157,38 +791,18 @@ impl LocalGit {
         // at all. It is recorded before any question of display, so a later
         // landing read of an older state cannot revive a branch that is no longer
         // known to exist.
-        let readback = match opened {
+        let reopened = match opened {
             RepositoryOpen::Ready(summary) | RepositoryOpen::Unborn(summary) => {
-                let key = CheckoutKey::of(&summary);
-                if key == checkout {
-                    FreshReadback::Summary {
-                        version: 0,
-                        checkout: key,
-                        summary,
-                    }
-                } else {
-                    // The written checkout's path now belongs to something else.
-                    // The old owner is not paired with this repository's summary;
-                    // it is known to be gone, which is the conservative truth.
-                    FreshReadback::Unavailable {
-                        version: 0,
-                        checkout: checkout.clone(),
-                        path: summary.path().to_path_buf(),
-                        problem: "This checkout no longer belongs to the repository that was \
-                                  written, so its state is unknown. Read the repository again."
-                            .to_owned(),
-                    }
+                Reopened::Readable {
+                    checkout: checkout_key(&summary),
+                    path: summary.path().to_path_buf(),
+                    summary,
                 }
             }
-            RepositoryOpen::Unusable { path, problem } => FreshReadback::Unavailable {
-                version: 0,
-                checkout: checkout.clone(),
-                path,
-                problem,
-            },
+            RepositoryOpen::Unusable { path, problem } => Reopened::Unusable { path, problem },
             _ => return,
         };
-        let readback = self.record_readback(readback);
+        let readback = self.session.record_read_back(&checkout, reopened);
         let (summary, unavailable) = match readback {
             FreshReadback::Summary { summary, .. } => (Some(summary), None),
             FreshReadback::Unavailable { path, problem, .. } => (None, Some((path, problem))),
@@ -1221,7 +835,7 @@ impl LocalGit {
             cx.notify();
             return;
         }
-        if generation != self.generation {
+        if !self.session.is_current(generation) {
             // A newer read owns the rows now. The branch fact is still this
             // write's, so only it is applied.
             if let LocalRepositoryState::Open { summary: shown, .. } = &mut self.state {
@@ -1297,17 +911,10 @@ impl LocalGit {
     /// A status line described the checkout that was showing, so it belongs to
     /// that context and is not carried into the one the user chose.
     fn begin_navigation(&mut self, cx: &mut Context<Self>) {
-        self.intent = self.intent.wrapping_add(1);
-        self.checkout_notice = None;
         // Only an already-started read-only handoff can be canceled. A raw
         // write or required read-back keeps its owner through newer navigation.
-        if let Some(operation) = self
-            .pending_settlement
-            .as_ref()
-            .filter(|pending| pending.handoff_generation.is_some())
-            .map(|pending| pending.operation)
-        {
-            self.settle_owned_checkout(operation, cx);
+        if self.session.begin_navigation() {
+            cx.emit(LocalGitEvent::CheckoutSettled);
         }
     }
 
@@ -1316,7 +923,7 @@ impl LocalGit {
     /// A cancelled page task will never report, so the page guard is cleared
     /// here: leaving it set would refuse the next page for ever.
     fn begin_request(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
+        self.session.begin_request();
         self.preparing = None;
         self.commit_task = None;
         self.preparing_branch = None;
@@ -1331,7 +938,7 @@ impl LocalGit {
     fn previous_context(&self) -> PreviousContext {
         PreviousContext {
             state: self.state.clone(),
-            summary_version: self.mutation,
+            summary_version: self.session.summary_version(),
             target: self.target.clone(),
             catalog: self.catalog.clone(),
             catalog_problem: self.catalog_problem.clone(),
@@ -1393,7 +1000,7 @@ impl LocalGit {
 
     /// Repositories visited recently, most recent first.
     pub(crate) fn repositories(&self) -> &[KnownRepository] {
-        &self.repositories
+        self.session.repositories()
     }
 
     /// Offer repositories a previous run visited, behind this session's own.
@@ -1402,17 +1009,7 @@ impl LocalGit {
     /// never claims which checkout or branch is current. An entry the session
     /// already lists keeps its place.
     pub(crate) fn seed_repositories(&mut self, entries: impl IntoIterator<Item = KnownRepository>) {
-        for entry in entries {
-            if self
-                .repositories
-                .iter()
-                .any(|known| known.path == entry.path)
-            {
-                continue;
-            }
-            self.repositories.push(entry);
-        }
-        self.repositories.truncate(MAX_KNOWN_REPOSITORIES);
+        self.session.seed_repositories(entries);
     }
 
     /// Retain the opened repository state while another source is shown.
@@ -1460,7 +1057,7 @@ impl LocalGit {
             self.cancel_branch();
             return Err("No repository is open, so the branches cannot be compared.".to_owned());
         };
-        let generation = self.generation;
+        let generation = self.session.generation();
         let tools = Arc::clone(&self.tools);
         let requested = request.clone();
         self.preparing_branch = Some(request.clone());
@@ -1497,7 +1094,7 @@ impl LocalGit {
         let Some(path) = self.summary().map(|summary| summary.path().to_path_buf()) else {
             return Err("No repository is open, so the branches cannot be looked up.".to_owned());
         };
-        let generation = self.generation;
+        let generation = self.session.generation();
         let (asked_base, asked_head) = (base.clone(), head.clone());
         self.tips_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
@@ -1507,7 +1104,7 @@ impl LocalGit {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if generation != this.generation {
+                if !this.session.is_current(generation) {
                     return;
                 }
                 cx.emit(LocalGitEvent::TipsChecked {
@@ -1528,7 +1125,9 @@ impl LocalGit {
         prepared: Result<(BranchComparison, ComparisonPresentation), String>,
         cx: &mut Context<Self>,
     ) {
-        if generation != self.generation || self.preparing_branch.as_ref() != Some(&requested) {
+        if !self.session.is_current(generation)
+            || self.preparing_branch.as_ref() != Some(&requested)
+        {
             return;
         }
         self.preparing_branch = None;
@@ -1554,11 +1153,7 @@ impl LocalGit {
         switching: Option<(String, RepositoryId, PreviousContext)>,
         cx: &mut Context<Self>,
     ) {
-        let operation = self
-            .pending_settlement
-            .as_ref()
-            .filter(|pending| pending.handoff_generation == Some(generation))
-            .map(|pending| pending.operation);
+        let operation = self.session.handoff_for(generation);
         self.finish_open_state(generation, summary_version, opened, switching, cx);
         // Every open outcome has now committed/restored its context or rejected
         // its stale generation. It may release only its own handoff.
@@ -1575,7 +1170,7 @@ impl LocalGit {
         switching: Option<(String, RepositoryId, PreviousContext)>,
         cx: &mut Context<Self>,
     ) {
-        if generation != self.generation {
+        if !self.session.is_current(generation) {
             // A newer navigation owns the context now; the handoff this command
             // would have opened is no longer this workspace's to wait for.
             return;
@@ -1676,13 +1271,12 @@ impl LocalGit {
         let Some(summary) = self.summary() else {
             return;
         };
-        let repository = summary.id().as_str().to_owned();
-        let path = summary.path().to_path_buf();
-        let name = summary.repository_name();
-        self.repositories.retain(|entry| entry.path != path);
-        self.repositories
-            .insert(0, KnownRepository::new(repository, name, path));
-        self.repositories.truncate(MAX_KNOWN_REPOSITORIES);
+        let entry = KnownRepository::new(
+            summary.id().as_str().to_owned(),
+            summary.repository_name(),
+            summary.path().to_path_buf(),
+        );
+        self.session.remember_repository(entry);
     }
 
     /// The repository + checkout the displayed context belongs to.
@@ -1796,7 +1390,7 @@ impl LocalGit {
             }
             _ => return,
         };
-        let generation = self.generation;
+        let generation = self.session.generation();
         self.page_in_flight = true;
         self.history_task = Some(cx.spawn(async move |this, cx| {
             let page = cx
@@ -1822,7 +1416,7 @@ impl LocalGit {
     ) {
         // A stale answer must not release the guard of the page that replaced
         // it; only the request that is still current may do that.
-        if generation != self.generation {
+        if !self.session.is_current(generation) {
             return;
         }
         self.page_in_flight = false;
@@ -1875,7 +1469,7 @@ impl LocalGit {
     ) {
         // A stale answer belongs to a cancelled request; it must not release
         // the guard held by the request that replaced it.
-        if generation != self.generation || self.target != requested {
+        if !self.session.is_current(generation) || self.target != requested {
             return;
         }
         self.page_in_flight = false;
@@ -1950,7 +1544,7 @@ impl LocalGit {
                 "That commit is not part of the history read from this repository.".to_owned(),
             );
         };
-        let generation = self.generation;
+        let generation = self.session.generation();
         let requested = PreparingCommit {
             commit: commit.clone(),
             base: base.clone(),
@@ -1996,7 +1590,7 @@ impl LocalGit {
         // The whole request is compared, not just the commit: a late answer for
         // a parent the user has already replaced is dropped, exactly like an
         // answer for another commit.
-        if generation != self.generation || self.preparing.as_ref() != Some(&requested) {
+        if !self.session.is_current(generation) || self.preparing.as_ref() != Some(&requested) {
             return;
         }
         self.preparing = None;
@@ -2101,6 +1695,7 @@ pub(crate) fn head_label(head: &HeadState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proofread_repository_session::adopt_fresh;
     use proofread_review::ComparisonTools;
 
     /// Supplemental production-coordinator policy: the UI tests exercise real
@@ -2121,15 +1716,13 @@ mod tests {
         });
         let (old_operation, old_generation) = cx.update(|cx| {
             local.update(cx, |local, cx| {
-                local.begin_settlement("old".to_owned());
-                let generation = local.generation;
-                let pending = local.pending_settlement.as_mut().expect("an owned command");
-                pending.handoff_generation = Some(generation);
-                let operation = pending.operation;
+                let operation = local.session.begin_settlement("old".to_owned());
+                let generation = local.session.generation();
+                assert!(local.session.await_handoff(generation), "an owned command");
                 local.begin_navigation(cx);
                 local.begin_request();
                 assert!(
-                    local.pending_settlement.is_none(),
+                    local.session.pending_operation().is_none(),
                     "new navigation cancels only the read-only handoff"
                 );
                 (operation, generation)
@@ -2142,28 +1735,22 @@ mod tests {
         );
         let current = cx.update(|cx| {
             local.update(cx, |local, cx| {
-                local.begin_settlement("current".to_owned());
-                let current = local
-                    .pending_settlement
-                    .as_ref()
-                    .expect("the new command")
-                    .operation;
+                let current = local.session.begin_settlement("current".to_owned());
+                assert_eq!(
+                    local.session.pending_operation(),
+                    Some(current),
+                    "the new command"
+                );
                 local.finish_open(old_generation, 0, RepositoryOpen::Ready(before), None, cx);
                 local.settle_owned_checkout(old_operation, cx);
                 assert_eq!(
-                    local
-                        .pending_settlement
-                        .as_ref()
-                        .map(|pending| pending.operation),
+                    local.session.pending_operation(),
                     Some(current),
                     "an old callback cannot release a newer owner"
                 );
                 local.begin_navigation(cx);
                 assert_eq!(
-                    local
-                        .pending_settlement
-                        .as_ref()
-                        .map(|pending| pending.operation),
+                    local.session.pending_operation(),
                     Some(current),
                     "navigation cannot abandon a write or its required read-back"
                 );
@@ -2292,6 +1879,61 @@ mod tests {
                 "the requested ref scope is still the one inspected"
             );
         });
+    }
+
+    /// The key production builds names the actual checkout, not the typed path:
+    /// an alias to one checkout shares its key, a linked worktree of the same
+    /// repository does not, and the Git workdir wins over the path.
+    #[test]
+    fn the_checkout_key_names_the_actual_checkout_not_the_typed_path() {
+        let (checkout, before, _after) = real_summaries();
+        let aliases = tempfile::TempDir::new().expect("a temporary alias directory");
+        let alias_path = aliases.path().join("checkout-alias");
+        std::os::unix::fs::symlink(checkout.path(), &alias_path).expect("a checkout alias");
+        let alias = proofread_git::open(&alias_path)
+            .summary()
+            .expect("the repository opened through its alias")
+            .clone();
+        assert_ne!(before.path(), alias.path(), "the typed paths differ");
+        assert_eq!(
+            checkout_key(&before),
+            checkout_key(&alias),
+            "one physical checkout has one key through a symlink"
+        );
+        assert_eq!(
+            checkout_key(&alias),
+            CheckoutKey::new(alias.id().clone(), alias.workdir(), alias.path()),
+            "the key is built from the workdir Git reports"
+        );
+
+        let repository = git2::Repository::open(checkout.path()).expect("the repository");
+        let linked_dir = tempfile::TempDir::new().expect("a temporary checkout");
+        let linked = linked_dir.path().join("linked");
+        let head = repository
+            .head()
+            .and_then(|head| head.peel_to_commit())
+            .expect("the head commit");
+        repository
+            .branch("linked", &head, false)
+            .expect("a linked branch");
+        let reference = repository
+            .find_reference("refs/heads/linked")
+            .expect("the branch");
+        let mut options = git2::WorktreeAddOptions::new();
+        options.reference(Some(&reference));
+        repository
+            .worktree("linked", &linked, Some(&options))
+            .expect("a linked worktree");
+        let linked_summary = proofread_git::open(&linked)
+            .summary()
+            .expect("the linked checkout")
+            .clone();
+        assert_eq!(before.id(), linked_summary.id(), "one repository identity");
+        assert_ne!(
+            checkout_key(&before),
+            checkout_key(&linked_summary),
+            "a linked worktree is another checkout"
+        );
     }
 
     /// The summary a real checkout produced, opened through the production
@@ -2440,16 +2082,16 @@ mod tests {
                 "the reopened checkout shows the branch the write landed on"
             );
             let fresh = match local
-                .fresh
-                .as_ref()
+                .session
+                .fresh()
                 .expect("the write recorded its actual branch")
             {
                 FreshReadback::Summary { summary, .. } => summary.clone(),
                 _ => panic!("the write recorded a summary, not an unavailable state"),
             };
             assert_eq!(
-                CheckoutKey::of(&fresh),
-                CheckoutKey::of(local.summary().expect("a summary")),
+                checkout_key(&fresh),
+                checkout_key(local.summary().expect("a summary")),
                 "the record names the checkout that is shown"
             );
             assert!(
@@ -2471,14 +2113,6 @@ mod tests {
         drop(dir);
     }
 
-    /// The summary an adoption produced, when it produced one.
-    fn adopted(adopt: Option<FreshReadback>) -> Option<RepositorySummary> {
-        match adopt {
-            Some(FreshReadback::Summary { summary, .. }) => Some(summary),
-            _ => None,
-        }
-    }
-
     /// The reference kind whose tip is the checkout's own `HEAD`.
     fn head_kind() -> proofread_git::RefKind {
         proofread_git::RefKind::Head
@@ -2496,7 +2130,7 @@ mod tests {
     ) {
         let (dir, before, _after) = real_summaries();
         let path = before.path().to_path_buf();
-        let key = CheckoutKey::of(&before);
+        let key = checkout_key(&before);
         let local = cx.new(|cx| LocalGit::new(Arc::new(ComparisonTools::new()), cx));
         cx.update(|cx| local.update(cx, |local, cx| local.open(path.clone(), cx)));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -2510,7 +2144,7 @@ mod tests {
             cx.update(|cx| local.read(cx).summary().is_some()),
             "the healthy state is on screen before the damage"
         );
-        let started = cx.update(|cx| local.read(cx).mutation);
+        let started = cx.update(|cx| local.read(cx).session.summary_version());
         // Real external damage: the Git directory is moved aside, bytes kept.
         let gitdir = dir.path().join(".git");
         let retained = dir.path().join("git-retained");
@@ -2524,7 +2158,7 @@ mod tests {
         // The same checkout is being reopened, so nothing is on screen when the
         // read-back fails; the failure is still the write's recorded truth.
         cx.update(|cx| local.update(cx, |local, cx| local.open(path.clone(), cx)));
-        let generation = cx.update(|cx| local.read(cx).generation);
+        let generation = cx.update(|cx| local.read(cx).session.generation());
         assert!(
             cx.update(|cx| {
                 matches!(local.read(cx).state(), LocalRepositoryState::Opening { .. })
@@ -2549,7 +2183,7 @@ mod tests {
         });
         cx.update(|cx| {
             let local = local.read(cx);
-            let record = local.fresh.as_ref().expect("the failure is recorded");
+            let record = local.session.fresh().expect("the failure is recorded");
             assert!(
                 matches!(record, FreshReadback::Unavailable { .. }),
                 "the record is the unreadable truth, not a summary"
@@ -2601,7 +2235,7 @@ mod tests {
             .clone();
         cx.update(|cx| {
             let local = local.read(cx);
-            let (adopt, clear) = adopt_fresh(started, local.fresh.as_ref(), &other);
+            let (adopt, clear) = adopt_fresh(started, local.session.fresh(), &checkout_key(&other));
             assert!(
                 adopt.is_none() && !clear,
                 "another repository's read neither adopts nor spends this record"
@@ -2614,7 +2248,7 @@ mod tests {
             .summary()
             .expect("the repaired repository opens")
             .clone();
-        let newer = cx.update(|cx| local.read(cx).mutation);
+        let newer = cx.update(|cx| local.read(cx).session.summary_version());
         cx.update(|cx| {
             local.update(cx, |local, cx| {
                 local.finish_open(
@@ -2635,182 +2269,6 @@ mod tests {
             );
         });
         assert!(!problem.is_empty(), "the failure had a reason: {problem}");
-    }
-
-    /// Supplemental regression: the *production* decision about superseding
-    /// reads, which a newer navigation must survive.
-    ///
-    /// It pins the policy the UI test cannot force: the UI proves the end state
-    /// in the ordering the harness produces, while this pins the branch that
-    /// ordering hides. Removing the newer-intent guard (the old unconditional
-    /// supersede) makes this fail.
-    #[test]
-    fn a_write_supersedes_reads_only_when_nothing_newer_was_asked_for() {
-        assert!(
-            write_may_supersede(7, 7),
-            "a write may supersede reads when the reviewer asked for nothing newer"
-        );
-        assert!(
-            !write_may_supersede(7, 8),
-            "a write must not supersede a request the reviewer made after it"
-        );
-        assert!(
-            !write_may_supersede(7, 7 + 5),
-            "several newer requests still mean the newest one wins"
-        );
-    }
-
-    /// Supplemental regression: a read that started before the write adopts the
-    /// summary the write read back, from real Git state on both sides.
-    ///
-    /// Ignoring the recorded version — the pre-write-summary rollback — makes
-    /// this fail.
-    #[test]
-    fn a_read_that_started_before_the_write_adopts_what_the_write_read_back() {
-        let (_dir, before, after) = real_summaries();
-        assert!(
-            !CheckoutKey::of(&before).repository.as_str().is_empty(),
-            "the fixture has a repository identity"
-        );
-        assert_eq!(
-            CheckoutKey::of(&before),
-            CheckoutKey::of(&after),
-            "both summaries describe the same checkout"
-        );
-        let fresh = FreshReadback::Summary {
-            version: 3,
-            checkout: CheckoutKey::of(&after),
-            summary: after.clone(),
-        };
-        // The read captured `before` at version 2, before the write published
-        // version 3.
-        let (adopt, clear) = adopt_fresh(2, Some(&fresh), &before);
-        assert_eq!(
-            adopted(adopt.clone()).as_ref().map(RepositorySummary::head),
-            Some(after.head()),
-            "the read shows the branch the write actually landed on"
-        );
-        assert!(!clear, "a read that adopts the record does not spend it");
-        assert_ne!(
-            adopted(adopt).as_ref().map(RepositorySummary::head),
-            Some(before.head()),
-            "the pre-write branch is never restored by an overlapping read"
-        );
-    }
-
-    /// Supplemental regression: a read that started at or after the record owns
-    /// its own summary and spends the record.
-    #[test]
-    fn a_read_that_started_at_or_after_the_write_speaks_for_itself() {
-        let (_dir, _before, after) = real_summaries();
-        let fresh = FreshReadback::Summary {
-            version: 3,
-            checkout: CheckoutKey::of(&after),
-            summary: after.clone(),
-        };
-        let (adopt, clear) = adopt_fresh(3, Some(&fresh), &after);
-        assert!(adopt.is_none(), "an equally new read is not overridden");
-        assert!(clear, "the record is spent once a read is at least as new");
-        let (adopt, clear) = adopt_fresh(9, Some(&fresh), &after);
-        assert!(adopt.is_none(), "a newer read is not overridden");
-        assert!(clear, "a newer read spends the record too");
-    }
-
-    /// Supplemental regression: the same physical checkout counts as one
-    /// identity however it was opened, and another worktree of the same
-    /// repository never adopts its truth.
-    #[test]
-    fn the_mutation_key_names_the_actual_checkout_not_the_typed_path() {
-        let (checkout, before, _after) = real_summaries();
-        let aliases = tempfile::TempDir::new().expect("a temporary alias directory");
-        let alias_path = aliases.path().join("checkout-alias");
-        std::os::unix::fs::symlink(checkout.path(), &alias_path).expect("a real checkout alias");
-        let alias = proofread_git::open(&alias_path)
-            .summary()
-            .expect("the repository opened through its alias")
-            .clone();
-        assert_ne!(
-            before.path(),
-            alias.path(),
-            "the accepted paths must differ as Paths, not merely as displayed text"
-        );
-        assert_eq!(
-            CheckoutKey::of(&before),
-            CheckoutKey::of(&alias),
-            "one physical checkout has one mutation key through a real symlink"
-        );
-
-        // A different worktree of the same repository is a different identity,
-        // so one checkout's write can never be applied to the other.
-        let dir = tempfile::TempDir::new().expect("a temporary repository");
-        let mut options = git2::RepositoryInitOptions::new();
-        options.initial_head("main");
-        let repository = git2::Repository::init_opts(dir.path(), &options).expect("a repository");
-        let signature = git2::Signature::new(
-            "Ada Lovelace",
-            "ada@example.com",
-            &git2::Time::new(1_709_543_520, 60),
-        )
-        .expect("a signature");
-        let empty = repository
-            .treebuilder(None)
-            .expect("a tree builder")
-            .write()
-            .expect("a tree");
-        let tree = repository.find_tree(empty).expect("a tree");
-        let root = repository
-            .commit(Some("HEAD"), &signature, &signature, "Root", &tree, &[])
-            .expect("a commit");
-        let other = tempfile::TempDir::new().expect("a temporary checkout");
-        let linked = other.path().join("linked");
-        {
-            // A worktree of the same repository needs a branch of its own; the
-            // main checkout keeps `main`.
-            {
-                let commit = repository.find_commit(root).expect("the root commit");
-                repository
-                    .branch("linked", &commit, false)
-                    .expect("a linked branch");
-            }
-            let reference = repository
-                .find_reference("refs/heads/linked")
-                .expect("the branch");
-            let mut options = git2::WorktreeAddOptions::new();
-            options.reference(Some(&reference));
-            repository
-                .worktree("linked", &linked, Some(&options))
-                .expect("a linked worktree");
-        }
-        let main_summary = proofread_git::open(dir.path())
-            .summary()
-            .expect("the main checkout")
-            .clone();
-        let linked_summary = proofread_git::open(&linked)
-            .summary()
-            .expect("the linked checkout")
-            .clone();
-        assert_eq!(
-            main_summary.id(),
-            linked_summary.id(),
-            "both checkouts share one repository identity"
-        );
-        assert_ne!(
-            CheckoutKey::of(&main_summary),
-            CheckoutKey::of(&linked_summary),
-            "the worktree distinguishes them"
-        );
-        let fresh = FreshReadback::Summary {
-            version: 5,
-            checkout: CheckoutKey::of(&main_summary),
-            summary: main_summary.clone(),
-        };
-        let (adopt, clear) = adopt_fresh(1, Some(&fresh), &linked_summary);
-        assert!(
-            adopt.is_none(),
-            "one checkout's write truth is never adopted by another worktree"
-        );
-        assert!(!clear, "another worktree leaves the record alone");
-        let _ = root;
     }
 
     /// A GPUI context test, not a UI interaction: it exercises the capability

@@ -37,6 +37,11 @@ Registered packages:
   its own owner rather than part of the review store; it reads drafts and
   marks as plain keys and revisions and may not link the review store,
   `proofread-extensions` or the window.
+* `proofread-repository-session` - which local read is current and the one
+  checkout command's settlement, decided from explicit inputs over the
+  adapter's types as parameters. It may not reach GPUI, a Git library or the
+  local Git adapter itself, the extension host or the window: the session
+  decides, and the window's capability does the reads and the write.
 * `proofread-coverage` - the pure coverage model. It names a review with
   `proofread-review-id` and takes changed files from `proofread-comparison`; it
   may not reach the review model (a coverage edit must not rebuild it, and a
@@ -166,6 +171,11 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
                 "proofread-workspace-store",
             }
         ),
+    },
+    "proofread-repository-session": {
+        "forbidden": HEAVY_PACKAGES
+        | WINDOW_COMPOSITION
+        | {"proofread-extensions", "proofread-git"},
     },
     "proofread-coverage": {
         "forbidden": HEAVY_PACKAGES

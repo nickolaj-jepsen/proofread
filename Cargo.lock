@@ -6594,6 +6594,7 @@ dependencies = [
  "proofread-coverage",
  "proofread-extensions",
  "proofread-git",
+ "proofread-repository-session",
  "proofread-review",
  "proofread-review-files",
  "proofread-review-id",
@@ -6662,6 +6663,15 @@ version = "0.1.0"
 dependencies = [
  "git2",
  "proofread-review",
+ "tempfile",
+]
+
+[[package]]
+name = "proofread-repository-session"
+version = "0.1.0"
+dependencies = [
+ "git2",
+ "proofread-git",
  "tempfile",
 ]
 

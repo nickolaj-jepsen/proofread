@@ -1,0 +1,18 @@
+[package]
+name = "proofread-repository-session"
+description = "Proofread's repository session: which local read is current, and the one checkout command's write, settlement and read-back, decided without a window or a Git library."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+# The pure decisions are pinned against real native summaries, as they were
+# beside the window: a fixture repository read through the production adapter.
+git2 = { workspace = true }
+proofread-git = { path = "../proofread-git" }
+tempfile = "3.27"
+
+[lints]
+workspace = true
