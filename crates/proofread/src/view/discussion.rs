@@ -44,11 +44,12 @@ use super::*;
 use crate::clock::Clock;
 use crate::detail::DetailEvent;
 use crate::discussion::{
-    self, Replies, ReplyOutcome, ReplySettle, ShownThread, UnconfirmedReply, first_words,
+    self, ReplyOutcome, ReplySettle, ShownThread, UnconfirmedReply, first_words,
 };
 use crate::findings::ReviewScope;
+use crate::replies::Replies;
 use crate::thread_card::{self, Card, Confirmation, ReplyStage, ReplyView};
-use proofread_review_store::MAX_REPLY_CHARS;
+use proofread_review_store::{MAX_REPLY_CHARS, ReplyAttempt};
 
 /// What the workspace holds about the discussion of the review on screen.
 #[derive(Default)]
@@ -87,6 +88,17 @@ struct ReplyEditor {
     input: Entity<TextareaState>,
     problem: Option<String>,
     _subscription: Subscription,
+}
+
+/// A recorded send that was never confirmed, as the thread card says it: the
+/// card reads the moment, the account and the text, not the stored record.
+fn unconfirmed(attempt: &ReplyAttempt, looks_posted: bool) -> UnconfirmedReply {
+    UnconfirmedReply {
+        started_at: attempt.at,
+        account: attempt.account.clone(),
+        text: attempt.text.clone(),
+        looks_posted,
+    }
 }
 
 impl Proofread {
@@ -186,14 +198,16 @@ impl Proofread {
                             .map(str::to_owned),
                         outcome: self.review.discussion.outcomes.get(thread.id()).cloned(),
                         unconfirmed: self.review.discussion.replies.attempt(thread.id()).map(
-                            |attempt| UnconfirmedReply {
-                                looks_posted: attempt.account.as_deref().is_some_and(|login| {
-                                    thread.comments().iter().any(|comment| {
-                                        comment.author() == login
-                                            && comment.body().trim() == attempt.text.trim()
-                                    })
-                                }),
-                                attempt: attempt.clone(),
+                            |attempt| {
+                                unconfirmed(
+                                    attempt,
+                                    attempt.account.as_deref().is_some_and(|login| {
+                                        thread.comments().iter().any(|comment| {
+                                            comment.author() == login
+                                                && comment.body().trim() == attempt.text.trim()
+                                        })
+                                    }),
+                                )
                             },
                         ),
                         selected: self.review.discussion.cursor.as_ref() == Some(thread.id()),
@@ -689,13 +703,7 @@ impl Proofread {
                 .discussion
                 .replies
                 .attempt(&thread)
-                .map(|attempt| {
-                    UnconfirmedReply {
-                        attempt: attempt.clone(),
-                        looks_posted: false,
-                    }
-                    .warning(&provider)
-                }),
+                .map(|attempt| unconfirmed(attempt, false).warning(&provider)),
             no_account,
             provider,
         })
@@ -792,7 +800,7 @@ impl Proofread {
         let attempt = match self.extensions.read(cx).forge_write() {
             Some(ForgeWrite::Confirm(prepared)) => Some((
                 prepared.thread().clone(),
-                proofread_review_store::ReplyAttempt {
+                ReplyAttempt {
                     at: crate::coverage::now(),
                     account: prepared.account().map(str::to_owned),
                     text: self
