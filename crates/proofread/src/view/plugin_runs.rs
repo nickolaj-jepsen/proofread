@@ -12,10 +12,7 @@
 //! says so in its accessible name and carries a mark, so it shows from the other
 //! tabs.
 
-use gpui_kit::{
-    ElementId, InteractiveElement as _, ParentElement as _, Role, Styled as _, TestSupportExt as _,
-    div,
-};
+use gpui_kit::{ElementId, Role, div};
 
 use super::column::ColumnTab;
 use super::runs::RunsMode;

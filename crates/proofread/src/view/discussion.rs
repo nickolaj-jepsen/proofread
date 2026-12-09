@@ -24,14 +24,11 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::Button,
     input::{InputEvent, TextareaState},
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, ElementId, Entity, Focusable as _, Role, Subscription, Window, div,
 };
 use proofread_extensions::{
     ForgeCapability, ForgeFailureKind, ForgeThreads, ForgeWrite, ReplyRefusal,

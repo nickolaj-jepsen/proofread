@@ -15,11 +15,8 @@
 //! or exports: the analyzer contract has no operation for those, and this module
 //! has no code path that does them for the analyzer.
 
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button};
-use gpui_kit::{
-    ClickEvent, ElementId, InteractiveElement as _, ParentElement as _, Role, Styled as _,
-    TestSupportExt as _, div,
-};
+use gpui_kit::component::button::Button;
+use gpui_kit::{ClickEvent, ElementId, Role, div};
 use proofread_coverage::CoverageSource;
 use proofread_extensions::{
     AnalysisEnd, AnalysisOutcome, AnalysisSubject, Analyzer, AnalyzerResult,

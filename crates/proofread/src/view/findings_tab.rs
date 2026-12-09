@@ -13,7 +13,6 @@ use std::collections::BTreeMap;
 
 use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{FocusHandle, ScrollHandle};
 use proofread_review::{ComposerPlace, Finding, FindingId, FindingTarget, Shown};
 
