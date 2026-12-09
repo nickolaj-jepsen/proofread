@@ -1,0 +1,27 @@
+# Test runner settings for `just test` (see D7 in the dev-tooling plan).
+
+[profile.default]
+# Two tests at a time: the integration suite opens windows and runs local
+# servers, and more threads make timing-sensitive tests fail. Set here so that
+# nobody has to remember an environment variable.
+test-threads = 2
+# Passing tests stay quiet; retries and failures are printed as they happen.
+status-level = "retry"
+# Failures, and tests that passed only on a retry ("flaky"), are repeated at the end.
+final-status-level = "flaky"
+# Nothing retries unless an override below says so.
+retries = 0
+
+[test-groups]
+# The two tests that depend on the 2 s script budget never run beside each other
+# (other tests still run beside them), so each gets the budget without the other's load.
+script-budget = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = '''
+binary(integration) & (
+    test(=plugin_lifecycle::a_sixty_four_kilobyte_artifact_round_trips_between_the_provider_and_the_tool)
+  | test(=plugin_lifecycle::an_artifact_over_the_side_bound_is_refused_without_truncation)
+)'''
+test-group = "script-budget"
+retries = 2

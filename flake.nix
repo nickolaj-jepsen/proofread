@@ -184,6 +184,7 @@
             [
               (rustToolchain pkgs)
               just
+              cargo-nextest
               pkg-config
               python3
               wayland
