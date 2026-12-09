@@ -735,8 +735,13 @@ mod tests {
     /// misspelt id would do nothing.
     #[test]
     fn every_command_id_a_control_runs_is_registered() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = vec![root.clone()];
+        // The window's own sources and those of the panes split into their
+        // own crates: a control there runs commands by id too.
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = vec![
+            manifest.join("src"),
+            manifest.join("../proofread-ui-repositories/src"),
+        ];
         let mut sources = Vec::new();
         while let Some(dir) = files.pop() {
             for entry in std::fs::read_dir(dir).expect("a readable source directory") {

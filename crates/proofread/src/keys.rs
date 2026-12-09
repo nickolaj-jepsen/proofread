@@ -78,12 +78,18 @@ mod tests {
 
     /// A key the interface shows is read from the keymap. A keystroke parsed
     /// from a literal, or a tooltip that spells "· press <key>", is a second
-    /// copy that stays behind when the key is rebound.
+    /// copy that stays behind when the key is rebound. The panes split into
+    /// their own crates are part of the interface too.
     #[test]
     fn no_key_shown_in_the_interface_is_a_literal() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.join("src");
         let mut files = Vec::new();
         sources(&root, &mut files);
+        sources(
+            &manifest.join("../proofread-ui-repositories/src"),
+            &mut files,
+        );
         let own = root.join("keys.rs");
         let mut offenders = Vec::new();
         for file in files.into_iter().filter(|file| *file != own) {
