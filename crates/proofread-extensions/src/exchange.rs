@@ -223,3 +223,110 @@ fn describe(error: reqwest::Error) -> Unreachable {
     };
     Unreachable(reason.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread::JoinHandle;
+
+    use proofread_forge_protocol::BodyUse;
+
+    use super::*;
+
+    const TOKEN: &str = "made-up-token-not-a-credential";
+
+    /// A one-shot fake server: it answers each connection with the next
+    /// scripted response and returns the raw request heads it saw.
+    fn fake(responses: Vec<String>) -> (u16, JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::thread::spawn(move || {
+            let mut heads = Vec::new();
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut head = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut chunk).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&chunk[..read]);
+                }
+                heads.push(String::from_utf8_lossy(&head).to_lowercase());
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            heads
+        });
+        (port, seen)
+    }
+
+    fn redirect(location: &str) -> String {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    fn ok() -> String {
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned()
+    }
+
+    fn carries_token(head: &str) -> bool {
+        head.contains(&format!("authorization: bearer {TOKEN}"))
+    }
+
+    fn request() -> ProviderRequest {
+        ProviderRequest::new("one", "/start", None, BodyUse::Text, "test").unwrap()
+    }
+
+    #[test]
+    fn a_redirect_within_the_host_keeps_the_token() {
+        let (port, seen) = fake(vec![redirect("/elsewhere"), ok()]);
+        let token = Secret::new(TOKEN);
+        let base = format!("http://127.0.0.1:{port}");
+        let answers = perform(&base, Some(&token), &[request()]).unwrap();
+        assert_eq!(answers[0].status, 200);
+        let heads = seen.join().unwrap();
+        assert!(heads[0].starts_with("get /start "));
+        assert!(heads[1].starts_with("get /elsewhere "));
+        assert!(carries_token(&heads[0]) && carries_token(&heads[1]));
+    }
+
+    /// "Another host" is a different host name *and* a different port, which
+    /// is what reqwest compares before it drops `Authorization`.
+    #[test]
+    fn a_redirect_to_another_host_does_not_carry_the_token() {
+        let (other_port, other_seen) = fake(vec![ok()]);
+        let (port, seen) = fake(vec![redirect(&format!(
+            "http://localhost:{other_port}/stolen"
+        ))]);
+        let token = Secret::new(TOKEN);
+        let base = format!("http://127.0.0.1:{port}");
+        let answers = perform(&base, Some(&token), &[request()]).unwrap();
+        assert_eq!(answers[0].status, 200, "the redirect was followed");
+        assert!(carries_token(&seen.join().unwrap()[0]));
+        let heads = other_seen.join().unwrap();
+        assert!(heads[0].starts_with("get /stolen "));
+        assert!(
+            !heads[0].contains("authorization"),
+            "the token reached another host: {}",
+            heads[0]
+        );
+    }
+
+    #[test]
+    fn a_write_is_not_redirected() {
+        let (port, seen) = fake(vec![redirect("/elsewhere")]);
+        let token = Secret::new(TOKEN);
+        let write = WriteRequest {
+            path: "/reply".to_owned(),
+            body: "{}".to_owned(),
+            accept: None,
+        };
+        let answer =
+            perform_write(&format!("http://127.0.0.1:{port}"), Some(&token), &write).unwrap();
+        assert_eq!(answer.status, 302);
+        assert_eq!(seen.join().unwrap().len(), 1, "no second request was made");
+    }
+}
