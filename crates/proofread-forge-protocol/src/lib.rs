@@ -41,7 +41,7 @@ pub use fields::{
     MAX_PATH, MAX_REVISION_ID, MAX_REVISION_NAME, body_text, flag, identity, is_identity,
     is_media_type, one_line, optional, short_text, text, validate_path,
 };
-pub use review::{ReviewWrite, WrittenComment, event_of};
+pub use review::{ReviewWrite, WrittenComment};
 pub use reviews::{MAX_FILES, REVIEWS_SCHEMA, fetched_content, translate_reviews};
 pub use revisions::{ForgeRevisions, REVISIONS_SCHEMA, translate_revisions};
 pub use submitted::{CreatedReview, SUBMITTED_SCHEMA, translate_submitted};

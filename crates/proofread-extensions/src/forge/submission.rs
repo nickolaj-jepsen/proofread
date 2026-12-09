@@ -800,7 +800,7 @@ impl ForgeState {
 mod tests {
     use super::*;
     use crate::accounts::AccountStore;
-    use proofread_forge_protocol::{SUBMITTED_SCHEMA, event_of};
+    use proofread_forge_protocol::SUBMITTED_SCHEMA;
     use proofread_review::{
         ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, Destination, FileId,
         FileSide, FindingTarget, ReviewDraft, ReviewId, ReviewSourceId, Side, Snapshot, SnapshotId,
@@ -972,7 +972,11 @@ mod tests {
         }
         let mut body = serde_json::json!({
             "commit_id": HEAD,
-            "event": event_of(verdict),
+            "event": match verdict {
+                Verdict::Comment => "COMMENT",
+                Verdict::Approve => "APPROVE",
+                Verdict::RequestChanges => "REQUEST_CHANGES",
+            },
         });
         if !parts.is_empty() {
             body["body"] = parts.join("\n\n").into();

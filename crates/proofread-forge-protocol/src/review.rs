@@ -19,7 +19,7 @@
 use proofread_review::{FindingId, Side, Submission, SubmittedPlace, Verdict};
 
 /// The `event` word of a verdict in a review request.
-pub fn event_of(verdict: Verdict) -> &'static str {
+pub(crate) fn event_of(verdict: Verdict) -> &'static str {
     match verdict {
         Verdict::Comment => "COMMENT",
         Verdict::Approve => "APPROVE",
