@@ -1808,7 +1808,11 @@ mod tests {
             state.begin_file_read(&comparison, &file).is_none(),
             "a read under way is not started twice"
         );
-        assert!(state.file_is_being_read(&comparison, &file));
+        assert!(
+            state
+                .files_in_reading()
+                .any(|reading| reading == (&comparison, &file))
+        );
 
         let responses = vec![
             body("original", 200, "one\n"),

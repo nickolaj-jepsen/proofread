@@ -1135,9 +1135,29 @@ impl ExtensionHost {
         self.forge.borrow().files_being_read()
     }
 
-    /// Whether the content of `file` is being read now.
-    pub fn forge_file_is_being_read(&self, comparison: &ComparisonId, file: &FileId) -> bool {
-        self.forge.borrow().file_is_being_read(comparison, file)
+    /// Every file of the opened review whose content could not be read, with
+    /// why, so a reader can say it where the file is drawn.
+    pub fn forge_file_problems(&self) -> Vec<(ComparisonId, FileId, String)> {
+        self.forge
+            .borrow()
+            .file_problems()
+            .map(|(comparison, file, problem)| {
+                (
+                    ComparisonId::new(comparison),
+                    FileId::new(file),
+                    problem.to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// Every file of the opened review whose content is being read now.
+    pub fn forge_files_in_reading(&self) -> Vec<(ComparisonId, FileId)> {
+        self.forge
+            .borrow()
+            .files_in_reading()
+            .map(|(comparison, file)| (comparison.clone(), file.clone()))
+            .collect()
     }
 
     /// The discussion of the opened review: loading, loaded, unreadable, or

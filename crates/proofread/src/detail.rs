@@ -24,7 +24,6 @@ use gpui_kit::{
     rems,
 };
 use proofread_coverage::{ChangeIdentity, CoverageMode};
-use proofread_extensions::ExtensionHost;
 use proofread_review::{
     Comparison, ComparisonId, ComparisonTools, ComposerPlace, FileId, Finding, FindingId,
     Placement, ReviewKey, Shown, Side, ThreadId,
@@ -37,7 +36,8 @@ pub(crate) mod threads;
 mod tool_controls;
 
 pub(crate) use narrow::{NarrowAsk, NarrowBar};
-pub(crate) use tool_controls::FollowControl;
+use tool_controls::ToolChoices;
+pub(crate) use tool_controls::{FollowControl, ToolChoice};
 
 use crate::DETAIL_KEY_CONTEXT;
 use crate::composer::{self, ComposerView, Scope, Site};
@@ -76,7 +76,20 @@ pub(crate) struct LinePick {
     pub(crate) line: usize,
 }
 
-/// What the detail region asks the workspace to do about private findings.
+/// What the workspace says of a file whose content the reader cannot show yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FileNote {
+    /// The content could not be read, and this says why.
+    Problem(String),
+    /// The content is being read now.
+    BeingRead,
+}
+
+/// The files the workspace has something to say about, by comparison and file.
+pub(crate) type FileNotes = std::collections::HashMap<(ComparisonId, FileId), FileNote>;
+
+/// What the detail region asks the workspace to do: about private findings,
+/// threads and how the diff is read.
 ///
 /// The region draws the controls and the findings it is given; the draft
 /// itself belongs to the workspace, which answers these requests.
@@ -146,6 +159,36 @@ pub(crate) enum DetailEvent {
         change: ChangeIdentity,
     },
 }
+
+/// What the detail region asks of the plugin work that belongs to the
+/// comparison on screen. The workspace applies it to the extension host, which
+/// only the workspace talks to.
+#[derive(Clone, Debug)]
+pub(crate) enum PluginIntent {
+    /// The reviewer chose the tool that shows the comparison: a loaded plugin's
+    /// contribution, by its id, or the built-in text tool (`None`).
+    ToolSelected(Option<String>),
+    /// The detail now shows this comparison and, once one is selected, this
+    /// file. Plugin work for anything the detail showed before is stale.
+    ///
+    /// Without a file it is sent before the detail's own fallible preparation,
+    /// so a failure or an empty comparison cannot leave older plugin work live.
+    ComparisonObserved {
+        comparison: Comparison,
+        file: Option<FileId>,
+    },
+    /// The detail left its comparison with nothing shown in its place yet: no
+    /// plugin work may outlive it.
+    ComparisonCleared,
+}
+
+/// Where the detail region sends its [`PluginIntent`]s.
+///
+/// The workspace applies each one before the call returns, not when effects
+/// are next flushed as for an emitted [`DetailEvent`]: plugin work for a
+/// comparison the detail has left must be gone by the frame that draws the
+/// next one, and a chosen tool must show in that frame.
+pub(crate) type PluginIntents = std::rc::Rc<dyn Fn(PluginIntent, &mut App)>;
 
 /// Why the visit to a file may have ended.
 #[derive(Clone, Copy)]
@@ -353,15 +396,17 @@ pub struct ReviewDetail {
     /// The tools a comparison is presented through, shared with the background
     /// executor so a repository comparison is never prepared on the UI thread.
     tools: Arc<ComparisonTools>,
-    /// The plugin lifecycle and comparison bridge. The detail owns which
-    /// presentation is selected; the host owns the contribution inventory,
-    /// the request, and the result.
-    extensions: Entity<ExtensionHost>,
-    _extensions_subscription: Subscription,
+    /// The comparison tools loaded plugins offer, and the one selected, as the
+    /// workspace last said. The workspace asks the host; the bar only offers.
+    tool_choices: ToolChoices,
+    /// Where the region's plugin intents go.
+    plugin_intents: PluginIntents,
+    /// What the workspace says of files whose content is not shown yet.
+    file_notes: FileNotes,
     /// The comparison currently displayed, retained so file navigation can
-    /// tell the host which explicitly selected artifact it is comparing.
+    /// tell the workspace which explicitly selected artifact it is comparing.
     comparison: Option<Comparison>,
-    /// The file the host has already been told about; navigating within one
+    /// The file the workspace was already told about; navigating within one
     /// file must not start a new plugin request.
     observed_file: Option<FileId>,
     shown: Option<ShownComparison>,
@@ -499,19 +544,19 @@ impl EventEmitter<DetailEvent> for ReviewDetail {}
 impl ReviewDetail {
     /// Creates the detail region with an empty, split-mode Diff.
     ///
-    /// The extension host is composed in rather than owned: this region asks
-    /// it which plugin tools exist and records the user's selection, while the
-    /// host keeps the plugin lifecycle and the comparison request.
-    pub fn new(
-        extensions: Entity<ExtensionHost>,
+    /// The region never reaches the extension host: the workspace says which
+    /// plugin tools exist and what is known of files not read yet, and
+    /// `plugin_intents` applies what the region asks about the comparison on
+    /// screen.
+    pub(crate) fn new(
         tools: Arc<ComparisonTools>,
+        plugin_intents: PluginIntents,
         cx: &mut Context<Self>,
     ) -> Self {
         let diff = cx.new(|cx| {
             DiffState::new(Vec::<DiffFile>::new(), cx)
                 .with_mode(gpui_kit::component::diff::DiffMode::Unified)
         });
-        let subscription = cx.observe(&extensions, |_, _, cx| cx.notify());
         let diff_subscription = cx.subscribe(&diff, |this, _, event: &DiffEvent, cx| match event {
             DiffEvent::SelectionEnded(range) => {
                 this.picked = Some(LinePick {
@@ -540,8 +585,9 @@ impl ReviewDetail {
             follow: None,
             near_view: Vec::new(),
             tools,
-            extensions,
-            _extensions_subscription: subscription,
+            tool_choices: ToolChoices::default(),
+            plugin_intents,
+            file_notes: FileNotes::default(),
             comparison: None,
             observed_file: None,
             shown: None,
@@ -1214,8 +1260,13 @@ impl ReviewDetail {
         // that belonged to the replaced comparison is invalidated before the
         // fallible presentation work below, so a failure or an empty
         // comparison cannot leave plugin work alive under new detail state.
-        self.extensions
-            .update(cx, |host, cx| host.observe_comparison(comparison, None, cx));
+        (self.plugin_intents)(
+            PluginIntent::ComparisonObserved {
+                comparison: comparison.clone(),
+                file: None,
+            },
+            cx,
+        );
 
         match ComparisonPresentation::prepare(comparison, &self.tools) {
             Ok(presentation) => self.present(comparison, presentation, cx),
@@ -1237,8 +1288,7 @@ impl ReviewDetail {
         claim_landing(&mut self.landing);
         self.reset(Leaving::Replaced(comparison), cx);
         self.pending = Some(comparison.clone());
-        self.extensions
-            .update(cx, |host, cx| host.clear_comparison(cx));
+        (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
         cx.notify();
     }
 
@@ -1265,8 +1315,13 @@ impl ReviewDetail {
             return;
         }
         self.reset(Leaving::Replaced(comparison.id()), cx);
-        self.extensions
-            .update(cx, |host, cx| host.observe_comparison(comparison, None, cx));
+        (self.plugin_intents)(
+            PluginIntent::ComparisonObserved {
+                comparison: comparison.clone(),
+                file: None,
+            },
+            cx,
+        );
         self.present(comparison, presentation, cx);
     }
 
@@ -1274,8 +1329,7 @@ impl ReviewDetail {
     pub(crate) fn show_problem(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.pending = None;
         self.reset(Leaving::Failed, cx);
-        self.extensions
-            .update(cx, |host, cx| host.clear_comparison(cx));
+        (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
         self.fail(message, cx);
     }
 
@@ -1431,12 +1485,12 @@ impl ReviewDetail {
         self.landing = None;
         self.reset(Leaving::Cleared, cx);
         self.positions.forget_all();
-        self.extensions
-            .update(cx, |host, cx| host.clear_comparison(cx));
+        (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
         cx.notify();
     }
 
-    /// Tell the host which comparison and explicit file the detail is showing.
+    /// Tell the workspace which comparison and explicit file the detail is
+    /// showing, so the plugin work it asks for describes them.
     fn observe_current_file(&mut self, cx: &mut Context<Self>) {
         let Some(comparison) = self.comparison.clone() else {
             return;
@@ -1448,9 +1502,13 @@ impl ReviewDetail {
             return;
         }
         self.observed_file = Some(file.clone());
-        self.extensions.update(cx, |host, cx| {
-            host.observe_comparison(&comparison, Some(&file), cx)
-        });
+        (self.plugin_intents)(
+            PluginIntent::ComparisonObserved {
+                comparison,
+                file: Some(file),
+            },
+            cx,
+        );
     }
 
     fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
@@ -2879,7 +2937,7 @@ impl ReviewDetail {
         // instead of being cut off at the edge with nothing to say it goes on.
         // A change with no text still needs its meaning in the diff's own file
         // header: a mode change would otherwise read "+0 −0" and nothing more.
-        let headers = std::rc::Rc::new(self.header_infos(cx));
+        let headers = std::rc::Rc::new(self.header_infos());
         let sentinels = self.scroll.sentinels();
         let anchors = sentinels.clone();
         // The diff keeps one marker for a line, the first it is given: what the
@@ -3115,19 +3173,20 @@ impl ReviewDetail {
     }
 
     /// What every file's header says, by path.
-    fn header_infos(&self, cx: &App) -> std::collections::HashMap<String, HeaderInfo> {
+    fn header_infos(&self) -> std::collections::HashMap<String, HeaderInfo> {
         let Some(shown) = self.shown.as_ref() else {
             return Default::default();
         };
         let selected = self.scroll.file();
-        let host = self.extensions.read(cx);
         let reading = |file: &FileId| -> Option<String> {
             let comparison = self.comparison.as_ref()?;
-            if let Some(problem) = host.forge_file_problem(comparison.id(), file) {
-                return Some(problem);
+            match self
+                .file_notes
+                .get(&(comparison.id().clone(), file.clone()))?
+            {
+                FileNote::Problem(problem) => Some(problem.clone()),
+                FileNote::BeingRead => Some("Reading this file\u{2026}".to_owned()),
             }
-            host.forge_file_is_being_read(comparison.id(), file)
-                .then(|| "Reading this file\u{2026}".to_owned())
         };
         shown
             .files

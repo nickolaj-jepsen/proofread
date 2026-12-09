@@ -114,11 +114,21 @@ impl ForgeState {
         self.file_reads.len()
     }
 
-    /// Whether a file's content is being read now.
-    pub(crate) fn file_is_being_read(&self, comparison: &ComparisonId, file: &FileId) -> bool {
+    /// Every file whose content is being read now, by comparison.
+    pub(crate) fn files_in_reading(&self) -> impl Iterator<Item = (&ComparisonId, &FileId)> {
         self.file_reads
             .iter()
-            .any(|read| &read.comparison == comparison && &read.file == file)
+            .map(|read| (&read.comparison, &read.file))
+    }
+
+    /// Every file whose content could not be read, by comparison and file
+    /// identity, with why.
+    pub(crate) fn file_problems(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.file_problems
+            .iter()
+            .map(|((comparison, file), problem)| {
+                (comparison.as_str(), file.as_str(), problem.as_str())
+            })
     }
 
     /// Why a file's content could not be read, when it could not.

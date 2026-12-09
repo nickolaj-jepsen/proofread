@@ -80,6 +80,7 @@ mod narrow;
 mod open_review;
 mod plugin_runs;
 mod pull_request;
+mod reader_plugins;
 mod reading;
 mod resume;
 mod review_header;
@@ -575,10 +576,11 @@ impl Proofread {
         // the sample review uses on the UI thread.
         let tools = std::sync::Arc::new(tools::comparison_tools());
         let detail = {
-            let extensions = extensions.clone();
             let tools = std::sync::Arc::clone(&tools);
-            cx.new(|cx| ReviewDetail::new(extensions, tools, cx))
+            let intents = reader_plugins::plugin_intents(&extensions);
+            cx.new(|cx| ReviewDetail::new(tools, intents, cx))
         };
+        reader_plugins::push_reader_plugin_inputs(&detail, &extensions, cx);
         let detail_subscription = cx.subscribe_in(&detail, window, |this, _, event, window, cx| {
             this.on_detail_event(event, window, cx);
         });
@@ -637,6 +639,10 @@ impl Proofread {
         // forge answer), so the refusal about the previous outline no longer
         // holds and the active review's groups are re-offered if it changed.
         let subscription = cx.observe(&extensions, |this, _, cx| {
+            // The reader draws what the host offers and knows, and draws again
+            // on every host change, as it did while it observed the host itself.
+            this.push_reader_plugin_inputs(cx);
+            this.detail.update(cx, |_, cx| cx.notify());
             this.review.group_problem = None;
             this.drop_review_of_unloaded_provider(cx);
             this.advance_forge_resume(cx);
@@ -1188,6 +1194,9 @@ impl Proofread {
                 host.load_forge_file(&comparison, &file, cx);
             });
         }
+        // A read starts, or is refused, without a word from the host: the
+        // reader says so where the file is drawn.
+        self.push_reader_plugin_inputs(cx);
     }
 
     /// Show the content the host has read since the comparison on screen was
@@ -5176,6 +5185,9 @@ impl Render for Proofread {
             detail.set_history(history);
             detail.set_room_for_split(room);
         });
+        // The host may have changed since its observers last ran: a frame drawn
+        // in the same update as the change must offer what the host offers now.
+        self.push_reader_plugin_inputs(cx);
         // The draft follows the review on screen. Whatever changed the review —
         // a read finishing, a source arriving, a mode — the next frame opens the
         // right draft, so no path that shows a review can forget to.
