@@ -24,6 +24,7 @@ proofread-review-store = { path = "../proofread-review-store" }
 proofread-sample = { path = "../proofread-sample" }
 proofread-text-diff = { path = "../proofread-text-diff" }
 proofread-theme = { path = "../proofread-theme" }
+proofread-ui-discussion = { path = "../proofread-ui-discussion" }
 proofread-ui-repositories = { path = "../proofread-ui-repositories" }
 proofread-workspace-store = { path = "../proofread-workspace-store" }
 serde = { version = "1", features = ["derive"] }

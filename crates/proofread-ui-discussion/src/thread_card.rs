@@ -24,14 +24,13 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
+use proofread_keys::key_text;
 use proofread_review::ThreadId;
 
-use crate::clock;
 use crate::discussion::{
     ReplyOutcome, ReplySettle, SettleHandler, ShownThread, ThreadHandler, comment_line,
     epoch_seconds, heading, time_words,
 };
-use crate::keys::key_text;
 
 /// A thread longer than this is folded to its first and last comments until the
 /// reviewer opens it.
@@ -41,14 +40,14 @@ pub(crate) const FOLD_AFTER: usize = 3;
 /// frames every card itself; in the Threads tab the card draws its own frame and
 /// says what the thread was written on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Frame {
+pub enum Frame {
     InDiff,
     Column,
 }
 
 /// What the reply under a thread is showing.
 #[derive(Clone)]
-pub(crate) enum ReplyStage {
+pub enum ReplyStage {
     /// The reviewer is writing, with the problem that stopped the last try.
     Writing { problem: Option<String> },
     /// The provider is describing the reply, or sending it.
@@ -59,32 +58,32 @@ pub(crate) enum ReplyStage {
 
 /// What will be posted, as the provider described it.
 #[derive(Clone)]
-pub(crate) struct Confirmation {
-    pub(crate) account: String,
-    pub(crate) request: String,
-    pub(crate) text: String,
+pub struct Confirmation {
+    pub account: String,
+    pub request: String,
+    pub text: String,
 }
 
 /// The reply that is open, as it is drawn under its thread.
 #[derive(Clone)]
-pub(crate) struct ReplyView {
-    pub(crate) thread: ThreadId,
-    pub(crate) input: Entity<TextareaState>,
-    pub(crate) stage: ReplyStage,
+pub struct ReplyView {
+    pub thread: ThreadId,
+    pub input: Entity<TextareaState>,
+    pub stage: ReplyStage,
     /// Where the keyboard is while the confirmation shows.
-    pub(crate) focus: FocusHandle,
+    pub focus: FocusHandle,
     /// The review and the thread, in words: where the reply goes.
-    pub(crate) destination: String,
+    pub destination: String,
     /// What an earlier send that was not confirmed means for sending again.
-    pub(crate) warning: Option<String>,
+    pub warning: Option<String>,
     /// Whether no account is connected to post as.
-    pub(crate) no_account: bool,
-    pub(crate) provider: String,
+    pub no_account: bool,
+    pub provider: String,
 }
 
 /// Which stage the reply is at, without what that stage says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StageKind {
+pub enum StageKind {
     Writing,
     Working,
     Confirm,
@@ -92,7 +91,7 @@ pub(crate) enum StageKind {
 
 impl ReplyView {
     /// What the reply shows apart from its text: the stage and what it says.
-    pub(crate) fn look(&self) -> (StageKind, Option<&str>) {
+    pub fn look(&self) -> (StageKind, Option<&str>) {
         match &self.stage {
             ReplyStage::Writing { problem } => (StageKind::Writing, problem.as_deref()),
             ReplyStage::Working(words) => (StageKind::Working, Some(words)),
@@ -103,32 +102,32 @@ impl ReplyView {
 
 /// What the controls of a card ask for, by thread.
 #[derive(Clone)]
-pub(crate) struct Handlers {
-    pub(crate) reply: ThreadHandler,
-    pub(crate) select: ThreadHandler,
-    pub(crate) settle: SettleHandler,
-    pub(crate) fold: ThreadHandler,
-    pub(crate) review: ThreadHandler,
-    pub(crate) post: ThreadHandler,
-    pub(crate) back: ThreadHandler,
-    pub(crate) close: ThreadHandler,
-    pub(crate) connect: ThreadHandler,
+pub struct Handlers {
+    pub reply: ThreadHandler,
+    pub select: ThreadHandler,
+    pub settle: SettleHandler,
+    pub fold: ThreadHandler,
+    pub review: ThreadHandler,
+    pub post: ThreadHandler,
+    pub back: ThreadHandler,
+    pub close: ThreadHandler,
+    pub connect: ThreadHandler,
 }
 
 /// One card to draw.
-pub(crate) struct Card<'a> {
+pub struct Card<'a> {
     /// Keeps the element identities of one place's cards apart from another's.
-    pub(crate) scope: &'static str,
-    pub(crate) shown: &'a ShownThread,
-    pub(crate) frame: Frame,
+    pub scope: &'static str,
+    pub shown: &'a ShownThread,
+    pub frame: Frame,
     /// Seconds since the epoch, for relative times.
-    pub(crate) now: i64,
+    pub now: i64,
     /// Whether a long thread is open in full.
-    pub(crate) unfolded: bool,
+    pub unfolded: bool,
     /// The reply, when it is under this thread.
-    pub(crate) reply: Option<&'a ReplyView>,
+    pub reply: Option<&'a ReplyView>,
     /// Reports whether the reply is on screen.
-    pub(crate) sentinel: Option<AnyElement>,
+    pub sentinel: Option<AnyElement>,
 }
 
 fn initials(author: &str) -> String {
@@ -141,7 +140,7 @@ fn initials(author: &str) -> String {
 }
 
 /// Draw the thread's card.
-pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
+pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
     let Card {
         scope,
         shown,
@@ -163,7 +162,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
         let comment = &comments[index];
         let age = epoch_seconds(comment.created_at()).map_or_else(
             || time_words(comment.created_at()),
-            |then| clock::relative(now, then),
+            |then| proofread_clock::relative(now, then),
         );
         let exact = time_words(comment.created_at());
         div()
@@ -195,7 +194,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(exact.clone()).build(window, cx)
                     })
@@ -271,7 +270,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
             .role(if alert { Role::Alert } else { Role::Status })
             .test_support()
             .aria_label(words.clone())
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .text_color(if alert {
                 theme.danger
             } else {
@@ -294,7 +293,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
                 .role(Role::Label)
                 .test_support()
                 .aria_label(said.clone())
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(said)
         });
@@ -332,7 +331,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
                     })
                     .min_w_0()
                     .line_clamp(2)
-                    .text_size(crate::theme::SMALL)
+                    .text_size(proofread_theme::SMALL)
                     .text_color(theme.warning)
                     .child(notice),
             )
@@ -387,7 +386,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
                 .role(Role::Status)
                 .test_support()
                 .aria_label(said.clone())
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(said)
         });
@@ -401,7 +400,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
             .aria_label(words.clone())
             .min_w_0()
             .whitespace_normal()
-            .text_size(crate::theme::SMALL)
+            .text_size(proofread_theme::SMALL)
             .text_color(theme.muted_foreground)
             .child(words)
     });
@@ -457,7 +456,7 @@ pub(crate) fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElemen
                         .aria_label(heading_words.clone())
                         .flex_1()
                         .min_w_0()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .font_medium()
                         .text_color(theme.muted_foreground)
                         .child(heading_words),
@@ -553,7 +552,7 @@ fn reply_area(
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(format!(
                             "Nothing has been sent yet. Posting is public to the pull request's \
@@ -586,7 +585,7 @@ fn reply_area(
                 ))
                 .child(
                     div()
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child("Exact text of your reply:"),
                 )
@@ -653,7 +652,7 @@ fn reply_area(
             );
             let (review_thread, close_thread, connect_thread) =
                 (thread.clone(), thread.clone(), thread.clone());
-            let ctrl_enter = crate::keys::save_cap(cx);
+            let ctrl_enter = proofread_keys::save_cap(cx);
             div()
                 .flex()
                 .flex_col()
@@ -668,7 +667,7 @@ fn reply_area(
                             "Reply in this thread on {provider}: {}",
                             reply.destination
                         ))
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .font_medium()
                         .child(format!("Replying on {provider}: {}", reply.destination)),
                 )
@@ -682,7 +681,7 @@ fn reply_area(
                              request's participants can read it, once you confirm. It is not a \
                              finding. Until then it is not sent."
                         ))
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(format!(
                             "Public on {provider} once you confirm, and not a finding. Until \
@@ -704,7 +703,7 @@ fn reply_area(
                                     "No {provider} account is connected, so this reply cannot be \
                                      posted yet. Your words are kept."
                                 ))
-                                .text_size(crate::theme::SMALL)
+                                .text_size(proofread_theme::SMALL)
                                 .text_color(theme.warning)
                                 .child(format!(
                                     "No {provider} account is connected, so this reply cannot \
@@ -734,7 +733,7 @@ fn reply_area(
                         .role(Role::Alert)
                         .test_support()
                         .aria_label(problem.clone())
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.danger)
                         .child(problem)
                 }))
@@ -751,17 +750,17 @@ fn reply_area(
                                 .test_support()
                                 .aria_label(format!(
                                     "{} shows what will be posted. {} closes and keeps this text",
-                                    crate::keys::save_text(cx),
-                                    crate::keys::escape_text(cx)
+                                    proofread_keys::save_text(cx),
+                                    proofread_keys::escape_text(cx)
                                 ))
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(crate::theme::SMALL)
+                                .text_size(proofread_theme::SMALL)
                                 .text_color(theme.muted_foreground)
                                 .child(format!(
                                     "{} shows what will be posted · {} closes and keeps your text",
-                                    crate::keys::save_text(cx),
-                                    crate::keys::escape_text(cx)
+                                    proofread_keys::save_text(cx),
+                                    proofread_keys::escape_text(cx)
                                 )),
                         )
                         .child(

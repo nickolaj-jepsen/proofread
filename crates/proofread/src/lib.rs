@@ -14,7 +14,6 @@ mod close_guard;
 mod composer;
 mod coverage;
 mod detail;
-mod discussion;
 mod files;
 mod filters;
 mod finding_card;
@@ -39,7 +38,10 @@ mod scroll;
 pub mod state;
 use proofread_theme as theme;
 use proofread_ui_repositories::{graph, history};
-mod thread_card;
+// Temporary re-export: the thread card and its words moved to
+// `proofread-ui-discussion`; callers still name `crate::discussion` and
+// `crate::thread_card` until the re-exports are contracted.
+use proofread_ui_discussion::{discussion, thread_card};
 mod tools;
 #[cfg(test)]
 mod ui_sources;
@@ -48,6 +50,9 @@ mod words;
 
 pub use clock::Clock;
 pub use proofread_extensions::ExtensionSources;
+// The reply's confirmation actions are declared beside the card that handles
+// them, in the window's `proofread` namespace; the window binds their keys.
+use proofread_ui_discussion::{BackToReply, PostReply};
 pub use state::StateStore;
 pub use view::Proofread;
 
@@ -56,6 +61,7 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Application, Bounds, Entity, KeyBinding, Pixels,
     QuitMode, Rems, Result, Size, TitlebarOptions, WindowBounds, WindowOptions, rems, size,
 };
+use proofread_ui_discussion::REPLY_CONFIRM_KEY_CONTEXT;
 
 gpui_kit::actions!(
     proofread,
@@ -176,10 +182,6 @@ gpui_kit::actions!(
         UnmarkReviewed,
         /// Select the next forge thread and show where it is.
         ShowNextThread,
-        /// Post the reply the confirmation shows, once.
-        PostReply,
-        /// Go from the reply's confirmation back to the field, keeping the text.
-        BackToReply,
         /// Replace the review with the newer revision a check found.
         UpdateReview,
         /// Open Finish review: the panel that sends the findings ticked for
@@ -255,8 +257,6 @@ const DETAIL_KEY_CONTEXT: &str = "ProofreadDetail";
 /// Where the diff's single keys stand: in the diff's pane, but not while a text
 /// field inside it has the keyboard.
 const DETAIL_SINGLE_KEYS: &str = "ProofreadDetail && !Input";
-
-const REPLY_CONFIRM_KEY_CONTEXT: &str = "ProofreadReplyConfirm";
 
 /// The key context of the Finish review panel, in which Esc closes it from
 /// wherever the keyboard is in it, the summary field included.

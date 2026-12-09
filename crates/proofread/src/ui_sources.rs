@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 
 /// The crates whose `src` holds part of the interface, by directory name
 /// beside this crate's.
-const ROOTS: [&str; 5] = [
+const ROOTS: [&str; 6] = [
     "proofread",
     "proofread-theme",
     "proofread-clock",
     "proofread-keys",
+    "proofread-ui-discussion",
     "proofread-ui-repositories",
 ];
 

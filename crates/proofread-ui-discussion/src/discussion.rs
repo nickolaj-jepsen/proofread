@@ -11,7 +11,7 @@
 //!
 //! Text is shown exactly as it was written. Nothing here interprets markup.
 
-use crate::words::short_revision;
+use proofread_review::short_revision;
 use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
@@ -27,13 +27,13 @@ use proofread_review::{
 
 /// The words that say, wherever a thread is read, that it is shared and where
 /// it comes from.
-pub(crate) fn thread_note(provider: &str) -> String {
+pub fn thread_note(provider: &str) -> String {
     format!("{provider} thread")
 }
 
 /// The card's label: that it is a thread on the forge and how many comments it
 /// holds. A finding's card says "Your finding".
-pub(crate) fn heading(shown: &ShownThread) -> String {
+pub fn heading(shown: &ShownThread) -> String {
     format!(
         "Thread on {} · {}",
         shown.provider,
@@ -68,7 +68,7 @@ pub(crate) fn epoch_seconds(time: &str) -> Option<i64> {
 
 /// What became of the last attempt to post a reply to one thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ReplyOutcome {
+pub enum ReplyOutcome {
     /// GitHub accepted it, and the thread shows it.
     Sent,
     /// GitHub answered and did not take it.
@@ -81,7 +81,7 @@ pub(crate) enum ReplyOutcome {
 
 impl ReplyOutcome {
     /// The words the thread says about it.
-    pub(crate) fn words(&self, provider: &str) -> String {
+    pub fn words(&self, provider: &str) -> String {
         match self {
             Self::Sent => format!("Reply sent to {provider}. It is now part of this thread."),
             Self::NotPosted(why) => format!("Reply NOT posted. {why} Your text is kept."),
@@ -98,43 +98,43 @@ impl ReplyOutcome {
 
 /// One thread as the detail region draws it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ShownThread {
-    pub(crate) thread: SharedThread,
-    pub(crate) placement: Placement,
+pub struct ShownThread {
+    pub thread: SharedThread,
+    pub placement: Placement,
     /// The reviewer's unsent reply, kept privately.
-    pub(crate) unsent: Option<String>,
-    pub(crate) outcome: Option<ReplyOutcome>,
+    pub unsent: Option<String>,
+    pub outcome: Option<ReplyOutcome>,
     /// Whether it is the thread the thread commands act on.
-    pub(crate) selected: bool,
+    pub selected: bool,
     /// Whether a reply can be started from here.
-    pub(crate) replyable: bool,
+    pub replyable: bool,
     /// The provider's title when it supplies threads but does not take
     /// replies from Proofread, so the card can say so instead of showing no
     /// reply control without a word.
-    pub(crate) reply_unsupported: Option<String>,
+    pub reply_unsupported: Option<String>,
     /// The title of the provider the thread comes from.
-    pub(crate) provider: String,
+    pub provider: String,
     /// A send that was started in this thread and never confirmed.
-    pub(crate) unconfirmed: Option<UnconfirmedReply>,
+    pub unconfirmed: Option<UnconfirmedReply>,
 }
 
 /// A reply that may already be on the forge, as the thread says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct UnconfirmedReply {
+pub struct UnconfirmedReply {
     /// When the send was started, in seconds since the Unix epoch.
-    pub(crate) started_at: u64,
+    pub started_at: u64,
     /// The account it was sent as, when the provider said which.
-    pub(crate) account: Option<String>,
+    pub account: Option<String>,
     /// Exactly the text that was sent.
-    pub(crate) text: String,
+    pub text: String,
     /// Whether the thread, as read now, holds a comment by the same account
     /// with exactly the words that were sent. A hint, never a settlement.
-    pub(crate) looks_posted: bool,
+    pub looks_posted: bool,
 }
 
 impl UnconfirmedReply {
     /// The sentence that says what is not known.
-    pub(crate) fn words(&self, provider: &str) -> String {
+    pub fn words(&self, provider: &str) -> String {
         let account = self
             .account
             .as_deref()
@@ -142,17 +142,17 @@ impl UnconfirmedReply {
         format!(
             "Sent, not confirmed: it may already be on {provider}. The send was started on \
              {}{account}: {}",
-            crate::clock::describe_time(self.started_at),
+            proofread_clock::describe_time(self.started_at),
             first_words(&self.text, 80)
         )
     }
 
     /// What the reviewer sees when about to send in a thread that holds one.
-    pub(crate) fn warning(&self, provider: &str) -> String {
+    pub fn warning(&self, provider: &str) -> String {
         format!(
             "An earlier send in this thread on {} was not confirmed, so that reply may already \
              be on {provider}. Sending again may post a second copy. Check the thread first.",
-            crate::clock::describe_time(self.started_at)
+            proofread_clock::describe_time(self.started_at)
         )
     }
 
@@ -170,7 +170,7 @@ impl UnconfirmedReply {
 
 /// What the reviewer decides about a reply whose send was not confirmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReplySettle {
+pub enum ReplySettle {
     /// It is on the forge: release the private text; nothing is sent.
     OnForge,
     /// It is not on the forge: an ordinary unsent reply again.
@@ -181,12 +181,12 @@ pub(crate) enum ReplySettle {
 
 impl ShownThread {
     /// Where the thread is, in words.
-    pub(crate) fn place(&self) -> String {
+    pub fn place(&self) -> String {
         place_words(&self.thread, &self.placement)
     }
 
     /// The file the thread is on, when the comparison shows it there.
-    pub(crate) fn shown_path(&self) -> Option<&str> {
+    pub fn shown_path(&self) -> Option<&str> {
         match &self.placement {
             Placement::Line { path, .. } | Placement::File { path } => Some(path),
             Placement::Outdated => None,
@@ -196,7 +196,7 @@ impl ShownThread {
 
 /// Where a thread is, in words: the same phrase the card, the list and the
 /// confirmation use. An outdated thread keeps its original place and revision.
-pub(crate) fn place_words(thread: &SharedThread, placement: &Placement) -> String {
+pub fn place_words(thread: &SharedThread, placement: &Placement) -> String {
     match (placement, thread.location()) {
         (Placement::Line { path, side, line }, _) => {
             format!("line {line} of {path} ({} side)", side_word(*side))
@@ -235,7 +235,7 @@ pub(crate) fn time_words(time: &str) -> String {
 }
 
 /// The count of threads, said as a phrase for a row's name.
-pub(crate) fn count_phrase(count: usize, provider: &str) -> String {
+pub fn count_phrase(count: usize, provider: &str) -> String {
     match count {
         1 => format!("1 {provider} thread"),
         count => format!("{count} {provider} threads"),
@@ -243,7 +243,7 @@ pub(crate) fn count_phrase(count: usize, provider: &str) -> String {
 }
 
 /// The first words of a comment, for a line that points at it.
-pub(crate) fn first_words(text: &str, limit: usize) -> String {
+pub fn first_words(text: &str, limit: usize) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = flat.chars();
     let head: String = chars.by_ref().take(limit).collect();
@@ -296,13 +296,13 @@ pub(crate) fn thread_label(shown: &ShownThread) -> String {
 }
 
 /// What a card's buttons ask for, by thread.
-pub(crate) type ThreadHandler = Rc<dyn Fn(&ThreadId, &mut Window, &mut App)>;
+pub type ThreadHandler = Rc<dyn Fn(&ThreadId, &mut Window, &mut App)>;
 
 /// What a card's way out of a not-confirmed reply asks for, by thread.
-pub(crate) type SettleHandler = Rc<dyn Fn(&ThreadId, ReplySettle, &mut Window, &mut App)>;
+pub type SettleHandler = Rc<dyn Fn(&ThreadId, ReplySettle, &mut Window, &mut App)>;
 
 /// One item of the pull request's conversation, read-only.
-pub(crate) fn conversation_row(item: &ConversationItem, index: usize, cx: &App) -> AnyElement {
+pub fn conversation_row(item: &ConversationItem, index: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let comment = item.comment();
     let what = match item.kind() {
@@ -329,7 +329,7 @@ pub(crate) fn conversation_row(item: &ConversationItem, index: usize, cx: &App) 
         .py_1()
         .border_b_1()
         .border_color(theme.border)
-        .text_size(crate::theme::SMALL)
+        .text_size(proofread_theme::SMALL)
         .child(
             div()
                 .flex()

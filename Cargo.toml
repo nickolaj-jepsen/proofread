@@ -19,6 +19,7 @@ members = [
     "crates/proofread-sample",
     "crates/proofread-text-diff",
     "crates/proofread-theme",
+    "crates/proofread-ui-discussion",
     "crates/proofread-ui-repositories",
     "crates/proofread-workspace-store",
 ]

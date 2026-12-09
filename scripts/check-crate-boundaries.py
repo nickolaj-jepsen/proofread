@@ -52,6 +52,12 @@ Registered packages:
   live keymap (the `KEYS_RULE`): the UI rule, and no other `proofread-*` crate
   at all. It reads only the keymap; bindings, key contexts and actions stay
   with the window, and a key cap needs no review data.
+* `proofread-ui-discussion` - a forge thread's card, its conversation and the
+  reply field under it (the `DISCUSSION_RULE`): the UI rule, and not the forge
+  protocol either. It draws threads the review model already holds and
+  reports intents; reading a provider's answers, the reply records and posting
+  stay with the window and the host. It must draw with `proofread-review`'s
+  threads, `proofread-keys`' key caps and `proofread-theme`.
 * `proofread-ui-repositories` - the history pane (the `UI_GIT_RULE`): the UI
   rule, except that it draws the local Git adapter's own records
   (`HistoryEntry`, `CommitRef`, `RefKind`) rather than a copy of them, so it
@@ -158,6 +164,14 @@ UI_GIT_RULE = {
 # and no other Proofread crate, so the reading never learns review data.
 KEYS_RULE = {"forbidden": UI_RULE["forbidden"] | {"proofread-*"}}
 
+# A thread card draws the review model's threads and reports intents: the UI
+# rule, and not the forge protocol (reading a provider's answers is the host's
+# job), so a card can never parse or hold what a provider sent.
+DISCUSSION_RULE = {
+    "forbidden": UI_RULE["forbidden"] | {"proofread-forge-protocol"},
+    "required": frozenset({"proofread-keys", "proofread-review", "proofread-theme"}),
+}
+
 # Workspace members deliberately without a rule: the window composition, the
 # app, and the adapters that own the heavy dependencies.
 UNGUARDED = frozenset(
@@ -230,6 +244,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-theme": UI_RULE,
     "proofread-clock": UI_RULE,
     "proofread-keys": KEYS_RULE,
+    "proofread-ui-discussion": DISCUSSION_RULE,
     "proofread-ui-repositories": UI_GIT_RULE,
     "proofread-coverage": {
         "forbidden": HEAVY_PACKAGES

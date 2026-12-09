@@ -1,0 +1,18 @@
+[package]
+name = "proofread-ui-discussion"
+description = "Proofread's forge threads: a thread's card, its conversation and the reply field under it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+proofread-clock = { path = "../proofread-clock" }
+proofread-keys = { path = "../proofread-keys" }
+proofread-review = { path = "../proofread-review" }
+proofread-theme = { path = "../proofread-theme" }
+
+[lints]
+workspace = true
