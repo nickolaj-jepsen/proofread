@@ -13,8 +13,9 @@
 //! here reads or changes a coverage mark.
 
 use crate::carry::{Carried, CarriedPlace, Shown};
-use crate::draft::{Delivered, Destination, Finding, ReviewDraft, Side};
+use crate::draft::{Delivered, Destination, Finding, ReviewDraft};
 use crate::id::FindingId;
+use proofread_comparison::Side;
 
 /// The most findings one submission may carry.
 pub const MAX_SUBMISSION_FINDINGS: usize = 100;

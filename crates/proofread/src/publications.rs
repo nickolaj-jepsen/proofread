@@ -19,7 +19,8 @@
 //! whether the forge received it. Only the reviewer can settle that, after
 //! checking the pull request; it is never guessed.
 
-use proofread_review::{FindingId, ReviewKey, Side};
+use proofread_comparison::Side;
+use proofread_review::{FindingId, ReviewKey};
 use proofread_review_store::{
     By, Loaded, Place, PublicationStore, PublishedCopy, State, SubmissionAttempt,
 };

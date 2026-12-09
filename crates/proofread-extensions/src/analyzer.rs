@@ -168,9 +168,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_shell::{ComponentDataValue, HostArguments, HostError, HostResult, HostValue};
+use proofread_comparison::Side;
 use proofread_review::{
     ChangedFile, Comparison, Content, FileId, FileSide, FileStatus, FindingTarget,
-    HandoffRepository, HandoffRevisions, MAX_FINDING_CHARS, MAX_KEY_CHARS, Side,
+    HandoffRepository, HandoffRevisions, MAX_FINDING_CHARS, MAX_KEY_CHARS,
 };
 use serde_json::{Value, json};
 

@@ -16,6 +16,7 @@
 
 mod comparison;
 mod id;
+mod side;
 mod tool;
 
 pub use comparison::{
@@ -23,6 +24,7 @@ pub use comparison::{
     ReadLater, SideFacts, Snapshot, UnloadedContent,
 };
 pub use id::{ComparisonId, FileId, SnapshotId};
+pub use side::Side;
 pub use tool::{
     ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,
 };

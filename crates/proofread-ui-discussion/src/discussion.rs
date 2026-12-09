@@ -20,8 +20,9 @@ use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
+use proofread_comparison::Side;
 use proofread_review::{
-    ConversationItem, ConversationKind, Placement, SharedThread, Side, ThreadComment, ThreadId,
+    ConversationItem, ConversationKind, Placement, SharedThread, ThreadComment, ThreadId,
     ThreadLocation,
 };
 

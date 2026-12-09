@@ -6,9 +6,8 @@
 //! the end of a file), so Proofread keeps its own list of a patch's lines and
 //! asks the diff only to select the line it chose.
 
+use proofread_comparison::Side;
 use std::sync::Arc;
-
-use proofread_review::Side;
 
 /// One line of a patch body: where it is on each side. An unchanged line is on
 /// both sides, a removed one on the original side only, an added one on the

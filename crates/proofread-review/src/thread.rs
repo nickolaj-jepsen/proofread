@@ -18,8 +18,9 @@
 
 use std::sync::Arc;
 
+use proofread_comparison::Side;
+
 use crate::Comparison;
-use crate::draft::Side;
 use crate::id::ReviewId;
 
 /// The most threads one fetched discussion may hold.

@@ -24,11 +24,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use proofread_comparison::Side;
 use proofread_review::{
     Carried, CarriedPlace, ComparisonContext, ComparisonId, ComposerPlace, Destination,
     FileContext, FileId, Finding, FindingId, FindingOrigin, FindingTarget, LineContext,
-    MAX_KEY_CHARS, ReviewDraft, ReviewKey, RunEffect, RunOutcome, RunRecord, RunUndone, Side,
-    SnapshotId, UnmatchedReason,
+    MAX_KEY_CHARS, ReviewDraft, ReviewKey, RunEffect, RunOutcome, RunRecord, RunUndone, SnapshotId,
+    UnmatchedReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1415,9 +1416,10 @@ mod tests {
         assert_eq!(loaded.texts["github/7"], "Old reply.");
         assert!(loaded.attempts.is_empty());
     }
+    use proofread_comparison::Side;
     use proofread_review::{
         ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, FileId, FileSide,
-        FindingTarget, ReviewId, ReviewSourceId, Side, Snapshot, SnapshotId,
+        FindingTarget, ReviewId, ReviewSourceId, Snapshot, SnapshotId,
     };
     use tempfile::TempDir;
 

@@ -72,7 +72,8 @@ Registered packages:
   adapter, the built-in text diff or the sample review either. It prepares a
   comparison through the tools the window hands it, so the tools a build
   registers and where a comparison comes from stay with the window. It must
-  read `proofread-review`'s comparisons and draw with `proofread-theme`.
+  read `proofread-comparison`'s comparisons and sides, never the review model
+  (`proofread-review`), and draw with `proofread-theme`.
 * `proofread-ui-repositories` - the history pane (the `UI_GIT_RULE`): the UI
   rule, except that it draws the local Git adapter's own records
   (`HistoryEntry`, `CommitRef`, `RefKind`) rather than a copy of them, so it
@@ -198,8 +199,9 @@ READER_RULE = {
         "proofread-git",
         "proofread-text-diff",
         "proofread-sample",
+        "proofread-review",
     },
-    "required": frozenset({"proofread-review", "proofread-theme"}),
+    "required": frozenset({"proofread-comparison", "proofread-theme"}),
 }
 
 # A finding's card draws the review model's findings and the stands and offers
@@ -802,7 +804,13 @@ def self_test() -> list[str]:
     real_rule("proofread-ui-repositories", UI_GIT_RULE, "libgit2-sys", "none")
     forbidden("proofread-keys", KEYS_RULE, "proofread-review")
     forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-forge-protocol")
-    for name in ("proofread-forge-protocol", "proofread-git", "proofread-text-diff", "proofread-sample"):
+    for name in (
+        "proofread-forge-protocol",
+        "proofread-git",
+        "proofread-text-diff",
+        "proofread-sample",
+        "proofread-review",
+    ):
         forbidden("proofread-ui-reader", READER_RULE, name)
     for name in ("proofread-forge-protocol", "proofread-git", "proofread-ui-reader"):
         forbidden("proofread-ui-findings", FINDINGS_RULE, name)

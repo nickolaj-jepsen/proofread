@@ -15,10 +15,11 @@
 
 use crate::draft::{
     ComparisonContext, Destination, DraftError, FileContext, Finding, FindingTarget, LineContext,
-    ReviewDraft, Side, text_lines,
+    ReviewDraft, text_lines,
 };
 use crate::id::FindingId;
 use crate::{ChangedFile, Comparison};
+use proofread_comparison::Side;
 
 /// Why a finding could not be placed in the updated comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2,7 +2,8 @@
 //! is, what an update did to it, what it was written on and whose words they
 //! are now.
 
-use proofread_review::{Carried, CarriedPlace, Finding, FindingTarget, Shown, Side};
+use proofread_comparison::Side;
+use proofread_review::{Carried, CarriedPlace, Finding, FindingTarget, Shown};
 
 /// Where a finding is, in words: the same phrase the card, the draft list and
 /// the composer use. After an update it says where the finding is in the review

@@ -18,7 +18,8 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 use proofread_atomic_file::replace_atomically;
-use proofread_review::{FindingId, ReviewKey, Side, Verdict};
+use proofread_comparison::Side;
+use proofread_review::{FindingId, ReviewKey, Verdict};
 use proofread_review_files::ReviewFiles;
 use serde::{Deserialize, Serialize};
 

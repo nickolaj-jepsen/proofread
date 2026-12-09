@@ -20,9 +20,10 @@
 //! `null` when the forge no longer places the thread on a line. `kind` of a
 //! conversation item is `comment` or `summary` (with its `state`).
 
+use proofread_comparison::Side;
 use proofread_review::{
     ConversationItem, ConversationKind, LineAnchor, MAX_CONVERSATION, MAX_THREAD_COMMENTS,
-    MAX_THREADS, SharedThread, Side, ThreadId, ThreadLocation, ThreadSet, Truncation,
+    MAX_THREADS, SharedThread, ThreadId, ThreadLocation, ThreadSet, Truncation,
 };
 
 use crate::comment::{MAX_COMMENT_ID, comment_from};

@@ -10,10 +10,11 @@
 
 use std::rc::Rc;
 
+use proofread_comparison::Side;
 use proofread_review::{
     CarryReport, Comparison, ComparisonContext, ComposerPlace, Delivered, Delivery, Destination,
     DraftError, FileId, Finding, FindingId, FindingOrigin, FindingTarget, Inclusion, ReviewDraft,
-    RunEffect, RunRecord, Side,
+    RunEffect, RunRecord,
 };
 use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UNDO_LINES};
 

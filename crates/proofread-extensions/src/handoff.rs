@@ -74,9 +74,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_shell::{ComponentDataValue, HostArguments, HostError, HostResult, HostValue};
+use proofread_comparison::Side;
 use proofread_review::{
     HANDOFF_CONTRACT_VERSION, HandoffFinding, HandoffPlace, HandoffRepository, HandoffRequest,
-    HandoffStanding, Side,
+    HandoffStanding,
 };
 use serde_json::{Value, json};
 

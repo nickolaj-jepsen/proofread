@@ -6592,6 +6592,7 @@ dependencies = [
  "gpui-kit",
  "proofread-atomic-file",
  "proofread-clock",
+ "proofread-comparison",
  "proofread-coverage",
  "proofread-extensions",
  "proofread-git",
@@ -6657,6 +6658,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre-reqwest",
  "gpui-shell",
+ "proofread-comparison",
  "proofread-forge-protocol",
  "proofread-review",
  "serde_json",
@@ -6666,6 +6668,7 @@ dependencies = [
 name = "proofread-forge-protocol"
 version = "0.1.0"
 dependencies = [
+ "proofread-comparison",
  "proofread-review",
  "serde_json",
  "url",
@@ -6734,6 +6737,7 @@ name = "proofread-review-store"
 version = "0.1.0"
 dependencies = [
  "proofread-atomic-file",
+ "proofread-comparison",
  "proofread-coverage",
  "proofread-review",
  "proofread-review-files",
@@ -6771,6 +6775,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "proofread-clock",
+ "proofread-comparison",
  "proofread-keys",
  "proofread-review",
  "proofread-theme",
@@ -6781,6 +6786,7 @@ name = "proofread-ui-findings"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "proofread-comparison",
  "proofread-keys",
  "proofread-review",
  "proofread-theme",
@@ -6791,7 +6797,7 @@ name = "proofread-ui-reader"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
- "proofread-review",
+ "proofread-comparison",
  "proofread-sample",
  "proofread-text-diff",
  "proofread-theme",

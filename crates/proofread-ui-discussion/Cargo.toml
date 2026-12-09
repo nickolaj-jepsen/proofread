@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 gpui-kit.workspace = true
 proofread-clock = { path = "../proofread-clock" }
+proofread-comparison = { path = "../proofread-comparison" }
 proofread-keys = { path = "../proofread-keys" }
 proofread-review = { path = "../proofread-review" }
 proofread-theme = { path = "../proofread-theme" }

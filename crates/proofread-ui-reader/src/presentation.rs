@@ -11,7 +11,7 @@
 //! the thread differs.
 
 use gpui_kit::component::diff::DiffFile;
-use proofread_review::{ChangedLines, Comparison, ComparisonTools, FileId, Side};
+use proofread_comparison::{ChangedLines, Comparison, ComparisonTools, FileId, Side};
 
 /// One file of a comparison, as navigation sees it.
 #[derive(Clone, Debug)]

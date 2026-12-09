@@ -800,10 +800,11 @@ impl ForgeState {
 mod tests {
     use super::*;
     use crate::accounts::AccountStore;
+    use proofread_comparison::Side;
     use proofread_forge_protocol::SUBMITTED_SCHEMA;
     use proofread_review::{
         ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, Destination, FileId,
-        FileSide, FindingTarget, ReviewDraft, ReviewId, ReviewSourceId, Side, Snapshot, SnapshotId,
+        FileSide, FindingTarget, ReviewDraft, ReviewId, ReviewSourceId, Snapshot, SnapshotId,
     };
     use std::collections::BTreeMap;
 

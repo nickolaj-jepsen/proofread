@@ -56,11 +56,12 @@ use gpui_kit::{
     ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, Window, div, rems,
 };
+use proofread_comparison::Side;
 use proofread_extensions::{
     ForgeFailureKind, ForgeSubmission, PreparedSubmission, SentReview, SubmitRefusal,
 };
 use proofread_review::{
-    Delivery, Destination, FindingId, Inclusion, Shown, Side, Submission, SubmissionProblem,
+    Delivery, Destination, FindingId, Inclusion, Shown, Submission, SubmissionProblem,
     SubmittedPlace, Verdict,
 };
 

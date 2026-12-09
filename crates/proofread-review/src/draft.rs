@@ -28,6 +28,7 @@ use crate::id::{
 use crate::run::{MAX_DETAILED_RUNS, MAX_RUNS, RunRecord, RunUndone};
 use crate::submission::Verdict;
 use crate::{ChangedFile, Comparison, Content, FileSide};
+use proofread_comparison::Side;
 
 /// The most characters one finding may hold.
 pub const MAX_FINDING_CHARS: usize = 8_000;
@@ -150,34 +151,6 @@ pub enum Inclusion {
 
 /// The most characters a destination's summary may hold.
 pub const MAX_SUMMARY_CHARS: usize = 20_000;
-
-/// Which side of a comparison a line number counts in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Side {
-    /// The side the comparison is read from.
-    Original,
-    /// The side the comparison is read to.
-    Modified,
-}
-
-impl Side {
-    /// A stable token naming the side in saved data.
-    pub fn token(self) -> &'static str {
-        match self {
-            Self::Original => "original",
-            Self::Modified => "modified",
-        }
-    }
-
-    /// The side a token names.
-    pub fn from_token(token: &str) -> Option<Self> {
-        match token {
-            "original" => Some(Self::Original),
-            "modified" => Some(Self::Modified),
-            _ => None,
-        }
-    }
-}
 
 /// Where words that are not a finding yet were being written.
 ///

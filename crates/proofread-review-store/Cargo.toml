@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 proofread-atomic-file = { path = "../proofread-atomic-file" }
+proofread-comparison = { path = "../proofread-comparison" }
 proofread-coverage = { path = "../proofread-coverage" }
 proofread-review-files = { path = "../proofread-review-files" }
 proofread-review = { path = "../proofread-review" }

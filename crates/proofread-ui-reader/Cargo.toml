@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
-proofread-review = { path = "../proofread-review" }
+proofread-comparison = { path = "../proofread-comparison" }
 proofread-theme = { path = "../proofread-theme" }
 
 [dev-dependencies]

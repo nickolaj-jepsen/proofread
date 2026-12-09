@@ -16,7 +16,8 @@
 //! carries the summary, every comparison finding and every file finding
 //! (naming its path) unchanged; and nothing else is in the request.
 
-use proofread_review::{FindingId, Side, Submission, SubmittedPlace, Verdict};
+use proofread_comparison::Side;
+use proofread_review::{FindingId, Submission, SubmittedPlace, Verdict};
 
 /// The `event` word of a verdict in a review request.
 pub(crate) fn event_of(verdict: Verdict) -> &'static str {

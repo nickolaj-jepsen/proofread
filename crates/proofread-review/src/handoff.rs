@@ -15,9 +15,8 @@
 
 use crate::branch::PinnedRevision;
 use crate::carry::{CarriedPlace, Shown};
-use crate::draft::{
-    Delivered, Destination, Finding, FindingTarget, LineContext, ReviewDraft, Side,
-};
+use crate::draft::{Delivered, Destination, Finding, FindingTarget, LineContext, ReviewDraft};
+use proofread_comparison::Side;
 
 /// The version of the handoff request and document contract.
 pub const HANDOFF_CONTRACT_VERSION: u32 = 1;
