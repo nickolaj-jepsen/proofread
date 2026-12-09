@@ -33,7 +33,7 @@ use gpui_kit::{App, Global};
 use gpui_shell::ComponentDataValue;
 use proofread_forge_protocol::{
     MAX_REVISION_ID, MAX_REVISION_NAME, Value, as_array, as_object, as_string, describe, field,
-    identity, is_identity, only, text,
+    identity, is_identity, only, optional, text,
 };
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
@@ -49,9 +49,11 @@ mod revisions;
 mod submission;
 mod waiting;
 
-pub use commits::{CommitList, ForgeCommit, ForgeCommits, MAX_COMMITS};
+pub use commits::ForgeCommits;
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
-pub use proofread_forge_protocol::{ForgeRevisions, MAX_WAITING, WaitingList, WaitingReview};
+pub use proofread_forge_protocol::{
+    CommitList, ForgeCommit, ForgeRevisions, MAX_COMMITS, MAX_WAITING, WaitingList, WaitingReview,
+};
 pub use revisions::{ForgeUpdate, RevisionCheck};
 pub use submission::{
     ForgeSubmission, PreparedSubmission, ReviewMoved, SentFinding, SentReview, SubmissionAttempt,
@@ -1288,7 +1290,7 @@ pub(crate) fn translate_answer(
         discussion::WRITE_SCHEMA => discussion::read_prepared(value, request),
         discussion::COMMENT_SCHEMA => discussion::read_comment(value, request),
         proofread_forge_protocol::REVISIONS_SCHEMA => revisions::read_revisions(value, request),
-        commits::COMMITS_SCHEMA => commits::read_commits(value, request),
+        proofread_forge_protocol::COMMITS_SCHEMA => commits::read_commits(value, request),
         proofread_forge_protocol::WAITING_SCHEMA => waiting::read_waiting(value, request),
         submission::SUBMITTED_SCHEMA => submission::read_submitted(value, request),
         FAILURE_SCHEMA => {
@@ -1317,7 +1319,7 @@ pub(crate) fn translate_answer(
             discussion::WRITE_SCHEMA,
             discussion::COMMENT_SCHEMA,
             proofread_forge_protocol::REVISIONS_SCHEMA,
-            commits::COMMITS_SCHEMA,
+            proofread_forge_protocol::COMMITS_SCHEMA,
             proofread_forge_protocol::WAITING_SCHEMA,
             submission::SUBMITTED_SCHEMA
         )),
@@ -1331,6 +1333,7 @@ fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
         provider: &request.provider,
         operation: match request.operation {
             ForgeOperation::Waiting { .. } => proofread_forge_protocol::Operation::Waiting,
+            ForgeOperation::Commits { .. } => proofread_forge_protocol::Operation::Commits,
             _ => proofread_forge_protocol::Operation::Other,
         },
     }
@@ -1966,14 +1969,6 @@ fn description_text(value: &Value, at: &str) -> Result<String, String> {
     Ok(value.replace("\r\n", "\n").trim_end().to_owned())
 }
 
-fn optional<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
-    fields
-        .iter()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value)
-        .filter(|value| !matches!(value, Value::Null))
-}
-
 /// The application-global holder of the forge bridge.
 pub(crate) struct ForgeBridge {
     state: Rc<RefCell<ForgeState>>,
@@ -2004,6 +1999,37 @@ impl ForgeBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_is_mapped_to_the_operation_the_protocol_checks_an_answer_against() {
+        use proofread_forge_protocol::Operation;
+        let request = |operation| ForgeRequest {
+            generation: 9,
+            plugin: "plugin".to_owned(),
+            provider: "github".to_owned(),
+            title: "GitHub".to_owned(),
+            operation,
+        };
+        let commits = request(ForgeOperation::Commits {
+            url: "https://example.test/pull/1".to_owned(),
+            pinned: None,
+        });
+        let waiting = request(ForgeOperation::Waiting {
+            repository: "owner/repo".to_owned(),
+        });
+        let other = request(ForgeOperation::Revisions {
+            url: "https://example.test/pull/1".to_owned(),
+        });
+        for (request, operation) in [
+            (&commits, Operation::Commits),
+            (&waiting, Operation::Waiting),
+            (&other, Operation::Other),
+        ] {
+            let expected = expected(request);
+            assert_eq!(expected.operation, operation);
+            assert_eq!((expected.generation, expected.provider), (9, "github"));
+        }
+    }
 
     fn object(fields: Vec<(&str, ComponentDataValue)>) -> ComponentDataValue {
         ComponentDataValue::Object(

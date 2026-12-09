@@ -52,6 +52,8 @@ use proofread_review::{
     Truncation,
 };
 
+use proofread_forge_protocol::{body_text, flag};
+
 use super::commits::ForgeCommits;
 use super::*;
 
@@ -63,9 +65,6 @@ pub(crate) const WRITE_SCHEMA: &str = "proofread.forge-write/1";
 
 /// The schema of a provider's answer that describes a created comment.
 pub(crate) const COMMENT_SCHEMA: &str = "proofread.forge-comment/1";
-
-/// The longest comment body the host accepts, in characters.
-const MAX_BODY: usize = 8_000;
 
 const MAX_AUTHOR: usize = 100;
 const MAX_TIME: usize = 40;
@@ -250,31 +249,6 @@ pub(super) enum Slot {
 // ---------------------------------------------------------------------------
 // Translation
 // ---------------------------------------------------------------------------
-
-pub(super) fn flag(value: &Value, name: &str) -> Result<bool, String> {
-    match value {
-        Value::Boolean(flag) => Ok(*flag),
-        other => Err(format!(
-            "`{name}` must be a boolean, got {}",
-            describe(other)
-        )),
-    }
-}
-
-/// Printable text that may span lines, as a comment body does.
-pub(super) fn body_text(value: &Value, at: &str) -> Result<String, String> {
-    let value = as_string(value, &format!("{at} body"))?;
-    if value.chars().count() > MAX_BODY
-        || value
-            .chars()
-            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t' | '\r'))
-    {
-        return Err(format!(
-            "{at} body must be text of at most {MAX_BODY} characters with no control characters"
-        ));
-    }
-    Ok(value.replace("\r\n", "\n"))
-}
 
 fn short_text(
     fields: &[(String, Value)],

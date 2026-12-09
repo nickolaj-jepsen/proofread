@@ -1,13 +1,17 @@
 //! Reading one field of a provider's answer: the bounded text and identities
 //! the answer families share.
 
-use crate::value::{Value, as_string};
+use crate::value::{Value, as_string, describe};
 
 /// The longest name of a revision (a branch, a tag) an answer may carry.
 pub const MAX_REVISION_NAME: usize = 120;
 
 /// The longest id of a revision or a commit an answer may carry.
 pub const MAX_REVISION_ID: usize = 64;
+
+/// The longest comment body or commit message the protocol accepts, in
+/// characters.
+const MAX_BODY: usize = 8_000;
 
 /// A bounded identity: letters, digits and a few separators, starting with a
 /// letter or digit.
@@ -45,4 +49,50 @@ pub fn is_identity(value: &str) -> bool {
             .chars()
             .next()
             .is_some_and(|ch| ch.is_ascii_alphanumeric())
+}
+
+/// The field `name` when it is present and not null.
+pub fn optional<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+        .filter(|value| !matches!(value, Value::Null))
+}
+
+/// A boolean.
+pub fn flag(value: &Value, name: &str) -> Result<bool, String> {
+    match value {
+        Value::Boolean(flag) => Ok(*flag),
+        other => Err(format!(
+            "`{name}` must be a boolean, got {}",
+            describe(other)
+        )),
+    }
+}
+
+/// A non-empty single line of printable text.
+pub fn one_line(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
+    let value = as_string(value, &format!("{at} {name}"))?;
+    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
+        return Err(format!(
+            "{at} {name} must be a non-empty, at most {max}-character printable line"
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+/// Printable text that may span lines, as a comment body does.
+pub fn body_text(value: &Value, at: &str) -> Result<String, String> {
+    let value = as_string(value, &format!("{at} body"))?;
+    if value.chars().count() > MAX_BODY
+        || value
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t' | '\r'))
+    {
+        return Err(format!(
+            "{at} body must be text of at most {MAX_BODY} characters with no control characters"
+        ));
+    }
+    Ok(value.replace("\r\n", "\n"))
 }

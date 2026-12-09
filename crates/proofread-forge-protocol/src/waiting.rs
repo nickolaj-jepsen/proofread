@@ -19,6 +19,7 @@
 //! [`MAX_WAITING`] rows are accepted; a provider that has more lists the ones it
 //! read.
 
+use crate::fields::one_line;
 use crate::value::{
     Operation, Request, Value, as_array, as_object, as_string, describe, echo, field, only,
 };
@@ -76,16 +77,6 @@ impl WaitingList {
     pub fn reviews(&self) -> &[WaitingReview] {
         &self.reviews
     }
-}
-
-fn line(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
-    let value = as_string(value, &format!("{at} {name}"))?;
-    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
-        return Err(format!(
-            "{at} {name} must be a non-empty, at most {max}-character printable line"
-        ));
-    }
-    Ok(value.to_owned())
 }
 
 /// Reads a provider's answer with the reviews waiting for the reviewer.
@@ -161,8 +152,8 @@ pub fn translate_waiting(value: &Value, request: &Request) -> Result<WaitingList
         reviews.push(WaitingReview {
             url: url.to_owned(),
             number,
-            title: line(title, "title", &at, MAX_WAITING_TITLE)?,
-            author: line(author, "author", &at, MAX_WAITING_AUTHOR)?,
+            title: one_line(title, "title", &at, MAX_WAITING_TITLE)?,
+            author: one_line(author, "author", &at, MAX_WAITING_AUTHOR)?,
         });
     }
     Ok(WaitingList { reviews })

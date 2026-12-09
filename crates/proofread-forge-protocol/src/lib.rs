@@ -11,12 +11,17 @@
 //! same value helpers ([`as_object`], [`field`], [`only`], [`echo`] and the
 //! rest), so every answer is converted once, at the host's edge.
 
+mod commits;
 mod fields;
 mod revisions;
 mod value;
 mod waiting;
 
-pub use fields::{MAX_REVISION_ID, MAX_REVISION_NAME, identity, is_identity, text};
+pub use commits::{COMMITS_SCHEMA, CommitList, ForgeCommit, MAX_COMMITS, translate_commits};
+pub use fields::{
+    MAX_REVISION_ID, MAX_REVISION_NAME, body_text, flag, identity, is_identity, one_line, optional,
+    text,
+};
 pub use revisions::{ForgeRevisions, REVISIONS_SCHEMA, translate_revisions};
 pub use value::{
     MAX_TEXT_BYTES, MAX_VALUES, Operation, Request, Value, as_array, as_object, as_string,

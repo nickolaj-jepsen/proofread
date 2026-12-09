@@ -30,6 +30,8 @@ pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 pub enum Operation {
     /// The reviews of one repository that wait for the reviewer.
     Waiting,
+    /// The commits of an opened review.
+    Commits,
     /// Any request whose answers are still read by the host.
     Other,
 }
