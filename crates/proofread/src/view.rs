@@ -52,12 +52,14 @@ use crate::findings::Findings;
 use crate::follow::{self, FollowOrigin, FollowScope};
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::identity;
-use crate::local_git::{self, KnownRepository, LocalGit, LocalGitEvent, LocalRepositoryState};
+use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
 use crate::review_source::{self, ActiveSource};
-use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
+use crate::state::StateStore;
 use crate::tools;
+use proofread_repository_session::KnownRepository;
 use proofread_ui_repositories::history;
 use proofread_ui_repositories::history::ReviewSection;
+use proofread_workspace_store::{SavedRepository, SavedWorkspace, SavedWorktree};
 
 mod analyzers;
 mod column;

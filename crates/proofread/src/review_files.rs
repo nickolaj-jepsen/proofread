@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-pub(crate) use proofread_review_files::ReviewFiles;
+use proofread_review_files::ReviewFiles;
 use proofread_review_store::DraftStore;
 
 use crate::state::StateStore;

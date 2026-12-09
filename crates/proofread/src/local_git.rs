@@ -39,14 +39,13 @@ use proofread_git::{
     RepositoryId, RepositoryOpen, RepositorySummary,
 };
 use proofread_repository_session::{
-    CheckoutChoice, CheckoutOperation, Close, HandedOff, Reopened, RepositorySession, WriteFinished,
+    CheckoutChoice, CheckoutOperation, Close, HandedOff, KnownRepository, Reopened,
+    RepositorySession, WriteFinished,
 };
 use proofread_review::{BranchComparison, ComparisonId, ComparisonTools, PinnedRevision};
 
 use proofread_ui_reader::presentation::ComparisonPresentation;
 use proofread_ui_repositories::graph::{GraphLanes, GraphRow};
-
-pub(crate) use proofread_repository_session::KnownRepository;
 
 /// The session's decisions over the Git adapter's own identity and summary.
 type Session = RepositorySession<RepositoryId, RepositorySummary>;

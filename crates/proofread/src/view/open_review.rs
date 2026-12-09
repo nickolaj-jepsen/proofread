@@ -25,7 +25,7 @@ use crate::branch::BranchReview;
 use crate::coverage::Coverage;
 use crate::filters::FilterUi;
 use crate::findings::Findings;
-use crate::state::SavedReview;
+use proofread_workspace_store::SavedReview;
 
 pub(super) struct OpenReview {
     /// The reviewer's private draft of the review on screen, and what its last

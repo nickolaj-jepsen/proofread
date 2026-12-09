@@ -9,7 +9,8 @@ use proofread_review_index::{KnownReview, ReviewIndex};
 use proofread_review_store::{CoverageStore, DraftStore};
 
 use crate::review_files;
-use crate::state::{SavedSubject, StateStore};
+use crate::state::StateStore;
+use proofread_workspace_store::SavedSubject;
 
 /// The records that belong to the application state at `state`: a sibling of
 /// the drafts and the coverage, so a host that supplies no state keeps none of
@@ -69,8 +70,10 @@ fn pull_number(address: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{SavedBranch, SavedPlace, SavedPullRequest, SavedReview, SavedRevision};
     use proofread_review::BranchComparisonMode;
+    use proofread_workspace_store::{
+        SavedBranch, SavedPlace, SavedPullRequest, SavedReview, SavedRevision,
+    };
     use tempfile::TempDir;
 
     /// The whole path through composition, as an earlier build laid it out:

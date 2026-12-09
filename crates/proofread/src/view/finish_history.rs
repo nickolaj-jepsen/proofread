@@ -22,10 +22,9 @@ use gpui_kit::{
 
 use super::finish::FinishDestination;
 use super::*;
-use crate::publications::{
-    By, Place, State, StateSymbol, SubmissionAttempt, state_symbol, state_words,
-};
+use crate::publications::{StateSymbol, state_symbol, state_words};
 use proofread_clock::describe_time;
+use proofread_review_store::{By, Place, State, SubmissionAttempt};
 
 impl Proofread {
     /// Show the publication history: open the panel on the GitHub review and

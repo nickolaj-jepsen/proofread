@@ -1087,7 +1087,7 @@ mod tests {
 
     #[test]
     fn a_sent_finding_is_kept_and_says_undoing_changes_nothing_on_github() {
-        use crate::publications::{By, Place, PublishedCopy, State, SubmissionAttempt};
+        use proofread_review_store::{By, Place, PublishedCopy, State, SubmissionAttempt};
         let mut draft = draft();
         let id = add(&mut draft, "sent words", "k", 1);
         let record_of = |state| -> SubmissionAttempt {

@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::review_index;
-use crate::state::SavedSubject;
 use proofread_clock::Clock;
 use proofread_review_index::{Covered, KnownReview, ReviewIndex};
+use proofread_workspace_store::SavedSubject;
 
 /// The reviews this window knows work was done in, and which of them could not
 /// be reopened.

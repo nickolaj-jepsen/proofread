@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub(crate) use proofread_workspace_store::*;
+use proofread_workspace_store::{SavedWorkspace, WorkspaceStore};
 
 /// Where the application keeps its own state between runs.
 ///

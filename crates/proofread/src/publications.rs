@@ -20,7 +20,7 @@
 //! checking the pull request; it is never guessed.
 
 use proofread_review::{FindingId, ReviewKey, Side};
-pub(crate) use proofread_review_store::{
+use proofread_review_store::{
     By, Loaded, Place, PublicationStore, PublishedCopy, State, SubmissionAttempt,
 };
 
