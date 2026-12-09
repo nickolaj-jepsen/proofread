@@ -11,7 +11,7 @@ mod publications;
 
 pub use coverage::CoverageStore;
 pub use publications::{
-    By, Loaded, MAX_RECORDS, Place, PublicationStore, PublishedCopy, State, SubmissionAttempt,
+    By, Loaded, Place, PublicationStore, PublishedCopy, State, SubmissionAttempt,
 };
 
 pub use drafts::{DraftStore, MAX_REPLY_CHARS, ReplyAttempt, SavedReplies};

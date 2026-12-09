@@ -1,6 +1,6 @@
 [package]
 name = "proofread-review-store"
-description = "Proofread's per-review files: private drafts and their sidecars, read and written headlessly in an explicit directory."
+description = "Proofread's per-review files: private drafts and their sidecars, the reviewer's marks and the publication history, read and written headlessly in an explicit directory."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

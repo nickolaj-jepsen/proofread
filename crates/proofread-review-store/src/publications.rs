@@ -94,6 +94,7 @@ pub enum Place {
     },
 }
 
+/// The published copy of one finding: the private original it is the copy of,
 /// and its exact words as the submission sent them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishedCopy {
