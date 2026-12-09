@@ -1,6 +1,6 @@
 //! The plain data an answer is read from, and the request it must answer.
 
-use proofread_review::ReviewId;
+use proofread_review::{ReviewId, Submission};
 
 /// One value of a provider's answer: the shapes a script can return, and
 /// nothing else.
@@ -38,8 +38,9 @@ pub enum Operation<'a> {
     Threads { review: &'a ReviewId },
     /// A reply with the reviewer's `text`, which the write must carry.
     Reply { text: &'a str },
-    /// A submission of the reviewer's selected findings.
-    Submit,
+    /// A submission of the reviewer's selected findings, which the write must
+    /// carry as it was asked.
+    Submit { submission: &'a Submission },
     /// Any other request: an answer to it is read without a check of what it
     /// asked.
     Other,

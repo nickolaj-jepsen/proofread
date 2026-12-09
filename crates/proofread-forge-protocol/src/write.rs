@@ -16,10 +16,11 @@
 //! carried text the reviewer wrote, that text must appear unchanged as a string
 //! in `body`, so a provider cannot show one thing and send another. A
 //! submission's `body` is the review request, read back against what the
-//! reviewer selected (the host's `submission` module documents that reading).
+//! reviewer selected (`review.rs` documents that reading).
 
 use crate::comment::MAX_AUTHOR;
 use crate::fields::{is_media_type, optional, short_text, validate_path};
+use crate::review::ReviewWrite;
 use crate::value::{Operation, Request, Value, as_object, as_string, describe, echo, field, only};
 
 /// The schema of a provider's answer that prepares one write.
@@ -33,11 +34,9 @@ const MAX_DESTINATION: usize = 300;
 
 /// A write the provider described, validated: the one request the host may
 /// send once the reviewer confirms it.
-///
-/// `R` is what a submission's body was read back as (see [`translate_write`]).
 #[derive(Clone, Debug, PartialEq)]
-pub struct PreparedWrite<R> {
-    review: Option<R>,
+pub struct PreparedWrite {
+    review: Option<ReviewWrite>,
     path: String,
     body: serde_json::Value,
     accept: Option<String>,
@@ -45,10 +44,10 @@ pub struct PreparedWrite<R> {
     account: Option<String>,
 }
 
-impl<R> PreparedWrite<R> {
+impl PreparedWrite {
     /// The review request it carries, read back from the request itself, when
     /// the operation was a submission.
-    pub fn review(&self) -> Option<&R> {
+    pub fn review(&self) -> Option<&ReviewWrite> {
         self.review.as_ref()
     }
 
@@ -116,14 +115,9 @@ fn carries(value: &serde_json::Value, text: &str) -> bool {
 /// is not an object, or one that does not carry the reviewer's own text.
 ///
 /// The answer must echo `request`'s generation and provider. When the request
-/// is a submission, `read_review` reads the body back against what the
-/// reviewer selected, and a body it refuses is refused; it is not asked
-/// otherwise.
-pub fn translate_write<R>(
-    value: &Value,
-    request: &Request,
-    read_review: impl FnOnce(&serde_json::Value) -> Result<R, String>,
-) -> Result<PreparedWrite<R>, String> {
+/// is a submission, the body is read back against what the reviewer selected
+/// (see [`ReviewWrite`]), and a body that is refused there is refused.
+pub fn translate_write(value: &Value, request: &Request) -> Result<PreparedWrite, String> {
     let at = "the prepared request";
     let fields = as_object(value, at)?;
     only(fields, &["schema", "request", "provider", "write"], at)?;
@@ -156,7 +150,7 @@ pub fn translate_write<R>(
     };
     let encoded = serde_json::to_string(&body).map_err(|error| error.to_string())?;
     let bound = match request.operation {
-        Operation::Submit => MAX_SUBMISSION_WRITE_BYTES,
+        Operation::Submit { .. } => MAX_SUBMISSION_WRITE_BYTES,
         _ => MAX_WRITE_BODY,
     };
     if encoded.len() > bound {
@@ -171,8 +165,8 @@ pub fn translate_write<R>(
     // reviewer selected, and refuses a request that carries more, less or
     // something changed.
     let review = match request.operation {
-        Operation::Submit => Some(
-            read_review(&body)
+        Operation::Submit { submission } => Some(
+            ReviewWrite::read(&body, submission)
                 .map_err(|problem| format!("the prepared review was refused: {problem}"))?,
         ),
         _ => None,
@@ -246,10 +240,8 @@ mod tests {
     }
 
     /// Reads a reply's write; a reply carries no review to read back.
-    fn translate_prepared(value: &Value, request: &Request) -> Result<PreparedWrite<()>, String> {
-        translate_write(value, request, |_| -> Result<(), String> {
-            panic!("only a submission's body is read back")
-        })
+    fn translate_prepared(value: &Value, request: &Request) -> Result<PreparedWrite, String> {
+        translate_write(value, request)
     }
 
     const REPLY_PATH: &str = "/repos/octo/proofread/pulls/12/comments/1001/replies";

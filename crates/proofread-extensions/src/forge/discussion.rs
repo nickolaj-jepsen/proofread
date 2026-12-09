@@ -147,8 +147,7 @@ impl ForgeWrite {
 
 /// A write the provider described, validated; a submission's carries the
 /// review request read back from it.
-pub(crate) type PreparedWrite =
-    proofread_forge_protocol::PreparedWrite<super::submission::ReviewWrite>;
+pub(crate) type PreparedWrite = proofread_forge_protocol::PreparedWrite;
 
 /// One secondary request in flight: its request, what the host fetched for it,
 /// and where it is.
@@ -211,15 +210,7 @@ pub(crate) fn read_threads(value: &Value, request: &ForgeRequest) -> Result<Answ
 /// Reads a provider's description of one write; a submission's body is read
 /// back against what the reviewer selected.
 pub(crate) fn read_prepared(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    proofread_forge_protocol::translate_write(value, &expected(request), |body| {
-        match &request.operation {
-            ForgeOperation::Submit { submission, .. } => {
-                super::submission::ReviewWrite::read(body, submission)
-            }
-            _ => Err("only a submission carries a review".to_owned()),
-        }
-    })
-    .map(Answer::Prepared)
+    proofread_forge_protocol::translate_write(value, &expected(request)).map(Answer::Prepared)
 }
 
 /// Reads the description of the comment a forge created.

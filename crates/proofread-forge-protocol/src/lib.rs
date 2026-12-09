@@ -16,7 +16,9 @@
 mod comment;
 mod commits;
 mod fields;
+mod review;
 mod revisions;
+mod submitted;
 mod threads;
 mod value;
 mod waiting;
@@ -28,7 +30,9 @@ pub use fields::{
     MAX_PATH, MAX_REVISION_ID, MAX_REVISION_NAME, body_text, flag, identity, is_identity,
     is_media_type, one_line, optional, short_text, text, validate_path,
 };
+pub use review::{ReviewWrite, WrittenComment, event_of};
 pub use revisions::{ForgeRevisions, REVISIONS_SCHEMA, translate_revisions};
+pub use submitted::{CreatedReview, SUBMITTED_SCHEMA, translate_submitted};
 pub use threads::{THREADS_SCHEMA, translate_threads};
 pub use value::{
     MAX_TEXT_BYTES, MAX_VALUES, Operation, Request, Value, as_array, as_object, as_string,

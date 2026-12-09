@@ -53,11 +53,12 @@ pub use commits::ForgeCommits;
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
 pub use proofread_forge_protocol::{
     CommitList, ForgeCommit, ForgeRevisions, MAX_COMMITS, MAX_WAITING, WaitingList, WaitingReview,
+    WrittenComment,
 };
 pub use revisions::{ForgeUpdate, RevisionCheck};
 pub use submission::{
     ForgeSubmission, PreparedSubmission, ReviewMoved, SentFinding, SentReview, SubmissionAttempt,
-    SubmitRefusal, WrittenComment,
+    SubmitRefusal,
 };
 pub use waiting::{ForgeWaiting, WaitingRead};
 
@@ -552,7 +553,7 @@ pub(crate) enum Answer {
     /// The reviews waiting for the reviewer in one repository.
     Waiting(WaitingList),
     /// The review the forge created from an accepted submission.
-    Submitted(submission::CreatedReview),
+    Submitted(proofread_forge_protocol::CreatedReview),
 }
 
 /// Everything the forge bridge owns, in one place.
@@ -1337,7 +1338,7 @@ fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
             ForgeOperation::Commits { .. } => Operation::Commits,
             ForgeOperation::Threads { review, .. } => Operation::Threads { review },
             ForgeOperation::Reply { text, .. } => Operation::Reply { text },
-            ForgeOperation::Submit { .. } => Operation::Submit,
+            ForgeOperation::Submit { submission, .. } => Operation::Submit { submission },
             ForgeOperation::List
             | ForgeOperation::Open { .. }
             | ForgeOperation::Written { .. }
@@ -2077,9 +2078,11 @@ mod tests {
             (
                 ForgeOperation::Submit {
                     url: url(),
-                    submission,
+                    submission: submission.clone(),
                 },
-                Operation::Submit,
+                Operation::Submit {
+                    submission: &submission,
+                },
             ),
             (ForgeOperation::Submitted { url: url() }, Operation::Other),
         ];
