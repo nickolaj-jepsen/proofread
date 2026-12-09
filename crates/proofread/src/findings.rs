@@ -13,7 +13,7 @@ use gpui_kit::{App, Window};
 use proofread_review::{
     Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, ComposerPlace, Delivered,
     Delivery, Destination, DraftError, FileId, Finding, FindingId, FindingOrigin, FindingTarget,
-    Inclusion, ReviewDraft, ReviewId, ReviewKey, ReviewSourceId, RunEffect, RunRecord, Shown, Side,
+    Inclusion, ReviewDraft, ReviewKey, RunEffect, RunRecord, Shown, Side,
 };
 use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UNDO_LINES};
 
@@ -189,20 +189,6 @@ impl ReviewScope {
     pub(crate) fn same_review(&self, other: &Self) -> bool {
         self.key == other.key
     }
-}
-
-/// The draft a local branch comparison keeps: the repository's own source, and
-/// a review named by the two branch names the reviewer chose.
-///
-/// The revisions are not part of the key: a review that moves to newer
-/// revisions keeps its draft. Two repositories with the same branch names have
-/// different sources, and two comparisons in one repository have different
-/// reviews.
-pub(crate) fn branch_draft_key(repository: &str, base_name: &str, head_name: &str) -> ReviewKey {
-    ReviewKey::new(
-        ReviewSourceId::new(format!("git/{repository}")),
-        ReviewId::new(format!("git/branch/{base_name}..{head_name}")),
-    )
 }
 
 /// The draft the workspace has open, and what the reviewer last learned about
@@ -1211,7 +1197,10 @@ mod tests {
     use super::*;
     use crate::runs::Step;
     use proofread_extensions::ContributedFinding;
-    use proofread_review::{ChangedFile, ComparisonId, Content, FileSide, Snapshot, SnapshotId};
+    use proofread_review::{
+        ChangedFile, ComparisonId, Content, FileSide, ReviewId, ReviewSourceId, Snapshot,
+        SnapshotId,
+    };
 
     fn comparison() -> Comparison {
         Comparison::new(

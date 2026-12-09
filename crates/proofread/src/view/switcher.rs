@@ -2,7 +2,7 @@
 //! one path every way of changing the window's review goes through.
 //!
 //! The window shows one review at a time. A review that has a finding or a mark
-//! on this device keeps a record of how to open it again ([`crate::review_index`]),
+//! on this device keeps a record of how to open it again ([`proofread_review_index`]),
 //! and the sidebar, the title bar's switcher, the palette and a commit's
 //! "Continue review" all choose from those records. Choosing one is
 //! [`Proofread::replace_review`]: the open review's state is replaced as a unit
@@ -16,8 +16,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::clock::{self, Clock};
-use crate::review_index::{Covered, KnownReview, ReviewIndex};
+use crate::review_index;
 use crate::state::SavedSubject;
+use proofread_review_index::{Covered, KnownReview, ReviewIndex};
 
 /// The reviews this window knows work was done in, and which of them could not
 /// be reopened.
@@ -38,8 +39,9 @@ pub(super) struct ReviewsState {
 
 impl ReviewsState {
     pub(super) fn beside(state: &StateStore) -> Self {
-        let index = ReviewIndex::beside(state);
-        let items = index.all();
+        let index = review_index::beside(state);
+        let mut items = index.all();
+        review_index::order(&mut items);
         Self {
             failures: items
                 .iter()
@@ -62,11 +64,7 @@ impl ReviewsState {
     fn remember(&mut self, known: KnownReview) {
         self.items.retain(|item| item.key() != known.key());
         self.items.push(known);
-        self.items.sort_by(|a, b| {
-            b.touched
-                .cmp(&a.touched)
-                .then_with(|| a.short_name().cmp(&b.short_name()))
-        });
+        review_index::order(&mut self.items);
     }
 }
 
@@ -103,7 +101,7 @@ impl ReviewEntry {
 
     /// The row's accessible name.
     pub(super) fn words(&self, now: i64) -> String {
-        format!("{} · {}", self.known.name(), self.detail(now))
+        format!("{} · {}", review_index::name(&self.known), self.detail(now))
     }
 }
 
@@ -432,7 +430,7 @@ impl Proofread {
                 .filter(|_| self.review.coverage.mode().is_shown())
                 .map(|covered| format!(" · {} of {}", covered.reviewed, covered.files))
                 .unwrap_or_default();
-            format!("Review {}{progress}", known.short_name())
+            format!("Review {}{progress}", review_index::short_name(known))
         });
         if named.is_none() && !any {
             return None;

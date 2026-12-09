@@ -24,6 +24,7 @@ use proofread_git::{HeadState, RefKind, RefTip};
 
 use super::Proofread;
 use crate::local_git::{self, LocalRepositoryState};
+use crate::review_index;
 use crate::{SIDEBAR_KEY_CONTEXT, ToggleSidebar, WORKSPACE_KEY_CONTEXT};
 
 /// The sidebar's stable element id: the region's name for later tests.
@@ -210,7 +211,7 @@ impl Proofread {
         entries.extend(reviews.into_iter().map(|review| {
             Entry::Row(Row {
                 id: format!("proofread-sidebar-review/{}", review.id),
-                label: review.known.name(),
+                label: review_index::name(&review.known),
                 detail: None,
                 selected: review.on_screen,
                 indent: false,

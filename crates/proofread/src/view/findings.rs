@@ -6,11 +6,12 @@
 //! and no file is marked read.
 
 use proofread_review::{ComparisonContext, FindingId, ReviewKey};
+use proofread_review_id::branch_draft_key;
 
 use super::*;
 use crate::composer::Scope;
 use crate::detail::{DetailEvent, LinePick};
-use crate::findings::{self, ReviewScope};
+use crate::findings::ReviewScope;
 
 impl Proofread {
     /// The review the workspace shows, when it is one a draft can belong to:
@@ -31,8 +32,7 @@ impl Proofread {
         if let Some(branch) = &self.review.branch {
             let ready = branch.ready_comparison()?;
             let repository = self.local.read(cx).summary()?.id().as_str().to_owned();
-            let key =
-                findings::branch_draft_key(&repository, ready.base().name(), ready.head().name());
+            let key = branch_draft_key(&repository, ready.base().name(), ready.head().name());
             return Some(ReviewScope {
                 key,
                 base_revision: ready.base().id().to_owned(),

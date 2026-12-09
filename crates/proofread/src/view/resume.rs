@@ -20,16 +20,17 @@ use std::path::PathBuf;
 
 use proofread_extensions::ForgeFailureKind;
 use proofread_review::{ReviewId, ReviewKey, ReviewSourceId};
+use proofread_review_id::branch_draft_key;
 
 use super::*;
 use crate::detail::DetailPosition;
-use crate::findings::{ReviewScope, branch_draft_key};
-use crate::review_index::KnownReview;
+use crate::findings::ReviewScope;
 use crate::revisions::Applied;
 use crate::state::{
     SavedBranch, SavedPlace, SavedPullRequest, SavedReview, SavedRevision, SavedSubject,
     SavedUpdate,
 };
+use proofread_review_index::KnownReview;
 
 /// A review being brought back, and where that stands.
 pub(super) struct Resume {

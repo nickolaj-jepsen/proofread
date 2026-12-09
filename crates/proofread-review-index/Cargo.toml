@@ -1,0 +1,23 @@
+[package]
+name = "proofread-review-index"
+description = "Proofread's reviews in progress: one record per review of how to open it again, and the reviews older drafts and marks name, read and written headlessly."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+proofread-atomic-file = { path = "../proofread-atomic-file" }
+proofread-review = { path = "../proofread-review" }
+proofread-review-files = { path = "../proofread-review-files" }
+proofread-review-id = { path = "../proofread-review-id" }
+proofread-workspace-store = { path = "../proofread-workspace-store" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[lints]
+workspace = true

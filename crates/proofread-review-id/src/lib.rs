@@ -96,6 +96,22 @@ impl ReviewKey {
     }
 }
 
+/// The key a local branch comparison keeps its draft and marks under: the
+/// repository's own source, and a review named by the two branch names the
+/// reviewer chose.
+///
+/// The revisions are not part of the key: a review that moves to newer
+/// revisions keeps its draft. Two repositories with the same branch names have
+/// different sources, and two comparisons in one repository have different
+/// reviews.
+#[must_use]
+pub fn branch_draft_key(repository: &str, base_name: &str, head_name: &str) -> ReviewKey {
+    ReviewKey::new(
+        ReviewSourceId::new(format!("git/{repository}")),
+        ReviewId::new(format!("git/branch/{base_name}..{head_name}")),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ReviewId, ReviewKey, ReviewSourceId};

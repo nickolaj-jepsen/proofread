@@ -31,6 +31,12 @@ Registered packages:
   pure model) and the publication history, in a directory composition hands down. It may not link
   `proofread-extensions`, the window, or the workspace document: a review's
   files are found by its key, not through the workspace.
+* `proofread-review-index` - the record of each review in progress (how to
+  open it again) and the reviews older drafts and marks name, in directories
+  composition hands down. It embeds the workspace document's review, so it is
+  its own owner rather than part of the review store; it reads drafts and
+  marks as plain keys and revisions and may not link the review store,
+  `proofread-extensions` or the window.
 * `proofread-coverage` - the pure coverage model. It names a review with
   `proofread-review-id` and takes changed files from `proofread-comparison`; it
   may not reach the review model (a coverage edit must not rebuild it, and a
@@ -144,6 +150,20 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
                 "proofread-coverage",
                 "proofread-review",
                 "proofread-review-files",
+            }
+        ),
+    },
+    "proofread-review-index": {
+        "forbidden": HEAVY_PACKAGES
+        | WINDOW_COMPOSITION
+        | {"proofread-extensions", "proofread-review-store"},
+        "required": frozenset(
+            {
+                "proofread-atomic-file",
+                "proofread-review",
+                "proofread-review-files",
+                "proofread-review-id",
+                "proofread-workspace-store",
             }
         ),
     },
