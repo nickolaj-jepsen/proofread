@@ -9,6 +9,10 @@
 //! plain data, and the credential exists only inside this module's
 //! [`perform`], on the host's side of the boundary.
 //!
+//! A fetch's requests are read, and every request is checked, by
+//! `proofread_forge_protocol::translate_fetch` and `ProviderRequest::new`;
+//! this module only performs them.
+//!
 //! # Rules the host enforces
 //!
 //! - Only `GET` is expressible in a fetch. A write (a reply, a submitted
@@ -29,12 +33,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use proofread_forge_protocol::{Value, is_media_type, validate_path};
+use proofread_forge_protocol::{ProviderRequest, ProviderResponse};
 
 use crate::accounts::Secret;
-
-/// The most requests one fetch may carry.
-pub(crate) const MAX_REQUESTS_PER_ROUND: usize = 128;
 
 /// The most fetch rounds one open may take before the host gives up.
 pub(crate) const MAX_ROUNDS: u32 = 6;
@@ -50,125 +51,12 @@ pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_TEXT_BYTES: usize = 768 * 1024;
 
 const MAX_LINK: usize = 2048;
-const MAX_ID: usize = 64;
 const WORKERS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(20);
-
-/// How a response body is handed back to the provider.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BodyUse {
-    /// The provider parses the body, so it receives it as text.
-    Text,
-    /// The body is file content the provider only refers to by id.
-    Content,
-}
-
-/// One read-only request a provider asked the host to make.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProviderRequest {
-    pub(crate) id: String,
-    pub(crate) path: String,
-    pub(crate) accept: Option<String>,
-    pub(crate) body: BodyUse,
-}
-
-/// What came back for one request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProviderResponse {
-    pub(crate) id: String,
-    pub(crate) status: u16,
-    /// Whether the host attached an account credential to this request.
-    pub(crate) authenticated: bool,
-    pub(crate) body_use: BodyUse,
-    /// The body, unless it was longer than [`MAX_RESPONSE_BYTES`].
-    pub(crate) body: Option<Vec<u8>>,
-    /// The `Link` header, which a provider follows to read a list page by page.
-    pub(crate) link: Option<String>,
-}
 
 /// Why a round of requests produced no responses at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unreachable(pub(crate) String);
-
-/// Reads the requests a provider's fetch answer carries.
-pub(crate) fn read_requests(value: &Value) -> Result<Vec<ProviderRequest>, String> {
-    let Value::Array(items) = value else {
-        return Err("`requests` must be an array".to_owned());
-    };
-    if items.is_empty() {
-        return Err("a fetch must carry at least one request".to_owned());
-    }
-    if items.len() > MAX_REQUESTS_PER_ROUND {
-        return Err(format!(
-            "a fetch may carry at most {MAX_REQUESTS_PER_ROUND} requests; got {}",
-            items.len()
-        ));
-    }
-    let mut requests: Vec<ProviderRequest> = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let at = format!("request {index}");
-        let Value::Object(fields) = item else {
-            return Err(format!("{at} must be an object"));
-        };
-        let mut id = None;
-        let mut path = None;
-        let mut accept = None;
-        let mut body = BodyUse::Text;
-        let mut method = "GET".to_owned();
-        for (name, value) in fields {
-            match (name.as_str(), value) {
-                ("id", Value::String(value)) => id = Some(value.clone()),
-                ("path", Value::String(value)) => path = Some(value.clone()),
-                ("method", Value::String(value)) => method = value.clone(),
-                ("accept", Value::String(value)) => accept = Some(value.clone()),
-                ("accept", Value::Null) => {}
-                ("body", Value::String(value)) => {
-                    body = match value.as_str() {
-                        "text" => BodyUse::Text,
-                        "content" => BodyUse::Content,
-                        other => {
-                            return Err(format!(
-                                "{at} body must be `text` or `content`, got {other:?}"
-                            ));
-                        }
-                    }
-                }
-                (other, _) => return Err(format!("{at} has an unexpected or malformed `{other}`")),
-            }
-        }
-        if method != "GET" {
-            return Err(format!(
-                "{at} asks for {method}; the host performs only read-only GET requests"
-            ));
-        }
-        let id = id.ok_or_else(|| format!("{at} is missing `id`"))?;
-        if id.is_empty()
-            || id.len() > MAX_ID
-            || !id
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
-        {
-            return Err(format!("{at} id must be at most {MAX_ID} token characters"));
-        }
-        if requests.iter().any(|request| request.id == id) {
-            return Err(format!("{at} reuses the id `{id}`"));
-        }
-        let path = path.ok_or_else(|| format!("{at} is missing `path`"))?;
-        validate_path(&path).map_err(|problem| format!("{at}: {problem}"))?;
-        if let Some(accept) = &accept
-            && !is_media_type(accept)
-        {
-            return Err(format!("{at} accept is not a plain media type"));
-        }
-        requests.push(ProviderRequest {
-            id,
-            path,
-            accept,
-            body,
-        });
-    }
-    Ok(requests)
-}
 
 /// Performs one round of requests against `base`, attaching `token` to each.
 ///
@@ -222,9 +110,9 @@ fn one(
 ) -> Result<ProviderResponse, Unreachable> {
     use std::io::Read as _;
 
-    let mut builder = client.get(format!("{base}{}", request.path));
-    if let Some(accept) = &request.accept {
-        builder = builder.header(reqwest::header::ACCEPT, accept.as_str());
+    let mut builder = client.get(format!("{base}{}", request.path()));
+    if let Some(accept) = request.accept() {
+        builder = builder.header(reqwest::header::ACCEPT, accept);
     }
     if let Some(token) = token {
         let mut value =
@@ -248,10 +136,10 @@ fn one(
         .map_err(|_| Unreachable("the response was interrupted".to_owned()))?;
     let body = (body.len() <= MAX_RESPONSE_BYTES).then_some(body);
     Ok(ProviderResponse {
-        id: request.id.clone(),
+        id: request.id().to_owned(),
         status,
         authenticated: token.is_some(),
-        body_use: request.body,
+        body_use: request.body(),
         body,
         link,
     })
@@ -334,96 +222,4 @@ fn describe(error: reqwest::Error) -> Unreachable {
         "the request could not be completed"
     };
     Unreachable(reason.to_owned())
-}
-
-/// [`read_requests`] of the runtime's `value`, converted as the host converts
-/// a provider's answer.
-#[cfg(test)]
-fn parse_requests(value: &ComponentDataValue) -> Result<Vec<ProviderRequest>, String> {
-    read_requests(&crate::forge::plain(value)?)
-}
-
-#[cfg(test)]
-use gpui_shell::ComponentDataValue;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn object(fields: Vec<(&str, ComponentDataValue)>) -> ComponentDataValue {
-        ComponentDataValue::Object(
-            fields
-                .into_iter()
-                .map(|(name, value)| (name.to_owned(), value))
-                .collect(),
-        )
-    }
-
-    fn string(value: &str) -> ComponentDataValue {
-        ComponentDataValue::String(value.to_owned())
-    }
-
-    fn one_request(path: &str) -> ComponentDataValue {
-        ComponentDataValue::Array(vec![object(vec![
-            ("id", string("a")),
-            ("path", string(path)),
-        ])])
-    }
-
-    #[test]
-    fn a_provider_path_cannot_leave_its_api_origin() {
-        for good in [
-            "/repos/octo/proofread/pulls/12",
-            "/repos/o/r/contents/src/lib.rs?ref=abc123",
-        ] {
-            assert!(parse_requests(&one_request(good)).is_ok(), "{good}");
-        }
-        for bad in [
-            "https://evil.example/x",
-            "//evil.example/x",
-            "repos/no-slash",
-            "/repos/../admin",
-            "/a/%2e%2e/b",
-            "/a b",
-            "/a\\b",
-            "/a#frag",
-            "/user@evil.example",
-            "/a%2Fb",
-        ] {
-            assert!(parse_requests(&one_request(bad)).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn only_reads_are_expressible_and_requests_are_bounded() {
-        let write = ComponentDataValue::Array(vec![object(vec![
-            ("id", string("a")),
-            ("path", string("/x")),
-            ("method", string("POST")),
-        ])]);
-        assert!(parse_requests(&write).unwrap_err().contains("GET"));
-
-        let header = ComponentDataValue::Array(vec![object(vec![
-            ("id", string("a")),
-            ("path", string("/x")),
-            ("authorization", string("Bearer stolen")),
-        ])]);
-        assert!(
-            parse_requests(&header).is_err(),
-            "a provider cannot name any header but accept"
-        );
-
-        let too_many = ComponentDataValue::Array(
-            (0..=MAX_REQUESTS_PER_ROUND)
-                .map(|index| {
-                    object(vec![
-                        ("id", string(&format!("r{index}"))),
-                        ("path", string("/x")),
-                    ])
-                })
-                .collect(),
-        );
-        assert!(parse_requests(&too_many).is_err());
-        assert!(parse_requests(&ComponentDataValue::Array(vec![])).is_err());
-    }
 }

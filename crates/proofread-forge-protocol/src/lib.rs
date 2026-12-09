@@ -15,6 +15,7 @@
 
 mod comment;
 mod commits;
+mod fetch;
 mod fields;
 mod review;
 mod revisions;
@@ -26,6 +27,10 @@ mod write;
 
 pub use comment::{COMMENT_SCHEMA, translate_comment};
 pub use commits::{COMMITS_SCHEMA, CommitList, ForgeCommit, MAX_COMMITS, translate_commits};
+pub use fetch::{
+    BodyUse, FETCH_SCHEMA, MAX_REQUESTS_PER_ROUND, ProviderRequest, ProviderResponse,
+    translate_fetch,
+};
 pub use fields::{
     MAX_PATH, MAX_REVISION_ID, MAX_REVISION_NAME, body_text, flag, identity, is_identity,
     is_media_type, one_line, optional, short_text, text, validate_path,

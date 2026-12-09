@@ -21,6 +21,7 @@ use gpui_shell::plugin::{ManifestError, PluginManager, PluginManifest};
 use gpui_shell::{
     HostArguments, HostError, HostModule, HostResult, HostValue, ScriptView, ShellRuntime,
 };
+use proofread_forge_protocol::ProviderResponse;
 use proofread_review::{ArtifactInput, Comparison, ComparisonId, FileId, ReviewSet};
 
 use crate::accounts::AccountStore;
@@ -32,7 +33,7 @@ use crate::bridge::{
     HOST_MODULE, PluginComparisonError, PluginComparisonResult, REGISTER_FUNCTION,
 };
 use crate::catalog::PluginCatalog;
-use crate::exchange::{self, ProviderResponse};
+use crate::exchange;
 use crate::filter::{self, FileFilter, FilterState, FilterSubject};
 use crate::forge::{
     DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeCommits, ForgeFailure,

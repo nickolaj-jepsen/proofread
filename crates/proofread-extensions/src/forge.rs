@@ -32,8 +32,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui_kit::{App, Global};
 use gpui_shell::ComponentDataValue;
 use proofread_forge_protocol::{
-    MAX_PATH, MAX_REVISION_ID, MAX_REVISION_NAME, Value, as_array, as_object, as_string, describe,
-    field, identity, is_identity, only, optional, text,
+    BodyUse, FETCH_SCHEMA, MAX_PATH, MAX_REVISION_ID, MAX_REVISION_NAME, ProviderRequest,
+    ProviderResponse, Value, as_array, as_object, as_string, describe, field, identity,
+    is_identity, only, optional, text,
 };
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
@@ -63,7 +64,7 @@ pub use submission::{
 pub use waiting::{ForgeWaiting, WaitingRead};
 
 use crate::accounts::{AccountStore, Secret};
-use crate::exchange::{self, BodyUse, ProviderRequest, ProviderResponse};
+use crate::exchange;
 pub(crate) use discussion::SendJob;
 
 /// The function a plugin calls from its view's `init` to declare its forge
@@ -165,9 +166,6 @@ const MAX_CONTENT_IDENTITY: usize = 128;
 pub(crate) const MAX_RESULT_BYTES: usize = 512 * 1024;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
-
-/// The schema of an answer that asks the host to make requests first.
-pub(crate) const FETCH_SCHEMA: &str = "proofread.forge-fetch/1";
 
 /// The schema of an answer that says why the provider cannot supply a review.
 pub(crate) const FAILURE_SCHEMA: &str = "proofread.forge-failure/1";
@@ -1127,7 +1125,7 @@ impl ForgeState {
         }
         if requests
             .iter()
-            .any(|request| self.responses.iter().any(|seen| seen.id == request.id))
+            .any(|request| self.responses.iter().any(|seen| seen.id == request.id()))
         {
             self.fail("The provider repeated a request id from an earlier round.");
             return None;
@@ -1255,9 +1253,6 @@ fn translate_reviews(
     read_reviews(&plain::plain(value)?, request, responses)
 }
 
-#[cfg(test)]
-pub(crate) use plain::plain;
-
 /// Reads what a provider answered: reviews, a request for the host to make
 /// some requests, or the reason it cannot supply a review.
 ///
@@ -1275,14 +1270,7 @@ pub(crate) fn translate_answer(
     match schema {
         RESULT_SCHEMA => read_reviews(value, request, responses).map(Answer::Reviews),
         FETCH_SCHEMA => {
-            only(
-                fields,
-                &["schema", "request", "provider", "requests"],
-                "the fetch",
-            )?;
-            echo(fields, request, "the fetch")?;
-            let requests = exchange::read_requests(field(fields, "requests", "the fetch")?)?;
-            Ok(Answer::Fetch(requests))
+            proofread_forge_protocol::translate_fetch(value, &expected(request)).map(Answer::Fetch)
         }
         proofread_forge_protocol::THREADS_SCHEMA => discussion::read_threads(value, request),
         proofread_forge_protocol::WRITE_SCHEMA => discussion::read_prepared(value, request),
@@ -2612,12 +2600,16 @@ mod tests {
                 token,
                 request.generation(),
                 "github",
-                vec![ProviderRequest {
-                    id: "pull".to_owned(),
-                    path: "/repos/octo/proofread/pulls/12".to_owned(),
-                    accept: None,
-                    body: BodyUse::Text,
-                }],
+                vec![
+                    ProviderRequest::new(
+                        "pull",
+                        "/repos/octo/proofread/pulls/12",
+                        None,
+                        BodyUse::Text,
+                        "request",
+                    )
+                    .expect("a checked request"),
+                ],
             )
             .expect("the current request may fetch");
         assert_eq!(job.base, "https://api.github.com");
@@ -2723,11 +2715,9 @@ mod tests {
     #[test]
     fn a_late_fetch_and_a_runaway_provider_are_refused() {
         let (mut state, request, token) = opening_state();
-        let fetch = |id: &str| ProviderRequest {
-            id: id.to_owned(),
-            path: "/x".to_owned(),
-            accept: None,
-            body: BodyUse::Text,
+        let fetch = |id: &str| {
+            ProviderRequest::new(id, "/x", None, BodyUse::Text, "request")
+                .expect("a checked request")
         };
         state
             .begin_fetch(token, request.generation(), "github", vec![fetch("a")])
@@ -2775,12 +2765,10 @@ mod tests {
                 token,
                 request.generation(),
                 "github",
-                vec![ProviderRequest {
-                    id: "a".to_owned(),
-                    path: "/x".to_owned(),
-                    accept: None,
-                    body: BodyUse::Text,
-                }],
+                vec![
+                    ProviderRequest::new("a", "/x", None, BodyUse::Text, "request")
+                        .expect("a checked request"),
+                ],
             )
             .unwrap();
         state.finish_fetch(
@@ -3374,11 +3362,7 @@ mod tests {
         let job = state
             .begin_file_read(&comparison, &file)
             .expect("two sides wait to be read");
-        let paths: Vec<_> = job
-            .requests
-            .iter()
-            .map(|r| (r.id.as_str(), r.path.as_str()))
-            .collect();
+        let paths: Vec<_> = job.requests.iter().map(|r| (r.id(), r.path())).collect();
         assert_eq!(
             paths,
             [
@@ -3386,7 +3370,7 @@ mod tests {
                 ("modified", "/repos/o/r/contents/a.rs?ref=bbb"),
             ]
         );
-        assert!(job.requests.iter().all(|r| r.body == BodyUse::Content));
+        assert!(job.requests.iter().all(|r| r.body() == BodyUse::Content));
         assert!(
             state.begin_file_read(&comparison, &file).is_none(),
             "a read under way is not started twice"

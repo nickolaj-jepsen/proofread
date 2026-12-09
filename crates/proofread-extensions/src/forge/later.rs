@@ -66,20 +66,32 @@ impl ForgeState {
         {
             return None;
         }
+        // The paths were checked when the review was read; they are checked
+        // again as requests, so nothing unchecked reaches the transport.
+        let requests = sides
+            .iter()
+            .map(|(name, later)| {
+                ProviderRequest::new(
+                    name,
+                    later.path(),
+                    later.accept(),
+                    BodyUse::Content,
+                    &format!("the {name} side of {}", file.as_str()),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>();
+        let requests = match requests {
+            Ok(requests) => requests,
+            Err(problem) => {
+                self.file_problems.insert(key, problem);
+                return None;
+            }
+        };
         self.generation = self.generation.wrapping_add(1).max(1);
         let token = self
             .accounts
             .as_ref()
             .and_then(|accounts| accounts.token(&provider));
-        let requests = sides
-            .iter()
-            .map(|(name, later)| ProviderRequest {
-                id: (*name).to_owned(),
-                path: later.path().to_owned(),
-                accept: later.accept().map(str::to_owned),
-                body: BodyUse::Content,
-            })
-            .collect();
         self.file_reads.push(FileRead {
             generation: self.generation,
             comparison: comparison.clone(),

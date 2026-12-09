@@ -538,7 +538,7 @@ impl ForgeState {
             ))
         } else if requests
             .iter()
-            .any(|request| job.responses.iter().any(|seen| seen.id == request.id))
+            .any(|request| job.responses.iter().any(|seen| seen.id == request.id()))
         {
             Some("The provider repeated a request id from an earlier round.".to_owned())
         } else if base.is_none() {
