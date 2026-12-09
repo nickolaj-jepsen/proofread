@@ -32,21 +32,21 @@ const DARK: &str = "Proofread Dark";
 /// rems high) are the boards' 24 px rows and buttons. It is set here and not in
 /// the theme file, because a theme file's font size is applied again on every
 /// light or dark change and would undo a zoom.
-pub(crate) const BASE_FONT_SIZE: f32 = 12.;
+pub const BASE_FONT_SIZE: f32 = 12.;
 
 /// Small text: labels, counts, states and secondary lines, the boards' 11 px.
 /// Proofread's screens use it where the Kit's scale would give three quarters
 /// of a rem (9 px), which is below the 11 px floor.
-pub(crate) const SMALL: Rems = Rems(11. / 12.);
+pub const SMALL: Rems = Rems(11. / 12.);
 
 /// A heading's text: the review's title and a panel's heading, the boards'
 /// 14 px.
-pub(crate) const TITLE: Rems = Rems(14. / 12.);
+pub const TITLE: Rems = Rems(14. / 12.);
 
 /// The surfaces the boards draw that the Kit has no token for, read from the
 /// `proofread` section of the current theme in `theme.json`.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Look {
+pub struct Look {
     /// Behind the diff's file cards and on bars: a step off the background.
     pub panel: Hsla,
     /// A finding card's tint.
@@ -59,14 +59,14 @@ pub(crate) struct Look {
 }
 
 /// How many colours the commit graph's lanes take turns with.
-pub(crate) const GRAPH_LANE_COLOURS: usize = 6;
+pub const GRAPH_LANE_COLOURS: usize = 6;
 
 /// How strongly a ref pill is tinted with its lane's colour.
-pub(crate) const REF_TINT: f32 = 0.18;
+pub const REF_TINT: f32 = 0.18;
 
 impl Look {
     /// The colour of lane `lane` of the commit graph.
-    pub(crate) fn lane(&self, lane: usize) -> Hsla {
+    pub fn lane(&self, lane: usize) -> Hsla {
         self.graph_lanes[lane % GRAPH_LANE_COLOURS]
     }
 }
@@ -74,7 +74,7 @@ impl Look {
 impl Global for Look {}
 
 /// The current theme's [`Look`].
-pub(crate) fn look(cx: &App) -> Look {
+pub fn look(cx: &App) -> Look {
     *cx.global::<Look>()
 }
 
@@ -115,7 +115,7 @@ fn read_look(name: &str) -> Look {
 
 /// Install the themes, make them the light and dark pair, and apply the one
 /// the system is showing.
-pub(crate) fn install(cx: &mut App) {
+pub fn install(cx: &mut App) {
     ThemeRegistry::global_mut(cx)
         .load_themes_from_str(THEMES)
         .expect("theme.json is a valid theme file");
@@ -174,7 +174,7 @@ fn restore_selection_fill(cx: &mut App) {
 /// opacity, so `ring` is kept near black (near white in dark) to stay at 3:1
 /// there, and a region drawn whole in it reads as a heavy frame. The accent at
 /// full strength keeps 3:1 on every surface and is the boards' teal.
-pub(crate) fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla {
+pub fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla {
     if has_keyboard {
         theme.primary
     } else {
@@ -184,7 +184,7 @@ pub(crate) fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla
 
 /// Follow the window's light or dark appearance now and whenever the system
 /// changes it.
-pub(crate) fn follow_system(window: &mut Window, cx: &mut App) {
+pub fn follow_system(window: &mut Window, cx: &mut App) {
     Theme::sync_system_appearance(Some(window), cx);
     restore_selection_fill(cx);
     window

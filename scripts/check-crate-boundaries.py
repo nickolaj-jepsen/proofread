@@ -42,6 +42,12 @@ Registered packages:
   adapter's types as parameters. It may not reach GPUI, a Git library or the
   local Git adapter itself, the extension host or the window: the session
   decides, and the window's capability does the reads and the write.
+* `proofread-theme`, `proofread-clock` - UI leaves (the `UI_RULE`). They draw
+  with `gpui-kit` and its closure (which carries the HTTP client the Kit's asset
+  loader uses) but may not reach the shell, the script runtime, Git, the
+  window, the extension host or any store: a look or a clock cannot gain data
+  or capabilities. `proofread-clock` links `gpui-kit` only for the `Global`
+  trait and `App`.
 * `proofread-coverage` - the pure coverage model. It names a review with
   `proofread-review-id` and takes changed files from `proofread-comparison`; it
   may not reach the review model (a coverage edit must not rebuild it, and a
@@ -107,6 +113,28 @@ HEAVY_PACKAGES = frozenset(
 # Window composition: feature crates point at their narrow inputs, never back
 # at the crate that composes the window.
 WINDOW_COMPOSITION = frozenset({"proofread"})
+
+# A UI crate draws with `gpui-kit` and its resolved closure (so `gpui*`, and the
+# HTTP client the Kit's asset loader pulls, are allowed), but it never owns the
+# shell, the script runtime, Git, the window's composition, the extension host
+# or a store: it takes narrow inputs and emits intents.
+UI_RULE = {
+    "forbidden": frozenset(
+        {
+            "gpui-shell",
+            "git2",
+            "libgit2*",
+            "quickjs*",
+            "proofread-extensions",
+            "proofread-workspace-store",
+            "proofread-review-store",
+            "proofread-review-index",
+            "proofread-review-files",
+            "proofread-atomic-file",
+        }
+    )
+    | WINDOW_COMPOSITION
+}
 
 # Workspace members deliberately without a rule: the window composition, the
 # app, and the adapters that own the heavy dependencies.
@@ -177,6 +205,8 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
         | WINDOW_COMPOSITION
         | {"proofread-extensions", "proofread-git"},
     },
+    "proofread-theme": UI_RULE,
+    "proofread-clock": UI_RULE,
     "proofread-coverage": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION

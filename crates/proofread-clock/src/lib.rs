@@ -21,7 +21,7 @@ impl Clock {
     }
 
     /// The seconds since the Unix epoch the window should measure from.
-    pub(crate) fn now(cx: &App) -> i64 {
+    pub fn now(cx: &App) -> i64 {
         cx.try_global::<Self>()
             .map_or_else(system_seconds, |clock| (clock.0)())
     }
@@ -39,7 +39,7 @@ fn system_seconds() -> i64 {
 ///
 /// A moment ahead of `now` (a clock that disagrees with the author's) reads as
 /// "just now" rather than as a time in the future.
-pub(crate) fn relative(now: i64, then: i64) -> String {
+pub fn relative(now: i64, then: i64) -> String {
     let seconds = now.saturating_sub(then).max(0);
     let (count, unit) = match seconds {
         0..=59 => return "just now".to_owned(),

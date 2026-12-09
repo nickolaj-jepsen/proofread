@@ -1,0 +1,18 @@
+[package]
+name = "proofread-theme"
+description = "Proofread's look: its light and dark themes, the surfaces the Kit has no token for, and the keyboard focus outline."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+serde_json = "1"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -6591,6 +6591,7 @@ dependencies = [
  "git2",
  "gpui-kit",
  "proofread-atomic-file",
+ "proofread-clock",
  "proofread-coverage",
  "proofread-extensions",
  "proofread-git",
@@ -6602,6 +6603,7 @@ dependencies = [
  "proofread-review-store",
  "proofread-sample",
  "proofread-text-diff",
+ "proofread-theme",
  "proofread-workspace-store",
  "serde",
  "serde_json",
@@ -6621,6 +6623,13 @@ name = "proofread-atomic-file"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+]
+
+[[package]]
+name = "proofread-clock"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
 ]
 
 [[package]]
@@ -6734,6 +6743,14 @@ version = "0.1.0"
 dependencies = [
  "proofread-comparison",
  "proofread-sample",
+]
+
+[[package]]
+name = "proofread-theme"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "serde_json",
 ]
 
 [[package]]
