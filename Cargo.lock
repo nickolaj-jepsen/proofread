@@ -6685,6 +6685,7 @@ name = "proofread-review-store"
 version = "0.1.0"
 dependencies = [
  "proofread-atomic-file",
+ "proofread-coverage",
  "proofread-review",
  "proofread-review-files",
  "serde",

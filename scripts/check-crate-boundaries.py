@@ -27,7 +27,8 @@ Registered packages:
   resolution stays in composition: it may not link `proofread-extensions`, the
   window, or coverage.
 * `proofread-review-store` - the private drafts with
-  their sidecars, in a directory composition hands down. It may not link
+  their sidecars and the reviewer's marks (through `proofread-coverage`, the
+  pure model), in a directory composition hands down. It may not link
   `proofread-extensions`, the window, or the workspace document: a review's
   files are found by its key, not through the workspace.
 * `proofread-coverage` - the pure coverage model. It names a review with
@@ -136,9 +137,14 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-review-store": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION
-        | {"proofread-extensions", "proofread-workspace-store", "proofread-coverage"},
+        | {"proofread-extensions", "proofread-workspace-store"},
         "required": frozenset(
-            {"proofread-atomic-file", "proofread-review", "proofread-review-files"}
+            {
+                "proofread-atomic-file",
+                "proofread-coverage",
+                "proofread-review",
+                "proofread-review-files",
+            }
         ),
     },
     "proofread-coverage": {

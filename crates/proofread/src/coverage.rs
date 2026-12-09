@@ -1,54 +1,45 @@
-//! Coverage on this device: the reviewer's marks of each review, and the
-//! personal preference that says whether they are collected.
+//! Coverage on this device: the personal preference that says whether marks
+//! are collected, and the controller of the marks on screen.
 //!
-//! Marks are private, device-local state like a draft, and are kept the same
-//! way: one file per review (`coverage/<digest>.json`) beside the workspace
-//! state, written atomically and read back tolerantly. They live beside the
-//! draft rather than inside it so that trouble with one cannot cost the other:
-//! a draft file written before coverage existed is untouched and still loads,
-//! and a coverage file that cannot be read never takes a finding with it.
-//!
-//! The mode is not a property of a review. It is one preference for the
-//! reviewer, read from `preferences.json` beside the workspace state when a
-//! window opens: `{"version": 1, "coverage": "manual" | "automatic" | "off"}`.
+//! The marks of each review are kept by
+//! [`proofread_review_store::CoverageStore`], one file per review beside the
+//! workspace state. The mode is not a property of a review. It is one
+//! preference for the reviewer, read from `preferences.json` beside the
+//! workspace state when a window opens:
+//! `{"version": 1, "coverage": "manual" | "automatic" | "off"}`.
 //! The reviewer writes that file by hand; nothing in the application changes
 //! it. Manual is what applies when it is missing or unreadable.
 //!
 //! Nothing here makes a request or tells a forge anything: coverage is never
 //! sent.
 
-use std::io::Read as _;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use proofread_atomic_file::read_bounded;
 use proofread_coverage::{
-    ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage, Hold,
-    ReviewCoverage, Reviewed, SideIdentity, SourceCount,
+    ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage,
+    ReviewCoverage, Reviewed, SourceCount,
 };
 use proofread_review::{ComparisonId, FileId, ReviewKey};
-use serde::{Deserialize, Serialize};
+use proofread_review_store::CoverageStore as MarkStore;
+use serde::Deserialize;
 
 use crate::findings::ReviewScope;
-use crate::review_files::{self, ReviewFiles};
+use crate::review_files;
 use crate::state::StateStore;
-use proofread_atomic_file::replace_atomically;
-
-/// The only coverage document version this build writes and understands.
-const COVERAGE_VERSION: u32 = 1;
 
 /// The only preferences document version this build writes and understands.
 const PREFERENCES_VERSION: u32 = 1;
 
-/// The most bytes one coverage or preferences file may hold, read or written.
+/// The most bytes the preferences file may hold.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
-/// The longest identity, path or token kept for one field.
-const MAX_FIELD: usize = 4096;
-
-/// Where this device keeps the reviewer's marks and coverage preference.
+/// Where this device keeps the reviewer's marks and coverage preference: the
+/// per-review marks belong to the review store, the preference stays here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CoverageStore {
-    files: ReviewFiles,
+    marks: MarkStore,
     preferences: PathBuf,
 }
 
@@ -59,97 +50,30 @@ impl CoverageStore {
         let parent = state.path().parent();
         let sibling = |name: &str| parent.map_or_else(|| PathBuf::from(name), |p| p.join(name));
         Self {
-            files: review_files::beside(state, "coverage"),
+            marks: MarkStore::new(review_files::beside(state, MarkStore::DIRECTORY)),
             preferences: sibling("preferences.json"),
         }
     }
 
-    fn file(&self, key: &ReviewKey) -> PathBuf {
-        self.files.path(key, "json")
-    }
-
     /// The marks saved for a review, or an empty record.
     pub(crate) fn load(&self, key: &ReviewKey) -> ReviewCoverage {
-        self.read(key)
-            .unwrap_or_else(|| ReviewCoverage::new(key.source().clone(), key.review().clone()))
-    }
-
-    fn read(&self, key: &ReviewKey) -> Option<ReviewCoverage> {
-        let text = read_bounded(&self.file(key))?;
-        let document: Document = serde_json::from_str(&text).ok()?;
-        if document.version != COVERAGE_VERSION
-            || document.source != key.source().as_str()
-            || document.review != key.review().as_str()
-        {
-            return None;
-        }
-        let marks = document
-            .marks
-            .into_iter()
-            .filter_map(|value| {
-                serde_json::from_value::<MarkField>(value)
-                    .ok()
-                    .and_then(MarkField::into_mark)
-            })
-            .collect();
-        let mut record = ReviewCoverage::restore(key.source().clone(), key.review().clone(), marks);
-        record.restore_holds(
-            document
-                .holds
-                .into_iter()
-                .filter_map(|value| {
-                    serde_json::from_value::<HoldField>(value)
-                        .ok()
-                        .and_then(HoldField::into_hold)
-                })
-                .collect(),
-        );
-        Some(record)
+        self.marks.load(key)
     }
 
     /// Replace the saved record of its review. An error means this change was
     /// not remembered; the previous file is intact.
     pub(crate) fn save(&self, record: &ReviewCoverage) -> std::io::Result<()> {
-        let document = Document {
-            version: COVERAGE_VERSION,
-            source: record.source().as_str().to_owned(),
-            review: record.review().as_str().to_owned(),
-            marks: record
-                .marks()
-                .iter()
-                .filter_map(|mark| serde_json::to_value(MarkField::of(mark)).ok())
-                .collect(),
-            holds: record
-                .holds()
-                .iter()
-                .filter_map(|hold| serde_json::to_value(HoldField::of(hold)).ok())
-                .collect(),
-        };
-        let text = serde_json::to_string_pretty(&document).map_err(std::io::Error::other)?;
-        if text.len() > MAX_BYTES {
-            return Err(std::io::Error::other(
-                "the coverage exceeded its own read bound",
-            ));
-        }
-        replace_atomically(&self.file(&record.key()), text.as_bytes())
+        self.marks.save(record)
     }
 
     /// The reviewer's coverage mode: what was saved, else Manual.
     pub(crate) fn load_mode(&self) -> CoverageMode {
-        read_bounded(&self.preferences)
+        read_bounded(&self.preferences, MAX_BYTES)
             .and_then(|text| serde_json::from_str::<Preferences>(&text).ok())
             .filter(|saved| saved.version == PREFERENCES_VERSION)
             .and_then(|saved| CoverageMode::from_token(&saved.coverage))
             .unwrap_or_default()
     }
-}
-
-fn read_bounded(path: &std::path::Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut text = String::new();
-    let mut bounded = file.take(MAX_BYTES as u64 + 1);
-    bounded.read_to_string(&mut text).ok()?;
-    (text.len() <= MAX_BYTES).then_some(text)
 }
 
 /// The reviewer's preferences document, written by hand: unknown keys are
@@ -158,134 +82,6 @@ fn read_bounded(path: &std::path::Path) -> Option<String> {
 struct Preferences {
     version: u32,
     coverage: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Document {
-    version: u32,
-    source: String,
-    review: String,
-    /// Parsed one by one, so one bad mark is dropped alone.
-    marks: Vec<serde_json::Value>,
-    /// Changes the reviewer unreviewed, which analyzers may not mark. Absent
-    /// in a file written before holds existed, which is how every older file
-    /// reads.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    holds: Vec<serde_json::Value>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct HoldField {
-    file: String,
-    at: u64,
-    before: Option<SideField>,
-    after: Option<SideField>,
-}
-
-impl HoldField {
-    fn of(hold: &Hold) -> Self {
-        let side = |side: &SideIdentity| SideField {
-            path: side.path().to_owned(),
-            content: side.content().to_owned(),
-            mode: side.mode().map(str::to_owned),
-        };
-        Self {
-            file: hold.file().as_str().to_owned(),
-            at: hold.at(),
-            before: hold.change().before().map(side),
-            after: hold.change().after().map(side),
-        }
-    }
-
-    fn into_hold(self) -> Option<Hold> {
-        // A hold has the shape of a mark's change, so it is read the same way.
-        let mark = MarkField {
-            file: self.file,
-            by: CoverageSource::Reviewer.token(),
-            at: self.at,
-            before: self.before,
-            after: self.after,
-        }
-        .into_mark()?;
-        Some(Hold::restore(
-            mark.file().clone(),
-            mark.change().clone(),
-            mark.at(),
-        ))
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct MarkField {
-    file: String,
-    by: String,
-    at: u64,
-    before: Option<SideField>,
-    after: Option<SideField>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct SideField {
-    path: String,
-    content: String,
-    mode: Option<String>,
-}
-
-impl MarkField {
-    fn of(mark: &Reviewed) -> Self {
-        let side = |side: &SideIdentity| SideField {
-            path: side.path().to_owned(),
-            content: side.content().to_owned(),
-            mode: side.mode().map(str::to_owned),
-        };
-        Self {
-            file: mark.file().as_str().to_owned(),
-            by: mark.source().token(),
-            at: mark.at(),
-            before: mark.change().before().map(side),
-            after: mark.change().after().map(side),
-        }
-    }
-
-    fn into_mark(self) -> Option<Reviewed> {
-        let bounded = |value: &str| value.len() <= MAX_FIELD;
-        let side = |field: Option<SideField>| -> Option<Option<SideIdentity>> {
-            match field {
-                None => Some(None),
-                Some(field)
-                    if bounded(&field.path)
-                        && bounded(&field.content)
-                        && field.mode.as_deref().is_none_or(bounded) =>
-                {
-                    Some(Some(SideIdentity::new(
-                        field.path,
-                        field.content,
-                        field.mode,
-                    )))
-                }
-                Some(_) => None,
-            }
-        };
-        if self.file.is_empty() || !bounded(&self.file) {
-            return None;
-        }
-        let source = CoverageSource::from_token(&self.by)?;
-        let before = side(self.before)?;
-        let after = side(self.after)?;
-        if before.is_none() && after.is_none() {
-            return None;
-        }
-        Some(Reviewed::restore(
-            FileId::new(self.file),
-            ChangeIdentity::new(before, after),
-            source,
-            self.at,
-        ))
-    }
 }
 
 /// Seconds since the Unix epoch, now.
@@ -955,128 +751,32 @@ impl Coverage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_review::{ChangedFile, Content, FileSide, ReviewId, ReviewSourceId};
     use tempfile::TempDir;
 
     fn store(dir: &TempDir) -> CoverageStore {
         CoverageStore::beside(&StateStore::at(dir.path().join("workspace.json")))
     }
 
-    fn record(review: &str) -> ReviewCoverage {
-        let file = ChangedFile::new(
-            FileId::new("a.txt"),
-            FileSide::present("old.txt", Content::text("a\n")),
-            FileSide::present("a.txt", Content::text("b\n")),
+    /// The whole path through composition, as an earlier build laid it out:
+    /// `coverage/<digest>.json` beside the workspace file.
+    #[test]
+    fn a_review_is_saved_at_the_literal_path_earlier_builds_used() {
+        let dir = TempDir::new().unwrap();
+        let record = ReviewCoverage::new(
+            proofread_review::ReviewSourceId::new("git/repo"),
+            proofread_review::ReviewId::new("main..two"),
         );
-        let gone = ChangedFile::new(
-            FileId::new("gone.txt"),
-            FileSide::present("gone.txt", Content::text("x\n")),
-            FileSide::Missing,
-        );
-        let mut record =
-            ReviewCoverage::new(ReviewSourceId::new("git/repo"), ReviewId::new(review));
-        for (changed, source, at) in [
-            (file, CoverageSource::Reviewer, 1_700_000_000),
-            (gone, CoverageSource::Automatic, 1_700_000_100),
-        ] {
-            record
-                .mark(
-                    CoverageMode::Manual,
-                    changed.id().clone(),
-                    ChangeIdentity::of(&changed),
-                    source,
-                    at,
-                )
-                .unwrap();
-        }
-        record
-    }
-
-    #[test]
-    fn saved_marks_read_back_exactly() {
-        let dir = TempDir::new().unwrap();
-        let saved = record("main..topic");
-        store(&dir).save(&saved).unwrap();
-        assert_eq!(store(&dir).load(&saved.key()), saved);
-    }
-
-    #[test]
-    fn a_hold_is_kept_beside_the_marks_and_a_file_without_holds_loads() {
-        let dir = TempDir::new().unwrap();
-        let mut saved = record("main..topic");
-        let reviewed = saved.marks()[0].clone();
-        saved
-            .unmark_by_reviewer(
-                CoverageMode::Manual,
-                reviewed.file(),
-                reviewed.change(),
-                1_700_000_500,
-            )
-            .unwrap();
-        assert_eq!(saved.holds().len(), 1);
-        store(&dir).save(&saved).unwrap();
-        let loaded = store(&dir).load(&saved.key());
-        assert_eq!(loaded, saved);
-        assert!(loaded.is_held(reviewed.file(), reviewed.change()));
-        // Nothing held: the key is not written, so an older reader's file is
-        // byte-compatible, and a file without it loads with no holds.
-        let mut none = loaded.clone();
-        none.allow(reviewed.file(), reviewed.change());
-        store(&dir).save(&none).unwrap();
-        let text = std::fs::read_dir(dir.path().join("coverage"))
+        store(&dir).save(&record).unwrap();
+        let names = std::fs::read_dir(dir.path().join("coverage"))
             .unwrap()
-            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
-            .collect::<String>();
-        assert!(!text.contains("\"holds\""), "{text}");
-        assert!(store(&dir).load(&none.key()).holds().is_empty());
-    }
-
-    #[test]
-    fn marks_of_separate_reviews_are_kept_apart() {
-        let dir = TempDir::new().unwrap();
-        let first = record("main..one");
-        let second =
-            ReviewCoverage::new(ReviewSourceId::new("git/repo"), ReviewId::new("main..two"));
-        store(&dir).save(&first).unwrap();
-        store(&dir).save(&second).unwrap();
-        assert_eq!(store(&dir).load(&first.key()), first);
-        assert!(store(&dir).load(&second.key()).marks().is_empty());
-    }
-
-    #[test]
-    fn a_corrupt_or_foreign_file_is_no_marks_and_one_bad_mark_costs_only_itself() {
-        let dir = TempDir::new().unwrap();
-        let saved = record("main..topic");
-        let store = store(&dir);
-        store.save(&saved).unwrap();
-        let file = std::fs::read_dir(dir.path().join("coverage"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let good = std::fs::read_to_string(&file).unwrap();
-        for garbage in ["{ nope", "", "{\"version\":99}"] {
-            std::fs::write(&file, garbage).unwrap();
-            assert!(store.load(&saved.key()).marks().is_empty());
-        }
-        std::fs::write(&file, good.replace("main..topic", "main..other")).unwrap();
-        assert!(store.load(&saved.key()).marks().is_empty());
-        std::fs::write(
-            &file,
-            good.replace("\"reviewer\"", "\"somebody-new\"")
-                .replace("\"automatic\"", "\"somebody-new\""),
-        )
-        .unwrap();
-        assert!(store.load(&saved.key()).marks().is_empty());
-        let one_bad = good.replacen("\"reviewer\"", "\"somebody-new\"", 1);
-        std::fs::write(&file, one_bad).unwrap();
-        let kept = store.load(&saved.key());
-        assert_eq!(kept.marks().len(), 1);
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
         assert_eq!(
-            *kept.marks()[0].source(),
-            CoverageSource::Automatic,
-            "the mark of a source this build knows survives a neighbour it does not"
+            names,
+            vec![
+                dir.path()
+                    .join("coverage/989beb5857cfc30ecc2f4bef0619dec3.json")
+            ]
         );
     }
 
@@ -1149,26 +849,5 @@ mod tests {
     fn times_are_told_in_utc() {
         assert_eq!(describe_time(0), "1970-01-01 00:00 UTC");
         assert_eq!(describe_time(1_709_543_520), "2024-03-04 09:12 UTC");
-    }
-}
-
-#[cfg(test)]
-mod path_pin {
-    use std::path::PathBuf;
-
-    use proofread_review::{ReviewId, ReviewSourceId};
-
-    use super::*;
-
-    /// The file a review lives in is a promise to earlier builds: a changed
-    /// digest or name would orphan what is already on disk.
-    #[test]
-    fn a_reviews_file_keeps_the_name_earlier_builds_gave_it() {
-        let store = CoverageStore::beside(&StateStore::at("/state/workspace.json"));
-        let key = ReviewKey::new(ReviewSourceId::new("git/repo"), ReviewId::new("main..two"));
-        assert_eq!(
-            store.file(&key),
-            PathBuf::from("/state/coverage/989beb5857cfc30ecc2f4bef0619dec3.json")
-        );
     }
 }
