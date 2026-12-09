@@ -38,6 +38,8 @@ use proofread_theme as theme;
 use proofread_ui_repositories::{graph, history};
 mod thread_card;
 mod tools;
+#[cfg(test)]
+mod ui_sources;
 mod view;
 mod words;
 
