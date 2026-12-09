@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::{App, Global};
 use gpui_shell::ComponentDataValue;
+use proofread_forge_protocol::{Value, as_array, as_object, as_string, describe, field, only};
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
     ReviewId, ReviewMetadata, ReviewRevision, ReviewSet, ReviewSource, ReviewSourceId, SideFacts,
@@ -1239,20 +1240,39 @@ pub(crate) fn translate_result(
     value: &ComponentDataValue,
     request: &ForgeRequest,
 ) -> Result<ReviewSet, String> {
-    translate_reviews(value, request, &[])
+    read_reviews(&plain::plain(value)?, request, &[])
 }
+
+/// [`read_reviews`] of the runtime's `value`, converted as
+/// [`translate_answer`] converts it.
+#[cfg(test)]
+fn translate_reviews(
+    value: &ComponentDataValue,
+    request: &ForgeRequest,
+    responses: &[ProviderResponse],
+) -> Result<ReviewSet, String> {
+    read_reviews(&plain::plain(value)?, request, responses)
+}
+
+#[cfg(test)]
+pub(crate) use plain::plain;
 
 /// Reads what a provider answered: reviews, a request for the host to make
 /// some requests, or the reason it cannot supply a review.
+///
+/// This is the host's edge: the runtime's answer is converted to plain data
+/// once, within the runtime's own bounds on one answer, and every family reads
+/// only that.
 pub(crate) fn translate_answer(
     value: &ComponentDataValue,
     request: &ForgeRequest,
     responses: &[ProviderResponse],
 ) -> Result<Answer, String> {
+    let value = &plain::plain(value)?;
     let fields = as_object(value, "the answer")?;
     let schema = as_string(field(fields, "schema", "the answer")?, "schema")?;
     match schema {
-        RESULT_SCHEMA => translate_reviews(value, request, responses).map(Answer::Reviews),
+        RESULT_SCHEMA => read_reviews(value, request, responses).map(Answer::Reviews),
         FETCH_SCHEMA => {
             only(
                 fields,
@@ -1260,16 +1280,16 @@ pub(crate) fn translate_answer(
                 "the fetch",
             )?;
             echo(fields, request, "the fetch")?;
-            let requests = exchange::parse_requests(field(fields, "requests", "the fetch")?)?;
+            let requests = exchange::read_requests(field(fields, "requests", "the fetch")?)?;
             Ok(Answer::Fetch(requests))
         }
-        discussion::THREADS_SCHEMA => discussion::translate_threads(value, request),
-        discussion::WRITE_SCHEMA => discussion::translate_prepared(value, request),
-        discussion::COMMENT_SCHEMA => discussion::translate_comment(value, request),
-        revisions::REVISIONS_SCHEMA => revisions::translate_revisions(value, request),
-        commits::COMMITS_SCHEMA => commits::translate_commits(value, request),
-        proofread_forge_protocol::WAITING_SCHEMA => waiting::translate_waiting(value, request),
-        submission::SUBMITTED_SCHEMA => submission::translate_submitted(value, request),
+        discussion::THREADS_SCHEMA => discussion::read_threads(value, request),
+        discussion::WRITE_SCHEMA => discussion::read_prepared(value, request),
+        discussion::COMMENT_SCHEMA => discussion::read_comment(value, request),
+        revisions::REVISIONS_SCHEMA => revisions::read_revisions(value, request),
+        commits::COMMITS_SCHEMA => commits::read_commits(value, request),
+        proofread_forge_protocol::WAITING_SCHEMA => waiting::read_waiting(value, request),
+        submission::SUBMITTED_SCHEMA => submission::read_submitted(value, request),
         FAILURE_SCHEMA => {
             only(
                 fields,
@@ -1303,35 +1323,25 @@ pub(crate) fn translate_answer(
     }
 }
 
-/// Checks that an answer names the current generation and provider.
-fn echo(
-    fields: &[(String, ComponentDataValue)],
-    request: &ForgeRequest,
-    at: &str,
-) -> Result<(), String> {
-    match field(fields, "request", at)? {
-        ComponentDataValue::Number(value)
-            if value.is_finite() && value.fract() == 0. && *value as u64 == request.generation => {}
-        other => {
-            return Err(format!(
-                "{at} answers {}, but generation {} is current",
-                describe(other),
-                request.generation
-            ));
-        }
+/// The request an answer must answer, as the protocol crate reads it.
+fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
+    proofread_forge_protocol::Request {
+        generation: request.generation,
+        provider: &request.provider,
+        operation: match request.operation {
+            ForgeOperation::Waiting { .. } => proofread_forge_protocol::Operation::Waiting,
+            _ => proofread_forge_protocol::Operation::Other,
+        },
     }
-    let provider = as_string(field(fields, "provider", at)?, "provider")?;
-    if provider != request.provider {
-        return Err(format!(
-            "{at} belongs to another provider (`{provider}`, not `{}`)",
-            request.provider
-        ));
-    }
-    Ok(())
 }
 
-fn translate_reviews(
-    value: &ComponentDataValue,
+/// Checks that an answer names the current generation and provider.
+fn echo(fields: &[(String, Value)], request: &ForgeRequest, at: &str) -> Result<(), String> {
+    proofread_forge_protocol::echo(fields, &expected(request), at)
+}
+
+fn read_reviews(
+    value: &Value,
     request: &ForgeRequest,
     responses: &[ProviderResponse],
 ) -> Result<ReviewSet, String> {
@@ -1350,9 +1360,7 @@ fn translate_reviews(
     }
 
     let generation = match field(fields, "request", "the review set")? {
-        ComponentDataValue::Number(value)
-            if value.is_finite() && value.fract() == 0. && *value >= 1. =>
-        {
+        Value::Number(value) if value.is_finite() && value.fract() == 0. && *value >= 1. => {
             *value as u64
         }
         other => {
@@ -1471,7 +1479,7 @@ fn translate_reviews(
 
 /// Translates one review's comparison, naming its place in any refusal.
 fn translate_comparison(
-    value: &ComponentDataValue,
+    value: &Value,
     at: &str,
     request: &ForgeRequest,
     responses: &[ProviderResponse],
@@ -1542,7 +1550,7 @@ fn translate_comparison(
 }
 
 fn translate_snapshot(
-    value: &ComponentDataValue,
+    value: &Value,
     at: &str,
     side: &str,
     comparison: &str,
@@ -1559,13 +1567,13 @@ fn translate_snapshot(
 }
 
 fn translate_file(
-    value: &ComponentDataValue,
+    value: &Value,
     at: &str,
     responses: &[ProviderResponse],
     budget: &mut usize,
     later: Option<&Later>,
 ) -> Result<ChangedFile, String> {
-    if let ComponentDataValue::Array(cells) = value {
+    if let Value::Array(cells) = value {
         return translate_row(cells, at, later);
     }
     let fields = as_object(value, at)?;
@@ -1629,7 +1637,7 @@ struct Later {
 
 const PATH_MARK: &str = "{path}";
 
-fn translate_later(value: &ComponentDataValue, at: &str) -> Result<Later, String> {
+fn translate_later(value: &Value, at: &str) -> Result<Later, String> {
     let fields = as_object(value, at)?;
     only(fields, &["original", "modified", "accept"], at)?;
     let template = |name: &str| -> Result<String, String> {
@@ -1690,11 +1698,7 @@ fn encode_path(path: &str) -> String {
 /// and the forge's own identity for its content, which the review needs because
 /// nothing of the content is loaded. The side is read when the file is opened,
 /// from the comparison's `later` template for that side.
-fn translate_row(
-    cells: &[ComponentDataValue],
-    at: &str,
-    later: Option<&Later>,
-) -> Result<ChangedFile, String> {
+fn translate_row(cells: &[Value], at: &str, later: Option<&Later>) -> Result<ChangedFile, String> {
     let [path, previous, original, modified] = cells else {
         return Err(format!(
             "{at} is a row of four values (path, original path, original side, modified \
@@ -1704,17 +1708,17 @@ fn translate_row(
     };
     let path = text(path, "path", at, MAX_PATH)?;
     let previous = match previous {
-        ComponentDataValue::Null => None,
+        Value::Null => None,
         other => Some(text(other, "original_path", at, MAX_PATH)?),
     };
     let original_path = previous.clone().unwrap_or_else(|| path.clone());
-    let side = |cell: &ComponentDataValue,
+    let side = |cell: &Value,
                 name: &str,
                 side_path: &str,
                 template: fn(&Later) -> &str|
      -> Result<FileSide, String> {
-        let ComponentDataValue::Array(parts) = cell else {
-            return if matches!(cell, ComponentDataValue::Null) {
+        let Value::Array(parts) = cell else {
+            return if matches!(cell, Value::Null) {
                 Ok(FileSide::Missing)
             } else {
                 Err(format!("{at} {name} must be null or [mode, identity]"))
@@ -1727,11 +1731,11 @@ fn translate_row(
             format!("{at} reads {name} later, but its comparison names no `later` templates")
         })?;
         let mode = match mode_cell {
-            ComponentDataValue::Null => None,
+            Value::Null => None,
             other => Some(mode_text(other, &format!("{name} mode"), at)?),
         };
         let identity = match identity_cell {
-            ComponentDataValue::Null => None,
+            Value::Null => None,
             other => Some(identity(
                 other,
                 &format!("{name} identity"),
@@ -1778,7 +1782,7 @@ const MAX_MODE: usize = 8;
 
 /// One side's declared mode, which only a side that exists can have.
 fn mode(
-    fields: &[(String, ComponentDataValue)],
+    fields: &[(String, Value)],
     name: &str,
     at: &str,
     present: bool,
@@ -1795,7 +1799,7 @@ fn mode(
 }
 
 /// A file mode: one to eight octal digits, such as `100644`.
-fn mode_text(value: &ComponentDataValue, name: &str, at: &str) -> Result<String, String> {
+fn mode_text(value: &Value, name: &str, at: &str) -> Result<String, String> {
     let value = as_string(value, &format!("{at} {name}"))?;
     if value.is_empty() || value.len() > MAX_MODE || !value.chars().all(|ch| ch.is_digit(8)) {
         return Err(format!(
@@ -1830,12 +1834,12 @@ fn side_of(
 
 /// One side's content, or `None` when the provider declared it absent.
 fn translate_side(
-    value: &ComponentDataValue,
+    value: &Value,
     at: &str,
     responses: &[ProviderResponse],
     budget: &mut usize,
 ) -> Result<Option<Content>, String> {
-    if matches!(value, ComponentDataValue::Null) {
+    if matches!(value, Value::Null) {
         return Ok(None);
     }
     let fields = as_object(value, at)?;
@@ -1881,7 +1885,7 @@ fn translate_side(
 /// keep an opaque media type. A side larger than the retained limit, or past the
 /// shared budget, is described as not loaded with its real size.
 fn translate_response_side(
-    fields: &[(String, ComponentDataValue)],
+    fields: &[(String, Value)],
     at: &str,
     responses: &[ProviderResponse],
     budget: &mut usize,
@@ -1924,10 +1928,7 @@ fn translate_response_side(
     })
 }
 
-fn translate_revisions(
-    value: &ComponentDataValue,
-    at: &str,
-) -> Result<Vec<ReviewRevision>, String> {
+fn translate_revisions(value: &Value, at: &str) -> Result<Vec<ReviewRevision>, String> {
     let at = format!("{at} revisions");
     let items = as_array(value, &at)?;
     if items.len() > MAX_REVISIONS {
@@ -1950,7 +1951,7 @@ fn translate_revisions(
 }
 
 /// A review's long description: printable text with its own line breaks.
-fn description_text(value: &ComponentDataValue, at: &str) -> Result<String, String> {
+fn description_text(value: &Value, at: &str) -> Result<String, String> {
     let value = as_string(value, &format!("{at} description"))?;
     if value.chars().count() > MAX_DESCRIPTION
         || value
@@ -1964,71 +1965,15 @@ fn description_text(value: &ComponentDataValue, at: &str) -> Result<String, Stri
     Ok(value.replace("\r\n", "\n").trim_end().to_owned())
 }
 
-fn optional<'a>(
-    fields: &'a [(String, ComponentDataValue)],
-    name: &str,
-) -> Option<&'a ComponentDataValue> {
+fn optional<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
     fields
         .iter()
         .find(|(key, _)| key == name)
         .map(|(_, value)| value)
-        .filter(|value| !matches!(value, ComponentDataValue::Null))
+        .filter(|value| !matches!(value, Value::Null))
 }
 
-fn as_object<'a>(
-    value: &'a ComponentDataValue,
-    at: &str,
-) -> Result<&'a [(String, ComponentDataValue)], String> {
-    match value {
-        ComponentDataValue::Object(fields) => Ok(fields.as_slice()),
-        other => Err(format!("{at} must be an object, got {}", describe(other))),
-    }
-}
-
-fn as_array<'a>(
-    value: &'a ComponentDataValue,
-    at: &str,
-) -> Result<&'a [ComponentDataValue], String> {
-    match value {
-        ComponentDataValue::Array(values) => Ok(values.as_slice()),
-        other => Err(format!("{at} must be an array, got {}", describe(other))),
-    }
-}
-
-fn as_string<'a>(value: &'a ComponentDataValue, at: &str) -> Result<&'a str, String> {
-    match value {
-        ComponentDataValue::String(value) => Ok(value.as_str()),
-        other => Err(format!("{at} must be a string, got {}", describe(other))),
-    }
-}
-
-fn only(fields: &[(String, ComponentDataValue)], allowed: &[&str], at: &str) -> Result<(), String> {
-    for (name, _) in fields {
-        if !allowed.contains(&name.as_str()) {
-            return Err(format!("{at} has unknown field `{name}`"));
-        }
-    }
-    Ok(())
-}
-
-fn field<'a>(
-    fields: &'a [(String, ComponentDataValue)],
-    name: &str,
-    at: &str,
-) -> Result<&'a ComponentDataValue, String> {
-    fields
-        .iter()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value)
-        .ok_or_else(|| format!("{at} is missing `{name}`"))
-}
-
-fn identity(
-    value: &ComponentDataValue,
-    name: &str,
-    at: &str,
-    max: usize,
-) -> Result<String, String> {
+fn identity(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
     let value = as_string(value, &format!("{at} {name}"))?;
     if value.chars().count() > max || !is_identity(value) {
         return Err(format!(
@@ -2039,7 +1984,7 @@ fn identity(
     Ok(value.to_owned())
 }
 
-fn text(value: &ComponentDataValue, name: &str, at: &str, max: usize) -> Result<String, String> {
+fn text(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
     let value = as_string(value, &format!("{at} {name}"))?;
     let trimmed = value.trim();
     if trimmed.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
@@ -2048,17 +1993,6 @@ fn text(value: &ComponentDataValue, name: &str, at: &str, max: usize) -> Result<
         ));
     }
     Ok(trimmed.to_owned())
-}
-
-fn describe(value: &ComponentDataValue) -> &'static str {
-    match value {
-        ComponentDataValue::Null => "null",
-        ComponentDataValue::Boolean(_) => "a boolean",
-        ComponentDataValue::Number(_) => "a number",
-        ComponentDataValue::String(_) => "a string",
-        ComponentDataValue::Array(_) => "an array",
-        ComponentDataValue::Object(_) => "an object",
-    }
 }
 
 /// Whether `value` is an identity this contract carries.

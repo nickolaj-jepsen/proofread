@@ -74,10 +74,7 @@ pub(crate) struct Staged {
     pub(crate) provider: String,
 }
 
-pub(crate) fn translate_revisions(
-    value: &ComponentDataValue,
-    request: &ForgeRequest,
-) -> Result<Answer, String> {
+pub(crate) fn read_revisions(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
     let at = "the revisions";
     let fields = as_object(value, at)?;
     only(

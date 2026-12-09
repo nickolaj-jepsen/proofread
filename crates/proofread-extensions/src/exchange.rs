@@ -29,7 +29,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use gpui_shell::ComponentDataValue;
+use proofread_forge_protocol::Value;
 
 use crate::accounts::Secret;
 
@@ -93,8 +93,8 @@ pub(crate) struct ProviderResponse {
 pub(crate) struct Unreachable(pub(crate) String);
 
 /// Reads the requests a provider's fetch answer carries.
-pub(crate) fn parse_requests(value: &ComponentDataValue) -> Result<Vec<ProviderRequest>, String> {
-    let ComponentDataValue::Array(items) = value else {
+pub(crate) fn read_requests(value: &Value) -> Result<Vec<ProviderRequest>, String> {
+    let Value::Array(items) = value else {
         return Err("`requests` must be an array".to_owned());
     };
     if items.is_empty() {
@@ -109,7 +109,7 @@ pub(crate) fn parse_requests(value: &ComponentDataValue) -> Result<Vec<ProviderR
     let mut requests: Vec<ProviderRequest> = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let at = format!("request {index}");
-        let ComponentDataValue::Object(fields) = item else {
+        let Value::Object(fields) = item else {
             return Err(format!("{at} must be an object"));
         };
         let mut id = None;
@@ -119,12 +119,12 @@ pub(crate) fn parse_requests(value: &ComponentDataValue) -> Result<Vec<ProviderR
         let mut method = "GET".to_owned();
         for (name, value) in fields {
             match (name.as_str(), value) {
-                ("id", ComponentDataValue::String(value)) => id = Some(value.clone()),
-                ("path", ComponentDataValue::String(value)) => path = Some(value.clone()),
-                ("method", ComponentDataValue::String(value)) => method = value.clone(),
-                ("accept", ComponentDataValue::String(value)) => accept = Some(value.clone()),
-                ("accept", ComponentDataValue::Null) => {}
-                ("body", ComponentDataValue::String(value)) => {
+                ("id", Value::String(value)) => id = Some(value.clone()),
+                ("path", Value::String(value)) => path = Some(value.clone()),
+                ("method", Value::String(value)) => method = value.clone(),
+                ("accept", Value::String(value)) => accept = Some(value.clone()),
+                ("accept", Value::Null) => {}
+                ("body", Value::String(value)) => {
                     body = match value.as_str() {
                         "text" => BodyUse::Text,
                         "content" => BodyUse::Content,
@@ -378,6 +378,16 @@ fn describe(error: reqwest::Error) -> Unreachable {
     };
     Unreachable(reason.to_owned())
 }
+
+/// [`read_requests`] of the runtime's `value`, converted as the host converts
+/// a provider's answer.
+#[cfg(test)]
+fn parse_requests(value: &ComponentDataValue) -> Result<Vec<ProviderRequest>, String> {
+    read_requests(&crate::forge::plain(value)?)
+}
+
+#[cfg(test)]
+use gpui_shell::ComponentDataValue;
 
 #[cfg(test)]
 mod tests {

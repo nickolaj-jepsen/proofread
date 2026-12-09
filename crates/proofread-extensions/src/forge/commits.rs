@@ -136,12 +136,7 @@ pub enum ForgeCommits {
 }
 
 /// A non-empty single line of printable text.
-fn one_line(
-    value: &ComponentDataValue,
-    name: &str,
-    at: &str,
-    max: usize,
-) -> Result<String, String> {
+fn one_line(value: &Value, name: &str, at: &str, max: usize) -> Result<String, String> {
     let value = as_string(value, &format!("{at} {name}"))?;
     if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
         return Err(format!(
@@ -152,10 +147,7 @@ fn one_line(
 }
 
 /// Reads a provider's commits answer.
-pub(crate) fn translate_commits(
-    value: &ComponentDataValue,
-    request: &ForgeRequest,
-) -> Result<Answer, String> {
+pub(crate) fn read_commits(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
     let at = "the commits";
     let fields = as_object(value, at)?;
     only(
@@ -185,7 +177,7 @@ pub(crate) fn translate_commits(
     let mut commits: Vec<ForgeCommit> = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let at = format!("commit {index}");
-        let ComponentDataValue::Array(cells) = item else {
+        let Value::Array(cells) = item else {
             return Err(format!(
                 "{at} must be a row of seven values, got {}",
                 describe(item)
@@ -220,7 +212,7 @@ pub(crate) fn translate_commits(
                 format!("the commits carry more than {MAX_MESSAGES_TOTAL} characters of messages")
             })?;
         let url = match url {
-            ComponentDataValue::Null => None,
+            Value::Null => None,
             value => {
                 let url = as_string(value, &format!("{at} url"))?;
                 if url.chars().count() > MAX_COMMIT_URL
@@ -244,7 +236,7 @@ pub(crate) fn translate_commits(
     let truncated = flag(field(fields, "truncated", at)?, "truncated")?;
     let total = match optional(fields, "total") {
         None => None,
-        Some(ComponentDataValue::Number(total))
+        Some(Value::Number(total))
             if total.is_finite()
                 && total.fract() == 0.
                 && *total >= commits.len() as f64
@@ -352,6 +344,13 @@ impl ForgeState {
         self.commits = Some(ForgeCommits::Loaded(list));
         true
     }
+}
+
+/// [`read_commits`] of the runtime's `value`, converted as
+/// [`translate_answer`] converts it.
+#[cfg(test)]
+fn translate_commits(value: &ComponentDataValue, request: &ForgeRequest) -> Result<Answer, String> {
+    read_commits(&super::plain::plain(value)?, request)
 }
 
 #[cfg(test)]

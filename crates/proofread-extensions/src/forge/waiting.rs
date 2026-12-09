@@ -3,10 +3,9 @@
 //!
 //! The answer, `proofread.forge-waiting/1`, is read by
 //! `proofread_forge_protocol::translate_waiting`, which documents its wire
-//! shape and limits. Here the host converts the runtime's answer to plain data,
-//! names the request it must answer, and keeps the read's state.
-
-use proofread_forge_protocol::{Operation, Request};
+//! shape and limits. The host converts the runtime's answer to plain data at
+//! its edge, as it converts every answer; here it names the request the answer
+//! must answer, and keeps the read's state.
 
 use super::discussion::{Job, Slot};
 use super::*;
@@ -48,20 +47,8 @@ impl WaitingRead {
 }
 
 /// Reads a provider's answer with the reviews waiting for the reviewer.
-pub(crate) fn translate_waiting(
-    value: &ComponentDataValue,
-    request: &ForgeRequest,
-) -> Result<Answer, String> {
-    let expected = Request {
-        generation: request.generation,
-        provider: &request.provider,
-        operation: match request.operation {
-            ForgeOperation::Waiting { .. } => Operation::Waiting,
-            _ => Operation::Other,
-        },
-    };
-    proofread_forge_protocol::translate_waiting(&super::plain::plain(value)?, &expected)
-        .map(Answer::Waiting)
+pub(crate) fn read_waiting(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
+    proofread_forge_protocol::translate_waiting(value, &expected(request)).map(Answer::Waiting)
 }
 
 impl ForgeState {
@@ -134,6 +121,13 @@ impl ForgeState {
         }
         true
     }
+}
+
+/// [`read_waiting`] of the runtime's `value`, converted as
+/// [`translate_answer`] converts it.
+#[cfg(test)]
+fn translate_waiting(value: &ComponentDataValue, request: &ForgeRequest) -> Result<Answer, String> {
+    read_waiting(&super::plain::plain(value)?, request)
 }
 
 #[cfg(test)]

@@ -7,10 +7,15 @@
 //! an answer cannot gain any of them by being read.
 //!
 //! The answer families move here one at a time; the rest are still read by
-//! the host in `proofread-extensions`.
+//! the host in `proofread-extensions`, from the same plain data and with the
+//! same value helpers ([`as_object`], [`field`], [`only`], [`echo`] and the
+//! rest), so every answer is converted once, at the host's edge.
 
 mod value;
 mod waiting;
 
-pub use value::{MAX_TEXT_BYTES, MAX_VALUES, Operation, Request, Value};
+pub use value::{
+    MAX_TEXT_BYTES, MAX_VALUES, Operation, Request, Value, as_array, as_object, as_string,
+    describe, echo, field, only,
+};
 pub use waiting::{MAX_WAITING, WAITING_SCHEMA, WaitingList, WaitingReview, translate_waiting};

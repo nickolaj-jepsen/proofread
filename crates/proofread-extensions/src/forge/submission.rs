@@ -553,10 +553,7 @@ pub(crate) struct CreatedReview {
     url: Option<String>,
 }
 
-pub(crate) fn translate_submitted(
-    value: &ComponentDataValue,
-    request: &ForgeRequest,
-) -> Result<Answer, String> {
+pub(crate) fn read_submitted(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
     let at = "the created review";
     let fields = as_object(value, at)?;
     only(fields, &["schema", "request", "provider", "submitted"], at)?;
@@ -1050,6 +1047,16 @@ impl ForgeState {
             _ => {}
         }
     }
+}
+
+/// [`read_submitted`] of the runtime's `value`, converted as
+/// [`translate_answer`] converts it.
+#[cfg(test)]
+fn translate_submitted(
+    value: &ComponentDataValue,
+    request: &ForgeRequest,
+) -> Result<Answer, String> {
+    read_submitted(&super::plain::plain(value)?, request)
 }
 
 #[cfg(test)]

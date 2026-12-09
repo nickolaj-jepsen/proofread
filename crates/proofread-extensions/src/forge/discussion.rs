@@ -251,9 +251,9 @@ pub(super) enum Slot {
 // Translation
 // ---------------------------------------------------------------------------
 
-pub(super) fn flag(value: &ComponentDataValue, name: &str) -> Result<bool, String> {
+pub(super) fn flag(value: &Value, name: &str) -> Result<bool, String> {
     match value {
-        ComponentDataValue::Boolean(flag) => Ok(*flag),
+        Value::Boolean(flag) => Ok(*flag),
         other => Err(format!(
             "`{name}` must be a boolean, got {}",
             describe(other)
@@ -262,7 +262,7 @@ pub(super) fn flag(value: &ComponentDataValue, name: &str) -> Result<bool, Strin
 }
 
 /// Printable text that may span lines, as a comment body does.
-pub(super) fn body_text(value: &ComponentDataValue, at: &str) -> Result<String, String> {
+pub(super) fn body_text(value: &Value, at: &str) -> Result<String, String> {
     let value = as_string(value, &format!("{at} body"))?;
     if value.chars().count() > MAX_BODY
         || value
@@ -277,7 +277,7 @@ pub(super) fn body_text(value: &ComponentDataValue, at: &str) -> Result<String, 
 }
 
 fn short_text(
-    fields: &[(String, ComponentDataValue)],
+    fields: &[(String, Value)],
     name: &str,
     at: &str,
     max: usize,
@@ -291,10 +291,7 @@ fn short_text(
     Ok(value.to_owned())
 }
 
-fn comment_from(
-    fields: &[(String, ComponentDataValue)],
-    at: &str,
-) -> Result<ThreadComment, String> {
+fn comment_from(fields: &[(String, Value)], at: &str) -> Result<ThreadComment, String> {
     let url = match optional(fields, "url") {
         None => None,
         Some(value) => {
@@ -316,7 +313,7 @@ fn comment_from(
     ))
 }
 
-fn anchor(value: &ComponentDataValue, at: &str) -> Result<LineAnchor, String> {
+fn anchor(value: &Value, at: &str) -> Result<LineAnchor, String> {
     let fields = as_object(value, at)?;
     only(fields, &["side", "line", "revision"], at)?;
     let side = match as_string(field(fields, "side", at)?, "side")? {
@@ -329,7 +326,7 @@ fn anchor(value: &ComponentDataValue, at: &str) -> Result<LineAnchor, String> {
         }
     };
     let line = match field(fields, "line", at)? {
-        ComponentDataValue::Number(line)
+        Value::Number(line)
             if line.is_finite() && line.fract() == 0. && *line >= 1. && *line <= MAX_LINE =>
         {
             *line as usize
@@ -350,9 +347,9 @@ fn anchor(value: &ComponentDataValue, at: &str) -> Result<LineAnchor, String> {
     Ok(LineAnchor::new(side, line, revision))
 }
 
-fn location(value: &ComponentDataValue, at: &str) -> Result<ThreadLocation, String> {
+fn location(value: &Value, at: &str) -> Result<ThreadLocation, String> {
     let fields = as_object(value, at)?;
-    let path = |fields: &[(String, ComponentDataValue)]| short_text(fields, "path", at, MAX_PATH);
+    let path = |fields: &[(String, Value)]| short_text(fields, "path", at, MAX_PATH);
     match as_string(field(fields, "kind", at)?, "kind")? {
         "file" => {
             only(fields, &["kind", "path"], at)?;
@@ -377,10 +374,7 @@ fn location(value: &ComponentDataValue, at: &str) -> Result<ThreadLocation, Stri
 }
 
 /// Reads a provider's discussion answer.
-pub(crate) fn translate_threads(
-    value: &ComponentDataValue,
-    request: &ForgeRequest,
-) -> Result<Answer, String> {
+pub(crate) fn read_threads(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
     let at = "the discussion";
     let fields = as_object(value, at)?;
     only(
@@ -486,20 +480,20 @@ pub(crate) fn translate_threads(
     )))
 }
 
-pub(super) fn to_json(value: &ComponentDataValue) -> serde_json::Value {
+pub(super) fn to_json(value: &Value) -> serde_json::Value {
     match value {
-        ComponentDataValue::Null => serde_json::Value::Null,
-        ComponentDataValue::Boolean(flag) => (*flag).into(),
-        ComponentDataValue::Number(number) => {
+        Value::Null => serde_json::Value::Null,
+        Value::Boolean(flag) => (*flag).into(),
+        Value::Number(number) => {
             if number.fract() == 0. && number.abs() < 9e15 {
                 (*number as i64).into()
             } else {
                 serde_json::Number::from_f64(*number).map_or(serde_json::Value::Null, Into::into)
             }
         }
-        ComponentDataValue::String(text) => text.clone().into(),
-        ComponentDataValue::Array(items) => items.iter().map(to_json).collect(),
-        ComponentDataValue::Object(fields) => fields
+        Value::String(text) => text.clone().into(),
+        Value::Array(items) => items.iter().map(to_json).collect(),
+        Value::Object(fields) => fields
             .iter()
             .map(|(name, value)| (name.clone(), to_json(value)))
             .collect::<serde_json::Map<_, _>>()
@@ -520,10 +514,7 @@ fn carries(value: &serde_json::Value, text: &str) -> bool {
 /// Reads a provider's description of one write and refuses what the host will
 /// not send: another method, a path that leaves the provider's API, a body that
 /// is not an object, or one that does not carry the reviewer's own text.
-pub(crate) fn translate_prepared(
-    value: &ComponentDataValue,
-    request: &ForgeRequest,
-) -> Result<Answer, String> {
+pub(crate) fn read_prepared(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
     let at = "the prepared request";
     let fields = as_object(value, at)?;
     only(fields, &["schema", "request", "provider", "write"], at)?;
@@ -546,7 +537,7 @@ pub(crate) fn translate_prepared(
         return Err("write path: a write has no query".to_owned());
     }
     let body = match field(write, "body", "write")? {
-        ComponentDataValue::Object(_) => to_json(field(write, "body", "write")?),
+        Value::Object(_) => to_json(field(write, "body", "write")?),
         other => {
             return Err(format!(
                 "write body must be an object, got {}",
@@ -582,19 +573,11 @@ pub(crate) fn translate_prepared(
         Some(value) => {
             let accept = as_string(value, "write accept")?;
             // The same plain media-type rule a fetch applies.
-            exchange::parse_requests(&ComponentDataValue::Array(vec![
-                ComponentDataValue::Object(vec![
-                    ("id".to_owned(), ComponentDataValue::String("a".to_owned())),
-                    (
-                        "path".to_owned(),
-                        ComponentDataValue::String("/x".to_owned()),
-                    ),
-                    (
-                        "accept".to_owned(),
-                        ComponentDataValue::String(accept.to_owned()),
-                    ),
-                ]),
-            ]))
+            exchange::read_requests(&Value::Array(vec![Value::Object(vec![
+                ("id".to_owned(), Value::String("a".to_owned())),
+                ("path".to_owned(), Value::String("/x".to_owned())),
+                ("accept".to_owned(), Value::String(accept.to_owned())),
+            ])]))
             .map_err(|_| "write accept is not a plain media type".to_owned())?;
             Some(accept.to_owned())
         }
@@ -615,10 +598,7 @@ pub(crate) fn translate_prepared(
 }
 
 /// Reads the description of the comment a forge created.
-pub(crate) fn translate_comment(
-    value: &ComponentDataValue,
-    request: &ForgeRequest,
-) -> Result<Answer, String> {
+pub(crate) fn read_comment(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
     let at = "the created comment";
     let fields = as_object(value, at)?;
     only(fields, &["schema", "request", "provider", "comment"], at)?;
@@ -1347,6 +1327,16 @@ pub(super) fn explain_rejection(
         }
         None => reason,
     }
+}
+
+/// [`read_prepared`] of the runtime's `value`, converted as
+/// [`translate_answer`] converts it.
+#[cfg(test)]
+pub(crate) fn translate_prepared(
+    value: &ComponentDataValue,
+    request: &ForgeRequest,
+) -> Result<Answer, String> {
+    read_prepared(&super::plain::plain(value)?, request)
 }
 
 #[cfg(test)]

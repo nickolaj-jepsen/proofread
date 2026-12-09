@@ -44,7 +44,7 @@ pub struct Request<'a> {
 }
 
 /// Checks that an answer names the request's generation and provider.
-pub(crate) fn echo(fields: &[(String, Value)], request: &Request, at: &str) -> Result<(), String> {
+pub fn echo(fields: &[(String, Value)], request: &Request, at: &str) -> Result<(), String> {
     match field(fields, "request", at)? {
         Value::Number(value)
             if value.is_finite() && value.fract() == 0. && *value as u64 == request.generation => {}
@@ -66,28 +66,32 @@ pub(crate) fn echo(fields: &[(String, Value)], request: &Request, at: &str) -> R
     Ok(())
 }
 
-pub(crate) fn as_object<'a>(value: &'a Value, at: &str) -> Result<&'a [(String, Value)], String> {
+/// `value`'s fields, or why it is not an object; `at` names where it was.
+pub fn as_object<'a>(value: &'a Value, at: &str) -> Result<&'a [(String, Value)], String> {
     match value {
         Value::Object(fields) => Ok(fields.as_slice()),
         other => Err(format!("{at} must be an object, got {}", describe(other))),
     }
 }
 
-pub(crate) fn as_array<'a>(value: &'a Value, at: &str) -> Result<&'a [Value], String> {
+/// `value`'s items, or why it is not an array.
+pub fn as_array<'a>(value: &'a Value, at: &str) -> Result<&'a [Value], String> {
     match value {
         Value::Array(values) => Ok(values.as_slice()),
         other => Err(format!("{at} must be an array, got {}", describe(other))),
     }
 }
 
-pub(crate) fn as_string<'a>(value: &'a Value, at: &str) -> Result<&'a str, String> {
+/// `value`'s text, or why it is not a string.
+pub fn as_string<'a>(value: &'a Value, at: &str) -> Result<&'a str, String> {
     match value {
         Value::String(value) => Ok(value.as_str()),
         other => Err(format!("{at} must be a string, got {}", describe(other))),
     }
 }
 
-pub(crate) fn only(fields: &[(String, Value)], allowed: &[&str], at: &str) -> Result<(), String> {
+/// Refuses a field whose name is not `allowed`.
+pub fn only(fields: &[(String, Value)], allowed: &[&str], at: &str) -> Result<(), String> {
     for (name, _) in fields {
         if !allowed.contains(&name.as_str()) {
             return Err(format!("{at} has unknown field `{name}`"));
@@ -96,11 +100,8 @@ pub(crate) fn only(fields: &[(String, Value)], allowed: &[&str], at: &str) -> Re
     Ok(())
 }
 
-pub(crate) fn field<'a>(
-    fields: &'a [(String, Value)],
-    name: &str,
-    at: &str,
-) -> Result<&'a Value, String> {
+/// The field `name`, which must be present (it may be null).
+pub fn field<'a>(fields: &'a [(String, Value)], name: &str, at: &str) -> Result<&'a Value, String> {
     fields
         .iter()
         .find(|(key, _)| key == name)
@@ -108,7 +109,8 @@ pub(crate) fn field<'a>(
         .ok_or_else(|| format!("{at} is missing `{name}`"))
 }
 
-pub(crate) fn describe(value: &Value) -> &'static str {
+/// What kind of value `value` is, as a refusal names it.
+pub fn describe(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Boolean(_) => "a boolean",

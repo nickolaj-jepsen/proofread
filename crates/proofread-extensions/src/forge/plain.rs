@@ -1,5 +1,6 @@
-//! The host's edge for the answers `proofread-forge-protocol` reads: the
-//! script runtime's value, copied to the protocol's plain data.
+//! The host's edge for every forge answer: the script runtime's value, copied
+//! to `proofread-forge-protocol`'s plain data, which is all any answer family
+//! reads, whether in the protocol crate or still in the host.
 
 use gpui_shell::ComponentDataValue;
 use proofread_forge_protocol::{MAX_TEXT_BYTES, MAX_VALUES, Value};
@@ -10,7 +11,7 @@ use proofread_forge_protocol::{MAX_TEXT_BYTES, MAX_VALUES, Value};
 /// the protocol's bounds as it is copied, and nothing is allocated ahead of
 /// what was counted. An answer past them is refused before more of it is
 /// copied, however long its lists; the runtime never hands over one that is.
-pub(super) fn plain(value: &ComponentDataValue) -> Result<Value, String> {
+pub(crate) fn plain(value: &ComponentDataValue) -> Result<Value, String> {
     copy(
         value,
         &mut Left {
