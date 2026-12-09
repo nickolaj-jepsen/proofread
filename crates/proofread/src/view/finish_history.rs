@@ -353,7 +353,11 @@ impl Proofread {
         for (index, copy) in comments.enumerate() {
             card = card.child(line(
                 &format!("comment/{index}"),
-                format!("Comment as sent on {}: {}", copy.place.words(), copy.text),
+                format!(
+                    "Comment as sent on {}: {}",
+                    crate::publications::place_words(&copy.place),
+                    copy.text
+                ),
                 false,
                 false,
             ));

@@ -54,7 +54,6 @@ use crate::groups::{self, GroupMemberSpec, GroupsSpec};
 use crate::history;
 use crate::identity;
 use crate::local_git::{self, KnownRepository, LocalGit, LocalGitEvent, LocalRepositoryState};
-use crate::publications::PublicationStore;
 use crate::review_source::{self, ActiveSource, ReviewSection};
 use crate::state::{SavedRepository, SavedWorkspace, SavedWorktree, StateStore};
 use crate::tools;
@@ -785,7 +784,7 @@ impl Proofread {
         let saved = store.load();
         // Private drafts live beside the workspace state, one file per review.
         let journal = self.review.findings.ledger().journal().clone();
-        journal.set_store(Some(PublicationStore::beside(&store)));
+        journal.set_store(Some(crate::publications::beside(&store)));
         self.review.findings =
             Findings::with_store(Some(crate::review_files::drafts(&store)), journal);
         self.review.discussion =

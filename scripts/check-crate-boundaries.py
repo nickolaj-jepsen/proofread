@@ -27,8 +27,8 @@ Registered packages:
   resolution stays in composition: it may not link `proofread-extensions`, the
   window, or coverage.
 * `proofread-review-store` - the private drafts with
-  their sidecars and the reviewer's marks (through `proofread-coverage`, the
-  pure model), in a directory composition hands down. It may not link
+  their sidecars, the reviewer's marks (through `proofread-coverage`, the
+  pure model) and the publication history, in a directory composition hands down. It may not link
   `proofread-extensions`, the window, or the workspace document: a review's
   files are found by its key, not through the workspace.
 * `proofread-coverage` - the pure coverage model. It names a review with
