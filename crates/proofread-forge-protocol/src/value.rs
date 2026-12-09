@@ -36,7 +36,12 @@ pub enum Operation<'a> {
     Commits,
     /// The discussion of the opened review `review`.
     Threads { review: &'a ReviewId },
-    /// Any request whose answers are still read by the host.
+    /// A reply with the reviewer's `text`, which the write must carry.
+    Reply { text: &'a str },
+    /// A submission of the reviewer's selected findings.
+    Submit,
+    /// Any other request: an answer to it is read without a check of what it
+    /// asked.
     Other,
 }
 

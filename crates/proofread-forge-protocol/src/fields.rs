@@ -12,6 +12,12 @@ pub const MAX_REVISION_ID: usize = 64;
 /// The longest path of a file an answer may name.
 pub const MAX_PATH: usize = 200;
 
+/// The longest origin-relative path a request may go to.
+const MAX_REQUEST_PATH: usize = 2048;
+
+/// The longest media type a request may ask for.
+const MAX_ACCEPT: usize = 128;
+
 /// The longest comment body or commit message the protocol accepts, in
 /// characters.
 const MAX_BODY: usize = 8_000;
@@ -115,4 +121,45 @@ pub fn body_text(value: &Value, at: &str) -> Result<String, String> {
         ));
     }
     Ok(value.replace("\r\n", "\n"))
+}
+
+/// Whether `accept` is a plain media type a provider may ask for.
+pub fn is_media_type(accept: &str) -> bool {
+    !accept.is_empty()
+        && accept.len() <= MAX_ACCEPT
+        && accept.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(
+                    ch,
+                    '/' | '+' | '.' | ';' | '=' | ',' | '-' | '_' | ' ' | '*'
+                )
+        })
+}
+
+/// Whether `path` stays on the provider's own API origin.
+pub fn validate_path(path: &str) -> Result<(), String> {
+    if path.len() > MAX_REQUEST_PATH {
+        return Err("the path is too long".to_owned());
+    }
+    if !path.starts_with('/') || path.starts_with("//") {
+        return Err("a path must start with a single `/`".to_owned());
+    }
+    if path
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '\\' | '#' | '@'))
+    {
+        return Err("a path may not contain whitespace, `\\`, `#`, `@` or controls".to_owned());
+    }
+    let route = path.split('?').next().unwrap_or_default();
+    if route.split('/').any(|segment| {
+        let lowered = segment.to_ascii_lowercase();
+        segment == ".."
+            || segment == "."
+            || lowered == "%2e%2e"
+            || lowered == "%2e"
+            || lowered.contains("%2f")
+    }) {
+        return Err("a path may not contain `.`/`..` segments or encoded slashes".to_owned());
+    }
+    Ok(())
 }

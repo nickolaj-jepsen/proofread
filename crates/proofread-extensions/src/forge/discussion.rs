@@ -18,16 +18,10 @@
 //!
 //! # Wire shapes
 //!
-//! `proofread.forge-threads/1` and `proofread.forge-comment/1` are read by
-//! `proofread_forge_protocol::translate_threads` and `translate_comment`,
-//! which document their shapes.
-//!
-//! `proofread.forge-write/1`:
-//! `{schema, request, provider, write: {method: "POST", path, body, accept?,
-//! destination, account?}}`. `path` is origin-relative to the provider's own API
-//! address and has no query; `body` is a JSON object. When the operation
-//! carried text the reviewer wrote, that text must appear unchanged as a string
-//! in `body`, so a provider cannot show one thing and send another.
+//! `proofread.forge-threads/1`, `proofread.forge-write/1` and
+//! `proofread.forge-comment/1` are read by `proofread_forge_protocol`'s
+//! `translate_threads`, `translate_write` and `translate_comment`, which
+//! document their shapes.
 //!
 //! A third write, **`submit`**, sends a review: selected findings, a summary and
 //! a verdict. It uses the same `proofread.forge-write/1` answer with a stricter
@@ -38,17 +32,8 @@
 
 use proofread_review::{ThreadComment, ThreadId, ThreadSet};
 
-use proofread_forge_protocol::short_text;
-
 use super::commits::ForgeCommits;
 use super::*;
-
-/// The schema of a provider's answer that prepares one write.
-pub(crate) const WRITE_SCHEMA: &str = "proofread.forge-write/1";
-
-const MAX_AUTHOR: usize = 100;
-const MAX_WRITE_BODY: usize = 20_000;
-const MAX_DESTINATION: usize = 300;
 
 /// The discussion of the opened review, as far as it is known.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,18 +145,10 @@ impl ForgeWrite {
     }
 }
 
-/// A write the provider described, validated.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PreparedWrite {
-    /// The review request it carries, read back from the request itself, when
-    /// the operation was a submission.
-    pub(super) review: Option<super::submission::ReviewWrite>,
-    pub(crate) path: String,
-    pub(crate) body: serde_json::Value,
-    pub(crate) accept: Option<String>,
-    pub(crate) destination: String,
-    pub(crate) account: Option<String>,
-}
+/// A write the provider described, validated; a submission's carries the
+/// review request read back from it.
+pub(crate) type PreparedWrite =
+    proofread_forge_protocol::PreparedWrite<super::submission::ReviewWrite>;
 
 /// One secondary request in flight: its request, what the host fetched for it,
 /// and where it is.
@@ -231,121 +208,18 @@ pub(crate) fn read_threads(value: &Value, request: &ForgeRequest) -> Result<Answ
     proofread_forge_protocol::translate_threads(value, &expected(request)).map(Answer::Threads)
 }
 
-pub(super) fn to_json(value: &Value) -> serde_json::Value {
-    match value {
-        Value::Null => serde_json::Value::Null,
-        Value::Boolean(flag) => (*flag).into(),
-        Value::Number(number) => {
-            if number.fract() == 0. && number.abs() < 9e15 {
-                (*number as i64).into()
-            } else {
-                serde_json::Number::from_f64(*number).map_or(serde_json::Value::Null, Into::into)
-            }
-        }
-        Value::String(text) => text.clone().into(),
-        Value::Array(items) => items.iter().map(to_json).collect(),
-        Value::Object(fields) => fields
-            .iter()
-            .map(|(name, value)| (name.clone(), to_json(value)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-    }
-}
-
-/// Whether `text` appears unchanged as a string anywhere in `value`.
-fn carries(value: &serde_json::Value, text: &str) -> bool {
-    match value {
-        serde_json::Value::String(found) => found == text,
-        serde_json::Value::Array(items) => items.iter().any(|item| carries(item, text)),
-        serde_json::Value::Object(fields) => fields.values().any(|item| carries(item, text)),
-        _ => false,
-    }
-}
-
-/// Reads a provider's description of one write and refuses what the host will
-/// not send: another method, a path that leaves the provider's API, a body that
-/// is not an object, or one that does not carry the reviewer's own text.
+/// Reads a provider's description of one write; a submission's body is read
+/// back against what the reviewer selected.
 pub(crate) fn read_prepared(value: &Value, request: &ForgeRequest) -> Result<Answer, String> {
-    let at = "the prepared request";
-    let fields = as_object(value, at)?;
-    only(fields, &["schema", "request", "provider", "write"], at)?;
-    echo(fields, request, at)?;
-    let write = as_object(field(fields, "write", at)?, "write")?;
-    only(
-        write,
-        &["method", "path", "body", "accept", "destination", "account"],
-        "write",
-    )?;
-    let method = as_string(field(write, "method", "write")?, "method")?;
-    if method != "POST" {
-        return Err(format!(
-            "the host sends only the POST of a reply; the provider asked for {method}"
-        ));
-    }
-    let path = as_string(field(write, "path", "write")?, "path")?.to_owned();
-    exchange::validate_path(&path).map_err(|problem| format!("write path: {problem}"))?;
-    if path.contains('?') {
-        return Err("write path: a write has no query".to_owned());
-    }
-    let body = match field(write, "body", "write")? {
-        Value::Object(_) => to_json(field(write, "body", "write")?),
-        other => {
-            return Err(format!(
-                "write body must be an object, got {}",
-                describe(other)
-            ));
+    proofread_forge_protocol::translate_write(value, &expected(request), |body| {
+        match &request.operation {
+            ForgeOperation::Submit { submission, .. } => {
+                super::submission::ReviewWrite::read(body, submission)
+            }
+            _ => Err("only a submission carries a review".to_owned()),
         }
-    };
-    let encoded = serde_json::to_string(&body).map_err(|error| error.to_string())?;
-    let bound = match &request.operation {
-        ForgeOperation::Submit { .. } => super::submission::MAX_SUBMISSION_WRITE_BYTES,
-        _ => MAX_WRITE_BODY,
-    };
-    if encoded.len() > bound {
-        return Err(format!("write body is larger than {bound} bytes"));
-    }
-    if let ForgeOperation::Reply { text, .. } = &request.operation
-        && !carries(&body, text)
-    {
-        return Err("the prepared request does not carry the reviewer's text unchanged".to_owned());
-    }
-    // A submission is read back from the request itself: the host knows what the
-    // reviewer selected, and refuses a request that carries more, less or
-    // something changed.
-    let review = match &request.operation {
-        ForgeOperation::Submit { submission, .. } => Some(
-            super::submission::ReviewWrite::read(&body, submission)
-                .map_err(|problem| format!("the prepared review was refused: {problem}"))?,
-        ),
-        _ => None,
-    };
-    let accept = match optional(write, "accept") {
-        None => None,
-        Some(value) => {
-            let accept = as_string(value, "write accept")?;
-            // The same plain media-type rule a fetch applies.
-            exchange::read_requests(&Value::Array(vec![Value::Object(vec![
-                ("id".to_owned(), Value::String("a".to_owned())),
-                ("path".to_owned(), Value::String("/x".to_owned())),
-                ("accept".to_owned(), Value::String(accept.to_owned())),
-            ])]))
-            .map_err(|_| "write accept is not a plain media type".to_owned())?;
-            Some(accept.to_owned())
-        }
-    };
-    let destination = short_text(write, "destination", "write", MAX_DESTINATION)?;
-    let account = match optional(write, "account") {
-        None => None,
-        Some(_) => Some(short_text(write, "account", "write", MAX_AUTHOR)?),
-    };
-    Ok(Answer::Prepared(PreparedWrite {
-        review,
-        path,
-        body,
-        accept,
-        destination,
-        account,
-    }))
+    })
+    .map(Answer::Prepared)
 }
 
 /// Reads the description of the comment a forge created.
@@ -862,13 +736,13 @@ impl ForgeState {
         self.write = Some(ForgeWrite::Confirm(PreparedReply {
             thread,
             text,
-            destination: prepared.destination,
-            account: prepared.account,
+            destination: prepared.destination().to_owned(),
+            account: prepared.account().map(str::to_owned),
             method: "POST".to_owned(),
             api,
-            path: prepared.path,
-            body: prepared.body.to_string(),
-            accept: prepared.accept,
+            path: prepared.path().to_owned(),
+            body: prepared.body().to_string(),
+            accept: prepared.accept().map(str::to_owned),
         }));
         true
     }
@@ -1070,16 +944,6 @@ pub(super) fn explain_rejection(
     }
 }
 
-/// [`read_prepared`] of the runtime's `value`, converted as
-/// [`translate_answer`] converts it.
-#[cfg(test)]
-pub(crate) fn translate_prepared(
-    value: &ComponentDataValue,
-    request: &ForgeRequest,
-) -> Result<Answer, String> {
-    read_prepared(&super::plain::plain(value)?, request)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1130,81 +994,38 @@ mod tests {
         (state, token)
     }
 
-    fn reply_request(text: &str) -> ForgeRequest {
-        ForgeRequest {
-            generation: 7,
-            plugin: "dev.proofread.github".to_owned(),
-            provider: "github".to_owned(),
-            title: "GitHub".to_owned(),
-            operation: ForgeOperation::Reply {
-                url: "https://github.com/octo/proofread/pull/12".to_owned(),
-                root: "1001".to_owned(),
-                text: text.to_owned(),
-            },
+    /// What a faithful provider prepares for the reply `request` asks for,
+    /// read as the host reads every answer.
+    fn prepared_for(
+        request: &ForgeRequest,
+        destination: &str,
+        account: Option<&str>,
+    ) -> PreparedWrite {
+        let mut write = vec![
+            ("method", string("POST")),
+            ("path", string(REPLY_PATH)),
+            ("body", object(vec![("body", string("Thanks!"))])),
+            ("destination", string(destination)),
+        ];
+        if let Some(account) = account {
+            write.push(("account", string(account)));
         }
-    }
-
-    fn prepared(method: &str, path: &str, body: ComponentDataValue) -> ComponentDataValue {
-        object(vec![
-            ("schema", string(WRITE_SCHEMA)),
-            ("request", ComponentDataValue::Number(7.)),
-            ("provider", string("github")),
+        let answer = object(vec![
+            ("schema", string(proofread_forge_protocol::WRITE_SCHEMA)),
             (
-                "write",
-                object(vec![
-                    ("method", string(method)),
-                    ("path", string(path)),
-                    ("body", body),
-                    ("destination", string("Reply in thread 1001")),
-                ]),
+                "request",
+                ComponentDataValue::Number(request.generation as f64),
             ),
-        ])
+            ("provider", string("github")),
+            ("write", object(write)),
+        ]);
+        match translate_answer(&answer, request, &[]) {
+            Ok(Answer::Prepared(write)) => write,
+            other => panic!("{other:?}"),
+        }
     }
 
     const REPLY_PATH: &str = "/repos/octo/proofread/pulls/12/comments/1001/replies";
-
-    #[test]
-    fn a_prepared_reply_is_only_the_one_post_carrying_the_reviewers_text() {
-        let request = reply_request("Thanks!");
-        let body = || object(vec![("body", string("Thanks!"))]);
-        match translate_prepared(&prepared("POST", REPLY_PATH, body()), &request) {
-            Ok(Answer::Prepared(write)) => {
-                assert_eq!(write.path, REPLY_PATH);
-                assert_eq!(write.body, serde_json::json!({"body": "Thanks!"}));
-            }
-            other => panic!("{other:?}"),
-        }
-        for (method, path, why) in [
-            ("DELETE", REPLY_PATH, "another method"),
-            ("PUT", REPLY_PATH, "another method"),
-            ("GET", REPLY_PATH, "a read is not a write"),
-            ("POST", "https://evil.example/x", "another host"),
-            ("POST", "//evil.example/x", "another host"),
-            ("POST", "/repos/../admin", "outside the API"),
-            (
-                "POST",
-                "/repos/o/r/pulls/1/comments/1/replies?x=1",
-                "a query",
-            ),
-            ("POST", "repos/no-slash", "not origin-relative"),
-        ] {
-            assert!(
-                translate_prepared(&prepared(method, path, body()), &request).is_err(),
-                "{why}: {method} {path}"
-            );
-        }
-        // A provider cannot show one text and send another.
-        let other = object(vec![("body", string("Something else"))]);
-        assert!(
-            translate_prepared(&prepared("POST", REPLY_PATH, other), &request)
-                .unwrap_err()
-                .contains("reviewer's text")
-        );
-        assert!(
-            translate_prepared(&prepared("POST", REPLY_PATH, string("Thanks!")), &request).is_err(),
-            "a body is an object"
-        );
-    }
 
     #[test]
     fn a_provider_cannot_make_the_host_send_anything_by_itself() {
@@ -1226,14 +1047,7 @@ mod tests {
             token,
             request.generation,
             "github",
-            PreparedWrite {
-                review: None,
-                path: REPLY_PATH.to_owned(),
-                body: serde_json::json!({"body": "Thanks!"}),
-                accept: None,
-                destination: "Reply in thread 1001".to_owned(),
-                account: Some("grace".to_owned()),
-            }
+            prepared_for(&request, "Reply in thread 1001", Some("grace"))
         ));
         assert!(matches!(state.write(), Some(ForgeWrite::Confirm(_))));
         // Only a confirmation moves it on, and only once.
@@ -1260,14 +1074,7 @@ mod tests {
                 token,
                 request.generation,
                 "github",
-                PreparedWrite {
-                    review: None,
-                    path: REPLY_PATH.to_owned(),
-                    body: serde_json::json!({"body": "Thanks!"}),
-                    accept: None,
-                    destination: "d".to_owned(),
-                    account: None,
-                },
+                prepared_for(&request, "d", None),
             );
             state.confirm_write().expect("confirmed").generation
         };

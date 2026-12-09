@@ -1284,7 +1284,7 @@ pub(crate) fn translate_answer(
             Ok(Answer::Fetch(requests))
         }
         proofread_forge_protocol::THREADS_SCHEMA => discussion::read_threads(value, request),
-        discussion::WRITE_SCHEMA => discussion::read_prepared(value, request),
+        proofread_forge_protocol::WRITE_SCHEMA => discussion::read_prepared(value, request),
         proofread_forge_protocol::COMMENT_SCHEMA => discussion::read_comment(value, request),
         proofread_forge_protocol::REVISIONS_SCHEMA => revisions::read_revisions(value, request),
         proofread_forge_protocol::COMMITS_SCHEMA => commits::read_commits(value, request),
@@ -1313,7 +1313,7 @@ pub(crate) fn translate_answer(
             "the answer schema is `{other}`, expected `{RESULT_SCHEMA}`, `{FETCH_SCHEMA}`, \
              `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}`, `{}`, `{}`, `{}` or `{}`",
             proofread_forge_protocol::THREADS_SCHEMA,
-            discussion::WRITE_SCHEMA,
+            proofread_forge_protocol::WRITE_SCHEMA,
             proofread_forge_protocol::COMMENT_SCHEMA,
             proofread_forge_protocol::REVISIONS_SCHEMA,
             proofread_forge_protocol::COMMITS_SCHEMA,
@@ -1336,12 +1336,12 @@ fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
             ForgeOperation::Waiting { .. } => Operation::Waiting,
             ForgeOperation::Commits { .. } => Operation::Commits,
             ForgeOperation::Threads { review, .. } => Operation::Threads { review },
+            ForgeOperation::Reply { text, .. } => Operation::Reply { text },
+            ForgeOperation::Submit { .. } => Operation::Submit,
             ForgeOperation::List
             | ForgeOperation::Open { .. }
-            | ForgeOperation::Reply { .. }
             | ForgeOperation::Written { .. }
             | ForgeOperation::Revisions { .. }
-            | ForgeOperation::Submit { .. }
             | ForgeOperation::Submitted { .. } => Operation::Other,
         },
     }
@@ -1659,7 +1659,7 @@ fn translate_later(value: &Value, at: &str) -> Result<Later, String> {
                 "{at} {name} must be a path with `{PATH_MARK}` in it exactly once"
             ));
         }
-        exchange::validate_path(&template.replace(PATH_MARK, "x"))
+        proofread_forge_protocol::validate_path(&template.replace(PATH_MARK, "x"))
             .map_err(|problem| format!("{at} {name}: {problem}"))?;
         Ok(template.to_owned())
     };
@@ -1667,7 +1667,7 @@ fn translate_later(value: &Value, at: &str) -> Result<Later, String> {
         .map(|value| as_string(value, &format!("{at} accept")))
         .transpose()?;
     if let Some(accept) = accept
-        && !exchange::is_media_type(accept)
+        && !proofread_forge_protocol::is_media_type(accept)
     {
         return Err(format!("{at} accept is not a plain media type"));
     }
@@ -1762,7 +1762,7 @@ fn translate_row(cells: &[Value], at: &str, later: Option<&Later>) -> Result<Cha
             ));
         };
         let expanded = template(later).replacen(PATH_MARK, &encode_path(side_path), 1);
-        exchange::validate_path(&expanded)
+        proofread_forge_protocol::validate_path(&expanded)
             .map_err(|problem| format!("{at} {name} read path: {problem}"))?;
         let content = Content::unloaded_to_read_later(proofread_review::ReadLater::new(
             expanded,
@@ -2057,7 +2057,7 @@ mod tests {
                     root: "1001".to_owned(),
                     text: "Thanks!".to_owned(),
                 },
-                Operation::Other,
+                Operation::Reply { text: "Thanks!" },
             ),
             (
                 ForgeOperation::Written {
@@ -2079,7 +2079,7 @@ mod tests {
                     url: url(),
                     submission,
                 },
-                Operation::Other,
+                Operation::Submit,
             ),
             (ForgeOperation::Submitted { url: url() }, Operation::Other),
         ];

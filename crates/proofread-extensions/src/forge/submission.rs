@@ -31,7 +31,9 @@
 //!   (`submitted`) and says which review was created
 //!   (`proofread.forge-submitted/1`: `{submitted: {id, url?}}`).
 //!
-//! A write body is bounded at [`MAX_SUBMISSION_WRITE_BYTES`] encoded bytes: the
+//! A write body is bounded at
+//! [`MAX_SUBMISSION_WRITE_BYTES`](proofread_forge_protocol::MAX_SUBMISSION_WRITE_BYTES)
+//! encoded bytes: the
 //! reviewer's own words are bounded at 256 KiB across at most 100 findings, and
 //! the rest is paths and JSON escaping.
 
@@ -44,9 +46,6 @@ use super::*;
 
 /// The schema of a provider's answer that says which review the forge created.
 pub(crate) const SUBMITTED_SCHEMA: &str = "proofread.forge-submitted/1";
-
-/// The most bytes the JSON body of a prepared review may have.
-pub(crate) const MAX_SUBMISSION_WRITE_BYTES: usize = 512 * 1024;
 
 const MAX_REVIEW_ID: usize = 40;
 const MAX_REVIEW_URL: usize = 300;
@@ -150,7 +149,7 @@ impl WrittenComment {
 
 /// The review request a provider prepared, read back from the request itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ReviewWrite {
+pub(crate) struct ReviewWrite {
     commit_id: String,
     verdict: Verdict,
     body: String,
@@ -907,7 +906,7 @@ impl ForgeState {
         let ForgeOperation::Submit { .. } = job.request.operation else {
             return false;
         };
-        let Some(review) = prepared.review else {
+        let Some(review) = prepared.review().cloned() else {
             return false;
         };
         let provider = job.request.provider.clone();
@@ -917,12 +916,12 @@ impl ForgeState {
         let prepared = PreparedSubmission {
             submission: input,
             review,
-            destination: prepared.destination,
-            account: prepared.account,
+            destination: prepared.destination().to_owned(),
+            account: prepared.account().map(str::to_owned),
             api,
-            path: prepared.path,
-            body: prepared.body.to_string(),
-            accept: prepared.accept,
+            path: prepared.path().to_owned(),
+            body: prepared.body().to_string(),
+            accept: prepared.accept().map(str::to_owned),
             title,
         };
         self.submit.prepared = Some(prepared.clone());
@@ -1063,6 +1062,7 @@ fn translate_submitted(
 mod tests {
     use super::*;
     use crate::accounts::AccountStore;
+    use proofread_forge_protocol::MAX_SUBMISSION_WRITE_BYTES;
     use proofread_review::{
         ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, Destination, FileId,
         FileSide, FindingTarget, ReviewDraft, ReviewId, ReviewSourceId, Snapshot, SnapshotId,
@@ -1202,7 +1202,7 @@ mod tests {
     ) -> Result<PreparedWrite, String> {
         let request = request(submission(select, verdict, summary));
         let body = good_body(select, verdict, summary);
-        match super::discussion::translate_prepared(&written(body), &request)? {
+        match super::translate_answer(&written(body), &request, &[])? {
             Answer::Prepared(write) => Ok(write),
             other => panic!("{other:?}"),
         }
@@ -1249,7 +1249,7 @@ mod tests {
         let request = request(submission(select, Verdict::Comment, "Summary."));
         let mut body = good_body(select, Verdict::Comment, "Summary.");
         mutate(&mut body);
-        match super::discussion::translate_prepared(&written(body), &request) {
+        match super::translate_answer(&written(body), &request, &[]) {
             Err(problem) => problem,
             Ok(answer) => panic!("accepted: {answer:?}"),
         }
@@ -1258,7 +1258,7 @@ mod tests {
     #[test]
     fn a_prepared_review_is_read_back_from_the_request_that_would_be_sent() {
         let write = prepared(&[0, 1, 2, 3], Verdict::RequestChanges, "Two things.").unwrap();
-        let review = write.review.expect("read back");
+        let review = write.review().expect("read back");
         assert_eq!(review.commit_id, HEAD);
         assert_eq!(review.verdict, Verdict::RequestChanges);
         assert!(
@@ -1281,16 +1281,21 @@ mod tests {
             (Side::Modified, 2, "Why TWO here?")
         );
         assert_eq!(review.comments[1].side, Side::Original);
-        assert_eq!(write.path, PATH);
+        assert_eq!(write.path(), PATH);
     }
 
     #[test]
     fn a_review_with_no_findings_is_just_a_verdict() {
-        let approve = prepared(&[], Verdict::Approve, "").unwrap().review.unwrap();
+        let approve = prepared(&[], Verdict::Approve, "")
+            .unwrap()
+            .review()
+            .cloned()
+            .unwrap();
         assert_eq!((approve.body.as_str(), approve.comments.len()), ("", 0));
         let summary = prepared(&[], Verdict::Comment, "Fine by me.")
             .unwrap()
-            .review
+            .review()
+            .cloned()
             .unwrap();
         assert_eq!(summary.body, "Fine by me.");
     }
@@ -1419,7 +1424,7 @@ mod tests {
                     }
                 }
             }
-            super::super::discussion::translate_prepared(&answer, &request)
+            super::super::translate_answer(&answer, &request, &[])
         };
         assert!(write(body.clone(), "POST").is_ok());
         assert!(write(body.clone(), "PUT").is_err(), "another method");

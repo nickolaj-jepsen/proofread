@@ -29,7 +29,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use proofread_forge_protocol::Value;
+use proofread_forge_protocol::{Value, is_media_type, validate_path};
 
 use crate::accounts::Secret;
 
@@ -49,9 +49,7 @@ pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 /// host reads the bytes itself.
 pub(crate) const MAX_TEXT_BYTES: usize = 768 * 1024;
 
-const MAX_PATH: usize = 2048;
 const MAX_LINK: usize = 2048;
-const MAX_ACCEPT: usize = 128;
 const MAX_ID: usize = 64;
 const WORKERS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -170,47 +168,6 @@ pub(crate) fn read_requests(value: &Value) -> Result<Vec<ProviderRequest>, Strin
         });
     }
     Ok(requests)
-}
-
-/// Whether `accept` is a plain media type a provider may ask for.
-pub(crate) fn is_media_type(accept: &str) -> bool {
-    !accept.is_empty()
-        && accept.len() <= MAX_ACCEPT
-        && accept.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
-                || matches!(
-                    ch,
-                    '/' | '+' | '.' | ';' | '=' | ',' | '-' | '_' | ' ' | '*'
-                )
-        })
-}
-
-/// Whether `path` stays on the provider's own API origin.
-pub(crate) fn validate_path(path: &str) -> Result<(), String> {
-    if path.len() > MAX_PATH {
-        return Err("the path is too long".to_owned());
-    }
-    if !path.starts_with('/') || path.starts_with("//") {
-        return Err("a path must start with a single `/`".to_owned());
-    }
-    if path
-        .chars()
-        .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '\\' | '#' | '@'))
-    {
-        return Err("a path may not contain whitespace, `\\`, `#`, `@` or controls".to_owned());
-    }
-    let route = path.split('?').next().unwrap_or_default();
-    if route.split('/').any(|segment| {
-        let lowered = segment.to_ascii_lowercase();
-        segment == ".."
-            || segment == "."
-            || lowered == "%2e%2e"
-            || lowered == "%2e"
-            || lowered.contains("%2f")
-    }) {
-        return Err("a path may not contain `.`/`..` segments or encoded slashes".to_owned());
-    }
-    Ok(())
 }
 
 /// Performs one round of requests against `base`, attaching `token` to each.

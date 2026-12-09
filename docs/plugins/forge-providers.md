@@ -97,7 +97,7 @@ Bounds: ids (review, comparison, snapshot) at most 160 characters after the host
 
 **`proofread.forge-submitted/1`** (after a submission the host sent): `submitted: {id, url?}`, naming the review that was created.
 
-The field-by-field shapes of the discussion, created-comment and revisions answers are specified in the doc comments of the `threads.rs`, `comment.rs` and `revisions.rs` modules of `proofread-forge-protocol`, and those of the write and submission answers in the `forge/discussion.rs` and `forge/submission.rs` modules of `proofread-extensions`; the bundled `plugins/github` implements every one.
+The field-by-field shapes of the discussion, write, created-comment and revisions answers are specified in the doc comments of the `threads.rs`, `write.rs`, `comment.rs` and `revisions.rs` modules of `proofread-forge-protocol`, and the submission's reading of a write in the `forge/submission.rs` module of `proofread-extensions`; the bundled `plugins/github` implements every one.
 
 ## What the host refuses, and what the reviewer sees
 
@@ -173,7 +173,7 @@ Bounds: ids (review, comparison, snapshot) at most 160 characters after the host
 
 **`proofread.forge-submitted/1`** (after a submission the host sent): `submitted: {id, url?}`, naming the review that was created.
 
-The field-by-field shapes of the discussion, created-comment and revisions answers are specified in the doc comments of the `threads.rs`, `comment.rs` and `revisions.rs` modules of `proofread-forge-protocol`, and those of the write and submission answers in the `forge/discussion.rs` and `forge/submission.rs` modules of `proofread-extensions`; the bundled `plugins/github` implements every one.
+The field-by-field shapes of the discussion, write, created-comment and revisions answers are specified in the doc comments of the `threads.rs`, `write.rs`, `comment.rs` and `revisions.rs` modules of `proofread-forge-protocol`, and the submission's reading of a write in the `forge/submission.rs` module of `proofread-extensions`; the bundled `plugins/github` implements every one.
 
 ## What the host refuses, and what the reviewer sees
 
