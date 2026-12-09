@@ -58,6 +58,14 @@ Registered packages:
   reports intents; reading a provider's answers, the reply records and posting
   stay with the window and the host. It must draw with `proofread-review`'s
   threads, `proofread-keys`' key caps and `proofread-theme`.
+* `proofread-ui-findings` - a finding's card in the diff, the words a finding
+  is told in and where it stands (the `FINDINGS_RULE`): the UI rule, and not
+  the forge protocol, the local Git adapter or the diff reader either. It
+  draws findings the review model already holds and the stands and plugin
+  offers the window hands it, and reports intents; the draft, its store,
+  publishing and running a plugin's action stay with the window. The reader
+  may draw cards, never the reverse. It must draw with `proofread-review`'s
+  findings, `proofread-keys`' key caps and `proofread-theme`.
 * `proofread-ui-reader` - the diff the reviewer reads: a comparison prepared
   for display, its patch lines and the diff's reading position and scroll (the
   `READER_RULE`): the UI rule, and not the forge protocol, the local Git
@@ -194,6 +202,17 @@ READER_RULE = {
     "required": frozenset({"proofread-review", "proofread-theme"}),
 }
 
+# A finding's card draws the review model's findings and the stands and offers
+# it is handed, and reports intents: the UI rule, and not the forge protocol,
+# the local Git adapter or the diff reader, so a card can never read what a
+# provider sent or a repository holds, and the reader may draw cards but a card
+# never the reader.
+FINDINGS_RULE = {
+    "forbidden": UI_RULE["forbidden"]
+    | {"proofread-forge-protocol", "proofread-git", "proofread-ui-reader"},
+    "required": frozenset({"proofread-keys", "proofread-review", "proofread-theme"}),
+}
+
 # Workspace members deliberately without a rule: the window composition, the
 # app, and the adapters that own the heavy dependencies.
 UNGUARDED = frozenset(
@@ -267,6 +286,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-clock": UI_RULE,
     "proofread-keys": KEYS_RULE,
     "proofread-ui-discussion": DISCUSSION_RULE,
+    "proofread-ui-findings": FINDINGS_RULE,
     "proofread-ui-reader": READER_RULE,
     "proofread-ui-repositories": UI_GIT_RULE,
     "proofread-coverage": {

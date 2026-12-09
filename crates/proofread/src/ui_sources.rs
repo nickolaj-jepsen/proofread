@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 
 /// The crates whose `src` holds part of the interface, by directory name
 /// beside this crate's.
-const ROOTS: [&str; 8] = [
+const ROOTS: [&str; 9] = [
     "proofread",
     "proofread-theme",
     "proofread-clock",
     "proofread-keys",
     "proofread-ui-discussion",
+    "proofread-ui-findings",
     "proofread-ui-reader",
     "proofread-ui-repositories",
     // The extension host draws the plugin approval sheet and the plugin slot.

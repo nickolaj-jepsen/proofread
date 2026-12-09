@@ -12,6 +12,10 @@
 use proofread_review::{ComparisonId, FindingId};
 
 use crate::findings::ReviewScope;
+// Temporary re-export: an action's name as the reviewer reads it moved to
+// `proofread-ui-findings` with the card's menu; callers still name
+// `crate::actions::provided` until the re-exports are contracted.
+pub(crate) use proofread_ui_findings::words::provided;
 
 /// What an invocation was made on, as it was when the reviewer pressed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,11 +66,6 @@ pub(crate) fn still_wanted(pending: &Pending, now: &Now<'_>) -> Result<(), &'sta
         Some(text) if text != pending.text => Err("the finding's words changed"),
         Some(_) => Ok(()),
     }
-}
-
-/// An action as the reviewer reads it: its name, and who provides it.
-pub(crate) fn provided(title: &str, provider: &str) -> String {
-    format!("{title} · from {provider} (plugin)")
 }
 
 pub(crate) fn dropped(pending: &Pending, why: &str) -> String {

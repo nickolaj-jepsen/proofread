@@ -2351,6 +2351,7 @@ fn card_handlers(
                 detail.update(cx, |_, cx| cx.emit(DetailEvent::RunAction(id, key)));
             })
         },
+        key_context: DETAIL_KEY_CONTEXT,
     }
 }
 

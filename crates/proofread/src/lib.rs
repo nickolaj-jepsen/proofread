@@ -16,7 +16,6 @@ mod coverage;
 mod detail;
 mod files;
 mod filters;
-mod finding_card;
 mod findings;
 mod follow;
 mod groups;
@@ -39,6 +38,9 @@ use proofread_ui_repositories::{graph, history};
 // `proofread-ui-discussion`; callers still name `crate::discussion` and
 // `crate::thread_card` until the re-exports are contracted.
 use proofread_ui_discussion::{discussion, thread_card};
+// Temporary re-export: a finding's card moved to `proofread-ui-findings`;
+// callers still name `crate::finding_card` until the re-exports are contracted.
+use proofread_ui_findings::finding_card;
 // Temporary re-export: the prepared comparison, its patch lines and the diff's
 // scroll moved to `proofread-ui-reader`; callers still name `crate::lines`,
 // `crate::presentation` and `crate::scroll` until the re-exports are contracted.
@@ -54,6 +56,9 @@ pub use proofread_extensions::ExtensionSources;
 // The reply's confirmation actions are declared beside the card that handles
 // them, in the window's `proofread` namespace; the window binds their keys.
 use proofread_ui_discussion::{BackToReply, PostReply};
+// The card's Edit action is declared beside the card that shows its key, in the
+// window's `proofread` namespace; the window binds its keys.
+use proofread_ui_findings::EditFinding;
 pub use state::StateStore;
 pub use view::Proofread;
 
@@ -173,8 +178,6 @@ gpui_kit::actions!(
         WriteLineFinding,
         /// Write a finding on the file the diff shows.
         WriteFileFinding,
-        /// Edit the finding under the selected line.
-        EditFinding,
         /// Go to the next finding of the draft, from the diff or the Findings tab.
         ShowNextFinding,
         /// Mark the selected file Reviewed and go to the next file that is not.

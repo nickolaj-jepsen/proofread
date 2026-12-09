@@ -23,45 +23,81 @@ use gpui_kit::{
 };
 use proofread_review::{Carried, CarriedPlace, Finding, FindingId, FindingTarget, Shown};
 
-use crate::findings::{
-    ActionHandler, ActionOffer, FindingHandler, Stand, Stands, edited_note, place, update_note,
-    written_on_note,
-};
+use crate::EditFinding;
+use crate::words::{edited_note, place, provided, update_note, written_on_note};
+
+/// Where one finding stands, ready to draw on its card: the first thing said,
+/// the link when it is on the forge, and what else the reviewer should read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stand {
+    /// "Not sent", "On GitHub since 26 Nov 2026", "Not confirmed".
+    pub words: String,
+    /// The address of the review the finding was sent in, when it was.
+    pub link: Option<String>,
+    /// The forge's name, for the link's label.
+    pub provider: Option<String>,
+    /// Further lines: edited since it was sent, an attempt not confirmed, words
+    /// kept for a new edit.
+    pub notes: Vec<String>,
+}
+
+/// The stands of every finding of the open draft.
+pub type Stands = Rc<std::collections::BTreeMap<FindingId, Stand>>;
+
+/// What a card's buttons ask for, by finding.
+pub type FindingHandler = Rc<dyn Fn(&FindingId, &mut Window, &mut App)>;
+
+/// What a card's plugin action buttons ask for, by finding and action key.
+pub type ActionHandler = Rc<dyn Fn(&FindingId, &str, &mut Window, &mut App)>;
+
+/// One action a loaded plugin offers on a finding: its name, and who provides
+/// it. Core draws the button; the plugin only answers the question it asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionOffer {
+    /// The action's key (`plugin/id`).
+    pub key: String,
+    pub title: String,
+    /// The name of the plugin that provides it.
+    pub provider: String,
+}
 
 /// What each control of a finding's card does.
 #[derive(Clone)]
-pub(crate) struct CardHandlers {
-    pub(crate) edit: FindingHandler,
-    pub(crate) remove: FindingHandler,
+pub struct CardHandlers {
+    pub edit: FindingHandler,
+    pub remove: FindingHandler,
     /// Place an unmatched line finding on the line selected in the diff.
-    pub(crate) place: FindingHandler,
+    pub place: FindingHandler,
     /// Keep an unmatched finding as it is.
-    pub(crate) keep: FindingHandler,
+    pub keep: FindingHandler,
     /// Where each finding stands.
-    pub(crate) stands: Stands,
+    pub stands: Stands,
     /// The actions loaded plugins offer on a finding, and what choosing one asks
     /// for.
-    pub(crate) offers: Rc<Vec<ActionOffer>>,
-    pub(crate) run: ActionHandler,
+    pub offers: Rc<Vec<ActionOffer>>,
+    pub run: ActionHandler,
+    /// The key context the Edit control's tooltip reads [`EditFinding`]'s key
+    /// in: the diff's, where the card is drawn.
+    pub key_context: &'static str,
 }
 
 /// Where a card is drawn, which decides how it is framed. In the diff the Kit
 /// frames every card itself; in the strip above the first file the card draws
 /// its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Frame {
+pub enum Frame {
     InDiff,
     Pinned,
 }
 
 /// The identity of a finding's card.
-pub(crate) fn card_id(id: &FindingId) -> ElementId {
+pub fn card_id(id: &FindingId) -> ElementId {
     ElementId::Name(format!("proofread-finding/{}", id.as_str()).into())
 }
 
 /// What the card calls whose the finding is: "Your finding", or the plugin and
 /// run that contributed it.
-pub(crate) fn whose(finding: &Finding) -> String {
+pub fn whose(finding: &Finding) -> String {
     match finding.origin() {
         Some(origin) => format!("From the plugin {}, run {}", origin.title(), origin.run()),
         None => "Your finding".to_owned(),
@@ -82,7 +118,7 @@ fn title(finding: &Finding) -> String {
 }
 
 /// The card's accessible name: whose it is, where it is and the words in full.
-pub(crate) fn name(finding: &Finding) -> String {
+pub fn name(finding: &Finding) -> String {
     match finding.origin() {
         Some(origin) => format!(
             "Finding from {} (plugin, run {}) on {}: {}",
@@ -107,12 +143,7 @@ fn moved_note(finding: &Finding) -> Option<String> {
 }
 
 /// Draw one finding's card.
-pub(crate) fn render(
-    finding: &Finding,
-    frame: Frame,
-    handlers: &CardHandlers,
-    cx: &App,
-) -> AnyElement {
+pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let id = finding.id().clone();
     let stand: Stand = handlers.stands.get(&id).cloned().unwrap_or_else(|| Stand {
@@ -169,7 +200,7 @@ pub(crate) fn render(
                 .my(gpui_kit::rems(-0.75))
                 .px_3()
                 .py_2()
-                .bg(crate::theme::look(cx).note)
+                .bg(proofread_theme::look(cx).note)
         })
         .when(frame == Frame::Pinned, |this| {
             this.px_3()
@@ -177,7 +208,7 @@ pub(crate) fn render(
                 .border_1()
                 .border_color(theme.border)
                 .rounded(theme.radius)
-                .bg(crate::theme::look(cx).note)
+                .bg(proofread_theme::look(cx).note)
         })
         .child(
             div()
@@ -203,13 +234,12 @@ pub(crate) fn render(
                         .accessibility_label("Edit this finding")
                         .tooltip_with_action(
                             "Edit this finding",
-                            &crate::EditFinding,
-                            Some(crate::DETAIL_KEY_CONTEXT),
+                            &EditFinding,
+                            Some(handlers.key_context),
                         )
-                        .when_some(
-                            crate::keys::key_cap(&crate::EditFinding, cx),
-                            |button, key| button.child(div().ml_1().child(key)),
-                        )
+                        .when_some(proofread_keys::key_cap(&EditFinding, cx), |button, key| {
+                            button.child(div().ml_1().child(key))
+                        })
                         .on_click(edit),
                 )
                 .child(
@@ -239,11 +269,8 @@ pub(crate) fn render(
                                     offer.key.clone(),
                                 );
                                 menu = menu.item(
-                                    PopupMenuItem::new(crate::actions::provided(
-                                        &offer.title,
-                                        &offer.provider,
-                                    ))
-                                    .on_click(move |_, window, cx| run(&id, &key, window, cx)),
+                                    PopupMenuItem::new(provided(&offer.title, &offer.provider))
+                                        .on_click(move |_, window, cx| run(&id, &key, window, cx)),
                                 );
                             }
                             menu
@@ -268,7 +295,7 @@ pub(crate) fn render(
                 .role(Role::Label)
                 .test_support()
                 .aria_label(note.clone())
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(note)
         }))
@@ -284,7 +311,7 @@ pub(crate) fn render(
                         .role(Role::Status)
                         .test_support()
                         .aria_label(stand_words)
-                        .text_size(crate::theme::SMALL)
+                        .text_size(proofread_theme::SMALL)
                         .text_color(theme.muted_foreground)
                         .child(stand.words.clone()),
                 )
@@ -329,4 +356,19 @@ pub(crate) fn render(
                 }),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The card's identity is what the diff's annotations and the window's
+    /// tests find it by.
+    #[test]
+    fn a_card_is_named_after_its_finding() {
+        assert_eq!(
+            card_id(&FindingId::new("finding-7")),
+            ElementId::Name("proofread-finding/finding-7".into())
+        );
+    }
 }

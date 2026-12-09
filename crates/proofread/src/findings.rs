@@ -5,38 +5,25 @@
 //! request, submits anything, or marks a file read: writing a finding is not a
 //! verdict and not coverage. A finding is never called an issue or a bug,
 //! because it may be a question, a note, or praise as well as a defect. The
-//! card that shows one is in [`crate::finding_card`].
+//! card that shows one, and the words it is told in, are in
+//! [`proofread_ui_findings`].
 
 use std::rc::Rc;
 
-use gpui_kit::{App, Window};
 use proofread_review::{
-    Carried, CarriedPlace, CarryReport, Comparison, ComparisonContext, ComposerPlace, Delivered,
-    Delivery, Destination, DraftError, FileId, Finding, FindingId, FindingOrigin, FindingTarget,
-    Inclusion, ReviewDraft, ReviewKey, RunEffect, RunRecord, Shown, Side,
+    CarryReport, Comparison, ComparisonContext, ComposerPlace, Delivered, Delivery, Destination,
+    DraftError, FileId, Finding, FindingId, FindingOrigin, FindingTarget, Inclusion, ReviewDraft,
+    ReviewKey, RunEffect, RunRecord, Side,
 };
 use proofread_review::{MAX_RUN_EFFECTS, MAX_RUN_REVISIONS, MAX_RUN_TEXT, MAX_UNDO_LINES};
 
 use crate::publications::{Journal, Ledger, Standing};
 use proofread_review_store::DraftStore;
-
-/// Where one finding stands, ready to draw on its card: the first thing said,
-/// the link when it is on the forge, and what else the reviewer should read.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Stand {
-    /// "Not sent", "On GitHub since 26 Nov 2026", "Not confirmed".
-    pub(crate) words: String,
-    /// The address of the review the finding was sent in, when it was.
-    pub(crate) link: Option<String>,
-    /// The forge's name, for the link's label.
-    pub(crate) provider: Option<String>,
-    /// Further lines: edited since it was sent, an attempt not confirmed, words
-    /// kept for a new edit.
-    pub(crate) notes: Vec<String>,
-}
-
-/// The stands of every finding of the open draft.
-pub(crate) type Stands = Rc<std::collections::BTreeMap<FindingId, Stand>>;
+// Temporary re-export: the card's inputs and words moved to
+// `proofread-ui-findings`; callers still name `crate::findings::…` until the
+// re-exports are contracted.
+pub(crate) use proofread_ui_findings::finding_card::{ActionOffer, FindingHandler, Stand, Stands};
+pub(crate) use proofread_ui_findings::words::{edited_note, place, side_word, update_note};
 
 /// Which plugin run is contributing findings, and when.
 pub(crate) struct Contributor {
@@ -952,78 +939,6 @@ fn target_place(target: &FindingTarget) -> String {
     }
 }
 
-/// Where a finding is, in words: the same phrase the card, the draft list and
-/// the composer use. After an update it says where the finding is in the review
-/// now, or what it was written on when that place could not be found.
-pub(crate) fn place(finding: &Finding) -> String {
-    match finding.shown() {
-        Shown::Comparison => "the whole comparison".to_owned(),
-        Shown::File(file) => format!("file {}", file.path()),
-        Shown::Line(file, line) => {
-            let mut text = format!(
-                "line {} of {} ({} side)",
-                line.line(),
-                file.path(),
-                side_word(line.side())
-            );
-            if let Some(CarriedPlace::Line {
-                moved_from: Some(from),
-                ..
-            }) = finding.carried().map(Carried::place)
-            {
-                text.push_str(&format!(", moved from line {from}"));
-            }
-            text
-        }
-        Shown::Unmatched(_) => match finding.target() {
-            FindingTarget::Line(file, line) => format!(
-                "line {} of {} ({} side), not found in the updated review",
-                line.line(),
-                file.path(),
-                side_word(line.side())
-            ),
-            FindingTarget::File(file) => {
-                format!("file {}, no longer in this review", file.path())
-            }
-            _ => "an unknown place".to_owned(),
-        },
-    }
-}
-
-/// What an update did to a finding, in plain words, when it did anything a
-/// reader must know: where the line went, or why it could not be found, with
-/// what the line said when it was written.
-pub(crate) fn update_note(finding: &Finding) -> Option<String> {
-    let reason = finding.unmatched_reason()?;
-    let mut text = reason.explanation().to_owned();
-    if let FindingTarget::Line(_, line) = finding.target() {
-        text.push_str(&format!(" It said: {}", line.text()));
-    }
-    if finding.is_kept_unmatched() {
-        text.push_str(" You kept it as it is.");
-    }
-    Some(text)
-}
-
-/// The revisions a finding was written on, when they are not the ones the
-/// review stands on now.
-pub(crate) fn written_on_note(finding: &Finding) -> Option<String> {
-    let carried = finding.carried()?;
-    let was = finding.written_against();
-    let now = carried.against();
-    if was.base_revision() == now.base_revision() && was.head_revision() == now.head_revision() {
-        return None;
-    }
-    let short = |revision: &str| revision.chars().take(7).collect::<String>();
-    Some(format!(
-        "Written on {} → {}, the review is now at {} → {}",
-        short(was.base_revision()),
-        short(was.head_revision()),
-        short(now.base_revision()),
-        short(now.head_revision())
-    ))
-}
-
 /// What a finding was written against, in words: the pinned revisions, and for
 /// a line the text it said then. It is what a later update compares with.
 pub(crate) fn written_against(finding: &Finding) -> String {
@@ -1040,51 +955,12 @@ pub(crate) fn written_against(finding: &Finding) -> String {
     text
 }
 
-/// A side's name for a reader.
-pub(crate) fn side_word(side: Side) -> &'static str {
-    match side {
-        Side::Original => "original",
-        Side::Modified => "modified",
-    }
-}
-
 /// The count of findings about one file, said as a phrase for a row's name.
 pub(crate) fn count_phrase(count: usize) -> String {
     match count {
         1 => "1 finding".to_owned(),
         count => format!("{count} findings"),
     }
-}
-
-/// What the reviewer did to a contributed finding since it arrived, when they
-/// changed its words. Its attribution is kept.
-pub(crate) fn edited_note(finding: &Finding) -> Option<String> {
-    let origin = finding.origin()?;
-    finding.edited_by_reviewer().then(|| {
-        format!(
-            "Edited by you since {}'s run {}; the words are now yours, and it is still \
-             attributed to that run.",
-            origin.title(),
-            origin.run()
-        )
-    })
-}
-
-/// What a card's buttons ask for, by finding.
-pub(crate) type FindingHandler = Rc<dyn Fn(&FindingId, &mut Window, &mut App)>;
-
-/// What a card's plugin action buttons ask for, by finding and action key.
-pub(crate) type ActionHandler = Rc<dyn Fn(&FindingId, &str, &mut Window, &mut App)>;
-
-/// One action a loaded plugin offers on a finding: its name, and who provides
-/// it. Core draws the button; the plugin only answers the question it asks.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ActionOffer {
-    /// The action's key (`plugin/id`).
-    pub(crate) key: String,
-    pub(crate) title: String,
-    /// The name of the plugin that provides it.
-    pub(crate) provider: String,
 }
 
 /// How many of `findings` are about `file`.
