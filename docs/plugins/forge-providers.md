@@ -97,7 +97,7 @@ Bounds: ids (review, comparison, snapshot) at most 160 characters after the host
 
 **`proofread.forge-submitted/1`** (after a submission the host sent): `submitted: {id, url?}`, naming the review that was created.
 
-The field-by-field shapes of the discussion, write, created-comment and revisions answers are specified in the doc comments of the `threads.rs`, `write.rs`, `comment.rs` and `revisions.rs` modules of `proofread-forge-protocol`, and the submission's reading of a write in `review.rs` and of the created review in `submitted.rs`, in the same crate; the bundled `plugins/github` implements every one.
+Every answer is read by `proofread-forge-protocol`, which picks the family by `schema` (`answer.rs`) and reads the review set, fetch and failure above in its `reviews.rs`, `fetch.rs` and `failure.rs`. The field-by-field shapes of the discussion, write, created-comment and revisions answers are specified in the doc comments of the `threads.rs`, `write.rs`, `comment.rs` and `revisions.rs` modules of that crate, and the submission's reading of a write in `review.rs` and of the created review in `submitted.rs`, in the same crate; the bundled `plugins/github` implements every one.
 
 ## What the host refuses, and what the reviewer sees
 
@@ -173,7 +173,7 @@ Bounds: ids (review, comparison, snapshot) at most 160 characters after the host
 
 **`proofread.forge-submitted/1`** (after a submission the host sent): `submitted: {id, url?}`, naming the review that was created.
 
-The field-by-field shapes of the discussion, write, created-comment and revisions answers are specified in the doc comments of the `threads.rs`, `write.rs`, `comment.rs` and `revisions.rs` modules of `proofread-forge-protocol`, and the submission's reading of a write in `review.rs` and of the created review in `submitted.rs`, in the same crate; the bundled `plugins/github` implements every one.
+Every answer is read by `proofread-forge-protocol`, which picks the family by `schema` (`answer.rs`) and reads the review set, fetch and failure above in its `reviews.rs`, `fetch.rs` and `failure.rs`. The field-by-field shapes of the discussion, write, created-comment and revisions answers are specified in the doc comments of the `threads.rs`, `write.rs`, `comment.rs` and `revisions.rs` modules of that crate, and the submission's reading of a write in `review.rs` and of the created review in `submitted.rs`, in the same crate; the bundled `plugins/github` implements every one.
 
 ## What the host refuses, and what the reviewer sees
 
