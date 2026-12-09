@@ -15,6 +15,7 @@
 
 mod comment;
 mod commits;
+mod failure;
 mod fetch;
 mod fields;
 mod review;
@@ -27,6 +28,7 @@ mod write;
 
 pub use comment::{COMMENT_SCHEMA, translate_comment};
 pub use commits::{COMMITS_SCHEMA, CommitList, ForgeCommit, MAX_COMMITS, translate_commits};
+pub use failure::{FAILURE_SCHEMA, ForgeFailure, ForgeFailureKind, translate_failure};
 pub use fetch::{
     BodyUse, FETCH_SCHEMA, MAX_REQUESTS_PER_ROUND, ProviderRequest, ProviderResponse,
     translate_fetch,

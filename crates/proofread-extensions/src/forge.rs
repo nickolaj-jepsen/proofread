@@ -32,9 +32,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui_kit::{App, Global};
 use gpui_shell::ComponentDataValue;
 use proofread_forge_protocol::{
-    BodyUse, FETCH_SCHEMA, MAX_PATH, MAX_REVISION_ID, MAX_REVISION_NAME, ProviderRequest,
-    ProviderResponse, Value, as_array, as_object, as_string, describe, field, identity,
-    is_identity, only, optional, text,
+    BodyUse, FAILURE_SCHEMA, FETCH_SCHEMA, MAX_PATH, MAX_REVISION_ID, MAX_REVISION_NAME,
+    ProviderRequest, ProviderResponse, Value, as_array, as_object, as_string, describe, field,
+    identity, is_identity, only, optional, text,
 };
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
@@ -53,8 +53,8 @@ mod waiting;
 pub use commits::ForgeCommits;
 pub use discussion::{ForgeThreads, ForgeWrite, PreparedReply, ReplyRefusal};
 pub use proofread_forge_protocol::{
-    CommitList, ForgeCommit, ForgeRevisions, MAX_COMMITS, MAX_WAITING, WaitingList, WaitingReview,
-    WrittenComment,
+    CommitList, ForgeCommit, ForgeFailure, ForgeFailureKind, ForgeRevisions, MAX_COMMITS,
+    MAX_WAITING, WaitingList, WaitingReview, WrittenComment,
 };
 pub use revisions::{ForgeUpdate, RevisionCheck};
 pub use submission::{
@@ -166,12 +166,6 @@ const MAX_CONTENT_IDENTITY: usize = 128;
 pub(crate) const MAX_RESULT_BYTES: usize = 512 * 1024;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
-
-/// The schema of an answer that says why the provider cannot supply a review.
-pub(crate) const FAILURE_SCHEMA: &str = "proofread.forge-failure/1";
-
-/// The longest failure message a provider may supply.
-const MAX_FAILURE_MESSAGE: usize = 600;
 
 /// What a forge provider can do. A provider declares the operations it
 /// supports; the host never asks for one it did not declare.
@@ -418,72 +412,6 @@ impl PinnedRevisions {
                 base: base.to_owned(),
                 head: head.to_owned(),
             })
-    }
-}
-
-/// Why a request ended without reviews, in terms a reviewer acts on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ForgeFailureKind {
-    /// The forge will not show this without an account the reviewer connects.
-    AccountRequired,
-    /// The forge refused the connected account.
-    AccountRejected,
-    /// The forge has no such review.
-    NotFound,
-    /// The forge could not be reached, or answered with a server error.
-    Unreachable,
-    /// The review cannot be opened in full because it is too large: it has more
-    /// files than a review can carry (or than the forge lists), or the forge's
-    /// comparison of it, with the text of every change, is larger than can be
-    /// read in one go. The provider's message says which, and gives the limit
-    /// and the file count when it is the files.
-    TooLarge,
-    /// Anything else, with the provider's or the host's own message.
-    Other,
-}
-
-impl ForgeFailureKind {
-    fn parse(name: &str) -> Option<Self> {
-        match name {
-            "account-required" => Some(Self::AccountRequired),
-            "account-rejected" => Some(Self::AccountRejected),
-            "not-found" => Some(Self::NotFound),
-            "unavailable" => Some(Self::Unreachable),
-            "too-large" => Some(Self::TooLarge),
-            "failed" => Some(Self::Other),
-            _ => None,
-        }
-    }
-}
-
-/// A request's failure: its kind and the message that explains it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ForgeFailure {
-    kind: ForgeFailureKind,
-    message: String,
-}
-
-impl ForgeFailure {
-    /// A failure with no more specific kind.
-    pub(crate) fn other(message: impl Into<String>) -> Self {
-        Self::new(ForgeFailureKind::Other, message)
-    }
-
-    fn new(kind: ForgeFailureKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            message: message.into(),
-        }
-    }
-
-    /// What kind of failure this is.
-    pub fn kind(&self) -> ForgeFailureKind {
-        self.kind
-    }
-
-    /// The explanation, from the provider or the host.
-    pub fn message(&self) -> &str {
-        &self.message
     }
 }
 
@@ -920,7 +848,7 @@ impl ForgeState {
             return ForgeStep::Stale;
         }
         if let Some(failure) = &self.failure {
-            return ForgeStep::Error(failure.message.clone());
+            return ForgeStep::Error(failure.message().to_owned());
         }
         if self.selected.as_deref() != Some(provider) {
             return ForgeStep::Idle;
@@ -1050,9 +978,7 @@ impl ForgeState {
 
     /// The latest request failure's message, if any.
     pub(crate) fn error(&self) -> Option<&str> {
-        self.failure
-            .as_ref()
-            .map(|failure| failure.message.as_str())
+        self.failure.as_ref().map(|failure| failure.message())
     }
 
     /// Stores a validated review set if it still answers the current request.
@@ -1279,25 +1205,8 @@ pub(crate) fn translate_answer(
         proofread_forge_protocol::COMMITS_SCHEMA => commits::read_commits(value, request),
         proofread_forge_protocol::WAITING_SCHEMA => waiting::read_waiting(value, request),
         submission::SUBMITTED_SCHEMA => submission::read_submitted(value, request),
-        FAILURE_SCHEMA => {
-            only(
-                fields,
-                &["schema", "request", "provider", "kind", "message"],
-                "the failure",
-            )?;
-            echo(fields, request, "the failure")?;
-            let kind = as_string(field(fields, "kind", "the failure")?, "kind")?;
-            let kind = ForgeFailureKind::parse(kind).ok_or_else(|| {
-                format!("the failure kind `{kind}` is not one this contract names")
-            })?;
-            let message = text(
-                field(fields, "message", "the failure")?,
-                "message",
-                "the failure",
-                MAX_FAILURE_MESSAGE,
-            )?;
-            Ok(Answer::Failure(ForgeFailure::new(kind, message)))
-        }
+        FAILURE_SCHEMA => proofread_forge_protocol::translate_failure(value, &expected(request))
+            .map(Answer::Failure),
         other => Err(format!(
             "the answer schema is `{other}`, expected `{RESULT_SCHEMA}`, `{FETCH_SCHEMA}`, \
              `{FAILURE_SCHEMA}`, `{}`, `{}`, `{}`, `{}`, `{}`, `{}` or `{}`",
@@ -1334,11 +1243,6 @@ fn expected(request: &ForgeRequest) -> proofread_forge_protocol::Request<'_> {
             | ForgeOperation::Submitted { .. } => Operation::Other,
         },
     }
-}
-
-/// Checks that an answer names the current generation and provider.
-fn echo(fields: &[(String, Value)], request: &ForgeRequest, at: &str) -> Result<(), String> {
-    proofread_forge_protocol::echo(fields, &expected(request), at)
 }
 
 fn read_reviews(
