@@ -4252,6 +4252,7 @@ impl Proofread {
                     .summary()
                     .and_then(|summary| crate::local_git::checked_out_ref(summary.head()));
                 let selected = this.selected.clone();
+                let now = crate::clock::Clock::now(cx);
                 let mut built = Vec::with_capacity(range.len());
                 for index in range {
                     let (Some(entry), Some(graph_row)) = (entries.get(index), graph.get(index))
@@ -4264,6 +4265,7 @@ impl Proofread {
                         gutter_lanes,
                         checked_out.as_deref(),
                         selected.as_ref() == Some(&entry.comparison_id()),
+                        now,
                         on_select.clone(),
                         window,
                         cx,

@@ -6,6 +6,10 @@
 //! from its comparison, never its position. A forge source's reviews appear as
 //! labelled groups above their comparisons; the sample's commits appear
 //! directly, as they always have.
+//!
+//! The source supplies only data and short human labels ([`ReviewSection`]);
+//! the elements, identities, and selection are the pane's own, so an extension
+//! cannot replace the review UI hierarchy.
 
 use std::rc::Rc;
 
@@ -19,21 +23,19 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, Window, canvas, div, point, prelude::FluentBuilder as _, px,
     quad, relative, rems, size,
 };
+use proofread_comparison::ComparisonId;
 use proofread_git::{CommitRef, HistoryEntry, RefKind};
-use proofread_review::ComparisonId;
+use proofread_theme::Look;
 
-use crate::clock::{self, Clock};
 use crate::graph::GraphRow;
 use crate::identity;
-use crate::review_source::{ComparisonRow, ReviewHeader, ReviewSection};
-use crate::theme::Look;
 
 /// The height one commit row occupies, in rems.
 ///
 /// The virtualized list is told this height for every row, so the row itself is
 /// given the same definite height: measured and declared geometry cannot drift.
 /// It is the boards' 44 px row: the subject over its refs, author, age and id.
-pub(crate) const ROW_HEIGHT_REMS: f32 = 44. / 12.;
+pub const ROW_HEIGHT_REMS: f32 = 44. / 12.;
 
 /// The width one graph lane occupies, in rems: room for a line on each side of
 /// a node without the lines crowding.
@@ -55,7 +57,74 @@ const META_MIN_REMS: f32 = 8.;
 const DOT_REMS: f32 = 9. / 12.;
 
 /// A request from a row to select one comparison.
-pub(crate) type SelectHandler = Rc<dyn Fn(&ComparisonId, &mut Window, &mut App)>;
+pub type SelectHandler = Rc<dyn Fn(&ComparisonId, &mut Window, &mut App)>;
+
+/// One review's identity and context, as its header states them.
+pub struct ReviewHeader {
+    id: String,
+    title: String,
+    context: String,
+}
+
+impl ReviewHeader {
+    /// A header naming the review `id`, its `title`, and the `context` it was
+    /// opened in.
+    pub fn new(id: String, title: String, context: String) -> Self {
+        Self { id, title, context }
+    }
+}
+
+/// One selectable comparison row.
+pub struct ComparisonRow {
+    id: ComparisonId,
+    /// The row's accessible name.
+    label: String,
+    /// The row's first, prominent line.
+    title: String,
+    /// The row's second, muted line.
+    secondary: String,
+}
+
+impl ComparisonRow {
+    /// A row selecting `id`, named `label`, showing `title` over the muted
+    /// `secondary` line.
+    pub fn new(id: ComparisonId, label: String, title: String, secondary: String) -> Self {
+        Self {
+            id,
+            label,
+            title,
+            secondary,
+        }
+    }
+
+    /// The comparison this row selects.
+    pub fn id(&self) -> &ComparisonId {
+        &self.id
+    }
+}
+
+/// One review and its comparisons, in the order the source supplied them.
+pub struct ReviewSection {
+    /// A stable key for this review's elements.
+    key: String,
+    /// The review's identity and context; absent for the sample's commits,
+    /// which the history already lists one row each.
+    header: Option<ReviewHeader>,
+    rows: Vec<ComparisonRow>,
+}
+
+impl ReviewSection {
+    /// A section keyed `key` for its elements, under `header` when the review
+    /// has one, listing `rows` in order.
+    pub fn new(key: String, header: Option<ReviewHeader>, rows: Vec<ComparisonRow>) -> Self {
+        Self { key, header, rows }
+    }
+
+    /// The section's comparison rows, in display order.
+    pub fn rows(&self) -> &[ComparisonRow] {
+        &self.rows
+    }
+}
 
 /// One row's rendered identity, labels, and selection state.
 fn comparison_row(
@@ -91,14 +160,14 @@ fn comparison_row(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .child(row.title.clone()),
         )
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(row.secondary.clone()),
         )
@@ -135,7 +204,7 @@ fn review_header(key: &str, header: &ReviewHeader, cx: &App) -> AnyElement {
                 .aria_label(header.title.clone())
                 .min_w_0()
                 .truncate()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .font_medium()
                 .child(header.title.clone()),
         )
@@ -146,7 +215,7 @@ fn review_header(key: &str, header: &ReviewHeader, cx: &App) -> AnyElement {
                 .aria_label(format!("{} — {}", header.id, header.context))
                 .min_w_0()
                 .truncate()
-                .text_size(crate::theme::SMALL)
+                .text_size(proofread_theme::SMALL)
                 .text_color(theme.muted_foreground)
                 .child(format!("{} · {}", header.id, header.context)),
         )
@@ -347,7 +416,7 @@ fn graph_cell(
     let lane_width = rem * LANE_WIDTH_REMS;
     let paint = GraphPaint {
         graph: graph.clone(),
-        look: crate::theme::look(cx),
+        look: proofread_theme::look(cx),
         lane_width,
         stroke: (rem * STROKE_REMS).max(px(1.)),
         dot: rem * DOT_REMS,
@@ -530,7 +599,11 @@ fn ref_pill(
     let (fill, text_colour, icon_colour) = if solid {
         (lane, theme.background, theme.background)
     } else {
-        (lane.opacity(crate::theme::REF_TINT), theme.foreground, lane)
+        (
+            lane.opacity(proofread_theme::REF_TINT),
+            theme.foreground,
+            lane,
+        )
     };
     let symbol = |icon: IconName| {
         Icon::new(icon)
@@ -563,7 +636,7 @@ fn ref_pill(
         .px(rems(5. / 12.))
         .rounded(theme.radius)
         .bg(fill)
-        .text_size(crate::theme::SMALL)
+        .text_size(proofread_theme::SMALL)
         .text_color(text_colour)
         .when(solid, |this| this.font_semibold())
         .children(icon.map(symbol))
@@ -588,14 +661,16 @@ const PILL_MIN_REMS: f32 = 3.5;
 ///
 /// `checked_out` is the full name of the ref the checkout stands on
 /// (`refs/heads/main`, or `HEAD` when detached): its commit's node is filled,
-/// its pill is solid and its subject is heavier.
+/// its pill is solid and its subject is heavier. `now` is the moment, in Unix
+/// seconds, the commit's age is read against.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn commit_row(
+pub fn commit_row(
     entry: &HistoryEntry,
     graph: &GraphRow,
     gutter_lanes: usize,
     checked_out: Option<&str>,
     selected: bool,
+    now: i64,
     on_select: SelectHandler,
     window: &Window,
     cx: &App,
@@ -603,7 +678,7 @@ pub(crate) fn commit_row(
     let theme = cx.theme();
     let rem = window.rem_size();
     let row_height = rem * ROW_HEIGHT_REMS;
-    let lane = crate::theme::look(cx).lane(graph.node_lane());
+    let lane = proofread_theme::look(cx).lane(graph.node_lane());
     let here = entry
         .refs()
         .iter()
@@ -614,7 +689,7 @@ pub(crate) fn commit_row(
         .map(|pill| ref_pill(entry, pill, lane, theme))
         .collect();
     let id = entry.comparison_id();
-    let age = clock::relative(Clock::now(cx), entry.authored_seconds());
+    let age = proofread_clock::relative(now, entry.authored_seconds());
     let meta = format!("{} · {age}", entry.author());
     let full_date = format!("Authored {}", entry.authored_at());
     let full_id = entry.oid().to_owned();
@@ -685,7 +760,7 @@ pub(crate) fn commit_row(
                                 .flex_1()
                                 .min_w(rems(META_MIN_REMS))
                                 .truncate()
-                                .text_size(crate::theme::SMALL)
+                                .text_size(proofread_theme::SMALL)
                                 .text_color(theme.muted_foreground)
                                 .child(meta),
                         )

@@ -6604,6 +6604,7 @@ dependencies = [
  "proofread-sample",
  "proofread-text-diff",
  "proofread-theme",
+ "proofread-ui-repositories",
  "proofread-workspace-store",
  "serde",
  "serde_json",
@@ -6751,6 +6752,17 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "serde_json",
+]
+
+[[package]]
+name = "proofread-ui-repositories"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "proofread-clock",
+ "proofread-comparison",
+ "proofread-git",
+ "proofread-theme",
 ]
 
 [[package]]

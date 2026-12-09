@@ -48,6 +48,12 @@ Registered packages:
   window, the extension host or any store: a look or a clock cannot gain data
   or capabilities. `proofread-clock` links `gpui-kit` only for the `Global`
   trait and `App`.
+* `proofread-ui-repositories` - the history pane (the `UI_GIT_RULE`): the UI
+  rule, except that it draws the local Git adapter's own records
+  (`HistoryEntry`, `CommitRef`, `RefKind`) rather than a copy of them, so it
+  links `proofread-git` and through it the Git library. It must still draw
+  with `proofread-theme`, and may not reach the shell, the script runtime, the
+  window, the extension host or any store.
 * `proofread-coverage` - the pure coverage model. It names a review with
   `proofread-review-id` and takes changed files from `proofread-comparison`; it
   may not reach the review model (a coverage edit must not rebuild it, and a
@@ -136,6 +142,14 @@ UI_RULE = {
     | WINDOW_COMPOSITION
 }
 
+# A UI crate that draws the local Git adapter's records links `proofread-git`
+# (and so `git2`) instead of copying them; every other edge the UI rule forbids
+# stays forbidden, and the look still comes from `proofread-theme`.
+UI_GIT_RULE = {
+    "forbidden": UI_RULE["forbidden"] - {"git2", "libgit2*"},
+    "required": frozenset({"proofread-git", "proofread-theme"}),
+}
+
 # Workspace members deliberately without a rule: the window composition, the
 # app, and the adapters that own the heavy dependencies.
 UNGUARDED = frozenset(
@@ -207,6 +221,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     },
     "proofread-theme": UI_RULE,
     "proofread-clock": UI_RULE,
+    "proofread-ui-repositories": UI_GIT_RULE,
     "proofread-coverage": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION

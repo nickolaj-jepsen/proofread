@@ -1,0 +1,20 @@
+[package]
+name = "proofread-ui-repositories"
+description = "Proofread's history pane: the commit graph's lanes, a repository's commit rows and a review source's comparison list."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+proofread-clock = { path = "../proofread-clock" }
+proofread-comparison = { path = "../proofread-comparison" }
+# The pane draws the adapter's own history records (`HistoryEntry`, `CommitRef`,
+# `RefKind`) rather than a copy of them, so it links the local Git adapter.
+proofread-git = { path = "../proofread-git" }
+proofread-theme = { path = "../proofread-theme" }
+
+[lints]
+workspace = true

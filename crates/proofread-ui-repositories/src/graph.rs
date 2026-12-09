@@ -34,7 +34,7 @@
 /// above the node are both drawn; those and the parent lanes are every line
 /// that continues below the row.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GraphRow {
+pub struct GraphRow {
     lanes: usize,
     node_lane: usize,
     incoming: Vec<usize>,
@@ -44,17 +44,17 @@ pub(crate) struct GraphRow {
 
 impl GraphRow {
     /// How many lanes this row has to draw, left to right.
-    pub(crate) fn lanes(&self) -> usize {
+    pub fn lanes(&self) -> usize {
         self.lanes
     }
 
     /// The lane this commit's node sits in.
-    pub(crate) fn node_lane(&self) -> usize {
+    pub fn node_lane(&self) -> usize {
         self.node_lane
     }
 
     /// The lanes whose line enters the row from above.
-    pub(crate) fn incoming(&self) -> &[usize] {
+    pub fn incoming(&self) -> &[usize] {
         &self.incoming
     }
 
@@ -62,21 +62,21 @@ impl GraphRow {
     ///
     /// Includes the node's own lane when the commit continues a line that
     /// entered the row, so a straight run of commits is drawn as one line.
-    pub(crate) fn joins(&self) -> &[usize] {
+    pub fn joins(&self) -> &[usize] {
         &self.joins
     }
 
     /// The lanes this commit's parents occupy below the row, in parent order.
     ///
     /// Empty for a root commit; a merge has one entry per parent.
-    pub(crate) fn parent_lanes(&self) -> &[usize] {
+    pub fn parent_lanes(&self) -> &[usize] {
         &self.parent_lanes
     }
 }
 
 /// The lanes the graph is currently drawing, carried from row to row.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct GraphLanes {
+pub struct GraphLanes {
     /// The commit each lane is waiting for, left to right.
     lanes: Vec<Option<String>>,
     /// Whether lane 0 is held for the trunk's commit, whose row is not read
@@ -86,13 +86,13 @@ pub(crate) struct GraphLanes {
 
 impl GraphLanes {
     /// An empty graph, before any row.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// An empty graph whose leftmost lane is held for `trunk`, the commit the
     /// checkout stands on, so its line is the left edge from its row down.
-    pub(crate) fn with_trunk(trunk: &str) -> Self {
+    pub fn with_trunk(trunk: &str) -> Self {
         Self {
             lanes: vec![Some(trunk.to_owned())],
             trunk_held: true,
@@ -101,7 +101,7 @@ impl GraphLanes {
 
     /// Record the next row down: the commit `oid` and the parents its edges lead
     /// to, first parent first.
-    pub(crate) fn push(&mut self, oid: &str, parents: &[String]) -> GraphRow {
+    pub fn push(&mut self, oid: &str, parents: &[String]) -> GraphRow {
         let incoming = self.occupied();
         // The lanes that were already waiting for this commit reach its node.
         let mut joins: Vec<usize> = self
