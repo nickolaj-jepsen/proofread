@@ -3420,4 +3420,84 @@ mod tests {
         );
         assert!(state.reviews().is_none());
     }
+
+    /// The values in `value`, counted as the script runtime counts them: one for
+    /// each value at every depth.
+    fn values_in(value: &ComponentDataValue) -> usize {
+        1 + match value {
+            ComponentDataValue::Array(items) => items.iter().map(values_in).sum(),
+            ComponentDataValue::Object(fields) => {
+                fields.iter().map(|(_, value)| values_in(value)).sum()
+            }
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn a_review_set_is_read_up_to_the_runtimes_own_bound_on_one_answer_and_no_further() {
+        let (_state, request) = request();
+        // Rows of seven values (one side) and of nine (two sides), split over
+        // two comparisons, add up to exactly the bound; a files note is one
+        // more value.
+        let answer = |sevens: usize, nines: usize, note: bool| {
+            let rows: Vec<_> = (0..sevens + nines)
+                .map(|index| {
+                    let side = || later_side(None, Some(&format!("i{index}")));
+                    let original = if index < sevens { absent() } else { side() };
+                    row(&format!("f{index}.rs"), None, original, side())
+                })
+                .collect();
+            let (first, second) = rows.split_at(rows.len() / 2);
+            let ComponentDataValue::Object(mut second) =
+                with_later(comparison("b", second.to_vec()))
+            else {
+                unreachable!("a comparison is an object")
+            };
+            if note {
+                second.push((
+                    "files_note".to_owned(),
+                    string("Some files are not listed."),
+                ));
+            }
+            result(
+                &request,
+                vec![review(
+                    "octo/proofread#12",
+                    vec![
+                        with_later(comparison("a", first.to_vec())),
+                        ComponentDataValue::Object(second),
+                    ],
+                )],
+            )
+        };
+        let bound = proofread_forge_protocol::MAX_VALUES;
+        let room = bound - values_in(&answer(0, 0, false));
+        let nines = (0..=room / 9)
+            .find(|nines| (room - 9 * nines).is_multiple_of(7))
+            .expect("sevens and nines make up the room");
+        let sevens = (room - 9 * nines) / 7;
+        assert!(
+            sevens + nines <= 2 * MAX_FILES,
+            "both comparisons hold their rows"
+        );
+
+        let full = answer(sevens, nines, false);
+        assert_eq!(values_in(&full), bound);
+        match translate_answer(&full, &request, &[]) {
+            Ok(Answer::Reviews(set)) => assert_eq!(
+                set.reviews()[0]
+                    .comparisons()
+                    .iter()
+                    .map(|comparison| comparison.files().len())
+                    .sum::<usize>(),
+                sevens + nines
+            ),
+            other => panic!("an answer at the bound is read: {other:?}"),
+        }
+
+        let past = answer(sevens, nines, true);
+        assert_eq!(values_in(&past), bound + 1);
+        let error = translate_answer(&past, &request, &[]).expect_err("one value too many");
+        assert!(error.contains("4096 values"), "{error}");
+    }
 }
