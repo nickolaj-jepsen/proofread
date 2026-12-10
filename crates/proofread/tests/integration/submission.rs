@@ -1990,6 +1990,33 @@ fn close_history(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     close_dialog(cx, handle);
 }
 
+#[gpui_kit::test]
+fn a_history_with_no_attempts_says_nothing_was_sent_yet(cx: &mut TestAppContext) {
+    let Reviewer {
+        handle,
+        github: _github,
+        environment: _environment,
+    } = reviewer(cx, GitHub::serving([pull_request()]), None);
+    open_history(cx, handle);
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-finish-history-heading").as_deref(),
+            Some("Publication history \u{b7} 0")
+        );
+        assert_eq!(
+            label_of(window, "proofread-finish-history-empty").as_deref(),
+            Some("Nothing was sent from this review yet.")
+        );
+        assert!(
+            window
+                .try_find("proofread-finish-history-problem")
+                .is_none(),
+            "the empty history is not a problem"
+        );
+    })
+    .unwrap();
+}
+
 /// Two findings; the first goes to GitHub with the verdict Approve.
 fn first_of_two_sent(cx: &mut TestAppContext, github: GitHub) -> Reviewer {
     let reviewer = reviewer(cx, github, None);
