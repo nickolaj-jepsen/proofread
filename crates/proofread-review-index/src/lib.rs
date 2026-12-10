@@ -18,7 +18,6 @@
 //! and revisions they name. What a review is called on screen stays with the
 //! window.
 
-use std::io::Read as _;
 use std::path::PathBuf;
 
 use proofread_atomic_file::{read_bounded, replace_atomically};
@@ -230,23 +229,15 @@ impl ReviewIndex {
 }
 
 fn read_seen(path: &std::path::Path) -> Option<(Seen, i64)> {
-    const MAX_FOUND_BYTES: u64 = 8 * 1024 * 1024;
-    let file = std::fs::File::open(path).ok()?;
-    let touched = file
-        .metadata()
+    const MAX_FOUND_BYTES: usize = 8 * 1024 * 1024;
+    let touched = std::fs::metadata(path)
         .ok()?
         .modified()
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|age| i64::try_from(age.as_secs()).ok())?;
-    let mut text = String::new();
-    file.take(MAX_FOUND_BYTES + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    if text.len() as u64 > MAX_FOUND_BYTES {
-        return None;
-    }
+    let text = read_bounded(path, MAX_FOUND_BYTES)?;
     Some((serde_json::from_str(&text).ok()?, touched))
 }
 
