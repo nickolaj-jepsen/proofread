@@ -19,16 +19,17 @@
 //! # Where the token lives
 //!
 //! One file per provider under `<data home>/accounts/`, named after the
-//! provider id (`<id>.token`). The file is two lines: the origin the token is
-//! bound to, then the token. A file from before the origin was recorded holds
-//! only the token; it is not sent anywhere, and the reviewer connects again.
-//! The file is created readable and writable by the current user only (mode
-//! `0600` on Unix; Windows keeps it in the user's own profile directory,
-//! protected by that directory's access rules). It is plain text on disk: this
-//! is a deliberate, documented stand-in for the operating system's credential
-//! store, which a later change can replace behind this one type without
-//! touching a provider. The token is never written to the workspace state file
-//! or to a log, and `Secret` prints as redacted.
+//! provider id (`<id>.token`), which may hold only characters a file name keeps
+//! as they are, so two providers never share a file. The file is two lines:
+//! the origin the token is bound to, then the token. A file from before the
+//! origin was recorded holds only the token; it is not sent anywhere, and the
+//! reviewer connects again. The file is created readable and writable by the
+//! current user only (mode `0600` on Unix; Windows keeps it in the user's own
+//! profile directory, protected by that directory's access rules). It is plain
+//! text on disk: this is a deliberate, documented stand-in for the operating
+//! system's credential store, which a later change can replace behind this one
+//! type without touching a provider. The token is never written to the
+//! workspace state file or to a log, and `Secret` prints as redacted.
 
 use std::fmt;
 use std::fs;
@@ -41,6 +42,9 @@ and Proofread will not store an access token anywhere else.";
 
 /// The longest access token the host accepts.
 const MAX_TOKEN_LEN: usize = 512;
+
+/// The longest provider id that names an account file.
+const MAX_PROVIDER_LEN: usize = 64;
 
 /// An access token. It cannot be printed by accident.
 #[derive(Clone)]
@@ -81,6 +85,19 @@ fn token_origin(base: &str) -> Option<String> {
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
+/// Whether `provider` names its own account file: the name is kept exactly as
+/// it is, so two ids can never share a file.
+fn names_a_file(provider: &str) -> bool {
+    provider.len() <= MAX_PROVIDER_LEN
+        && provider
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && provider
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
 /// The accounts the reviewer connected, keyed by provider id and bound to the
 /// origin each was connected for.
 #[derive(Clone, Debug)]
@@ -104,17 +121,10 @@ impl AccountStore {
     }
 
     fn file(&self, provider: &str) -> Option<PathBuf> {
-        let name: String = provider
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                    ch
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        Some(self.directory.as_ref()?.join(format!("{name}.token")))
+        if !names_a_file(provider) {
+            return None;
+        }
+        Some(self.directory.as_ref()?.join(format!("{provider}.token")))
     }
 
     /// The connected account's token, when there is one and it was connected
@@ -158,8 +168,13 @@ impl AccountStore {
                     .to_owned(),
             );
         };
-        let (Some(directory), Some(file)) = (&self.directory, self.file(provider)) else {
+        let Some(directory) = &self.directory else {
             return Err(NO_DIRECTORY.to_owned());
+        };
+        let Some(file) = self.file(provider) else {
+            return Err(
+                "The account cannot be kept: this provider's id cannot name an account.".to_owned(),
+            );
         };
         fs::create_dir_all(directory)
             .and_then(|()| write_private(&file, &format!("{origin}\n{token}\n")))
@@ -364,5 +379,16 @@ mod tests {
         .unwrap();
         assert!(store.token("github", "http://api.example.test").is_none());
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn ids_that_a_file_name_would_change_have_no_account() {
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        for id in ["git:hub", "git@hub", "git/hub", "../github", ".hidden", ""] {
+            assert!(store.connect(id, BASE, "ghp_example").is_err(), "{id}");
+            assert!(!store.is_connected(id, BASE), "{id}");
+        }
+        assert!(!directory.exists(), "nothing was kept for them");
     }
 }
