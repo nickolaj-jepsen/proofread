@@ -385,6 +385,26 @@ fn since_request(since: &Since, branch: &Branch, mode: BranchComparisonMode) -> 
     }))
 }
 
+/// Whether `url` is the address of pull request `number` of `repository`
+/// (`https://host/owner/name`): under the repository's own address, with no
+/// query, fragment, credential or `..`, and ending in the number.
+fn pull_is_in(url: &str, repository: &str, number: u64) -> bool {
+    let repository = repository.trim_end_matches('/').to_ascii_lowercase();
+    let Some(rest) = url
+        .to_ascii_lowercase()
+        .strip_prefix(&format!("{repository}/"))
+        .map(str::to_owned)
+    else {
+        return false;
+    };
+    let segments: Vec<&str> = rest.split('/').collect();
+    !rest.contains(['?', '#', '@', '\\'])
+        && segments
+            .iter()
+            .all(|segment| !segment.is_empty() && *segment != "." && *segment != "..")
+        && segments.last() == Some(&number.to_string().as_str())
+}
+
 /// What the menu says while the forge is asked for the pull request.
 const LOOKING_FOR_PULL: &str = "Looking for a pull request…";
 
@@ -839,8 +859,12 @@ impl Proofread {
         };
         let answer = match read.state() {
             ForgeBranchPull::Loading => return PullLook::Looking,
+            // A pull request is opened by its address, through whichever
+            // provider opens that host: one that is not this repository's own
+            // pull request `#number` is not offered.
             ForgeBranchPull::Loaded(found) => found
                 .pull()
+                .filter(|pull| pull_is_in(pull.url(), &key.1, pull.number()))
                 .map(|pull| {
                     PullLook::Found(PullFound {
                         number: pull.number(),
@@ -973,6 +997,35 @@ impl Proofread {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_repositorys_own_pull_request_is_offered() {
+        let repository = "https://github.com/octo/proofread";
+        assert!(pull_is_in(
+            "https://github.com/octo/proofread/pull/12",
+            repository,
+            12
+        ));
+        assert!(pull_is_in(
+            "https://GitHub.com/Octo/Proofread/pull/12",
+            repository,
+            12
+        ));
+        for (url, number) in [
+            ("https://github.com/octo/proofread/pull/13", 12),
+            ("https://github.com/octo/elsewhere/pull/12", 12),
+            ("https://evil.example/octo/proofread/pull/12", 12),
+            ("https://github.com/octo/proofread.evil/pull/12", 12),
+            ("http://github.com/octo/proofread/pull/12", 12),
+            ("https://github.com/octo/proofread/../elsewhere/pull/12", 12),
+            ("https://github.com/octo/proofread/pull/12?next=1", 12),
+            ("https://github.com/octo/proofread/pull/12#12", 12),
+            ("https://github.com/octo/proofread//12", 12),
+            ("https://github.com/octo/proofread", 12),
+        ] {
+            assert!(!pull_is_in(url, repository, number), "{url}");
+        }
+    }
 
     fn branch(name: &str, local: bool) -> Branch {
         Branch {
