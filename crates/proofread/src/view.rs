@@ -972,6 +972,11 @@ impl Proofread {
     /// from the open repository, so a refused path, an abandoned open, or a
     /// rejected worktree never reaches the store.
     fn note_committed_context(&mut self, cx: &mut Context<Self>) {
+        // A remote repository has no saved identity yet: its bare path would
+        // reopen as a local one.
+        if self.local.read(cx).host().is_remote() {
+            return;
+        }
         let Some(summary) = self.local.read(cx).summary() else {
             return;
         };
@@ -1013,12 +1018,15 @@ impl Proofread {
                 )
             })
             .collect();
-        let active = local.summary().map(|summary| {
-            SavedWorktree::new(
-                summary.id().as_str().to_owned(),
-                summary.path().to_path_buf(),
-            )
-        });
+        let active = local
+            .summary()
+            .filter(|_| !local.host().is_remote())
+            .map(|summary| {
+                SavedWorktree::new(
+                    summary.id().as_str().to_owned(),
+                    summary.path().to_path_buf(),
+                )
+            });
         SavedWorkspace::new(recents, active, self.saved_history_width_rem)
             .with_sidebar(self.sidebar.saved_width_rem, self.sidebar.collapsed)
             .with_reading(

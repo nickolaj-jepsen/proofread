@@ -1318,7 +1318,13 @@ impl LocalGit {
     }
 
     /// Record the repository a user can return to.
+    ///
+    /// A repository on another host is not recorded: its path alone would
+    /// reopen as a local one, and it has no identity of its own yet.
     fn remember_repository(&mut self) {
+        if self.host.is_remote() {
+            return;
+        }
         let Some(summary) = self.summary() else {
             return;
         };
