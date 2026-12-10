@@ -303,17 +303,16 @@ A review is one `POST /repos/{owner}/{repo}/pulls/{n}/reviews` with `commit_id` 
 
 ## Verify
 
-Run the same commands as CI from the checkout (or just the recipes if already in the shell):
+Everyday commands are `just` recipes; run them from the checkout through the pinned shell (`nix develop -c just <recipe>`), or directly inside `nix develop`. `just --list` shows them all.
 
 ```sh
-nix develop -c just check  # Formatting, Clippy (all targets) and the crate-boundary guard
-nix develop -c just test   # workspace tests
+nix develop -c just t proofread-theme       # one crate's tests (nextest, then its doctests); add a filter to narrow
+nix develop -c just ui-test navigation      # one module of the `proofread` integration target
+nix develop -c just check                   # Formatting, Clippy (all targets) and the crate-boundary guard
+nix develop -c just test                    # workspace tests
+nix develop -c just gate                    # check, then test, one gate at a time on this machine: the full verification before handing work back
 ```
 
-For a shorter edit loop, select the relevant crate and tests. The `proofread` crate's integration tests are one Cargo target, `integration`, with a module per area; for example:
-
-```sh
-nix develop -c cargo test --locked -p proofread --test integration navigation::
-```
+CI runs `just check` and `just test`. The `proofread` crate's integration tests are one Cargo target, `integration`, with a module per area; `just ui-test` runs one module of it with nextest. A recipe that finds the build directory large warns, and `just prune` cleans the workspace's own crates while keeping the compiled dependencies.
 
 Before a release, run `nix build` to build the wrapped desktop package. The GitHub Actions workflow also runs this on `v*` tags and manual dispatch. See [AGENTS.md](AGENTS.md) for the change-to-test map.

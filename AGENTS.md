@@ -1,6 +1,6 @@
 # Working in Proofread
 
-Use the pinned development shell. [README.md](README.md) is the source for setup, launch, and full verification commands. For focused checks inside the shell, run `cargo test --locked -p <crate>`; add `--test <target>` to select a file from that crate's `tests/` directory. `proofread`'s integration tests are one target, `integration`, with one module per area in `crates/proofread/tests/integration/`: run an area with `cargo test --locked -p proofread --test integration <module>::` (one binary links far faster than one per file; add a new area as a module there, not as a new file in `tests/`).
+Use the pinned development shell (`nix develop`). [README.md](README.md) is the source for setup and launch; the everyday commands are `just` recipes (`just --list`). `just t <crate> [filter]` tests one crate; `just ui-test <module>` runs one module of `proofread`'s integration tests, which are one target, `integration`, with one module per area in `crates/proofread/tests/integration/` (one binary links far faster than one per file; add a new area as a module there, not as a new file in `tests/`). `just check` formats, lints and holds the crate boundaries; `just test` runs the workspace tests. Run `just gate` (check, then test, one at a time on this machine) before handing work back. When a recipe warns that the build directory is large, `just prune` cleans the workspace's own crates and keeps the compiled dependencies.
 
 | If you change… | Start verification here |
 | --- | --- |
