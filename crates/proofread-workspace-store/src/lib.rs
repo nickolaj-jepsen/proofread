@@ -548,6 +548,21 @@ pub struct SavedUpdate {
     pub notes: Vec<String>,
 }
 
+/// A branch review narrowed to what is new since the reviewer last read it:
+/// the head that was read, and whether the narrower comparison is the one shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSince {
+    /// The full id of the head the reviewer last read.
+    pub from: String,
+    /// How many commits the branch gained since.
+    pub commits: usize,
+    /// Whether that head is no longer part of the branch, so the two are
+    /// compared tip to tip.
+    pub rewritten: bool,
+    /// Whether the review shows only what is new.
+    pub shown: bool,
+}
+
 /// The most changed paths, and the longest path or note, one update keeps.
 const MAX_UPDATE_PATHS: usize = 50;
 const MAX_UPDATE_TEXT: usize = 512;
@@ -587,6 +602,8 @@ pub struct SavedReview {
     update: Option<SavedUpdate>,
     /// The token of the list column's open tab.
     tab: Option<String>,
+    /// What is new since the last read, for a branch review that offers it.
+    since: Option<SavedSince>,
 }
 
 impl SavedReview {
@@ -638,6 +655,7 @@ impl SavedReview {
             place,
             update: None,
             tab: None,
+            since: None,
         })
     }
 
@@ -645,6 +663,17 @@ impl SavedReview {
     pub fn with_tab(mut self, tab: Option<&str>) -> Self {
         self.tab = tab.filter(|tab| bounded(tab)).map(str::to_owned);
         self
+    }
+
+    /// The same review narrowed, or offering to narrow, to what is new.
+    pub fn with_since(mut self, since: Option<SavedSince>) -> Self {
+        self.since = since.filter(|since| bounded(&since.from));
+        self
+    }
+
+    /// What is new since the last read, when the review offers it.
+    pub fn since(&self) -> Option<&SavedSince> {
+        self.since.as_ref()
     }
 
     /// The token of the tab that was open, when one was kept.
@@ -704,6 +733,22 @@ pub struct ReviewField {
     /// know opens the first tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tab: Option<String>,
+    /// What is new since the last read. Optional, so the version stays: a
+    /// build that does not know it refuses the file (`deny_unknown_fields`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<SinceField>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SinceField {
+    from: String,
+    #[serde(default)]
+    commits: usize,
+    #[serde(default)]
+    rewritten: bool,
+    #[serde(default)]
+    shown: bool,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -1014,6 +1059,12 @@ impl ReviewField {
                 notes: update.notes.clone(),
             }),
             tab: review.tab.clone(),
+            since: review.since.as_ref().map(|since| SinceField {
+                from: since.from.clone(),
+                commits: since.commits,
+                rewritten: since.rewritten,
+                shown: since.shown,
+            }),
         }
     }
 
@@ -1082,7 +1133,13 @@ impl ReviewField {
         Some(
             SavedReview::new(subject, place)?
                 .with_update(update)
-                .with_tab(self.tab.as_deref()),
+                .with_tab(self.tab.as_deref())
+                .with_since(self.since.map(|since| SavedSince {
+                    from: since.from,
+                    commits: since.commits,
+                    rewritten: since.rewritten,
+                    shown: since.shown,
+                })),
         )
     }
 }
