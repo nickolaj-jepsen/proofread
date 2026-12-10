@@ -144,16 +144,95 @@ pub fn pin_revision(path: impl AsRef<Path>, revision: &str) -> Result<PinnedRevi
     Ok(PinnedRevision::new(revision, commit.id().to_string()))
 }
 
-/// Whether `commit` is `tip` or reachable from it: whether the branch at `tip`
-/// holds the commit. A name or id that does not resolve holds nothing.
-pub fn is_reachable_from(path: impl AsRef<Path>, commit: &str, tip: &str) -> bool {
-    let Ok(repository) = open_repository(path.as_ref()) else {
-        return false;
+/// Which branches hold one commit, and what the menu of reviews started from
+/// it needs to know about each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitHolding {
+    first_parent: Option<String>,
+    on_default: bool,
+    holders: Vec<BranchHolding>,
+}
+
+/// One branch that holds a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchHolding {
+    name: String,
+    merge_base: Option<String>,
+}
+
+impl CommitHolding {
+    /// The full id of the commit's first parent, when it has one.
+    pub fn first_parent(&self) -> Option<&str> {
+        self.first_parent.as_deref()
+    }
+
+    /// Whether the default branch holds the commit too.
+    pub fn on_default(&self) -> bool {
+        self.on_default
+    }
+
+    /// The branches that hold the commit, in the order they were given.
+    pub fn holders(&self) -> &[BranchHolding] {
+        &self.holders
+    }
+}
+
+impl BranchHolding {
+    /// The full reference name of the branch.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The full id of the commit the branch and the default branch forked
+    /// from, when they share history and this is not the default branch.
+    pub fn merge_base(&self) -> Option<&str> {
+        self.merge_base.as_deref()
+    }
+}
+
+/// Find which of `branches` hold `commit`: its tip is the commit or has it in
+/// its history. Reads the commit graph, so it belongs on a background thread.
+///
+/// For each holder other than `default` this also finds where it forked from
+/// `default`, which is the base of a review of the branch up to the commit.
+pub fn read_commit_holding(
+    path: impl AsRef<Path>,
+    commit: &str,
+    branches: &[crate::RefTip],
+    default: Option<&crate::RefTip>,
+) -> Result<CommitHolding, Problem> {
+    let repository = open_repository(path.as_ref())?;
+    let id = git2::Oid::from_str(commit)
+        .map_err(|error| Problem::new(format!("`{commit}` is not a commit id: {error}")))?;
+    let first_parent = repository
+        .find_commit(id)
+        .map_err(|error| Problem::new(format!("`{commit}` is not a commit here: {error}")))?
+        .parent_ids()
+        .next()
+        .map(|parent| parent.to_string());
+    let holds = |tip: &str| {
+        git2::Oid::from_str(tip)
+            .is_ok_and(|tip| tip == id || repository.graph_descendant_of(tip, id).unwrap_or(false))
     };
-    let (Ok(commit), Ok(tip)) = (git2::Oid::from_str(commit), git2::Oid::from_str(tip)) else {
-        return false;
-    };
-    commit == tip || repository.graph_descendant_of(tip, commit).unwrap_or(false)
+    let default_oid = default.and_then(|tip| git2::Oid::from_str(tip.oid()).ok());
+    let holders = branches
+        .iter()
+        .filter(|branch| holds(branch.oid()))
+        .map(|branch| BranchHolding {
+            name: branch.name().to_owned(),
+            merge_base: default
+                .filter(|default| default.name() != branch.name())
+                .and(default_oid)
+                .zip(git2::Oid::from_str(branch.oid()).ok())
+                .and_then(|(default, tip)| repository.merge_base(default, tip).ok())
+                .map(|base| base.to_string()),
+        })
+        .collect();
+    Ok(CommitHolding {
+        first_parent,
+        on_default: default.is_some_and(|default| holds(default.oid())),
+        holders,
+    })
 }
 
 /// What became of one pinned side of a branch review since it was pinned.

@@ -1642,7 +1642,13 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     );
 
     // Review ▾ → This commit alone: its first parent to it, both pinned by id.
-    open_review_menu(cx, handle);
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.topic_tip,
+        "Propose the feature",
+        "proofread-review-preset/to-tip",
+    );
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             label_of(window, "proofread-review-preset/commit").as_deref(),
@@ -1673,11 +1679,11 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
             Some(format!("Target {} · {}", short(&fixture.root), short(&fixture.root)).as_str()),
             "the base is its first parent, pinned by its full id and shown shortened"
         );
-        // `topic` is not checked out, so the commit was chosen on no branch.
+        // Only `topic` holds the commit, so it was chosen on that branch.
         assert_eq!(
             label_of(window, "proofread-branch-title"),
-            Some(short(&fixture.topic_tip)),
-            "a commit on no checked-out branch is named by its short id"
+            Some(format!("{} on topic", short(&fixture.topic_tip))),
+            "a commit is named on the one branch that holds it"
         );
         let detail = label_of(window, "proofread-review-detail").expect("the detail line");
         assert!(
@@ -1710,7 +1716,7 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     let rows = picker_started_rows(cx, handle);
     assert!(
         rows.iter().any(|row| row.contains(&format!(
-            "{} · Drafting · Propose the feature · Ada Lovelace · ",
+            "{} on topic · Drafting · Propose the feature · Ada Lovelace · ",
             short(&fixture.topic_tip)
         ))),
         "{rows:?}"
@@ -1725,8 +1731,13 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     settle_until(cx, handle, |window, _| {
         window.try_find("proofread-branch-review").is_none()
     });
-    click_commit(cx, handle, &fixture.topic_tip, "Propose the feature");
-    open_review_menu(cx, handle);
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.topic_tip,
+        "Propose the feature",
+        "proofread-review-preset/to-tip",
+    );
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-review-preset/commit", cx);
     })
@@ -1768,7 +1779,13 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
         &fixture.main_tip,
         "Land unrelated work",
     );
-    open_review_menu(&mut restarted, handle);
+    open_menu_listing(
+        &mut restarted,
+        handle,
+        &fixture.main_tip,
+        "Land unrelated work",
+        "proofread-review-preset/to-tip",
+    );
     restarted
         .update_window(handle, |_, window, cx| {
             window.click("proofread-review-preset/commit", cx);
@@ -1783,4 +1800,370 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     settle_until(&mut again, handle, |window, _| {
         label_of(window, "proofread-branch-title").as_deref() == Some(title.as_str())
     });
+}
+
+// ---------------------------------------------------------------------------
+// The Review menu's branch items
+// ---------------------------------------------------------------------------
+
+/// A repository whose commits sit on different branches.
+///
+/// ```text
+/// root --- main-tip              (main, checked out)
+///      \-- t1 --- t2             (topic)
+///      |     \-- o1             (other)
+///      \-- x1                   (origin/x, remote-tracking only)
+/// ```
+struct Branched {
+    dir: TempDir,
+    repository: git2::Repository,
+    root: git2::Oid,
+    main_tip: git2::Oid,
+    t1: git2::Oid,
+    t2: git2::Oid,
+    o1: git2::Oid,
+    x1: git2::Oid,
+}
+
+fn branched() -> Branched {
+    let dir = TempDir::new().expect("a temporary directory");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main");
+    let repository = git2::Repository::init_opts(dir.path(), &options).expect("a new repository");
+    let mut when = 1_709_543_520;
+    let mut commit = |reference: &str, parent: Option<git2::Oid>, file: &str, subject: &str| {
+        when += 600;
+        let signature =
+            git2::Signature::new("Ada Lovelace", "ada@example.com", &git2::Time::new(when, 0))
+                .expect("a signature");
+        let mut builder = repository.treebuilder(None).expect("a tree builder");
+        let blob = repository.blob(subject.as_bytes()).expect("a blob");
+        builder.insert(file, blob, 0o100644).expect("an entry");
+        let tree = repository
+            .find_tree(builder.write().expect("a tree"))
+            .expect("the tree");
+        let parent = parent.map(|oid| repository.find_commit(oid).expect("a parent"));
+        repository
+            .commit(
+                Some(reference),
+                &signature,
+                &signature,
+                subject,
+                &tree,
+                &parent.iter().collect::<Vec<_>>(),
+            )
+            .expect("a commit")
+    };
+    let root = commit("refs/heads/main", None, "base.txt", "Open the workspace");
+    let t1 = commit("refs/heads/topic", Some(root), "t1.txt", "Topic one");
+    let t2 = commit("refs/heads/topic", Some(t1), "t2.txt", "Topic two");
+    let o1 = commit("refs/heads/other", Some(t1), "o1.txt", "Other one");
+    let x1 = commit("refs/remotes/origin/x", Some(root), "x1.txt", "Remote only");
+    let main_tip = commit("refs/heads/main", Some(root), "m.txt", "Main moves on");
+    Branched {
+        dir,
+        repository,
+        root,
+        main_tip,
+        t1,
+        t2,
+        o1,
+        x1,
+    }
+}
+
+fn open_branched(cx: &mut TestAppContext, fixture: &Branched) -> AnyWindowHandle {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.dir.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() >= 5
+    });
+    handle
+}
+
+/// Show `oid` and open its Review menu once the menu lists `expected`, which
+/// the branches that hold the commit add when they are known.
+fn open_menu_listing(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    oid: &git2::Oid,
+    subject: &str,
+    expected: &str,
+) {
+    click_commit(cx, handle, oid, subject);
+    for _ in 0..200 {
+        open_review_menu(cx, handle);
+        let wanted = expected.to_owned();
+        let listed = cx
+            .update_window(handle, |_, window, _| window.try_find(wanted).is_some())
+            .expect("look at the menu");
+        if listed {
+            return;
+        }
+        press_key(cx, handle, "escape");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the Review menu never listed {expected}");
+}
+
+fn menu_ids(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(handle, |_, window, _| {
+        window
+            .elements()
+            .iter()
+            .filter_map(|element| match element.path().last() {
+                Some(gpui_kit::ElementId::Name(name))
+                    if name.starts_with("proofread-review-preset/") =>
+                {
+                    Some(name.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    })
+    .expect("list the menu")
+}
+
+fn choose_and_expect(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    item: &str,
+    title: &str,
+    target: &str,
+    feature: &str,
+) {
+    let item = item.to_owned();
+    cx.update_window(handle, |_, window, cx| window.click(item, cx))
+        .expect("choose the item");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-branch-title").as_deref() == Some(title)
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-branch-target").as_deref(),
+            Some(target)
+        );
+        assert_eq!(
+            label_of(window, "proofread-branch-feature").as_deref(),
+            Some(feature)
+        );
+    })
+    .expect("the review's sides");
+}
+
+fn back_to_repository(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-titlebar-repository", cx);
+    })
+    .expect("go back to the repository by its name");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn each_branch_preset_opens_its_base_and_head_pinned_as_the_menu_says(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let handle = open_branched(cx, &fixture);
+
+    // `t2` is held by `topic` alone, which the checkout is not on.
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t2,
+        "Topic two",
+        "proofread-review-preset/up-to-here",
+    );
+    assert_eq!(
+        menu_ids(cx, handle),
+        [
+            "proofread-review-preset/commit",
+            "proofread-review-preset/to-tip",
+            "proofread-review-preset/up-to-here",
+            "proofread-review-preset/branch",
+        ],
+        "one branch, so no section names a branch"
+    );
+    // A branch tip is pinned by the branch's name, a commit by its id.
+    choose_and_expect(
+        cx,
+        handle,
+        "proofread-review-preset/to-tip",
+        &format!("{}..tip on topic", short(&fixture.t1)),
+        &format!("Target {} · {}", short(&fixture.t1), short(&fixture.t1)),
+        &format!("Feature topic · {}", short(&fixture.t2)),
+    );
+    back_to_repository(cx, handle);
+
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t2,
+        "Topic two",
+        "proofread-review-preset/up-to-here",
+    );
+    // From where `topic` forked from `main`, up to the commit.
+    choose_and_expect(
+        cx,
+        handle,
+        "proofread-review-preset/up-to-here",
+        &format!("up to {} on topic", short(&fixture.t2)),
+        &format!("Target {} · {}", short(&fixture.root), short(&fixture.root)),
+        &format!("Feature {} · {}", short(&fixture.t2), short(&fixture.t2)),
+    );
+    back_to_repository(cx, handle);
+
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t2,
+        "Topic two",
+        "proofread-review-preset/up-to-here",
+    );
+    // The whole branch is the review the picker's "Other branches" row opens.
+    choose_and_expect(
+        cx,
+        handle,
+        "proofread-review-preset/branch",
+        "topic into main",
+        &format!("Target main · {}", short(&fixture.main_tip)),
+        &format!("Feature topic · {}", short(&fixture.t2)),
+    );
+}
+
+#[gpui_kit::test]
+fn a_commit_on_the_default_branch_gets_only_the_commit_and_the_tip(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let handle = open_branched(cx, &fixture);
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.main_tip,
+        "Main moves on",
+        "proofread-review-preset/to-tip",
+    );
+    assert_eq!(
+        menu_ids(cx, handle),
+        [
+            "proofread-review-preset/commit",
+            "proofread-review-preset/to-tip"
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_commit_only_a_remote_tracking_branch_holds_uses_that_branch(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let handle = open_branched(cx, &fixture);
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.x1,
+        "Remote only",
+        "proofread-review-preset/to-tip",
+    );
+    choose_and_expect(
+        cx,
+        handle,
+        "proofread-review-preset/to-tip",
+        &format!("{}..tip on origin/x", short(&fixture.root)),
+        &format!("Target {} · {}", short(&fixture.root), short(&fixture.root)),
+        &format!("Feature origin/x · {}", short(&fixture.x1)),
+    );
+}
+
+#[gpui_kit::test]
+fn a_commit_on_two_branches_gets_a_section_for_each(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let handle = open_branched(cx, &fixture);
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t1,
+        "Topic one",
+        "proofread-review-preset/to-tip/topic",
+    );
+    let ids = menu_ids(cx, handle);
+    for branch in ["topic", "other"] {
+        for kind in ["to-tip", "up-to-here", "branch"] {
+            let id = format!("proofread-review-preset/{kind}/{branch}");
+            assert!(ids.contains(&id), "{id} in {ids:?}");
+        }
+    }
+    assert!(ids.contains(&"proofread-review-preset/commit".to_owned()));
+    // Each section's items start with its own branch.
+    choose_and_expect(
+        cx,
+        handle,
+        "proofread-review-preset/to-tip/other",
+        &format!("{}..tip on other", short(&fixture.root)),
+        &format!("Target {} · {}", short(&fixture.root), short(&fixture.root)),
+        &format!("Feature other · {}", short(&fixture.o1)),
+    );
+}
+
+#[gpui_kit::test]
+fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let handle = open_branched(cx, &fixture);
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t2,
+        "Topic two",
+        "proofread-review-preset/to-tip",
+    );
+    choose_and_expect(
+        cx,
+        handle,
+        "proofread-review-preset/to-tip",
+        &format!("{}..tip on topic", short(&fixture.t1)),
+        &format!("Target {} · {}", short(&fixture.t1), short(&fixture.t1)),
+        &format!("Feature topic · {}", short(&fixture.t2)),
+    );
+    let t3 = {
+        let repository = &fixture.repository;
+        let signature = git2::Signature::new(
+            "Grace",
+            "grace@example.com",
+            &git2::Time::new(1_709_560_000, 0),
+        )
+        .expect("a signature");
+        let tree = repository.find_commit(fixture.t2).unwrap().tree().unwrap();
+        let parent = repository.find_commit(fixture.t2).unwrap();
+        repository
+            .commit(
+                Some("refs/heads/topic"),
+                &signature,
+                &signature,
+                "Topic three",
+                &tree,
+                &[&parent],
+            )
+            .expect("a commit")
+    };
+    tick(cx, handle);
+    settle_until(cx, handle, |window, _| notice(window).is_some());
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-revision-update", cx);
+    })
+    .expect("update the review");
+    settle_until(cx, handle, |window, _| {
+        notice(window).is_none()
+            && label_of(window, "proofread-branch-feature")
+                .is_some_and(|label| label == format!("Feature topic · {}", short(&t3)))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-branch-target").as_deref(),
+            Some(format!("Target {} · {}", short(&fixture.t1), short(&fixture.t1)).as_str()),
+            "the base is a commit and stays"
+        );
+    })
+    .expect("the base stayed");
+    let _ = (fixture.root, fixture.main_tip);
 }

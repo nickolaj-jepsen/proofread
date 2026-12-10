@@ -481,6 +481,8 @@ pub struct Proofread {
     /// ref the moment the repository opened. Only ref-tip navigation sets this,
     /// and any ordinary commit selection clears it.
     inspected_ref: Option<RefTip>,
+    /// Which branches hold the commit the Review menu is for.
+    holding: Option<review_menu::HoldingRead>,
     /// A ref tip the user asked for whose row has not been read yet. Further
     /// pages are read until it arrives, so navigating to a cached ref never
     /// selects a different commit instead.
@@ -823,6 +825,7 @@ impl Proofread {
             name_filter: NameFilter::new(window, cx),
             files_revealed: std::cell::Cell::new(None),
             inspected_ref: None,
+            holding: None,
             pending_ref_tip: None,
             sidebar_reveal: None,
             pending_head_reveal: false,
@@ -1537,6 +1540,19 @@ impl Proofread {
 
     /// React to the local capability: an opened repository, a page, or a commit.
     fn on_local_event(&mut self, event: LocalGitEvent, cx: &mut Context<Self>) {
+        self.handle_local_event(event, cx);
+        // Whatever changed, the commit on screen is the one the Review menu is
+        // for: find out which branches hold it, off the window's thread.
+        let shown = self
+            .local_description
+            .as_ref()
+            .map(|description| description.metadata().id().to_owned());
+        if let Some(commit) = shown {
+            self.prepare_review_menu(&commit, cx);
+        }
+    }
+
+    fn handle_local_event(&mut self, event: LocalGitEvent, cx: &mut Context<Self>) {
         // An update's own read is applied or failed as one step; it is never
         // the review's own read.
         if self.on_update_read(&event, cx) {
@@ -5243,8 +5259,9 @@ impl Proofread {
                 let totals = self.detail.read(cx).change_totals();
                 let copied = self.copied_commit.as_deref() == Some(description.metadata().id());
                 let continues = self.continuing_review(cx).is_some();
+                let commit = description.metadata().id();
                 let review = review_menu::review_menu_button(
-                    review_menu::commit_presets(description),
+                    review_menu::review_items(&self.review_menu_state(commit, cx), None),
                     cx.entity(),
                 );
                 render_commit_metadata(

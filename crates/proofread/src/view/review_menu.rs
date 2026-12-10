@@ -1,60 +1,276 @@
-//! The commit header's **Review** menu: the reviews a commit can start.
+//! The **Review** menu: the reviews a commit can start.
 //!
 //! Showing a commit is only looking at it; a review starts here and nowhere
 //! else in the history, so browsing creates no reviews. Every item is a branch
 //! review, two pinned revisions and a mode, so a review started from a commit
 //! takes findings, marks and the handoff like any other and is reopened after a
-//! restart. A side chosen as a commit is pinned by its full id, which always
-//! resolves to the same commit, never by a short one that can grow ambiguous.
+//! restart. A side chosen as a branch tip is pinned by the branch's name, so
+//! **Update review** follows the branch; a side chosen as a commit is pinned by
+//! its full id, which always resolves to the same commit.
+//!
+//! The menu is built in two steps so that every way of opening it shares them:
+//!
+//! 1. [`Proofread::review_menu_state`] takes a snapshot of what the choice
+//!    depends on: the commit, the branches that hold it, the ref last revealed,
+//!    the checked-out branch and the default branch. It needs only the commit's
+//!    id. Which branches hold a commit is a read of the history graph, made on
+//!    the background executor by [`Proofread::prepare_review_menu`] (the
+//!    window does that as a commit is shown); a menu opened before the answer
+//!    is in lists the commit's own item and says it is still looking.
+//! 2. [`review_items`] turns the snapshot into entries. It is pure, and each
+//!    item says what it does: start a review, or why it cannot. Later items
+//!    add entries (the review index's "new since", a pull request) by adding
+//!    to the snapshot and to this function.
+//!
+//! [`review_menu_button`] draws the header's button over those entries; the
+//! other ways of opening the menu call the same two steps.
 
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use proofread_comparison::{ReviewPreset, ReviewShape};
+use proofread_git::{CommitHolding, RefKind, RefTip};
 
 use super::*;
 
-/// One item of the menu: the review it starts, or why it cannot.
+/// One branch that holds the commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Branch {
+    /// The full reference name, which is its identity.
+    pub(super) name: String,
+    /// The short name a review is pinned by and shown as: `topic`,
+    /// `origin/x`.
+    pub(super) display: String,
+    /// The full id of its tip when the snapshot was read.
+    pub(super) tip: String,
+    /// Where it forked from the default branch, when it can be known.
+    pub(super) fork: Option<String>,
+    /// Whether it is a local branch rather than a remote-tracking one.
+    pub(super) local: bool,
+}
+
+/// What the branches say about a commit, once they are read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Holding {
+    /// The commit's first parent, `None` for a root commit.
+    pub(super) first_parent: Option<String>,
+    /// Whether the default branch holds the commit.
+    pub(super) on_default: bool,
+    pub(super) branches: Vec<Branch>,
+}
+
+/// Everything the menu for one commit depends on.
+#[derive(Clone, Debug)]
+pub(super) struct MenuState {
+    pub(super) commit: String,
+    /// The first parent when it is already known (from the commit on screen);
+    /// the outer `None` says it is not.
+    pub(super) first_parent: Option<Option<String>>,
+    /// The branches that hold the commit, `None` while they are being read.
+    pub(super) holding: Option<Holding>,
+    /// The full name of the ref last revealed from the sidebar.
+    pub(super) inspected: Option<String>,
+    /// The full name of the ref the checkout stands on.
+    pub(super) checked_out: Option<String>,
+    /// The default branch: what the whole-branch review goes into.
+    pub(super) default: Option<Branch>,
+}
+
+/// What an item does when it is chosen.
+#[derive(Clone, Debug)]
+pub(super) enum Action {
+    /// Start, or return to, the review of this request.
+    Start(BranchRequest),
+    /// Review the named branch against the default, as the review picker's
+    /// "Other branches" row does.
+    Branch(String),
+}
+
+/// One item of the menu: what it does, or why it cannot.
+#[derive(Clone, Debug)]
 pub(super) struct MenuItem {
-    kind: ReviewPreset,
-    label: String,
-    request: Result<BranchRequest, &'static str>,
+    pub(super) kind: ReviewPreset,
+    /// The branch whose section the item belongs to, when the menu has one
+    /// section per branch.
+    section: Option<String>,
+    pub(super) label: String,
+    pub(super) action: Result<Action, String>,
+}
+
+/// One entry of the menu.
+#[derive(Clone, Debug)]
+pub(super) enum Entry {
+    Item(MenuItem),
+    Separator,
+    /// A line that is not a choice.
+    Note(String),
 }
 
 impl MenuItem {
-    /// The item's identity: `proofread-review-preset/<kind>`.
-    fn id(&self) -> String {
-        format!("proofread-review-preset/{}", self.kind.token())
+    /// The item's identity: `proofread-review-preset/<kind>`, with
+    /// `/<branch>` when the menu has a section per branch.
+    pub(super) fn id(&self) -> String {
+        match &self.section {
+            Some(branch) => format!("proofread-review-preset/{}/{branch}", self.kind.token()),
+            None => format!("proofread-review-preset/{}", self.kind.token()),
+        }
     }
 
     /// What the item says: its name, or its name and why it is unavailable.
     fn words(&self) -> String {
-        match &self.request {
+        match &self.action {
             Ok(_) => self.label.clone(),
             Err(reason) => format!("{}: {reason}", self.label),
         }
     }
 }
 
-/// The reviews the commit on screen can start, in the menu's order.
-pub(super) fn commit_presets(description: &CommitDescription) -> Vec<MenuItem> {
-    let id = description.metadata().id();
-    let pin = |id: &str| PinnedRevision::new(id, id);
-    let alone = description
-        .first_parent()
-        .map(|parent| {
-            BranchRequest::new(pin(parent.oid()), pin(id), BranchComparisonMode::MergeBase)
-                .with_shape(Some(ReviewShape::new(ReviewPreset::Commit)))
-        })
-        .ok_or("it has no parent to compare with");
-    vec![MenuItem {
-        kind: ReviewPreset::Commit,
-        label: "This commit alone".to_owned(),
-        request: alone,
-    }]
+/// The branches the commit's items are about, in the order the plan gives:
+/// the ref last revealed, the checked-out branch, the only local branch that
+/// holds the commit, the only remote-tracking one when no local branch does,
+/// else every candidate, one section each.
+pub(super) fn chosen_branches<'a>(
+    branches: &'a [Branch],
+    inspected: Option<&str>,
+    checked_out: Option<&str>,
+) -> Vec<&'a Branch> {
+    let named = |name: Option<&str>| {
+        name.and_then(|name| branches.iter().find(|branch| branch.name == name))
+    };
+    if let Some(branch) = named(inspected).or_else(|| named(checked_out)) {
+        return vec![branch];
+    }
+    let local: Vec<&Branch> = branches.iter().filter(|branch| branch.local).collect();
+    if !local.is_empty() {
+        return local;
+    }
+    branches.iter().collect()
 }
 
-/// The header's **Review** button and the menu it opens.
-pub(super) fn review_menu_button(presets: Vec<MenuItem>, view: Entity<Proofread>) -> AnyElement {
-    let presets = Rc::new(presets);
+/// The entries of the menu for a commit. With `only`, the menu is for that
+/// branch alone (a branch pill): its items, and not the commit's own.
+pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> {
+    let commit = &state.commit;
+    let pin = |id: &str| PinnedRevision::new(id, id);
+    let first_parent = state
+        .first_parent
+        .clone()
+        .or_else(|| state.holding.as_ref().map(|held| held.first_parent.clone()));
+    let shown_on = |branch: Option<&str>| branch.map(str::to_owned);
+    let mut entries = Vec::new();
+
+    let Some(holding) = &state.holding else {
+        // The branches are still being read: the commit's own item is already
+        // right, the rest follow when the answer is in.
+        entries.push(Entry::Item(alone(commit, &first_parent, None)));
+        entries.push(Entry::Note("Looking for its branches…".to_owned()));
+        return entries;
+    };
+
+    let mut sections = chosen_branches(
+        &holding.branches,
+        state.inspected.as_deref(),
+        state.checked_out.as_deref(),
+    );
+    let on = (sections.len() == 1).then(|| sections[0].display.as_str());
+    if let Some(only) = only {
+        sections.retain(|branch| branch.name == only || branch.display == only);
+        if sections.is_empty() {
+            sections = holding
+                .branches
+                .iter()
+                .filter(|branch| branch.name == only || branch.display == only)
+                .collect();
+        }
+    } else {
+        entries.push(Entry::Item(alone(commit, &first_parent, on)));
+    }
+    let several = sections.len() > 1;
+    let default = state.default.as_ref();
+    for (position, branch) in sections.iter().enumerate() {
+        if only.is_none() || position > 0 {
+            entries.push(Entry::Separator);
+        }
+        let section = several.then(|| branch.display.clone());
+        let on = shown_on(Some(&branch.display));
+        let tip = PinnedRevision::new(branch.display.clone(), branch.tip.clone());
+        let to_tip = first_parent
+            .clone()
+            .flatten()
+            .map(|parent| {
+                Action::Start(
+                    BranchRequest::new(pin(&parent), tip.clone(), BranchComparisonMode::MergeBase)
+                        .with_on(on.clone())
+                        .with_shape(Some(ReviewShape::new(ReviewPreset::ToTip))),
+                )
+            })
+            .ok_or_else(|| "it has no parent to compare with".to_owned());
+        entries.push(Entry::Item(MenuItem {
+            kind: ReviewPreset::ToTip,
+            section: section.clone(),
+            label: format!("From here to {}'s tip", branch.display),
+            action: to_tip,
+        }));
+        // On the default branch there is nothing to compare it against.
+        let Some(default) =
+            default.filter(|default| !holding.on_default && default.name != branch.name)
+        else {
+            continue;
+        };
+        let up_to_here = branch
+            .fork
+            .as_deref()
+            .map(|fork| {
+                Action::Start(
+                    BranchRequest::new(pin(fork), pin(commit), BranchComparisonMode::MergeBase)
+                        .with_on(on.clone())
+                        .with_shape(Some(ReviewShape::new(ReviewPreset::UpToHere))),
+                )
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{} shares no history with {}",
+                    branch.display, default.display
+                )
+            });
+        entries.push(Entry::Item(MenuItem {
+            kind: ReviewPreset::UpToHere,
+            section: section.clone(),
+            label: format!("{} from where it forked, up to here", branch.display),
+            action: up_to_here,
+        }));
+        entries.push(Entry::Item(MenuItem {
+            kind: ReviewPreset::Branch,
+            section,
+            label: format!("All of {} into {}", branch.display, default.display),
+            action: Ok(Action::Branch(branch.name.clone())),
+        }));
+    }
+    entries
+}
+
+/// *This commit alone*: its first parent to it, in merge-base mode.
+fn alone(commit: &str, first_parent: &Option<Option<String>>, on: Option<&str>) -> MenuItem {
+    let pin = |id: &str| PinnedRevision::new(id, id);
+    let action = match first_parent {
+        Some(Some(parent)) => Ok(Action::Start(
+            BranchRequest::new(pin(parent), pin(commit), BranchComparisonMode::MergeBase)
+                .with_on(on.map(str::to_owned))
+                .with_shape(Some(ReviewShape::new(ReviewPreset::Commit))),
+        )),
+        Some(None) => Err("it has no parent to compare with".to_owned()),
+        // Its parent is not read yet: the branches' answer brings it.
+        None => Err("looking for its parent".to_owned()),
+    };
+    MenuItem {
+        kind: ReviewPreset::Commit,
+        section: None,
+        label: "This commit alone".to_owned(),
+        action,
+    }
+}
+
+/// A button that opens the menu for `entries`, which is built when it opens.
+pub(super) fn review_menu_button(entries: Vec<Entry>, view: Entity<Proofread>) -> AnyElement {
+    let entries = Rc::new(entries);
     Button::new("proofread-review-menu")
         .small()
         .outline()
@@ -63,59 +279,260 @@ pub(super) fn review_menu_button(presets: Vec<MenuItem>, view: Entity<Proofread>
         .dropdown_caret(true)
         .accessibility_label("Review this commit")
         .dropdown_menu(move |menu, _, _| {
-            presets.iter().fold(menu, |menu, preset| {
-                let id = preset.id();
-                let words = preset.words();
-                let item = PopupMenuItem::element({
-                    let words = words.clone();
-                    move |_, _| {
-                        div()
-                            .id(gpui_kit::ElementId::Name(id.clone().into()))
-                            .role(Role::MenuItem)
-                            .test_support()
-                            .aria_label(words.clone())
-                            .child(words.clone())
-                    }
-                })
-                .accessibility_label(words);
-                let item = match &preset.request {
-                    Ok(request) => {
-                        let request = request.clone();
-                        let view = view.clone();
-                        item.on_click(move |_, _, cx| {
-                            let request = request.clone();
-                            view.update(cx, |this, cx| this.start_preset_review(request, cx));
-                        })
-                    }
-                    Err(_) => item.disabled(true),
-                };
-                menu.item(item)
+            entries.iter().fold(menu, |menu, entry| match entry {
+                Entry::Separator => menu.separator(),
+                Entry::Note(words) => menu.item(PopupMenuItem::label(words.clone())),
+                Entry::Item(preset) => {
+                    let id = preset.id();
+                    let words = preset.words();
+                    let item = PopupMenuItem::element({
+                        let words = words.clone();
+                        move |_, _| {
+                            div()
+                                .id(gpui_kit::ElementId::Name(id.clone().into()))
+                                .role(Role::MenuItem)
+                                .test_support()
+                                .aria_label(words.clone())
+                                .child(words.clone())
+                        }
+                    })
+                    .accessibility_label(words);
+                    let item = match &preset.action {
+                        Ok(action) => {
+                            let action = action.clone();
+                            let view = view.clone();
+                            item.on_click(move |_, window, cx| {
+                                let action = action.clone();
+                                view.update(cx, |this, cx| {
+                                    this.start_menu_review(action, window, cx)
+                                });
+                            })
+                        }
+                        Err(_) => item.disabled(true),
+                    };
+                    menu.item(item)
+                }
             })
         })
         .into_any_element()
 }
 
+/// What was read about one commit, and what it was read from: a different
+/// repository, commit or set of branches makes it stale.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HoldingKey {
+    path: std::path::PathBuf,
+    commit: String,
+    branches: Vec<RefTip>,
+    default: Option<RefTip>,
+}
+
+/// The read of which branches hold one commit.
+pub(super) struct HoldingRead {
+    key: HoldingKey,
+    result: Option<Result<CommitHolding, String>>,
+    task: Option<Task<()>>,
+}
+
 impl Proofread {
-    /// Start the review a preset describes, or return to it: a request with
-    /// the same names is the same review, with the same draft.
-    fn start_preset_review(&mut self, request: BranchRequest, cx: &mut Context<Self>) {
-        self.picker = None;
-        self.leave_resume(cx);
-        let on = self.branch_for_commit(request.head().id(), cx);
-        self.show_branch(request.with_on(on), cx);
+    /// The menu for `commit`, from the state as it is now.
+    ///
+    /// It needs only the commit's id, so a row of the history can ask for it
+    /// before the commit has been described. Call
+    /// [`Self::prepare_review_menu`] first so the branches are being read.
+    pub(super) fn review_menu_state(&self, commit: &str, cx: &App) -> MenuState {
+        let local = self.local.read(cx);
+        let described = self
+            .local_description
+            .as_ref()
+            .filter(|description| description.metadata().id() == commit)
+            .map(|description| {
+                description
+                    .first_parent()
+                    .map(|parent| parent.oid().to_owned())
+            });
+        let branch = |tip: &RefTip, fork: Option<String>| Branch {
+            name: tip.name().to_owned(),
+            display: tip.display(),
+            tip: tip.oid().to_owned(),
+            fork,
+            local: tip.kind() == RefKind::LocalBranch,
+        };
+        let read = self
+            .holding
+            .as_ref()
+            .filter(|read| read.key.commit == commit)
+            .and_then(|read| Some((&read.key, read.result.as_ref()?)));
+        let holding = read.map(|(key, result)| match result {
+            Ok(holding) => Holding {
+                first_parent: holding.first_parent().map(str::to_owned),
+                on_default: holding.on_default(),
+                branches: holding
+                    .holders()
+                    .iter()
+                    .filter_map(|held| {
+                        let tip = key.branches.iter().find(|tip| tip.name() == held.name())?;
+                        Some(branch(tip, held.merge_base().map(str::to_owned)))
+                    })
+                    .collect(),
+            },
+            // A read that failed leaves the commit's own item: no branch is
+            // claimed for it.
+            Err(_) => Holding {
+                first_parent: described.clone().flatten(),
+                on_default: false,
+                branches: Vec::new(),
+            },
+        });
+        MenuState {
+            commit: commit.to_owned(),
+            first_parent: described,
+            holding,
+            inspected: self.inspected_ref().map(|tip| tip.name().to_owned()),
+            checked_out: local
+                .summary()
+                .and_then(|summary| crate::local_git::checked_out_ref(summary.head())),
+            default: local.catalog().and_then(|catalog| {
+                let name = catalog.default_branch()?;
+                let tip = catalog.refs().iter().find(|tip| tip.name() == name)?;
+                Some(branch(tip, None))
+            }),
+        }
     }
 
-    /// The branch a commit chosen from the history is named as "on".
-    ///
-    /// The seam for the rule that picks the branch from the menu: for now the
-    /// checked-out branch, when it holds the commit, and no branch otherwise.
-    fn branch_for_commit(&self, commit: &str, cx: &App) -> Option<String> {
+    /// Start working out which branches hold `commit`, unless that is known
+    /// or under way. The graph is read on the background executor; the menu
+    /// shows the commit's own item meanwhile.
+    pub(super) fn prepare_review_menu(&mut self, commit: &str, cx: &mut Context<Self>) {
         let local = self.local.read(cx);
-        let summary = local.summary()?;
-        let proofread_git::HeadState::Branch { name } = summary.head() else {
-            return None;
+        let (Some(summary), Some(catalog)) = (local.summary(), local.catalog()) else {
+            return;
         };
-        let tip = summary.head_oid()?;
-        proofread_git::is_reachable_from(summary.path(), commit, tip).then(|| name.clone())
+        let default = catalog
+            .default_branch()
+            .and_then(|name| catalog.refs().iter().find(|tip| tip.name() == name))
+            .cloned();
+        let key = HoldingKey {
+            path: summary.path().to_path_buf(),
+            commit: commit.to_owned(),
+            branches: catalog
+                .refs()
+                .iter()
+                .filter(|tip| {
+                    matches!(tip.kind(), RefKind::LocalBranch | RefKind::RemoteTracking)
+                        && !tip.name().ends_with("/HEAD")
+                })
+                .cloned()
+                .collect(),
+            default,
+        };
+        if self.holding.as_ref().is_some_and(|read| read.key == key) {
+            return;
+        }
+        let asked = key.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    proofread_git::read_commit_holding(
+                        &asked.path,
+                        &asked.commit,
+                        &asked.branches,
+                        asked.default.as_ref(),
+                    )
+                    .map_err(|problem| problem.message().to_owned())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(read) = this.holding.as_mut() {
+                    read.result = Some(result);
+                    read.task = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.holding = Some(HoldingRead {
+            key,
+            result: None,
+            task: Some(task),
+        });
+    }
+
+    /// Carry out the item that was chosen.
+    fn start_menu_review(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker = None;
+        self.leave_resume(cx);
+        match action {
+            Action::Start(request) => self.show_branch(request, cx),
+            Action::Branch(name) => {
+                let tip = self
+                    .local
+                    .read(cx)
+                    .catalog()
+                    .and_then(|catalog| catalog.refs().iter().find(|tip| tip.name() == name))
+                    .cloned();
+                if let Some(tip) = tip {
+                    self.review_branch(tip, window, cx);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn branch(name: &str, local: bool) -> Branch {
+        Branch {
+            name: format!("refs/{}/{name}", if local { "heads" } else { "remotes" }),
+            display: name.to_owned(),
+            tip: "f".repeat(40),
+            fork: Some("a".repeat(40)),
+            local,
+        }
+    }
+
+    fn names<'a>(chosen: &[&'a Branch]) -> Vec<&'a str> {
+        chosen
+            .iter()
+            .map(|branch| branch.display.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn the_branch_is_chosen_by_the_plans_order() {
+        let branches = [
+            branch("main", true),
+            branch("topic", true),
+            branch("origin/x", false),
+        ];
+        let pick = |inspected: Option<&str>, checked_out: Option<&str>| {
+            names(&chosen_branches(&branches, inspected, checked_out))
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        // The ref last revealed comes first, then the checked-out branch.
+        assert_eq!(
+            pick(Some("refs/heads/topic"), Some("refs/heads/main")),
+            ["topic"]
+        );
+        assert_eq!(pick(None, Some("refs/heads/main")), ["main"]);
+        // A ref that does not hold the commit is no choice at all.
+        assert_eq!(
+            pick(Some("refs/tags/v1"), Some("refs/heads/gone")),
+            ["main", "topic"],
+            "several local branches: one section each, remote-tracking ones left out"
+        );
+        assert_eq!(
+            names(&chosen_branches(&branches[2..], None, None)),
+            ["origin/x"],
+            "a remote-tracking branch only when no local one holds the commit"
+        );
+        assert_eq!(
+            names(&chosen_branches(&branches[1..2], None, None)),
+            ["topic"]
+        );
     }
 }
