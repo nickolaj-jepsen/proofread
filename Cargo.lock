@@ -6727,7 +6727,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
- "gpui-pre-reqwest",
  "gpui-shell",
  "proofread-comparison",
  "proofread-forge-protocol",
@@ -6736,6 +6735,7 @@ dependencies = [
  "proofread-review-discussion",
  "proofread-review-id",
  "serde_json",
+ "url",
 ]
 
 [[package]]

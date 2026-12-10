@@ -688,7 +688,7 @@ impl ForgeState {
         url: &str,
         pinned: Option<PinnedRevisions>,
     ) -> Result<String, String> {
-        let parsed = reqwest::Url::parse(url.trim()).ok().filter(|parsed| {
+        let parsed = url::Url::parse(url.trim()).ok().filter(|parsed| {
             matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
         });
         let Some(parsed) = parsed else {
