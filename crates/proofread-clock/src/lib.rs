@@ -3,7 +3,8 @@
 //! Relative times ("5 minutes ago") are read against one clock, held as a
 //! global, so a test can hold the moment still and assert the words a reviewer
 //! reads. Without one the system clock answers. A recorded moment is told
-//! absolutely, in UTC, by [`describe_time`] and [`describe_date`].
+//! absolutely, in UTC, by [`describe_time`] and [`describe_date`]. A record is
+//! stamped with the system clock's [`now`], which the held clock never changes.
 
 use std::sync::Arc;
 
