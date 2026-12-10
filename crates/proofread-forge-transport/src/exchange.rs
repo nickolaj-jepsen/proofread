@@ -41,7 +41,33 @@ use std::time::Duration;
 
 use proofread_forge_protocol::{ProviderRequest, ProviderResponse};
 
-use crate::accounts::{AccountStore, Secret};
+use crate::accounts::{AccountStore, Secret, is_loopback_http};
+
+/// A client builder for requests to `base`.
+fn client_for(base: &str) -> reqwest::blocking::ClientBuilder {
+    use_proxy_for(
+        base,
+        reqwest::blocking::Client::builder()
+            .timeout(TIMEOUT)
+            .user_agent("Proofread"),
+    )
+}
+
+/// Keeps `builder`'s proxies, unless `base` is an `http` address on the
+/// loopback host: that request stays on this computer, and a proxy set in the
+/// environment (`HTTP_PROXY`, `ALL_PROXY`) would be handed the token in the
+/// clear. An `https` address keeps its proxy: the proxy only tunnels it
+/// (`CONNECT`) and never sees the header.
+fn use_proxy_for(
+    base: &str,
+    builder: reqwest::blocking::ClientBuilder,
+) -> reqwest::blocking::ClientBuilder {
+    if is_loopback_http(base) {
+        builder.no_proxy()
+    } else {
+        builder
+    }
+}
 
 /// The most redirects a read follows.
 const MAX_REDIRECTS: usize = 3;
@@ -104,8 +130,7 @@ pub fn perform(
 ) -> Result<Vec<ProviderResponse>, Unreachable> {
     let token = accounts.and_then(|accounts| accounts.token(provider, base));
     let token = token.as_ref();
-    let client = reqwest::blocking::Client::builder()
-        .timeout(TIMEOUT)
+    let client = client_for(base)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             match hop(attempt.previous(), attempt.url()) {
                 Hop::Follow => attempt.follow(),
@@ -113,7 +138,6 @@ pub fn perform(
                 Hop::TooMany => attempt.error("too many redirects"),
             }
         }))
-        .user_agent("Proofread")
         .build()
         .map_err(|_| Unreachable("the network client could not start".to_owned()))?;
     let base = base.trim_end_matches('/');
@@ -231,10 +255,8 @@ pub fn perform_write(
 
     let token = accounts.and_then(|accounts| accounts.token(provider, base));
     let token = token.as_ref();
-    let client = reqwest::blocking::Client::builder()
-        .timeout(TIMEOUT)
+    let client = client_for(base)
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("Proofread")
         .build()
         .map_err(|_| NoAnswer("the network client could not start".to_owned()))?;
     let url = format!("{}{}", base.trim_end_matches('/'), request.path);
@@ -499,6 +521,68 @@ mod tests {
         assert!(outcome.is_err(), "a fourth redirect is an error");
         // The fake was told to answer a fifth request that never came.
         drop(seen);
+    }
+
+    /// A proxy set on the builder first (what the environment does for a
+    /// client that has none of its own) is dropped for a loopback `http`
+    /// address and kept for an `https` one, which it is given a `CONNECT` for.
+    /// No environment variable is touched.
+    #[test]
+    fn a_loopback_http_request_bypasses_a_proxy_and_an_https_one_keeps_it() {
+        let through = |base: &str, proxy_port: u16| {
+            let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{proxy_port}")).unwrap();
+            use_proxy_for(
+                base,
+                reqwest::blocking::Client::builder()
+                    .timeout(Duration::from_secs(3))
+                    .proxy(proxy),
+            )
+            .build()
+            .unwrap()
+        };
+
+        // Loopback `http`: the server is reached directly. A proxy that
+        // accepts but never answers would make this request time out.
+        let (proxy_port, proxy_was_used) = untouched();
+        let (port, seen) = fake(vec![ok()]);
+        let base = format!("http://127.0.0.1:{port}");
+        let response = through(&base, proxy_port)
+            .get(format!("{base}/x"))
+            .header(reqwest::header::AUTHORIZATION, "Bearer made-up")
+            .send()
+            .expect("the request went straight to the server");
+        assert_eq!(response.status(), 200);
+        assert!(seen.join().unwrap()[0].contains("bearer made-up"));
+        assert!(!proxy_was_used(), "the proxy was contacted");
+
+        // `https`: the proxy is kept and is asked to tunnel (`CONNECT`).
+        let (proxy_port, proxy_seen) = fake(vec![ok()]);
+        let https = "https://127.0.0.1:9";
+        let _ = through(https, proxy_port).get(format!("{https}/x")).send();
+        let heads = proxy_seen.join().unwrap();
+        assert!(heads[0].starts_with("connect "), "{}", heads[0]);
+        assert!(!heads[0].contains("authorization"));
+    }
+
+    #[test]
+    fn only_a_loopback_http_base_drops_proxies() {
+        use crate::accounts::is_loopback_http as loopback;
+        for yes in [
+            "http://127.0.0.1:9",
+            "http://localhost",
+            "http://[::1]:80/api",
+        ] {
+            assert!(loopback(yes), "{yes}");
+        }
+        for no in [
+            "https://127.0.0.1:9",
+            "https://api.github.com",
+            "http://api.example.test",
+            "http://127.0.0.2:9",
+            "nonsense",
+        ] {
+            assert!(!loopback(no), "{no}");
+        }
     }
 
     #[test]

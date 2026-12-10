@@ -68,6 +68,19 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// Whether `url` names this computer's own loopback host, the one place a
+/// token may travel over `http`.
+fn is_loopback(url: &reqwest::Url) -> bool {
+    matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
+}
+
+/// Whether `base` is an `http` address on the loopback host. Such a request
+/// stays on this computer and must not be handed to a proxy, which would see
+/// the token in the clear.
+pub(crate) fn is_loopback_http(base: &str) -> bool {
+    reqwest::Url::parse(base.trim()).is_ok_and(|url| url.scheme() == "http" && is_loopback(&url))
+}
+
 /// The origin of `base` (`scheme://host[:port]`, the port only when it is not
 /// the scheme's default) when a token may be sent there: an `https` address,
 /// or an `http` one on the loopback host.
@@ -78,7 +91,7 @@ fn token_origin(base: &str) -> Option<String> {
         "http" => false,
         _ => return None,
     };
-    let loopback = matches!(url.host_str()?, "127.0.0.1" | "[::1]" | "localhost");
+    let loopback = is_loopback(&url);
     if !(secure || loopback) || !url.username().is_empty() || url.password().is_some() {
         return None;
     }
