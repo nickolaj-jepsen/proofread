@@ -339,9 +339,15 @@ fn continues_a_review(this: &Proofread, cx: &App) -> Option<String> {
         .then(|| "The selected commit is not on a branch with a review in progress.".to_owned())
 }
 
+/// The selected commit's menu opens from its row: the repository's own
+/// history has to be on screen, with a commit selected and described.
 fn needs_a_selected_commit(this: &Proofread, _: &App) -> Option<String> {
-    this.local_description
-        .is_none()
+    if this.active == Some(ActiveSource::Local)
+        && (!this.reading_a_commit() || this.follow.is_some())
+    {
+        return Some("The repository's history is not on screen.".to_owned());
+    }
+    (!this.reading_a_commit() || this.selected.is_none() || this.local_description.is_none())
         .then(|| "Select a commit in the history first.".to_owned())
 }
 

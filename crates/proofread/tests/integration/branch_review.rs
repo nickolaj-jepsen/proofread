@@ -2317,6 +2317,26 @@ fn the_palette_opens_the_selected_commits_menu_and_says_when_none_is(cx: &mut Te
     })
     .expect("run the command");
     open_until_listing(cx, handle, "proofread-review-preset/to-tip", |_, _| {});
+
+    // In the review the commit started, the history is not on screen: the
+    // command says so rather than doing nothing.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/commit", cx)
+    })
+    .expect("review the commit alone");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-branch-title").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let label =
+            support::command_label(window, cx, "review the selected", "review-selected-commit")
+                .expect("the palette lists the command");
+        assert!(
+            label.contains("The repository's history is not on screen."),
+            "{label}"
+        );
+    })
+    .expect("the command in a review");
 }
 
 #[gpui_kit::test]
