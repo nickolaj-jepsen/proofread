@@ -17,8 +17,9 @@ use super::analyzers::AnalyzerUi;
 use super::column::ColumnState;
 use super::composer::Composer;
 use super::discussion::DiscussionState;
-use super::finish::SubmissionState;
+use super::finish::{SubmissionState, new_finish_panel};
 use super::finish_handoff::HandoffUi;
+use super::finish_panel::FinishPanel;
 use super::runs::RunsUi;
 use crate::actions::ActionUi;
 use crate::branch::BranchReview;
@@ -44,11 +45,12 @@ pub(super) struct OpenReview {
     pub(super) discussion: DiscussionState,
     /// Keyboard ownership of the reply confirmation.
     pub(super) reply_focus: FocusHandle,
-    /// The Finish review panel: the verdict chosen, the panel itself, and what
-    /// GitHub last accepted.
+    /// What the window asked the host for in finishing the review, and where
+    /// the reviewer went from the panel.
     pub(super) submission: SubmissionState,
-    /// Keyboard ownership of the Finish review panel.
-    pub(super) submit_focus: FocusHandle,
+    /// The Finish review panel: the verdict chosen, the summary, what GitHub
+    /// last accepted, and the panel's keyboard focus.
+    pub(super) finish: Entity<FinishPanel>,
     /// The agent handoff, the second side of the Finish review panel, and what
     /// the last copy or save said.
     pub(super) handoff: HandoffUi,
@@ -111,7 +113,7 @@ impl OpenReview {
             discussion: DiscussionState::default(),
             reply_focus: cx.focus_handle().tab_stop(true),
             submission: SubmissionState::default(),
-            submit_focus: cx.focus_handle().tab_stop(true),
+            finish: new_finish_panel(cx),
             handoff: HandoffUi::default(),
             column: ColumnState::default(),
             file_filter: FilterUi::default(),

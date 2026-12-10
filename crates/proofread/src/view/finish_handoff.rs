@@ -45,16 +45,18 @@ use proofread_review::{
     HandoffRequest, HandoffRevisions, Inclusion,
 };
 
-use super::finish::{FinishDestination, FinishPanel, SUMMARY_PAUSE};
+use super::finish_panel::{FinishDestination, SUMMARY_PAUSE};
 use super::*;
 use proofread_clock::describe_time;
 
 /// The handoff side's two text fields: the outcome the reviewer types and the
-/// read-only preview of the document.
+/// read-only preview of the document. A copy shares the subscription, so the
+/// window can draw the side from a copy while the panel holds the fields.
+#[derive(Clone)]
 pub(super) struct HandoffPane {
     outcome: Entity<TextareaState>,
     preview: Entity<TextareaState>,
-    _subscription: Subscription,
+    _subscription: Rc<Subscription>,
 }
 
 /// What the last Copy or Save said.
@@ -353,9 +355,9 @@ impl Proofread {
     }
 
     /// Whether the panel is open on the handoff side.
-    fn handoff_side_open(&self) -> bool {
-        self.review.submission.panel.is_some()
-            && self.review.submission.destination == FinishDestination::Handoff
+    fn handoff_side_open(&self, cx: &App) -> bool {
+        let panel = self.review.finish.read(cx);
+        panel.is_open() && panel.destination() == FinishDestination::Handoff
     }
 
     /// The two text fields of the side, with the outcome the draft keeps.
@@ -385,7 +387,7 @@ impl Proofread {
         HandoffPane {
             outcome,
             preview,
-            _subscription: subscription,
+            _subscription: Rc::new(subscription),
         }
     }
 
@@ -450,7 +452,7 @@ impl Proofread {
     /// Whether the side shows something other than what the reviewer has
     /// decided since it last asked: the draw then asks.
     pub(super) fn handoff_is_stale(&self, cx: &App) -> bool {
-        if !self.handoff_side_open() || self.review.handoff.typing_pending {
+        if !self.handoff_side_open(cx) || self.review.handoff.typing_pending {
             return false;
         }
         let state = &self.review.handoff;
@@ -467,7 +469,7 @@ impl Proofread {
     /// Make the format prepare what the panel describes now, and show it in the
     /// preview only once it is the answer to exactly that.
     pub(super) fn advance_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.handoff_side_open() || self.review.handoff.typing_pending {
+        if !self.handoff_side_open(cx) || self.review.handoff.typing_pending {
             return;
         }
         self.review.handoff.revisions = self.handoff_revisions(cx).ok();
@@ -494,10 +496,10 @@ impl Proofread {
         if self.review.handoff.previewed != text
             && let Some(preview) = self
                 .review
-                .submission
-                .panel
-                .as_ref()
-                .map(|panel| panel.handoff.preview.clone())
+                .finish
+                .read(cx)
+                .handoff()
+                .map(|pane| pane.preview.clone())
         {
             let shown = text.clone();
             preview.update(cx, |state, cx| state.set_value(shown, window, cx));
@@ -524,7 +526,7 @@ impl Proofread {
 
     /// Put exactly the previewed text on the clipboard.
     fn copy_handoff(&mut self, cx: &mut Context<Self>) {
-        if !self.handoff_side_open() {
+        if !self.handoff_side_open(cx) {
             return;
         }
         let document = match (self.handoff_block(cx), self.current_handoff(cx)) {
@@ -552,7 +554,7 @@ impl Proofread {
 
     /// Ask where to save exactly the previewed text, and write it there.
     fn save_handoff(&mut self, cx: &mut Context<Self>) {
-        if !self.handoff_side_open() || self.review.handoff.saving {
+        if !self.handoff_side_open(cx) || self.review.handoff.saving {
             return;
         }
         let document = match (self.handoff_block(cx), self.current_handoff(cx)) {
@@ -698,7 +700,7 @@ impl Proofread {
     /// The handoff's side of the panel: its body, top to bottom, and its foot.
     pub(super) fn finish_handoff(
         &self,
-        panel: &FinishPanel,
+        pane: &HandoffPane,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, AnyElement) {
         let theme = cx.theme().clone();
@@ -846,7 +848,7 @@ impl Proofread {
                     cx.stop_propagation();
                 })
                 .child(
-                    Textarea::new(&panel.handoff.outcome)
+                    Textarea::new(&pane.outcome)
                         .accessibility_id("proofread-finish-handoff-outcome")
                         .aria_label("Requested outcome of the handoff")
                         .h(rems(5.)),
@@ -900,7 +902,7 @@ impl Proofread {
                 .into_any_element(),
         );
         body.push(
-            Textarea::new(&panel.handoff.preview)
+            Textarea::new(&pane.preview)
                 .readonly(true)
                 .font_family(theme.mono_font_family.clone())
                 .text_size(proofread_theme::SMALL)

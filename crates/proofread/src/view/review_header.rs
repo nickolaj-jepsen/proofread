@@ -46,7 +46,7 @@ impl Proofread {
         let focused = focus.is_focused(window);
         // While the Finish review panel is open its Send button is the screen's
         // one primary, as a composer's save button is.
-        let composing = self.composer_open() || self.finish_is_open();
+        let composing = self.composer_open() || self.finish_is_open(cx);
         let narrow = self.narrow_review(window, cx);
         let theme = cx.theme();
         let title = div()

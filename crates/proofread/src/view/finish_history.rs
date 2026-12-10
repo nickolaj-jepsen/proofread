@@ -41,12 +41,15 @@ pub(super) struct HistoryView<'a> {
 /// is on the forge, or is not. The window applies it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Settle {
+    /// The record's id in the publication history.
     pub(super) id: String,
+    /// Whether the reviewer found the review on the forge.
     pub(super) on_forge: bool,
 }
 
-/// How the section reports a [`Settle`]. The window supplies it and applies the
-/// intent inside the click, as the click's own handler used to.
+/// How the section reports a [`Settle`]. The panel supplies it and passes the
+/// settle on to the window, which applies it inside the click, as the click's
+/// own handler used to.
 pub(super) type SettleHandler = Rc<dyn Fn(Settle, &mut Window, &mut App)>;
 
 /// The history section of the panel: every attempt, newest first.

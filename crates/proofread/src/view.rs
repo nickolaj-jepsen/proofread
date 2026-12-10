@@ -77,6 +77,7 @@ mod findings_tab;
 mod finish;
 mod finish_handoff;
 mod finish_history;
+mod finish_panel;
 mod loading;
 mod narrow;
 mod open_review;
@@ -4979,7 +4980,7 @@ impl Proofread {
         // but must still leave the main area reachable in a smaller window.
         // This is a live layout bound, never a new persisted preference.
         let taken = if sidebar_shown { sidebar_width } else { px(0.) };
-        let finish_open = self.finish_is_open();
+        let finish_open = self.finish_is_open(cx);
         // The Finish review panel is the last region while it is open. When
         // the window cannot hold it beside the list column and a diff of useful
         // width, it takes the window's width (board E5).
@@ -5188,6 +5189,9 @@ impl Render for Proofread {
         // The host may have changed since its observers last ran: a frame drawn
         // in the same update as the change must offer what the host offers now.
         self.push_reader_plugin_inputs(cx);
+        // The Finish review panel draws from what the window holds now, as the
+        // reader does.
+        self.push_finish_inputs(cx);
         // The draft follows the review on screen. Whatever changed the review —
         // a read finishing, a source arriving, a mode — the next frame opens the
         // right draft, so no path that shows a review can forget to.

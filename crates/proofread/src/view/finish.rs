@@ -27,97 +27,45 @@
 //!   known. A failure keeps the draft, the summary, the verdict and the ticks,
 //!   and is never shown as success.
 //!
-//! The panel's body is chosen by [`FinishDestination`]: a destination is one
-//! arm of [`Proofread::render_finish_panel`]. The GitHub side ends with the
-//! publication history (`finish_history.rs`), pushed into the body by
-//! [`Proofread::finish_github`]; the handoff's body is
+//! The panel is the entity [`FinishPanel`] (`finish_panel.rs`), which keeps
+//! its own state and draws itself from what the window pushes into it. This
+//! module is the window's side: it opens and closes the panel, pushes
+//! [`FinishInputs`], applies each [`FinishEvent`] the panel reports to the
+//! draft, the publication history and the host, and follows the submission
+//! the host has in flight. The handoff side's body is
 //! [`Proofread::finish_handoff`] (`finish_handoff.rs`).
 //!
 //! None of this touches coverage: a finding, a summary and a verdict mark no
 //! file.
 
-use crate::words::plural;
-use proofread_review_discussion::short_revision;
 use proofread_ui_findings::words as finding_words;
-use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
-    input::{IndentInline, InputEvent, OutdentInline, Textarea, TextareaState},
-    kbd::Kbd,
-    scroll::ScrollableElement as _,
-};
-use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, rems,
-};
-use proofread_comparison::Side;
-use proofread_extensions::{
-    ForgeFailureKind, ForgeSubmission, PreparedSubmission, SentReview, SubmitRefusal,
-};
+use gpui_kit::{App, Window};
+use proofread_extensions::{ForgeFailureKind, ForgeSubmission, PreparedSubmission, SubmitRefusal};
 use proofread_review::{
     Delivery, Destination, FindingId, Inclusion, Shown, Submission, SubmissionProblem,
     SubmittedPlace, Verdict,
 };
 
-use super::finish_history::{HistoryView, Settle, SettleHandler, finish_history};
+use super::finish_history::Settle;
+use super::finish_panel::{
+    FinishDestination, FinishEvent, FinishInputs, FinishIntents, FinishPanel, Groups, Row, Stage,
+    accepted_words, side_words,
+};
 use super::*;
 use crate::publications::Outcome;
 use crate::scope::ReviewScope;
 use proofread_clock::describe_time;
-use proofread_keys::{bound_key, key_cap, key_text};
+use proofread_keys::key_text;
 
-/// How long the summary must stay still before the request is prepared again.
-pub(crate) const SUMMARY_PAUSE: Duration = Duration::from_millis(700);
-
-/// The panel's summary field and the subscription that keeps what is typed.
-pub(super) struct FinishPanel {
-    summary: Entity<TextareaState>,
-    _subscription: Subscription,
-    /// The handoff side's outcome and preview fields.
-    pub(super) handoff: super::finish_handoff::HandoffPane,
-}
-
-/// Where the review being finished goes. The reviewer picks one at the top of
-/// the panel and the rest of the panel is about that destination only.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum FinishDestination {
-    /// A review on the pull request's forge.
-    #[default]
-    GitHub,
-    /// A handoff to an agent.
-    Handoff,
-}
-
-/// What the workspace remembers about finishing a review.
+/// What the window remembers about finishing a review beside the panel's own
+/// state: what it asked the host for, and where the reviewer went.
 #[derive(Default)]
 pub(super) struct SubmissionState {
-    /// The panel, while it is open.
-    pub(super) panel: Option<FinishPanel>,
-    pub(super) destination: FinishDestination,
-    /// The reviewer's explicit choice. Nothing is chosen until they choose.
-    verdict: Option<Verdict>,
-    /// Why the last attempt did not start, in words.
-    problem: Option<String>,
     /// The draft whose findings are in a review that was confirmed and is on
     /// its way, so an answer is applied to the draft that sent it and no other.
     in_flight: Option<ReviewScope>,
-    /// The review GitHub last accepted from this window, with what it carried.
-    pub(super) accepted: Option<SentReview>,
-    /// The scrolling body of the panel, so a command can bring the history
-    /// section into view.
-    pub(super) scroll: ScrollHandle,
-    /// Set by the command that shows the history: the next draw scrolls the
-    /// panel to that section once.
-    pub(super) show_history: Cell<bool>,
-    /// Why the accepted review could not be written down, when it could not.
-    record_problem: Option<String>,
     /// The reviewer left the panel to connect an account, and is brought back
     /// to it, with the verdict and summary they had, once one is connected.
     pub(super) returning_after_account: bool,
@@ -125,73 +73,17 @@ pub(super) struct SubmissionState {
     /// again only when what the reviewer has decided differs from it, so a
     /// failure or a pause is never retried in a loop.
     requested: Option<Submission>,
-    /// Counts the changes of the summary, so only the last one's pause counts.
-    typing: u64,
-    /// Whether the summary changed in the last [`SUMMARY_PAUSE`].
-    typing_pending: bool,
-    /// Whether the prepared request is shown as the provider will receive it.
-    raw_open: bool,
-    /// Set when a request was not accepted or got no answer: what the attempt
-    /// left in the history changes what is ticked, and the request is not
-    /// prepared again, and the outcome not hidden, until the reviewer decides
-    /// something.
-    pub(super) hold: bool,
 }
 
-/// One finding as the panel lists it.
-struct Row {
-    id: FindingId,
-    place: String,
-    text: String,
-    ticked: bool,
-    /// What the reviewer must read before this one goes: it is on GitHub
-    /// already and was put back in on purpose.
-    warning: Option<String>,
-    /// The forge has this finding already and it is not in the review: it is
-    /// put in only by "Send again…", whose words are these.
-    again: Option<String>,
-}
-
-/// The findings, grouped by how GitHub receives them.
-#[derive(Default)]
-struct Groups {
-    lines: Vec<Row>,
-    body: Vec<Row>,
-    /// Findings GitHub already has, each saying when it was sent.
-    already: Vec<Row>,
-    /// Findings carried by an attempt that may have reached GitHub.
-    not_confirmed: Vec<(Row, String)>,
-    cannot: Vec<(Row, String)>,
-}
-
-/// Where a submission stands in the panel.
-enum Stage {
-    /// No account is connected: nothing can be prepared.
-    NoAccount,
-    /// Nothing has been asked of the provider yet.
-    Idle,
-    /// Reading where the pull request is, or preparing the request.
-    Working(&'static str),
-    /// The confirmed request is on its way.
-    Sending(&'static str),
-    /// The request is prepared. `current` is whether it is still what the
-    /// reviewer has decided.
-    Ready {
-        prepared: Box<PreparedSubmission>,
-        current: bool,
-    },
-    /// The pull request moved, preparing failed, or the forge did not accept or
-    /// did not answer.
-    Outcome(String),
-    /// The forge accepted the review.
-    Accepted(Box<SentReview>),
-}
-
-fn side_words(side: Side) -> &'static str {
-    match side {
-        Side::Original => "original side",
-        Side::Modified => "modified side",
-    }
+/// The panel of a review that has just been put on screen: closed, reporting
+/// to this window.
+pub(super) fn new_finish_panel(cx: &mut Context<Proofread>) -> Entity<FinishPanel> {
+    let this = cx.weak_entity();
+    let intents: FinishIntents = Rc::new(move |event, window, cx| {
+        this.update(cx, |this, cx| this.apply_finish_event(event, window, cx))
+            .ok();
+    });
+    cx.new(|cx| FinishPanel::new(intents, cx))
 }
 
 impl Proofread {
@@ -210,18 +102,44 @@ impl Proofread {
         // The history is GitHub's: a branch review has none, so the command
         // says so there instead of opening the handoff side.
         self.open_finish_panel_on(FinishDestination::GitHub, window, cx);
-        self.review.submission.show_history.set(true);
+        self.review.finish.read(cx).show_history();
         cx.notify();
     }
 
-    /// What the history section calls when the reviewer settles a record: the
-    /// window applies it at once, inside the click.
-    fn settle_handler(&self, cx: &mut Context<Self>) -> SettleHandler {
-        let this = cx.weak_entity();
-        Rc::new(move |settle, window, cx| {
-            this.update(cx, |this, cx| this.settle_by_reviewer(settle, window, cx))
-                .ok();
-        })
+    /// Apply what the reviewer asked for in the panel, at once, inside the
+    /// click or key that asked, as the window's own handlers did when it drew
+    /// the panel itself. The panel is not being updated while this runs.
+    fn apply_finish_event(
+        &mut self,
+        event: FinishEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            FinishEvent::Destination(destination) => self.set_destination(destination, window, cx),
+            FinishEvent::Close => self.close_submission(window, cx),
+            FinishEvent::Connect => self.connect_from_submission(window, cx),
+            FinishEvent::Verdict(verdict) => self.choose_verdict(verdict, cx),
+            FinishEvent::Summary(typed) => {
+                let kept = self.review.findings.set_summary(&typed).is_ok();
+                self.review
+                    .finish
+                    .update(cx, |panel, cx| panel.summary_changed(kept, cx));
+                cx.notify();
+            }
+            FinishEvent::Tick(id) => self.toggle_tick(&id, cx),
+            FinishEvent::SendAgain(id) => self.send_again(&id, cx),
+            FinishEvent::Settle(settle) => self.settle_by_reviewer(settle, window, cx),
+            FinishEvent::PrepareAgain => self.prepare_again(cx),
+            FinishEvent::UpdateReview => self.run_command("update-review", window, cx),
+            FinishEvent::Send => self.send_review(cx),
+        }
+    }
+
+    /// Give the keyboard to the panel.
+    fn focus_finish(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.review.finish.read(cx).focus_handle().clone();
+        focus.focus(window, cx);
     }
 
     /// The reviewer checked the pull request and says what is there.
@@ -251,14 +169,13 @@ impl Proofread {
                     );
                 }
                 // What is prepared no longer matches what is decided.
-                self.review.submission.hold = false;
-                self.review.submission.accepted = None;
+                self.review.finish.update(cx, |panel, _| panel.settled());
                 self.push_findings(cx);
             }
             Err(why) => self.review.findings.say(why),
         }
         // The button that was pressed is gone: the keyboard stays in the panel.
-        self.review.submit_focus.focus(window, cx);
+        self.focus_finish(window, cx);
         cx.notify();
     }
 
@@ -284,9 +201,9 @@ impl Proofread {
             _ => return,
         };
         if result.is_ok() {
-            self.review.submission.accepted = None;
-            self.review.submission.raw_open = false;
-            self.review.submission.hold = false;
+            self.review
+                .finish
+                .update(cx, |panel, _| panel.selection_changed());
         }
         cx.notify();
     }
@@ -299,9 +216,9 @@ impl Proofread {
             Some(Inclusion::Delivered(_) | Inclusion::LeftOut)
         ) && self.review.findings.put_in(Destination::Forge, id).is_ok()
         {
-            self.review.submission.accepted = None;
-            self.review.submission.raw_open = false;
-            self.review.submission.hold = false;
+            self.review
+                .finish
+                .update(cx, |panel, _| panel.selection_changed());
         }
         cx.notify();
     }
@@ -359,42 +276,30 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.review.submission.panel.is_some() {
+        if self.finish_is_open(cx) {
             // Already open: the keyboard goes to it, on the side asked for.
             self.set_destination(destination, window, cx);
-            self.review.submit_focus.focus(window, cx);
+            self.focus_finish(window, cx);
             return;
         }
         self.review.findings.clear_notice();
-        // A panel opens at its top, wherever it was scrolled to when it closed.
-        self.review
-            .submission
-            .scroll
-            .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
-        self.review.submission.show_history.set(false);
-        self.review.submission.accepted = None;
-        self.review.submission.record_problem = None;
-        self.review.submission.problem = None;
         self.review.submission.requested = None;
-        self.review.submission.raw_open = false;
-        self.review.submission.typing_pending = false;
-        self.review.submission.hold = false;
-        self.review.submission.destination = destination;
         // The verdict kept with the draft comes back, unless the provider no
         // longer offers it: none is chosen for the reviewer.
-        if self.review.submission.verdict.is_none() {
-            let kept = self
-                .review
-                .findings
-                .draft()
-                .and_then(|draft| draft.verdict());
-            self.review.submission.verdict = kept.filter(|verdict| {
+        let kept = self
+            .review
+            .findings
+            .draft()
+            .and_then(|draft| draft.verdict())
+            .filter(|verdict| {
                 self.extensions
                     .read(cx)
                     .forge_submit_support()
                     .is_ok_and(|offered| offered.contains(verdict))
             });
-        }
+        self.review
+            .finish
+            .update(cx, |panel, _| panel.reset(destination, kept));
         self.reset_handoff(cx);
         self.review.findings.ledger_mut().reload();
         self.extensions
@@ -405,60 +310,23 @@ impl Proofread {
             .draft()
             .map(|draft| draft.summary(Destination::Forge).to_owned())
             .unwrap_or_default();
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Summary of your review (optional)")
-                .default_value(summary)
-        });
-        let subscription = cx.subscribe_in(&input, window, |this, input, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                let typed = input.read(cx).value().to_string();
-                if this.review.findings.set_summary(&typed).is_err() {
-                    this.review.submission.problem =
-                        Some("This summary is too long to keep or send.".to_owned());
-                } else {
-                    this.review.submission.problem = None;
-                }
-                this.summary_changed(cx);
-            }
-        });
         let handoff = self.new_handoff_pane(window, cx);
-        self.review.submission.panel = Some(FinishPanel {
-            summary: input,
-            _subscription: subscription,
-            handoff,
-        });
-        self.review.submit_focus.focus(window, cx);
+        self.review
+            .finish
+            .update(cx, |panel, cx| panel.open(summary, handoff, window, cx));
+        self.focus_finish(window, cx);
         self.advance_handoff(window, cx);
         cx.notify();
     }
 
-    /// The summary changed: the request is prepared again once the reviewer
-    /// pauses, and until then it is out of date.
-    fn summary_changed(&mut self, cx: &mut Context<Self>) {
-        self.review.submission.typing = self.review.submission.typing.wrapping_add(1);
-        self.review.submission.typing_pending = true;
-        self.review.submission.hold = false;
-        let generation = self.review.submission.typing;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SUMMARY_PAUSE).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.review.submission.typing == generation {
-                    this.review.submission.typing_pending = false;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Choose a verdict.
+    /// Choose a verdict: the panel keeps it, and the draft keeps what the
+    /// panel took.
     pub(super) fn choose_verdict(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
-        if self.review.submission.panel.is_none()
-            || self.review.submission.destination != FinishDestination::GitHub
-            || self.sending(cx)
-        {
+        let (open, destination) = {
+            let panel = self.review.finish.read(cx);
+            (panel.is_open(), panel.destination())
+        };
+        if !open || destination != FinishDestination::GitHub || self.sending(cx) {
             return;
         }
         let offered = self
@@ -466,22 +334,21 @@ impl Proofread {
             .read(cx)
             .forge_submit_support()
             .is_ok_and(|verdicts| verdicts.contains(&verdict));
-        if !offered {
-            self.review.submission.problem = Some(format!(
+        let refusal = (!offered).then(|| {
+            format!(
                 "{} does not take the verdict {}, so it is not offered. Choose one of the \
                  others.",
                 self.opened_provider_title(cx),
                 verdict.words()
-            ));
-            cx.notify();
-            return;
+            )
+        });
+        if let Some(chosen) = self
+            .review
+            .finish
+            .update(cx, |panel, _| panel.choose_verdict(verdict, refusal))
+        {
+            self.review.findings.set_verdict(Some(chosen));
         }
-        self.review.submission.verdict = Some(verdict);
-        self.review.findings.set_verdict(Some(verdict));
-        self.review.submission.problem = None;
-        self.review.submission.hold = false;
-        self.review.submission.accepted = None;
-        self.review.submission.raw_open = false;
         cx.notify();
     }
 
@@ -507,13 +374,15 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.review.submission.destination == destination {
+        if self.review.finish.read(cx).destination() == destination {
             return;
         }
         if destination == FinishDestination::GitHub && self.github_unavailable(cx).is_some() {
             return;
         }
-        self.review.submission.destination = destination;
+        self.review
+            .finish
+            .update(cx, |panel, _| panel.set_destination(destination));
         match destination {
             FinishDestination::Handoff => {
                 self.clear_handoff_note();
@@ -526,8 +395,8 @@ impl Proofread {
 
     /// The submission as the draft, the verdict and the pinned revisions say
     /// it, or what stops it.
-    fn plan_submission(&self) -> Result<Submission, Vec<String>> {
-        let Some(verdict) = self.review.submission.verdict else {
+    fn plan_submission(&self, cx: &App) -> Result<Submission, Vec<String>> {
+        let Some(verdict) = self.review.finish.read(cx).verdict() else {
             return Err(vec!["Choose a verdict first.".to_owned()]);
         };
         let (Some(draft), Some(scope)) =
@@ -550,14 +419,15 @@ impl Proofread {
     /// reviewer has decided since it last asked.
     pub(super) fn finish_is_stale(&self, cx: &App) -> bool {
         let state = &self.review.submission;
-        state.panel.is_some()
-            && state.destination == FinishDestination::GitHub
-            && !state.typing_pending
-            && !state.hold
+        let panel = self.review.finish.read(cx);
+        panel.is_open()
+            && panel.destination() == FinishDestination::GitHub
+            && !panel.typing_pending()
+            && !panel.hold()
             && !self.sending(cx)
             && self.finish_is_askable(cx)
             && self
-                .plan_submission()
+                .plan_submission(cx)
                 .is_ok_and(|plan| state.requested.as_ref() != Some(&plan))
     }
 
@@ -574,10 +444,10 @@ impl Proofread {
 
     /// Ask the provider to prepare the review the panel describes now.
     pub(super) fn prepare_finish(&mut self, cx: &mut Context<Self>) {
-        if self.review.submission.panel.is_none() || self.sending(cx) {
+        if !self.finish_is_open(cx) || self.sending(cx) {
             return;
         }
-        let Ok(submission) = self.plan_submission() else {
+        let Ok(submission) = self.plan_submission(cx) else {
             return;
         };
         self.review.submission.requested = Some(submission.clone());
@@ -596,18 +466,26 @@ impl Proofread {
         });
         match asked {
             Ok(()) => {
-                self.review.submission.problem = None;
+                self.review
+                    .finish
+                    .update(cx, |panel, _| panel.set_problem(None));
                 self.review.submission.in_flight = self.review.findings.scope().cloned();
             }
             Err(SubmitRefusal::AccountRequired) => {
-                self.review.submission.problem = Some(format!(
+                let problem = format!(
                     "A review is posted as your {} account, and none is connected on this \
                      device. Connect one, then the review is prepared. Your summary, verdict \
                      and ticks are kept.",
                     self.opened_provider_title(cx)
-                ));
+                );
+                self.review
+                    .finish
+                    .update(cx, |panel, _| panel.set_problem(Some(problem)));
             }
-            Err(SubmitRefusal::Unavailable(why)) => self.review.submission.problem = Some(why),
+            Err(SubmitRefusal::Unavailable(why)) => self
+                .review
+                .finish
+                .update(cx, |panel, _| panel.set_problem(Some(why))),
         }
         cx.notify();
     }
@@ -616,8 +494,9 @@ impl Proofread {
     /// moved and was updated.
     fn prepare_again(&mut self, cx: &mut Context<Self>) {
         self.review.submission.requested = None;
-        self.review.submission.typing_pending = false;
-        self.review.submission.hold = false;
+        self.review
+            .finish
+            .update(cx, |panel, _| panel.prepare_again());
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_submission(cx));
         cx.notify();
@@ -625,7 +504,7 @@ impl Proofread {
 
     /// Why the review cannot be sent now, in words, or `None` when it can.
     fn send_blocker(&self, cx: &App) -> Option<String> {
-        if self.review.submission.destination != FinishDestination::GitHub {
+        if self.review.finish.read(cx).destination() != FinishDestination::GitHub {
             return Some("Choose the GitHub review to send one.".to_owned());
         }
         // A history that cannot be read cannot be added to, and a review that
@@ -646,7 +525,7 @@ impl Proofread {
                 "Connect your {} account to send.",
                 self.opened_provider_title(cx)
             )),
-            Stage::Idle => Some(match self.plan_submission() {
+            Stage::Idle => Some(match self.plan_submission(cx) {
                 Err(problems) => problems.join(" "),
                 Ok(_) => "The request has not been prepared yet.".to_owned(),
             }),
@@ -667,8 +546,8 @@ impl Proofread {
 
     /// Where the submission stands.
     fn stage(&self, cx: &App) -> Stage {
-        let state = &self.review.submission;
-        if let Some(sent) = &state.accepted {
+        let state = self.review.finish.read(cx);
+        if let Some(sent) = state.accepted() {
             return Stage::Accepted(Box::new(sent.clone()));
         }
         let host = self.extensions.read(cx);
@@ -689,9 +568,9 @@ impl Proofread {
             }
             Some(ForgeSubmission::Preparing) => Stage::Working("Preparing the request."),
             Some(ForgeSubmission::Confirm(prepared)) => {
-                let current = !state.typing_pending
+                let current = !state.typing_pending()
                     && self
-                        .plan_submission()
+                        .plan_submission(cx)
                         .is_ok_and(|plan| plan == *prepared.submission());
                 Stage::Ready { prepared, current }
             }
@@ -705,7 +584,7 @@ impl Proofread {
     /// The reviewer sent: the host reads the head once more and, if the pull
     /// request has not moved, sends the review once.
     pub(super) fn send_review(&mut self, cx: &mut Context<Self>) {
-        if self.review.submission.panel.is_none() || self.send_blocker(cx).is_some() {
+        if !self.finish_is_open(cx) || self.send_blocker(cx).is_some() {
             return;
         }
         self.extensions
@@ -718,9 +597,7 @@ impl Proofread {
         // Opened and closed: the reviewer has seen what the update took out of
         // the selection.
         self.review.findings.acknowledge_released();
-        self.review.submission.panel = None;
-        self.review.submission.typing_pending = false;
-        self.review.submission.raw_open = false;
+        self.review.finish.update(cx, |panel, _| panel.close());
         self.release_handoff_side(cx);
         self.extensions
             .update(cx, |host, cx| host.cancel_forge_submission(cx));
@@ -746,18 +623,18 @@ impl Proofread {
     }
 
     /// Whether the panel is open.
-    pub(super) fn finish_is_open(&self) -> bool {
-        self.review.submission.panel.is_some()
+    pub(super) fn finish_is_open(&self, cx: &App) -> bool {
+        self.review.finish.read(cx).is_open()
     }
 
     /// Why a verdict cannot be chosen by key now, for the palette.
-    pub(super) fn finish_is_closed_reason(&self) -> Option<String> {
-        (!self.finish_is_open()).then(|| "Open Finish review first.".to_owned())
+    pub(super) fn finish_is_closed_reason(&self, cx: &App) -> Option<String> {
+        (!self.finish_is_open(cx)).then(|| "Open Finish review first.".to_owned())
     }
 
     /// Why the review cannot be sent by key now, for the palette.
     pub(super) fn send_unavailable(&self, cx: &App) -> Option<String> {
-        self.finish_is_closed_reason()
+        self.finish_is_closed_reason(cx)
             .or_else(|| self.send_blocker(cx))
     }
 
@@ -804,25 +681,22 @@ impl Proofread {
                     self.review.findings.settle_send_again(&ids);
                     let _ = self.review.findings.set_summary("");
                     self.review.findings.set_verdict(None);
-                    if let Some(panel) = &self.review.submission.panel {
-                        panel
-                            .summary
-                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    if let Some(summary) = self.review.finish.read(cx).summary().cloned() {
+                        summary.update(cx, |input, cx| input.set_value("", window, cx));
                     }
                     self.push_findings(cx);
                 }
                 self.review.submission.in_flight = None;
-                self.review.submission.verdict = None;
                 self.review.submission.requested = None;
-                self.review.submission.typing_pending = false;
-                self.review.submission.raw_open = false;
                 let words = accepted_words(&sent, &self.opened_provider_title(cx));
-                self.review.submission.accepted = Some(*sent);
-                if self.review.submission.panel.is_none() {
+                self.review
+                    .finish
+                    .update(cx, |panel, _| panel.accept(*sent));
+                if !self.finish_is_open(cx) {
                     self.review.findings.say(words);
                 } else {
                     // The result is read where the reviewer is.
-                    self.review.submit_focus.focus(window, cx);
+                    self.focus_finish(window, cx);
                 }
                 self.extensions
                     .update(cx, |host, cx| host.cancel_forge_submission(cx));
@@ -835,9 +709,11 @@ impl Proofread {
                     state,
                     ForgeSubmission::NotSubmitted { .. } | ForgeSubmission::Unknown { .. }
                 ) {
-                    self.review.submission.hold = true;
+                    self.review
+                        .finish
+                        .update(cx, |panel, _| panel.hold_outcome());
                 }
-                if self.review.submission.panel.is_none() {
+                if !self.finish_is_open(cx) {
                     // The panel was closed while the review was on its way: say
                     // what came of it where the reviewer is looking.
                     if let Some(words) = self.outcome_words(&state, cx) {
@@ -897,7 +773,10 @@ impl Proofread {
                         "The attempt stays recorded as not confirmed.".to_owned()
                     }
                 );
-                self.review.submission.record_problem = Some(words.clone());
+                let record = words.clone();
+                self.review
+                    .finish
+                    .update(cx, |panel, _| panel.set_record_problem(record));
                 self.review.findings.say(words);
             }
         }
@@ -1108,177 +987,34 @@ impl Proofread {
         groups
     }
 
-    /// The panel, or nothing while it is closed.
+    /// The panel, or nothing while it is closed. The panel draws itself where
+    /// the window puts it; the handoff side is drawn here and handed in.
     pub(super) fn render_finish_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let panel = self.review.submission.panel.as_ref()?;
-        let destination = self.review.submission.destination;
-        let theme = cx.theme().clone();
-        let (body, foot) = match destination {
-            FinishDestination::GitHub => self.finish_github(panel, cx),
-            FinishDestination::Handoff => self.finish_handoff(panel, cx),
-        };
-        let provider = self.opened_provider_title(cx);
-        let github_unavailable = self.github_unavailable(cx);
-        let choice = |id: &'static str, words: String, chosen: FinishDestination| {
-            let on = destination == chosen;
-            let unavailable = chosen == FinishDestination::GitHub && github_unavailable.is_some();
-            proofread_ui_reader::chosen::chosen(Button::new(id).small(), on, &theme)
-                .disabled(unavailable)
-                .label(words.clone())
-                .accessibility_label(format!(
-                    "Destination: {words}, {}",
-                    if on {
-                        "chosen"
-                    } else if unavailable {
-                        "not available, the reason is shown below"
-                    } else {
-                        "not chosen"
-                    }
-                ))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.set_destination(chosen, window, cx)
-                }))
-        };
-        Some(
-            div()
-                .id("proofread-finish")
-                .role(Role::Region)
-                .test_support()
-                .aria_label("Finish review")
-                .track_focus(&self.review.submit_focus)
-                .tab_stop(true)
-                .key_context(crate::FINISH_KEY_CONTEXT)
-                .on_action(
-                    cx.listener(|this, _: &crate::CloseFinishReview, window, cx| {
-                        this.close_submission(window, cx);
-                    }),
-                )
-                .flex()
-                .flex_col()
-                .size_full()
-                .min_w_0()
-                .border_l_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .child(
-                            div()
-                                .id("proofread-finish-heading")
-                                .role(Role::Heading)
-                                .test_support()
-                                .aria_label("Finish review")
-                                .flex_1()
-                                .text_size(proofread_theme::TITLE)
-                                .font_semibold()
-                                .child("Finish review"),
-                        )
-                        .child(
-                            Button::new("proofread-finish-close")
-                                .small()
-                                .ghost()
-                                .icon(IconName::Close)
-                                .accessibility_label(
-                                    "Close; the verdict, the summary and the ticks are kept",
-                                )
-                                .tooltip_with_action(
-                                    "Close",
-                                    &crate::CloseFinishReview,
-                                    Some(crate::FINISH_KEY_CONTEXT),
-                                )
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.close_submission(window, cx)
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("proofread-finish-destinations")
-                        .role(Role::Group)
-                        .test_support()
-                        .aria_label("Destination")
-                        .flex()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .child(choice(
-                            "proofread-finish-destination/github",
-                            format!("{provider} review"),
-                            FinishDestination::GitHub,
-                        ))
-                        .child(choice(
-                            "proofread-finish-destination/handoff",
-                            "Agent handoff".to_owned(),
-                            FinishDestination::Handoff,
-                        )),
-                )
-                .children(github_unavailable.as_ref().map(|why| {
-                    div()
-                        .id("proofread-finish-destination-reason")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(why.clone())
-                        .px_3()
-                        .pb_2()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(theme.muted_foreground)
-                        .child(why.clone())
-                }))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            div()
-                                .id("proofread-finish-body")
-                                .test_support()
-                                .size_full()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .min_w_0()
-                                .px_3()
-                                .pb_2()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.review.submission.scroll)
-                                .children(body),
-                        )
-                        .vertical_scrollbar(&self.review.submission.scroll),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .child(foot),
-                )
-                .into_any_element(),
-        )
+        let panel = self.review.finish.read(cx);
+        let handoff_shown = panel.destination() == FinishDestination::Handoff;
+        let pane = panel.handoff()?.clone();
+        let handoff = handoff_shown.then(|| self.finish_handoff(&pane, cx));
+        self.review
+            .finish
+            .update(cx, |panel, cx| panel.render_panel(handoff, cx))
     }
 
-    /// The GitHub side of the panel: its body, top to bottom, and its foot.
-    ///
-    /// What the reviewer must act on comes first, so it is never below the fold
-    /// of a small window; the findings come last.
-    fn finish_github(
-        &self,
-        panel: &FinishPanel,
-        cx: &mut Context<Self>,
-    ) -> (Vec<AnyElement>, AnyElement) {
+    /// Push what the panel draws, while it is open. The window calls this at
+    /// the start of each frame, so a frame drawn right after a click or a host
+    /// change shows what the window holds now.
+    pub(super) fn push_finish_inputs(&self, cx: &mut Context<Self>) {
+        if !self.finish_is_open(cx) {
+            return;
+        }
+        let inputs = self.finish_inputs(cx);
+        self.review
+            .finish
+            .update(cx, |panel, _| panel.set_inputs(inputs));
+    }
+
+    /// What the panel draws that the window holds: the provider, the draft's
+    /// findings in their groups, where the submission stands and the history.
+    fn finish_inputs(&self, cx: &App) -> FinishInputs {
         let host = self.extensions.read(cx);
         let (repository, title) = host
             .forge_reviews()
@@ -1291,13 +1027,7 @@ impl Proofread {
                 })
             })
             .unwrap_or_default();
-        let provider_title = self.opened_provider_title(cx);
-        let supported = host.forge_submit_support().unwrap_or_default();
         let stage = self.stage(cx);
-        let theme = cx.theme().clone();
-        let state = &self.review.submission;
-        let verdict = state.verdict;
-        let sending = matches!(stage, Stage::Sending(_));
         let prepared_current = match &stage {
             Stage::Ready {
                 prepared,
@@ -1305,709 +1035,28 @@ impl Proofread {
             } => Some(prepared.as_ref()),
             _ => None,
         };
-        let head = self
-            .review
-            .findings
-            .scope()
-            .map(|scope| scope.head_revision.clone())
-            .unwrap_or_default();
-        let line = |id: &'static str, text: String, visible: String| {
-            div()
-                .id(id)
-                .role(Role::Label)
-                .test_support()
-                .aria_label(text)
-                .min_w_0()
-                .whitespace_normal()
-                .text_base()
-                .child(visible)
-        };
-        let note = |id: &'static str, text: String, alert: bool| {
-            div()
-                .id(id)
-                .role(if alert { Role::Alert } else { Role::Status })
-                .test_support()
-                .aria_label(text.clone())
-                .min_w_0()
-                .whitespace_normal()
-                .text_size(proofread_theme::SMALL)
-                .text_color(if alert {
-                    theme.danger
-                } else {
-                    theme.muted_foreground
-                })
-                .child(text)
-        };
-        let mut body: Vec<AnyElement> = Vec::new();
-
-        // Which account it is posted as, and which head it is attached to.
-        let account = match &stage {
-            Stage::Ready { prepared, .. } => prepared.account().map(str::to_owned),
-            _ => None,
-        };
-        let who = account.map_or_else(
-            || format!("your {provider_title} account"),
-            |login| login.to_owned(),
-        );
-        body.push(
-            line(
-                "proofread-finish-account",
-                format!("Posted as {who} on {repository} “{title}”, attached to head {head}."),
-                format!(
-                    "Posted as {who} on {repository} “{title}”, attached to {}.",
-                    short_revision(&head)
-                ),
-            )
-            .into_any_element(),
-        );
-        if matches!(stage, Stage::NoAccount) {
-            body.push(
-                note(
-                    "proofread-finish-no-account",
-                    format!(
-                        "A review is posted as your {provider_title} account, and none is \
-                         connected on this device. Connect one, then the review is prepared. \
-                         Your summary, verdict and ticks are kept."
-                    ),
-                    true,
-                )
-                .into_any_element(),
-            );
-            body.push(
-                Button::new("proofread-finish-connect")
-                    .small()
-                    .outline()
-                    .label("Connect account…")
-                    .accessibility_label(format!("Connect your {provider_title} account"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.connect_from_submission(window, cx)
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if let Some(problem) = &state.problem {
-            body.push(note("proofread-finish-problem", problem.clone(), true).into_any_element());
-        }
-        // An earlier attempt that may have reached GitHub is said before
-        // anything else is sent: the reviewer checks the pull request first.
-        let uncertain = self.review.findings.ledger().uncertain();
-        if !uncertain.is_empty() {
-            let attempts: Vec<String> = uncertain
-                .iter()
-                .map(|record| proofread_clock::describe_time(record.attempted_at))
-                .collect();
-            body.push(
-                note(
-                    "proofread-finish-uncertain",
-                    format!(
-                        "An earlier attempt to send a review ({}) may have reached \
-                         {provider_title}: it is not confirmed. Check the pull request {} \
-                         first, then settle it in the publication history below. \
-                         Sending again may post a second copy.",
-                        attempts.join("; "),
-                        uncertain[0].address
-                    ),
-                    true,
-                )
-                .into_any_element(),
-            );
-        }
-        if let Some(narrowed) =
-            crate::findings::released_words(self.review.findings.released_by_update())
-        {
-            body.push(
-                div()
-                    .id("proofread-finish-narrowed")
-                    .role(Role::Alert)
-                    .test_support()
-                    .aria_label(narrowed.clone())
-                    .text_size(proofread_theme::SMALL)
-                    .text_color(theme.warning)
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(narrowed)
-                    .into_any_element(),
-            );
-        }
-
-        // The verdict: three explicit choices, none preselected. A verdict the
-        // provider did not declare is shown and unavailable, never hidden.
-        let choices = Verdict::ALL.map(|choice| {
-            let chosen = verdict == Some(choice);
-            let available = supported.contains(&choice);
-            let action: Box<dyn gpui_kit::Action> = match choice {
-                Verdict::Comment => Box::new(crate::ChooseCommentVerdict),
-                Verdict::Approve => Box::new(crate::ChooseApproveVerdict),
-                Verdict::RequestChanges => Box::new(crate::ChooseRequestChangesVerdict),
-            };
-            proofread_ui_reader::chosen::chosen(
-                Button::new(ElementId::Name(
-                    format!("proofread-finish-verdict/{}", choice.token()).into(),
-                ))
-                .small(),
-                chosen,
-                &theme,
-            )
-            .disabled(!available || sending)
-            .label(if available {
-                choice.words().to_owned()
-            } else {
-                format!("{} (not offered)", choice.words())
-            })
-            .accessibility_label(format!(
-                "Verdict: {}, {}",
-                choice.words(),
-                if chosen {
-                    "chosen"
-                } else if available {
-                    "not chosen"
-                } else {
-                    "not offered by this provider"
-                }
-            ))
-            .tooltip_with_action(
-                match choice {
-                    Verdict::Comment => "Comment, no decision",
-                    Verdict::Approve => "Approve the change",
-                    Verdict::RequestChanges => "Request changes",
-                },
-                action.as_ref(),
-                Some(proofread_ui_reader::WORKSPACE_KEY_CONTEXT),
-            )
-            .when_some(bound_key(action.as_ref(), cx), |button, key| {
-                button.child(
-                    div()
-                        .id(format!("proofread-finish-verdict-key/{}", choice.token()))
-                        .role(Role::Label)
-                        .test_support()
-                        .aria_label(format!("Key: {}", Kbd::format(&key)))
-                        .ml_1()
-                        .child(Kbd::new(key)),
-                )
-            })
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.choose_verdict(choice, cx)),
-            )
-        });
-        let missing: Vec<&str> = Verdict::ALL
-            .iter()
-            .filter(|choice| !supported.contains(choice))
-            .map(|choice| choice.words())
-            .collect();
-        let verdict_label = match verdict {
-            Some(chosen) => format!("Verdict: {}", chosen.words()),
-            None => "Verdict: none chosen yet".to_owned(),
-        };
-        body.push(
-            div()
-                .id("proofread-finish-verdict-label")
-                .role(Role::Label)
-                .test_support()
-                .aria_label(verdict_label.clone())
-                .text_base()
-                .font_medium()
-                .child(verdict_label)
-                .into_any_element(),
-        );
-        body.push(
-            div()
-                .id("proofread-finish-verdicts")
-                .role(Role::Group)
-                .test_support()
-                .aria_label("Verdict")
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .children(choices)
-                .into_any_element(),
-        );
-        if !missing.is_empty() {
-            body.push(
-                note(
-                    "proofread-finish-verdicts-unsupported",
-                    format!(
-                        "{provider_title} does not support {}: not offered, so it cannot be \
-                         chosen and then refused.",
-                        missing.join(" or ")
-                    ),
-                    false,
-                )
-                .into_any_element(),
-            );
-        }
-
-        // The summary.
-        body.push(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .gap_x_2()
-                .text_base()
-                .font_medium()
-                .child("Summary")
-                .child(
-                    div()
-                        .text_size(proofread_theme::SMALL)
-                        .font_normal()
-                        .text_color(theme.muted_foreground)
-                        .child("optional when findings are ticked"),
-                )
-                .into_any_element(),
-        );
-        // A summary has no use for a tab character, so Tab and Shift+Tab leave
-        // the field for the next and the previous control, as in any form.
-        body.push(
-            div()
-                .capture_action(|_: &IndentInline, window, cx| {
-                    window.focus_next(cx);
-                    cx.stop_propagation();
-                })
-                .capture_action(|_: &OutdentInline, window, cx| {
-                    window.focus_prev(cx);
-                    cx.stop_propagation();
-                })
-                .child(
-                    Textarea::new(&panel.summary)
-                        .accessibility_id("proofread-finish-summary")
-                        .aria_label("Summary of the review")
-                        .h(rems(6.)),
-                )
-                .into_any_element(),
-        );
-
-        // The findings, in full, as GitHub receives them.
         let groups = self.finish_groups(prepared_current, cx);
-        let ticked = |rows: &[Row]| rows.iter().filter(|row| row.ticked).count();
-        let heading = |id: &'static str, words: &str, rows: &[Row]| {
-            let all = rows.len();
-            let count = ticked(rows);
-            let said = if count == all {
-                format!("{words} · {all}")
-            } else {
-                format!("{words} · {count} of {all}")
-            };
-            div()
-                .id(id)
-                .role(Role::Heading)
-                .test_support()
-                .aria_label(said.clone())
-                .text_base()
-                .font_medium()
-                .child(said)
-        };
-        if groups.lines.is_empty()
-            && groups.body.is_empty()
-            && groups.already.is_empty()
-            && groups.not_confirmed.is_empty()
-            && groups.cannot.is_empty()
-        {
-            body.push(
-                note(
-                    "proofread-finish-none",
-                    "No findings. A verdict can be sent on its own.".to_owned(),
-                    false,
-                )
-                .into_any_element(),
-            );
-        }
-        if !groups.lines.is_empty() {
-            body.push(
-                heading("proofread-finish-lines", "Comments on lines", &groups.lines)
-                    .into_any_element(),
-            );
-            for row in &groups.lines {
-                body.push(self.finish_row(row, None, !sending, cx));
-            }
-        }
-        if !groups.body.is_empty() {
-            body.push(
-                heading(
-                    "proofread-finish-body-group",
-                    "Added to the review body",
-                    &groups.body,
-                )
-                .into_any_element(),
-            );
-            body.push(
-                note(
-                    "proofread-finish-body-note",
-                    format!(
-                        "{provider_title} attaches comments to lines only, so a finding on a \
-                         file or on the whole change is added to the review body."
-                    ),
-                    false,
-                )
-                .into_any_element(),
-            );
-            for row in &groups.body {
-                body.push(self.finish_row(row, None, !sending, cx));
-            }
-        }
-        if !groups.already.is_empty() {
-            // Every finding here is on the provider already; which of them were
-            // put back on purpose is said by the rows, not by a count.
-            let said = format!("Already on {provider_title} · {}", groups.already.len());
-            body.push(
-                div()
-                    .id("proofread-finish-already")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(said.clone())
-                    .text_base()
-                    .font_medium()
-                    .child(said)
-                    .into_any_element(),
-            );
-            for row in &groups.already {
-                body.push(self.finish_row(row, None, !sending, cx));
-            }
-        }
-        if !groups.not_confirmed.is_empty() {
-            let said = format!("Not confirmed · {}", groups.not_confirmed.len());
-            body.push(
-                div()
-                    .id("proofread-finish-not-confirmed")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(said.clone())
-                    .text_base()
-                    .font_medium()
-                    .child(said)
-                    .into_any_element(),
-            );
-            body.push(
-                note(
-                    "proofread-finish-not-confirmed-note",
-                    format!(
-                        "An earlier attempt may have reached {provider_title}. Check the pull \
-                         request first, then say what you found in the publication history \
-                         below. These are not in the review until you do."
-                    ),
-                    true,
-                )
-                .into_any_element(),
-            );
-            for (row, reason) in &groups.not_confirmed {
-                body.push(self.finish_row(row, Some(reason), false, cx));
-            }
-        }
-        if !groups.cannot.is_empty() {
-            body.push(
-                div()
-                    .id("proofread-finish-cannot")
-                    .role(Role::Heading)
-                    .test_support()
-                    .aria_label(format!("Cannot be sent · {}", groups.cannot.len()))
-                    .text_base()
-                    .font_medium()
-                    .child(format!("Cannot be sent · {}", groups.cannot.len()))
-                    .into_any_element(),
-            );
-            for (row, reason) in &groups.cannot {
-                body.push(self.finish_row(row, Some(reason), false, cx));
-            }
-        }
-        // The prepared request, exactly as it will be sent.
-        if state.raw_open
-            && let Some(prepared) = prepared_current
-        {
-            let raw = format!(
-                "POST {}{} — {}\n{}",
-                prepared.api(),
-                prepared.path(),
-                prepared.destination(),
-                prepared.request_body()
-            );
-            body.push(
-                div()
-                    .id("proofread-finish-raw")
-                    .role(Role::Label)
-                    .test_support()
-                    .aria_label(raw.clone())
-                    .min_w_0()
-                    .whitespace_normal()
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.muted)
-                    .px_2()
-                    .py_1()
-                    .text_size(proofread_theme::SMALL)
-                    .child(raw)
-                    .into_any_element(),
-            );
-        }
-
-        // What was sent before, below what is about to be sent.
-        let history_at = body.len();
-        let provider = self.opened_provider_title(cx);
         let ledger = self.review.findings.ledger();
-        body.push(finish_history(
-            &HistoryView {
-                records: ledger.records(),
-                problem: ledger.problem(),
-                provider_title: &provider,
-            },
-            &self.settle_handler(cx),
-            cx,
-        ));
-        if state.show_history.take() {
-            state.scroll.scroll_to_item(history_at);
+        FinishInputs {
+            provider_title: self.opened_provider_title(cx),
+            github_unavailable: self.github_unavailable(cx),
+            repository,
+            title,
+            supported: host.forge_submit_support().unwrap_or_default(),
+            head: self
+                .review
+                .findings
+                .scope()
+                .map(|scope| scope.head_revision.clone())
+                .unwrap_or_default(),
+            uncertain: ledger.uncertain().into_iter().cloned().collect(),
+            narrowed: crate::findings::released_words(self.review.findings.released_by_update()),
+            groups,
+            records: ledger.records().to_vec(),
+            history_problem: ledger.problem().map(str::to_owned),
+            blocker: self.send_blocker(cx),
+            paused: matches!(host.forge_submission(), Some(ForgeSubmission::Paused(_))),
+            stage,
         }
-
-        // The foot: what the request is, why it cannot be sent, or what came of
-        // it, and the buttons.
-        let blocker = self.send_blocker(cx);
-        let mut foot = div().flex().flex_col().gap_2().min_w_0();
-        foot = match &stage {
-            Stage::Accepted(sent) => {
-                let words = accepted_words(sent, &provider_title);
-                let record = state
-                    .record_problem
-                    .clone()
-                    .map(|problem| note("proofread-finish-record-problem", problem, true));
-                foot.children(record).child(
-                    div()
-                        .id("proofread-finish-accepted")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(words.clone())
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_base()
-                        .child(words),
-                )
-            }
-            Stage::Outcome(words) => {
-                let paused = matches!(
-                    self.extensions.read(cx).forge_submission(),
-                    Some(ForgeSubmission::Paused(_))
-                );
-                foot.child(note("proofread-finish-outcome", words.clone(), true))
-                    .children(paused.then(|| {
-                        Button::new("proofread-finish-update")
-                            .small()
-                            .outline()
-                            .label("Update review…")
-                            .accessibility_label("Update the review to the pull request's new head")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.run_command("update-review", window, cx)
-                            }))
-                    }))
-                    .child(
-                        Button::new("proofread-finish-prepare")
-                            .small()
-                            .outline()
-                            .label("Prepare again")
-                            .accessibility_label("Prepare the request again; nothing is sent")
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.prepare_again(cx)),
-                            ),
-                    )
-            }
-            Stage::Working(words) | Stage::Sending(words) => foot.child(super::loading::busy_line(
-                "proofread-finish-preparing",
-                *words,
-                cx,
-            )),
-            Stage::Ready { current: true, .. } => foot.child(note(
-                "proofread-finish-ready",
-                format!(
-                    "This is what {provider_title} receives. The pull request is still at {}; \
-                     nothing is sent yet.",
-                    short_revision(&head)
-                ),
-                false,
-            )),
-            _ => foot,
-        };
-        if let Some(why) = &blocker
-            && !matches!(stage, Stage::Outcome(_) | Stage::Accepted(_))
-        {
-            foot = foot.child(note("proofread-finish-blocked", why.clone(), false));
-        }
-
-        let count = prepared_current
-            .map(|prepared| prepared.submission().findings().len())
-            .unwrap_or_else(|| {
-                ticked(&groups.lines) + ticked(&groups.body) + ticked(&groups.already)
-            });
-        let send_label = match verdict {
-            None => "Send review".to_owned(),
-            Some(chosen) if count == 0 => chosen.words().to_owned(),
-            Some(chosen) => format!(
-                "{} · {}",
-                chosen.words(),
-                plural(count, "finding", "findings")
-            ),
-        };
-        let key = key_cap(&crate::SendReview, cx);
-        // The row wraps: the three controls and the send button's key are wider
-        // than a narrow panel, and a button cut off at the panel's edge cannot
-        // be read or pressed.
-        foot = foot.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    Button::new("proofread-finish-raw-request")
-                        .small()
-                        .ghost()
-                        .label("Raw request…")
-                        .disabled(prepared_current.is_none())
-                        .accessibility_label(if prepared_current.is_some() {
-                            "Show the prepared request exactly as it will be sent"
-                        } else {
-                            "Raw request, not available until the request is prepared"
-                        })
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.review.submission.raw_open = !this.review.submission.raw_open;
-                            cx.notify();
-                        })),
-                )
-                .child(div().flex_1())
-                .child(
-                    Button::new("proofread-finish-cancel")
-                        .small()
-                        .ghost()
-                        .label("Cancel")
-                        .accessibility_label(
-                            "Close and keep the verdict, the summary and the ticks",
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.close_submission(window, cx)
-                        })),
-                )
-                .child(
-                    Button::new("proofread-finish-send")
-                        .small()
-                        .primary()
-                        .label(send_label.clone())
-                        .disabled(blocker.is_some())
-                        .tooltip_with_action(
-                            format!("Send the review to {provider_title}"),
-                            &crate::SendReview,
-                            Some(proofread_ui_reader::WORKSPACE_KEY_CONTEXT),
-                        )
-                        .when_some(key, |button, key| button.child(div().ml_1().child(key)))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_review(cx))),
-                ),
-        );
-        (body, foot.into_any_element())
     }
-
-    /// One finding: its tick, its place and its words in full, and when it
-    /// cannot be sent, the reason instead of a tick.
-    fn finish_row(
-        &self,
-        row: &Row,
-        reason: Option<&str>,
-        tickable: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let note = reason.or(row.warning.as_deref());
-        let name = match note {
-            Some(note) => format!("{}: {} · {note}", row.place, row.text),
-            None => format!("{}: {}", row.place, row.text),
-        };
-        let id = row.id.clone();
-        let again_id = row.id.clone();
-        div()
-            .id(ElementId::Name(
-                format!("proofread-finish-finding/{}", row.id.as_str()).into(),
-            ))
-            .role(Role::ListItem)
-            .test_support()
-            .aria_label(name)
-            .flex()
-            .items_start()
-            .gap_2()
-            .min_w_0()
-            .when(reason.is_none() && row.again.is_none(), |this| {
-                this.child(
-                    Checkbox::new(ElementId::Name(
-                        format!("proofread-finish-tick/{}", row.id.as_str()).into(),
-                    ))
-                    .accessibility_label(format!("Include in the review: {}", row.place))
-                    .checked(row.ticked)
-                    .disabled(!tickable)
-                    .on_click(cx.listener(move |this, _: &bool, _, cx| this.toggle_tick(&id, cx))),
-                )
-            })
-            .children(row.again.as_ref().map(|words| {
-                Button::new(ElementId::Name(
-                    format!("proofread-finish-again/{}", row.id.as_str()).into(),
-                ))
-                .xsmall()
-                .outline()
-                .label("Send again…")
-                .accessibility_label(words.clone())
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.send_again(&again_id, cx)),
-                )
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_size(proofread_theme::SMALL)
-                            .font_medium()
-                            .text_color(theme.muted_foreground)
-                            .child(row.place.clone()),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_base()
-                            .child(row.text.clone()),
-                    )
-                    .children(note.map(|note| {
-                        div()
-                            .id(ElementId::Name(
-                                format!("proofread-finish-reason/{}", row.id.as_str()).into(),
-                            ))
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_size(proofread_theme::SMALL)
-                            .text_color(theme.warning)
-                            .child(note.to_owned())
-                    })),
-            )
-            .into_any_element()
-    }
-}
-
-/// The words that say the provider accepted the review.
-fn accepted_words(sent: &SentReview, provider_title: &str) -> String {
-    let comments = sent
-        .findings()
-        .iter()
-        .filter(|found| matches!(found.place(), SubmittedPlace::Line { .. }))
-        .count();
-    let others = sent.findings().len() - comments;
-    let link = match (sent.url(), sent.review_id()) {
-        (Some(url), _) => format!(" It is at {url}."),
-        (None, Some(id)) => format!(" {provider_title} numbered it {id}."),
-        (None, None) => String::new(),
-    };
-    format!(
-        "Review submitted to {provider_title} with the verdict {}, attached to head {}: {} on lines and {} \
-         in the summary.{link} The private findings are still in your draft, unchanged; the ones \
-         that were sent are no longer ticked, so a new review does not send them again. \
-         What was sent is kept in the publication history below.",
-        sent.verdict().words(),
-        sent.commit_id(),
-        plural(comments, "comment", "comments"),
-        plural(others, "finding", "findings"),
-    )
 }

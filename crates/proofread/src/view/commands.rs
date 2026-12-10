@@ -241,8 +241,8 @@ fn submit(this: &Proofread, _: &App) -> Option<String> {
         .then(|| "Open a pull request or compare two branches first.".to_owned())
 }
 
-fn finish_open_reason(this: &Proofread, _: &App) -> Option<String> {
-    this.finish_is_closed_reason()
+fn finish_open_reason(this: &Proofread, cx: &App) -> Option<String> {
+    this.finish_is_closed_reason(cx)
 }
 
 fn send_unavailable(this: &Proofread, cx: &App) -> Option<String> {
