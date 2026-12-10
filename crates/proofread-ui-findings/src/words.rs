@@ -60,7 +60,7 @@ pub fn update_note(finding: &Finding) -> Option<String> {
 
 /// The revisions a finding was written on, when they are not the ones the
 /// review stands on now.
-pub fn written_on_note(finding: &Finding) -> Option<String> {
+pub(crate) fn written_on_note(finding: &Finding) -> Option<String> {
     let carried = finding.carried()?;
     let was = finding.written_against();
     let now = carried.against();

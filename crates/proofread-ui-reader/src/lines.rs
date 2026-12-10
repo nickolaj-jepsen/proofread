@@ -29,7 +29,7 @@ impl PatchLine {
 
     /// Where a selection on this line sits: an unchanged line is read on the
     /// modified side, a removed line on the original side.
-    pub fn spot(self) -> Option<Spot> {
+    pub(crate) fn spot(self) -> Option<Spot> {
         match (self.modified, self.original) {
             (Some(line), _) => Some(Spot {
                 side: Side::Modified,
@@ -53,7 +53,7 @@ pub struct Spot {
 
 /// The lines of a unified patch body, in order. A line that says "no newline at
 /// end of file" is not a line.
-pub fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
+pub(crate) fn patch_lines(patch: &str) -> Arc<[PatchLine]> {
     let mut lines = Vec::new();
     let mut original = 0usize;
     let mut modified = 0usize;

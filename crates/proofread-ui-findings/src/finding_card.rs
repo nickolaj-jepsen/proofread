@@ -48,7 +48,7 @@ pub type Stands = Rc<std::collections::BTreeMap<FindingId, Stand>>;
 pub type FindingHandler = Rc<dyn Fn(&FindingId, &mut Window, &mut App)>;
 
 /// What a card's plugin action buttons ask for, by finding and action key.
-pub type ActionHandler = Rc<dyn Fn(&FindingId, &str, &mut Window, &mut App)>;
+pub(crate) type ActionHandler = Rc<dyn Fn(&FindingId, &str, &mut Window, &mut App)>;
 
 /// One action a loaded plugin offers on a finding: its name, and who provides
 /// it. Core draws the button; the plugin only answers the question it asks.

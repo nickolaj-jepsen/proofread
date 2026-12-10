@@ -49,12 +49,12 @@ impl GraphRow {
     }
 
     /// The lane this commit's node sits in.
-    pub fn node_lane(&self) -> usize {
+    pub(crate) fn node_lane(&self) -> usize {
         self.node_lane
     }
 
     /// The lanes whose line enters the row from above.
-    pub fn incoming(&self) -> &[usize] {
+    pub(crate) fn incoming(&self) -> &[usize] {
         &self.incoming
     }
 
@@ -69,7 +69,7 @@ impl GraphRow {
     /// The lanes this commit's parents occupy below the row, in parent order.
     ///
     /// Empty for a root commit; a merge has one entry per parent.
-    pub fn parent_lanes(&self) -> &[usize] {
+    pub(crate) fn parent_lanes(&self) -> &[usize] {
         &self.parent_lanes
     }
 }

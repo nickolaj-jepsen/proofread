@@ -79,10 +79,10 @@ pub struct ComposerView {
 }
 
 /// What a composer control does when it is used.
-pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What choosing a scope does.
-pub type ScopeHandler = Rc<dyn Fn(Scope, &mut Window, &mut App)>;
+pub(crate) type ScopeHandler = Rc<dyn Fn(Scope, &mut Window, &mut App)>;
 
 /// What the composer's controls ask for.
 #[derive(Clone)]
@@ -94,7 +94,7 @@ pub struct Handlers {
 }
 
 /// The identity of the composer's annotation in the diff and of its root.
-pub const COMPOSER_ID: &str = "proofread-composer";
+pub(crate) const COMPOSER_ID: &str = "proofread-composer";
 
 /// Draw the composer. `sentinel` reports whether it is on screen.
 pub fn render(

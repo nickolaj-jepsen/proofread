@@ -200,13 +200,13 @@ impl FileChange {
     }
 
     /// The kind of change in few words, for a row that cannot hold the sentence.
-    pub fn brief(&self) -> &str {
+    pub(crate) fn brief(&self) -> &str {
         &self.brief
     }
 
     /// What the diff's file header adds about a change with no text, if
     /// anything.
-    pub fn header_note(&self) -> Option<&str> {
+    pub(crate) fn header_note(&self) -> Option<&str> {
         self.header_note.as_deref()
     }
 
@@ -218,7 +218,7 @@ impl FileChange {
 
     /// Whether the change is an ordinary text edit the diff speaks for itself
     /// about.
-    pub fn is_plain(&self) -> bool {
+    pub(crate) fn is_plain(&self) -> bool {
         self.plain
     }
 
@@ -323,7 +323,7 @@ impl FileEntry {
 
     /// A row for a file only the comparison tool knows: a path, and no claim
     /// about what kind of change it is.
-    pub fn path_only(id: FileId, path: String) -> Self {
+    pub(crate) fn path_only(id: FileId, path: String) -> Self {
         Self {
             id,
             path,

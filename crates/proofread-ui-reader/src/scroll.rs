@@ -44,7 +44,7 @@ pub enum Layout {
 
 /// One file as the reading position knows it.
 #[derive(Clone)]
-pub struct ReadFile {
+pub(crate) struct ReadFile {
     /// The path the file's header shows, which is also the diff's own name for it.
     pub path: String,
     /// What the diff draws for the file. A file with no text gets a header-only
@@ -123,7 +123,7 @@ pub struct Settled {
 }
 
 /// The reading position and the scroll of one diff.
-pub struct ReadingScroll {
+pub(crate) struct ReadingScroll {
     diff: Entity<DiffState>,
     files: Vec<ReadFile>,
     by_path: HashMap<String, usize>,
@@ -214,7 +214,7 @@ impl ReadingScroll {
     }
 
     /// Whether the position is the file itself rather than one of its changes.
-    pub fn at_header(&self) -> bool {
+    pub(crate) fn at_header(&self) -> bool {
         self.at_header
     }
 
@@ -240,13 +240,13 @@ impl ReadingScroll {
     }
 
     /// Whether the end of file `path` has been wholly on screen.
-    pub fn end_seen(&self, path: &str) -> bool {
+    pub(crate) fn end_seen(&self, path: &str) -> bool {
         self.ended.contains(path)
     }
 
     /// Count the end of file `path` as seen: for a file that came again in a
     /// new set unchanged, so what was seen of it is not lost.
-    pub fn mark_ended(&mut self, path: &str) {
+    pub(crate) fn mark_ended(&mut self, path: &str) {
         if self.by_path.contains_key(path) {
             self.ended.insert(path.to_owned());
         }
@@ -274,7 +274,7 @@ impl ReadingScroll {
     }
 
     /// Open the file the position is at, to read one of its changes.
-    pub fn open_current<T: 'static>(&mut self, cx: &mut Context<T>) {
+    pub(crate) fn open_current<T: 'static>(&mut self, cx: &mut Context<T>) {
         if let Some(file) = self.files.get(self.file) {
             let path = file.path.clone();
             self.collapse(&path, false, cx);
@@ -282,7 +282,7 @@ impl ReadingScroll {
     }
 
     /// The Kit's chevron collapsed or opened a file: keep the set in step.
-    pub fn note_toggled(&mut self, path: &str, collapsed: bool) {
+    pub(crate) fn note_toggled(&mut self, path: &str, collapsed: bool) {
         if collapsed {
             self.collapsed.insert(path.to_owned());
         } else {
@@ -360,7 +360,7 @@ impl ReadingScroll {
     }
 
     /// Change how a file's two sides are drawn, and keep the reading position.
-    pub fn set_split<T: 'static>(&mut self, split: bool, cx: &mut Context<T>) {
+    pub(crate) fn set_split<T: 'static>(&mut self, split: bool, cx: &mut Context<T>) {
         let mode = if split {
             DiffMode::Split
         } else {
@@ -375,7 +375,7 @@ impl ReadingScroll {
 
     /// Bring the current change, or the current file where the position is the
     /// file, to the top of the diff.
-    pub fn bring_to_top<T: 'static>(&mut self, cx: &mut Context<T>) {
+    pub(crate) fn bring_to_top<T: 'static>(&mut self, cx: &mut Context<T>) {
         let Some(file) = self.files.get(self.file) else {
             return;
         };
@@ -405,7 +405,7 @@ impl ReadingScroll {
     /// Bring the header of the file at `path` to the top, whichever file the
     /// reading position is at, and leave the position where it is: the file is
     /// opened to be written on, not stepped to.
-    pub fn bring_file_to_top<T: 'static>(&mut self, path: &str, cx: &mut Context<T>) {
+    pub(crate) fn bring_file_to_top<T: 'static>(&mut self, path: &str, cx: &mut Context<T>) {
         let Some(index) = self.index_of(path) else {
             return;
         };
@@ -421,7 +421,11 @@ impl ReadingScroll {
     }
 
     /// Bring one line of the current file to the top.
-    pub fn bring_line_to_top<T: 'static>(&mut self, line: DiffLinePosition, cx: &mut Context<T>) {
+    pub(crate) fn bring_line_to_top<T: 'static>(
+        &mut self,
+        line: DiffLinePosition,
+        cx: &mut Context<T>,
+    ) {
         if !self.holds(self.file) {
             return;
         }
@@ -446,7 +450,7 @@ impl ReadingScroll {
     }
 
     /// The sentinels the diff's headers and annotations are drawn with.
-    pub fn sentinels(&self) -> Sentinels {
+    pub(crate) fn sentinels(&self) -> Sentinels {
         Sentinels {
             frame: Rc::clone(&self.frame),
         }
@@ -533,14 +537,14 @@ impl ReadingScroll {
 /// about itself while it is painted. They only record; the reading position
 /// decides what the records mean in [`ReadingScroll::settle`].
 #[derive(Clone)]
-pub struct Sentinels {
+pub(crate) struct Sentinels {
     frame: Rc<RefCell<Frame>>,
 }
 
 impl Sentinels {
     /// The sentinel a file header carries. It reports where the header starts
     /// whenever it is painted.
-    pub fn header_sentinel(&self, path: &str) -> gpui_kit::AnyElement {
+    pub(crate) fn header_sentinel(&self, path: &str) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
         let path = path.to_owned();
         canvas(
@@ -560,7 +564,7 @@ impl Sentinels {
     /// The sentinel an anchor on a line of a file carries: it reports where the
     /// line is whenever it is painted, so a scroll inside a long file, with no
     /// header or end on screen, still says which file is at the top.
-    pub fn anchor_sentinel(&self, path: &str) -> gpui_kit::AnyElement {
+    pub(crate) fn anchor_sentinel(&self, path: &str) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
         let path = path.to_owned();
         canvas(
@@ -579,7 +583,7 @@ impl Sentinels {
 
     /// The sentinel the marker on the end of the selection carries: it reports
     /// whether the line was painted and lay wholly inside the diff's viewport.
-    pub fn cursor_sentinel(&self) -> gpui_kit::AnyElement {
+    pub(crate) fn cursor_sentinel(&self) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
         canvas(
             |_, _, _| (),
@@ -599,7 +603,7 @@ impl Sentinels {
 
     /// The sentinel an open composer carries: the same report as
     /// [`Self::cursor_sentinel`], for the composer as a whole.
-    pub fn composer_sentinel(&self) -> gpui_kit::AnyElement {
+    pub(crate) fn composer_sentinel(&self) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
         canvas(
             |_, _, _| (),
@@ -617,7 +621,7 @@ impl Sentinels {
 
     /// The sentinel an open reply carries: the same report as
     /// [`Self::composer_sentinel`], for the reply under a thread.
-    pub fn reply_sentinel(&self) -> gpui_kit::AnyElement {
+    pub(crate) fn reply_sentinel(&self) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
         canvas(
             |_, _, _| (),
@@ -635,7 +639,7 @@ impl Sentinels {
 
     /// The sentinel an end marker carries: it reports whether the marker lies
     /// wholly inside the diff's viewport.
-    pub fn end_sentinel(&self, path: &str) -> gpui_kit::AnyElement {
+    pub(crate) fn end_sentinel(&self, path: &str) -> gpui_kit::AnyElement {
         let frame = Rc::clone(&self.frame);
         let path = path.to_owned();
         canvas(
@@ -658,7 +662,7 @@ impl Sentinels {
 
     /// The sentinel painted after the diff: it is the moment the reports of one
     /// frame are complete. It calls `settled` once per frame.
-    pub fn frame_end(
+    pub(crate) fn frame_end(
         &self,
         settled: impl Fn(&mut Window, &mut App) + 'static,
     ) -> gpui_kit::AnyElement {
@@ -674,12 +678,12 @@ impl Sentinels {
 const END_MARKER: &str = "proofread-diff-end/";
 
 /// The identity of the marker that says where one file's diff ends.
-pub fn end_marker_id(path: &str) -> ElementId {
+pub(crate) fn end_marker_id(path: &str) -> ElementId {
     ElementId::Name(format!("{END_MARKER}{path}").into())
 }
 
 /// The path an end marker's identity names, when it is one.
-pub fn end_path(id: &ElementId) -> Option<String> {
+pub(crate) fn end_path(id: &ElementId) -> Option<String> {
     match id {
         ElementId::Name(name) => name.strip_prefix(END_MARKER).map(str::to_owned),
         _ => None,
@@ -691,7 +695,7 @@ pub fn end_path(id: &ElementId) -> Option<String> {
 /// `space` is the room kept under the last file of a continuous scroll, so that
 /// file can reach the top and its last line can leave it; it says in words what
 /// it is, so it is never taken for a fault.
-pub fn end_marker(
+pub(crate) fn end_marker(
     path: String,
     sentinel: impl IntoElement,
     space: Option<(Pixels, &'static str)>,
@@ -735,12 +739,15 @@ pub fn end_marker(
 
 /// Whether `window` is tall enough for [`end_marker`]'s space to be taller than
 /// the diff's viewport: the window's own height is always more than the diff's.
-pub fn room_for_last_file(window: &Window) -> Pixels {
+pub(crate) fn room_for_last_file(window: &Window) -> Pixels {
     window.viewport_size().height
 }
 
 /// The room under the last file of a continuous scroll, and what it is.
-pub fn review_end(space: Option<(Pixels, &'static str)>, cx: &mut App) -> gpui_kit::AnyElement {
+pub(crate) fn review_end(
+    space: Option<(Pixels, &'static str)>,
+    cx: &mut App,
+) -> gpui_kit::AnyElement {
     let theme = cx.theme();
     div()
         .children(space.map(|(height, words)| {

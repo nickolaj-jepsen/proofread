@@ -174,7 +174,7 @@ fn patch_path(path: &str) -> String {
 /// Every diff in the application is prepared here, the review's and a commit's
 /// on the repository view alike, so the language that colours a file is chosen
 /// in one place.
-pub fn parse_for_display(path: &str, patch: &str) -> Result<DiffFile, String> {
+pub(crate) fn parse_for_display(path: &str, patch: &str) -> Result<DiffFile, String> {
     let mut parsed =
         DiffFile::parse(patch).map_err(|error| format!("Couldn't prepare {path}: {error}"))?;
     match parsed.len() {
@@ -199,7 +199,7 @@ const SYNTAX_EXTENSIONS: [&str; 25] = [
     "mli", "erl", "hrl", "pl", "pm", "jl", "gradle", "groovy", "less", "rst", "tex", "vim",
 ];
 
-pub fn syntax_language(path: &str) -> Option<&'static str> {
+pub(crate) fn syntax_language(path: &str) -> Option<&'static str> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
     let language = match name.as_str() {
         "dockerfile" | "containerfile" => "dockerfile",
