@@ -485,6 +485,12 @@ pub struct Proofread {
     /// pages are read until it arrives, so navigating to a cached ref never
     /// selects a different commit instead.
     pending_ref_tip: Option<RefTip>,
+    /// The ref the sidebar asked to reveal: it is marked even when it is the
+    /// checked-out branch, which stepping through tips does not mark.
+    sidebar_reveal: Option<String>,
+    /// A tip to reveal once the whole graph has replaced a ref scope.
+    /// This window's worktree row was clicked before its refs were read.
+    pending_head_reveal: bool,
     /// What the history region last refused to do, if it refused anything.
     history_notice: Option<String>,
     /// The selected commit's own facts, so its band is shown even while its
@@ -818,6 +824,8 @@ impl Proofread {
             files_revealed: std::cell::Cell::new(None),
             inspected_ref: None,
             pending_ref_tip: None,
+            sidebar_reveal: None,
+            pending_head_reveal: false,
             history_notice: None,
             local_description: None,
             copied_commit: None,
@@ -1441,6 +1449,8 @@ impl Proofread {
         // must not inherit a reveal or an inspection requested for it.
         self.inspected_ref = None;
         self.pending_ref_tip = None;
+        self.pending_head_reveal = false;
+        self.sidebar_reveal = None;
         self.history_notice = None;
         // The followed file's history described the source being left, so its
         // rows are no longer destinations in this workspace.
@@ -1473,6 +1483,10 @@ impl Proofread {
         // The reviewer chose where to read: the review of an earlier run is no
         // longer being brought back. Its draft stays saved.
         self.leave_resume(cx);
+        // A reveal still paging belongs to the repository being left.
+        self.pending_head_reveal = false;
+        self.pending_ref_tip = None;
+        self.sidebar_reveal = None;
         self.local
             .update(cx, |local, cx| local.open_location(location, cx));
     }
@@ -1488,6 +1502,7 @@ impl Proofread {
         self.drop_branch_review(cx);
         self.history_notice = None;
         self.pending_ref_tip = None;
+        self.pending_head_reveal = false;
         // A ref scope narrows the commits the workspace holds, so a file scope
         // whose rows may lie outside it is left: the reviewer is returning to
         // the review they were reading, not losing it.
@@ -1514,6 +1529,7 @@ impl Proofread {
         self.drop_branch_review(cx);
         self.inspected_ref = None;
         self.pending_ref_tip = None;
+        self.pending_head_reveal = false;
         self.history_notice = None;
         self.local
             .update(cx, |local, cx| local.switch_worktree(path, name, cx));
@@ -1567,13 +1583,28 @@ impl Proofread {
                     if settled {
                         self.keep_forge_through_restore = false;
                     }
+                    // Leaving a ref scope for the whole graph keeps the reveal
+                    // that asked for it: the tip is read for in this graph.
+                    let carried = (self.local.read(cx).target().is_none())
+                        .then(|| {
+                            self.pending_ref_tip
+                                .clone()
+                                .zip(self.sidebar_reveal.clone())
+                        })
+                        .flatten();
                     if !holds_forge {
                         self.enter_source(ActiveSource::Local, None, cx);
+                        if let Some((tip, marked)) = carried {
+                            self.pending_ref_tip = Some(tip);
+                            self.sidebar_reveal = Some(marked);
+                            self.advance_pending_ref_tip(cx);
+                        }
                     }
                 }
                 self.advance_resume_for_repository(cx);
                 if self.active == Some(ActiveSource::Local)
                     && self.selected.is_none()
+                    && self.pending_ref_tip.is_none()
                     && let Some(first) = self.comparison_order(cx).into_iter().next()
                 {
                     self.select_comparison(first, cx);
@@ -1585,6 +1616,12 @@ impl Proofread {
                 // close re-asked; the save it starts then keeps that close
                 // waiting until it is on disk.
                 self.note_committed_context(cx);
+                if self.pending_head_reveal
+                    && let Some(head) = self.head_tip(cx)
+                {
+                    self.pending_head_reveal = false;
+                    self.reveal_from_sidebar(head, cx);
+                }
                 cx.notify();
             }
             LocalGitEvent::Prepared {
@@ -1901,6 +1938,7 @@ impl Proofread {
         // still true, so it survives an ordinary ancestor-commit selection.
         if self.local.read(cx).target().is_none() {
             self.inspected_ref = None;
+            self.sidebar_reveal = None;
         }
         self.pending_ref_tip = None;
         self.history_notice = None;
@@ -3023,6 +3061,7 @@ impl Proofread {
         if self.active != Some(ActiveSource::Local) {
             return;
         }
+        self.sidebar_reveal = None;
         // Aliases — a local branch and a cached remote ref naming the same
         // commit — are one destination when stepping, so a step never lands on
         // the commit it is already on. Their labels stay on the row, and a
@@ -3066,6 +3105,8 @@ impl Proofread {
 
     /// Select one reference's tip, reading further pages if its row is not read.
     fn inspect_ref_tip(&mut self, tip: RefTip, cx: &mut Context<Self>) {
+        // The newest reveal wins over a worktree click still waiting for refs.
+        self.pending_head_reveal = false;
         let loaded = self
             .local
             .read(cx)
@@ -3075,7 +3116,10 @@ impl Proofread {
         if loaded {
             self.pending_ref_tip = None;
             self.history_notice = None;
-            let inspected = (!self.is_checked_out(&tip, cx)).then(|| tip.clone());
+            let marked = self.sidebar_reveal.as_deref() == Some(tip.name());
+            let inspected = (tip.kind() != RefKind::Head
+                && (marked || !self.is_checked_out(&tip, cx)))
+            .then(|| tip.clone());
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
             // The selection above is an ordinary one and clears the intent, so
             // the requested ref is recorded after it.
@@ -3107,7 +3151,15 @@ impl Proofread {
         let Some(tip) = self.pending_ref_tip.clone() else {
             return;
         };
-        let inspected = (!self.is_checked_out(&tip, cx)).then(|| tip.clone());
+        // The reveal waits on the whole graph. If the read that should have
+        // left the scope failed and the scope came back, it is not paged on.
+        if self.local.read(cx).target().is_some() {
+            self.pending_ref_tip = None;
+            return;
+        }
+        let marked = self.sidebar_reveal.as_deref() == Some(tip.name());
+        let inspected = (tip.kind() != RefKind::Head && (marked || !self.is_checked_out(&tip, cx)))
+            .then(|| tip.clone());
         if self
             .local
             .read(cx)

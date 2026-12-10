@@ -2725,7 +2725,7 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
             Some("branch main")
         );
         assert!(
-            support::all_commits_selected(window),
+            support::no_ref_marked(window),
             "selecting the checked-out branch inspects no other ref"
         );
     })
@@ -2737,9 +2737,7 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
         window.press("ctrl-down", cx);
     })
     .expect("inspect the next ref tip");
-    settle_until(cx, handle, |window, _| {
-        !support::all_commits_selected(window)
-    });
+    settle_until(cx, handle, |window, _| !support::no_ref_marked(window));
     cx.update_window(handle, |_, window, _| {
         assert!(support::is_inspecting(window, "refs/heads/topic"));
         assert_eq!(
@@ -2781,6 +2779,48 @@ fn ref_tip_navigation_distinguishes_the_inspected_ref_from_the_checked_out_branc
     settle_until(cx, handle, |window, _| {
         support::is_inspecting(window, "refs/heads/topic")
     });
+}
+
+#[gpui_kit::test]
+fn a_sidebar_row_whose_tip_is_past_the_loaded_pages_is_reached_by_paging(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit_on_at("HEAD", "Root", &[("log.txt", "0\n")], 1_709_543_520);
+    fixture.branch_at("refs/heads/legacy", root);
+    for index in 1..60u32 {
+        fixture.commit_on_at(
+            "HEAD",
+            &format!("Commit {index}"),
+            &[("log.txt", &format!("{index}\n"))],
+            1_709_543_520 + i64::from(index) * 60,
+        );
+    }
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        first_page_shown(window, &fixture)
+            && window
+                .try_find("proofread-sidebar-ref/refs/heads/legacy")
+                .is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-sidebar-ref/refs/heads/legacy", cx);
+    })
+    .expect("choose the branch");
+    settle_until(cx, handle, |window, _| {
+        window.find("proofread-commit-subject").label() == Some("Root")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(support::is_inspecting(window, "refs/heads/legacy"));
+        let row = window.find(history_identity::commit_row(&proofread_git_comparison(
+            &root,
+        )));
+        assert_eq!(row.selected(), Some(true));
+        assert!(row.visible(), "the tip is scrolled into view: {row:?}");
+    })
+    .expect("the revealed tip");
 }
 
 #[gpui_kit::test]
@@ -3017,7 +3057,7 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
             Some("branch main")
         );
         assert!(
-            support::all_commits_selected(window),
+            support::no_ref_marked(window),
             "an ordinary open inspects no reference"
         );
 
@@ -3027,7 +3067,7 @@ fn a_remote_ref_at_the_checked_out_commit_is_not_inspected_on_open(cx: &mut Test
         window.press("ctrl-down", cx);
         window.render_frame(cx);
         assert!(
-            support::all_commits_selected(window),
+            support::no_ref_marked(window),
             "stepping onto the checked-out branch's tip inspects nothing"
         );
     })
@@ -3256,7 +3296,7 @@ fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
             "the later choice is what the detail region shows"
         );
         assert!(
-            support::all_commits_selected(window),
+            support::no_ref_marked(window),
             "the abandoned reveal inspects no reference"
         );
     })

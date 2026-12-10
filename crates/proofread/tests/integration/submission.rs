@@ -4348,7 +4348,9 @@ mod decisive_journey {
         })
         .expect("open the repository");
         settle_until(cx, handle, |window| {
-            window.try_find("proofread-sidebar-all-commits").is_some()
+            window
+                .try_find("proofread-sidebar-ref/refs/heads/main")
+                .is_some()
         });
     }
 
@@ -4399,7 +4401,7 @@ mod decisive_journey {
                 Some("Add the pull request reader")
             );
             assert!(
-                !shown(window, "proofread-sidebar-all-commits"),
+                !shown(window, "proofread-sidebar-ref/refs/heads/main"),
                 "opening a review collapses the sidebar"
             );
             // Continuous scroll is the default: both files are in one scroll.

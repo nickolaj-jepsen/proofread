@@ -1,8 +1,9 @@
 //! The repository sidebar: what the commit list shows, chosen from the
 //! repository's own history, branches, remotes and worktrees.
 //!
-//! The sidebar's one purpose is choosing a scope. Choosing a row changes the
-//! history the list column shows and marks the row as selected; nothing here
+//! The sidebar navigates; it does not scope. Choosing a branch row reveals that
+//! ref's tip in the whole graph (the list keeps every commit it read, paging on
+//! until the tip is loaded) and marks the row as the last revealed; nothing here
 //! checks a branch out. Reviews are found and started from the title bar's
 //! review picker, not here.
 
@@ -67,9 +68,7 @@ impl SidebarState {
 /// What choosing a row does.
 #[derive(Clone)]
 pub(super) enum RowAction {
-    /// The repository's own history: no ref is inspected.
-    AllCommits,
-    /// One branch's history, local or cached remote.
+    /// Reveal one branch's tip in the graph, local or cached remote.
     Branch(RefTip),
     /// One of the repository's existing checkouts.
     Worktree { path: PathBuf, name: String },
@@ -194,19 +193,7 @@ impl Proofread {
             HeadState::Branch { name } => Some(format!("refs/heads/{name}")),
             _ => None,
         };
-        let mut entries = vec![
-            Entry::Heading("Repository"),
-            Entry::Row(Row {
-                id: "proofread-sidebar-all-commits".to_owned(),
-                label: "All commits".to_owned(),
-                detail: None,
-                selected: inspected.is_none(),
-                indent: false,
-                expanded: None,
-                second_line: None,
-                action: RowAction::AllCommits,
-            }),
-        ];
+        let mut entries = vec![Entry::Heading("Repository")];
         let Some(catalog) = local.catalog() else {
             entries.push(match local.catalog_problem() {
                 Some(problem) => Entry::Note("proofread-sidebar-note", problem.to_owned()),
@@ -572,7 +559,7 @@ impl Proofread {
         kept.cloned()
             .or_else(|| {
                 rows.clone()
-                    .find(|row| row.selected)
+                    .find(|row| row.selected && !matches!(row.action, RowAction::Worktree { .. }))
                     .map(|row| row.id.clone())
             })
             .or_else(|| rows.clone().next().map(|row| row.id.clone()))
@@ -642,12 +629,65 @@ impl Proofread {
         cx.notify();
     }
 
+    /// Reveal a tip in the whole graph. Returning to the commits ends a branch
+    /// review and a file's history, whose rows the graph does not hold.
+    pub(super) fn reveal_from_sidebar(&mut self, tip: RefTip, cx: &mut Context<Self>) {
+        self.picker = None;
+        self.drop_branch_review(cx);
+        self.leave_follow_scope();
+        // The row chosen is marked even when it is the checked-out branch.
+        self.sidebar_reveal = Some(tip.name().to_owned());
+        // A scope chosen from the ref picker narrows the list: leave it, and
+        // reveal once the whole graph is read again. The first page of that
+        // read is what the pending tip waits for.
+        if self.local.read(cx).target().is_some() {
+            self.choose_ref(None, cx);
+            if self.local.read(cx).target().is_none() {
+                self.pending_ref_tip = Some(tip);
+            }
+            return;
+        }
+        self.inspect_ref_tip(tip, cx);
+    }
+
+    /// The tip this window's checkout stands on: its branch's own tip, or the
+    /// detached `HEAD`. None while the refs are not read.
+    pub(super) fn head_tip(&self, cx: &gpui_kit::App) -> Option<RefTip> {
+        let local = self.local.read(cx);
+        let tips = local.ref_tips();
+        match local.summary()?.head() {
+            HeadState::Branch { name } => {
+                let full = format!("refs/heads/{name}");
+                tips.iter().find(|tip| tip.name() == full).cloned()
+            }
+            HeadState::Detached { .. } => {
+                tips.iter().find(|tip| tip.kind() == RefKind::Head).cloned()
+            }
+            _ => None,
+        }
+    }
+
     fn apply_sidebar_action(&mut self, action: &RowAction, cx: &mut Context<Self>) {
         match action {
-            RowAction::AllCommits => self.choose_ref(None, cx),
-            RowAction::Branch(tip) => self.choose_ref(Some(tip.clone()), cx),
+            RowAction::Branch(tip) => {
+                self.reveal_from_sidebar(tip.clone(), cx);
+            }
             RowAction::Worktree { path, name } => {
-                self.choose_worktree(path.clone(), name.clone(), cx)
+                let current = self
+                    .local
+                    .read(cx)
+                    .summary()
+                    .is_some_and(|s| s.path() == path.as_path());
+                if !current {
+                    self.choose_worktree(path.clone(), name.clone(), cx);
+                } else if let Some(head) = self.head_tip(cx) {
+                    // This window's own checkout: reveal where its HEAD is.
+                    self.pending_head_reveal = false;
+                    self.reveal_from_sidebar(head, cx);
+                } else {
+                    // The refs are being read again: reveal when they are back.
+                    self.pending_head_reveal = true;
+                }
             }
             RowAction::Remote(remote) => {
                 if !self.sidebar.opened_remotes.remove(remote) {

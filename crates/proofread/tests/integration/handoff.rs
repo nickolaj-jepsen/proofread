@@ -1924,7 +1924,9 @@ fn open_restored_review(cx: &mut TestAppContext, state: &Path, local: &Local) ->
     settle_until(cx, handle, |window| {
         window.try_find("proofread-file-indicator").is_some()
             && window.try_find("proofread-branch-review").is_some()
-            && window.try_find("proofread-sidebar-all-commits").is_some()
+            && window
+                .try_find("proofread-sidebar-ref/refs/heads/main")
+                .is_some()
     });
     handle
 }

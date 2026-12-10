@@ -193,13 +193,23 @@ pub fn is_inspecting(window: &Window, full_name: &str) -> bool {
         .is_some_and(|row| row.selected() == Some(true))
 }
 
-/// Whether the sidebar's All commits row is the selected one: no ref is being
-/// inspected.
+/// Whether the sidebar marks no reference: nothing has been revealed from it and
+/// no reference is inspected. The worktree row of this window is always marked,
+/// and is the only row exempt. False when the sidebar's rows are not rendered,
+/// so the answer never rests on an absent sidebar.
 #[allow(dead_code)]
-pub fn all_commits_selected(window: &Window) -> bool {
-    window
-        .try_find("proofread-sidebar-all-commits")
-        .is_some_and(|row| row.selected() == Some(true))
+pub fn no_ref_marked(window: &Window) -> bool {
+    let in_sidebar = |row: &ElementSnapshot, prefix: &str| {
+        row.path()
+            .iter()
+            .any(|id| id.to_string().starts_with(prefix))
+    };
+    let rows = window.find_all_by_role(Role::TreeItem);
+    let worktree = "proofread-sidebar-worktree/";
+    rows.iter().any(|row| in_sidebar(row, worktree))
+        && !rows
+            .iter()
+            .any(|row| row.selected() == Some(true) && !in_sidebar(row, worktree))
 }
 
 /// Choose an entry of the diff bar's Finding menu as a reviewer does: 0 writes

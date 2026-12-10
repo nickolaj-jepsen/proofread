@@ -1133,7 +1133,7 @@ fn inspecting_a_branch_is_still_a_read_and_never_checks_it_out(cx: &mut TestAppC
         window.click("proofread-ref/refs/heads/review", cx);
     })
     .expect("inspect the branch");
-    settle_until(cx, handle, |window| !support::all_commits_selected(window));
+    settle_until(cx, handle, |window| !support::no_ref_marked(window));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(

@@ -4469,7 +4469,9 @@ fn open_repository_in(
     })
     .expect("open the repository dialog");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-all-commits").is_some()
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/main")
+            .is_some()
     });
 }
 
@@ -4882,15 +4884,12 @@ fn a_provider_that_does_not_declare_list_adds_nothing_to_the_review_picker(
         "GitHub does not list the pull requests waiting for your review.",
     );
     cx.update_window(handle, |_, window, cx| {
-        for id in [
-            "proofread-sidebar-all-commits",
-            "proofread-sidebar-ref/refs/heads/main",
-        ] {
-            assert!(
-                window.try_find(id).is_some(),
-                "{id} is still in the sidebar"
-            );
-        }
+        assert!(
+            window
+                .try_find("proofread-sidebar-ref/refs/heads/main")
+                .is_some(),
+            "the sidebar is still shown"
+        );
         open_review_picker(window, cx);
         assert!(
             waiting_numbers(window).is_empty() && window.try_find(WAITING_STATUS).is_none(),
@@ -4998,9 +4997,6 @@ fn a_slow_list_never_blocks_the_window_and_is_dropped_when_the_repository_change
         window.click("proofread-sidebar-ref/refs/heads/main", cx);
         window.render_frame(cx);
         assert!(support::is_inspecting(window, "refs/heads/main"));
-        window.click("proofread-sidebar-all-commits", cx);
-        window.render_frame(cx);
-        assert!(support::all_commits_selected(window));
         open_repository(window, cx, other.path());
     })
     .unwrap();
@@ -5044,7 +5040,9 @@ fn a_pull_request_with_a_review_in_progress_is_listed_once(cx: &mut TestAppConte
     press(cx, handle, "r");
     support::run_command_via(cx, handle, "Back to the repository");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-all-commits").is_some()
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/main")
+            .is_some()
     });
     settle_until_waiting(cx, handle, |numbers, _| {
         numbers.iter().any(|number| number == "13")
@@ -5745,7 +5743,9 @@ mod by_eye {
         });
         support::run_command_via(cx, handle, "Back to the repository");
         settle_until(cx, handle, |window| {
-            window.try_find("proofread-sidebar-all-commits").is_some()
+            window
+                .try_find("proofread-sidebar-ref/refs/heads/main")
+                .is_some()
         });
         cx.update_window(handle, |_, window, cx| {
             let first = window

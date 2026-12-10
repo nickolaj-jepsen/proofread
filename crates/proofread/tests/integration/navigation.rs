@@ -361,9 +361,9 @@ fn the_sidebar_lists_the_histories_the_repository_can_show(cx: &mut TestAppConte
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("proofread-sidebar-all-commits").label(),
-            Some("All commits")
+        assert!(
+            window.try_find("proofread-sidebar-all-commits").is_none(),
+            "the sidebar no longer has a row that scopes the list"
         );
         assert_eq!(
             window.find("proofread-sidebar-ref/refs/heads/main").label(),
@@ -415,8 +415,26 @@ fn the_sidebar_lists_the_histories_the_repository_can_show(cx: &mut TestAppConte
     .expect("read the sidebar");
 }
 
+/// Whether the commit list marks the commit `oid` as the selected row.
+fn commit_selected(window: &gpui_kit::Window, oid: git2::Oid) -> bool {
+    window
+        .try_find(history_identity::commit_row(
+            &proofread_review::ComparisonId::new(format!("git/{oid}")),
+        ))
+        .is_some_and(|row| row.selected() == Some(true))
+}
+
+fn ref_oid(fixture: &Fixture, name: &str) -> git2::Oid {
+    fixture
+        .refs()
+        .into_iter()
+        .find(|(candidate, _)| candidate == name)
+        .map(|(_, oid)| oid)
+        .expect("the ref exists")
+}
+
 #[gpui_kit::test]
-fn choosing_a_sidebar_row_shows_that_history_marks_it_and_leaves_the_repository_alone(
+fn choosing_a_sidebar_row_reveals_that_tip_in_the_whole_graph_and_leaves_the_repository_alone(
     cx: &mut TestAppContext,
 ) {
     let (fixture, _keep, linked) = sidebar_fixture();
@@ -426,23 +444,26 @@ fn choosing_a_sidebar_row_shows_that_history_marks_it_and_leaves_the_repository_
     let index = fixture.index_bytes(fixture.path());
     let files = fixture.worktree_bytes(fixture.path());
     let linked_files = fixture.worktree_bytes(&linked);
+    let topic = ref_oid(&fixture, "refs/heads/topic");
+    let release = ref_oid(&fixture, "refs/remotes/origin/release");
 
     cx.update_window(handle, |_, window, cx| {
-        assert!(support::all_commits_selected(window));
+        assert!(support::no_ref_marked(window));
         window.click("proofread-sidebar-ref/refs/heads/topic", cx);
     })
     .expect("choose a branch");
     settle_until(cx, handle, |window| {
-        support::is_inspecting(window, "refs/heads/topic") && row_count(window) == 1
+        support::is_inspecting(window, "refs/heads/topic") && commit_selected(window, topic)
     });
     cx.update_window(handle, |_, window, _| {
-        assert!(
-            !support::all_commits_selected(window),
-            "choosing a branch moves the selection off All commits"
+        assert_eq!(
+            row_count(window),
+            3,
+            "the other branches' commits stay listed: choosing a branch does not scope"
         );
         assert!(
             !support::is_inspecting(window, "refs/heads/main"),
-            "one history is selected at a time"
+            "one row is marked at a time"
         );
     })
     .expect("read the choice");
@@ -454,15 +475,18 @@ fn choosing_a_sidebar_row_shows_that_history_marks_it_and_leaves_the_repository_
     })
     .expect("choose a cached remote branch");
     settle_until(cx, handle, |window| {
-        support::is_inspecting(window, "refs/remotes/origin/release") && row_count(window) == 2
+        support::is_inspecting(window, "refs/remotes/origin/release")
+            && commit_selected(window, release)
     });
+    cx.update_window(handle, |_, window, _| assert_eq!(row_count(window), 3))
+        .expect("the whole graph is still listed");
 
     cx.update_window(handle, |_, window, cx| {
-        window.click("proofread-sidebar-all-commits", cx);
+        window.click("proofread-sidebar-ref/refs/heads/main", cx);
     })
-    .expect("choose all commits");
+    .expect("choose the checked-out branch");
     settle_until(cx, handle, |window| {
-        support::all_commits_selected(window) && row_count(window) == 3
+        support::is_inspecting(window, "refs/heads/main") && commit_selected(window, head)
     });
 
     cx.update_window(handle, |_, window, cx| {
@@ -492,9 +516,11 @@ fn choosing_a_sidebar_row_shows_that_history_marks_it_and_leaves_the_repository_
 }
 
 #[gpui_kit::test]
-fn the_keyboard_reaches_the_sidebar_and_chooses_a_history(cx: &mut TestAppContext) {
+fn the_keyboard_reaches_the_sidebar_and_reveals_a_tip(cx: &mut TestAppContext) {
     let (fixture, _keep, _linked) = sidebar_fixture();
     let handle = open_sidebar_fixture(cx, &fixture);
+    let topic = ref_oid(&fixture, "refs/heads/topic");
+    let head = fixture.head(fixture.path());
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -502,16 +528,15 @@ fn the_keyboard_reaches_the_sidebar_and_chooses_a_history(cx: &mut TestAppContex
         window.press("shift-tab", cx);
         assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
         window.render_frame(cx);
-        // The branches are listed checked-out first, then by name: All commits,
-        // main, side, topic.
-        window.press("down", cx);
+        // The branches are listed checked-out first, then by name: main, side,
+        // topic. The cursor starts on main.
         window.press("down", cx);
         window.press("down", cx);
         window.press("enter", cx);
     })
-    .expect("choose a branch by keyboard");
+    .expect("reveal a branch by keyboard");
     settle_until(cx, handle, |window| {
-        support::is_inspecting(window, "refs/heads/topic") && row_count(window) == 1
+        support::is_inspecting(window, "refs/heads/topic") && commit_selected(window, topic)
     });
 
     cx.update_window(handle, |_, window, cx| {
@@ -520,18 +545,19 @@ fn the_keyboard_reaches_the_sidebar_and_chooses_a_history(cx: &mut TestAppContex
             Some(true),
             "the keyboard stays in the sidebar after a choice"
         );
+        assert_eq!(row_count(window), 3, "the list is not scoped");
         window.press("home", cx);
         window.press("enter", cx);
     })
-    .expect("return to all commits by keyboard");
+    .expect("reveal the checked-out branch by keyboard");
     settle_until(cx, handle, |window| {
-        support::all_commits_selected(window) && row_count(window) == 3
+        support::is_inspecting(window, "refs/heads/main") && commit_selected(window, head)
     });
 
     // Right opens the remote under the cursor and Left closes it.
     cx.update_window(handle, |_, window, cx| {
-        // All commits, main, side, topic, then the origin remote.
-        for _ in 0..4 {
+        // main, side, topic, then the origin remote.
+        for _ in 0..3 {
             window.press("down", cx);
         }
         window.press("right", cx);
@@ -767,7 +793,9 @@ fn the_title_bar_names_the_repository_and_the_sidebar_the_worktree_and_checked_o
     .expect("open the repository dialog");
     settle_until(cx, handle, |window| row_count(window) == 3);
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-all-commits").is_some()
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/main")
+            .is_some()
             && window
                 .try_find(format!(
                     "proofread-sidebar-worktree/{}",
@@ -796,8 +824,8 @@ fn the_title_bar_names_the_repository_and_the_sidebar_the_worktree_and_checked_o
             Some("main · checked out")
         );
         assert!(
-            support::all_commits_selected(window),
-            "no ref is inspected: All commits is the selected history"
+            support::no_ref_marked(window),
+            "no ref is inspected: the whole graph is shown"
         );
         for gone in [
             "proofread-crumb-worktree",
@@ -924,7 +952,7 @@ fn switching_to_an_existing_worktree_opens_its_review_context_without_moving_any
 fn inspecting_a_cached_remote_ref_navigates_its_history_and_leaves_the_branch_checked_out(
     cx: &mut TestAppContext,
 ) {
-    let (fixture, [root, _, _]) = history_fixture();
+    let (fixture, [root, _, head]) = history_fixture();
     fixture.cache_remote_ref("topic", root);
     let refs_before = fixture.refs();
     let head_before = fixture.head(fixture.path());
@@ -989,15 +1017,26 @@ fn inspecting_a_cached_remote_ref_navigates_its_history_and_leaves_the_branch_ch
             Some("Open the workspace")
         );
 
-        // Returning to the checkout's history is its own navigation.
-        window.click("proofread-sidebar-all-commits", cx);
+        // Revealing a tip from the sidebar leaves the scope again.
+        window.click("proofread-sidebar-ref/refs/heads/main", cx);
     })
     .expect("return to the checked-out branch");
-    settle_until(cx, handle, |window| row_count(window) == 3);
+    settle_until(cx, handle, |window| {
+        row_count(window) == 3 && support::is_inspecting(window, "refs/heads/main")
+    });
     cx.update_window(handle, |_, window, _| {
         assert!(
-            support::all_commits_selected(window),
-            "no ref is being inspected any more"
+            !support::is_inspecting(window, "refs/remotes/origin/topic"),
+            "the scoped ref is no longer marked"
+        );
+        assert_eq!(
+            window
+                .find(history_identity::commit_row(
+                    &proofread_review::ComparisonId::new(format!("git/{head}"))
+                ))
+                .selected(),
+            Some(true),
+            "the revealed branch's tip is the selected commit"
         );
         assert_eq!(
             window.find("proofread-repository-head").label(),
@@ -1017,6 +1056,53 @@ fn inspecting_a_cached_remote_ref_navigates_its_history_and_leaves_the_branch_ch
         worktree_before,
         "no working file was touched"
     );
+}
+
+#[gpui_kit::test]
+fn clicking_this_windows_worktree_reveals_the_checked_out_branch_tip(cx: &mut TestAppContext) {
+    let (fixture, [root, _, head]) = history_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| row_count(window) == 3);
+    let worktree = format!("proofread-sidebar-worktree/{}", fixture.display_name());
+    settle_until(cx, handle, |window| {
+        window.try_find(worktree.clone()).is_some()
+    });
+
+    // Read an older commit first, so the tip is not already the selection.
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            history_identity::commit_row(&proofread_review::ComparisonId::new(format!(
+                "git/{root}"
+            ))),
+            cx,
+        );
+    })
+    .expect("select the first commit");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!support::is_inspecting(window, "refs/heads/main"));
+        window.click(worktree.clone(), cx);
+    })
+    .expect("click this window's worktree");
+    settle_until(cx, handle, |window| {
+        support::is_inspecting(window, "refs/heads/main")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window
+                .find(history_identity::commit_row(
+                    &proofread_review::ComparisonId::new(format!("git/{head}"))
+                ))
+                .selected(),
+            Some(true),
+            "the checked-out branch's tip is selected"
+        );
+    })
+    .expect("the tip is revealed");
 }
 
 #[gpui_kit::test]
@@ -1396,7 +1482,7 @@ fn an_explicitly_chosen_ref_is_stated_even_at_the_checked_out_commit(cx: &mut Te
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, _| {
         assert!(
-            support::all_commits_selected(window),
+            support::no_ref_marked(window),
             "opening a repository with a remote ref on the checked-out commit inspects nothing"
         );
     })
@@ -1508,7 +1594,7 @@ fn keyboard_search_inspects_the_matching_cached_ref_not_head(cx: &mut TestAppCon
     .unwrap();
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
-        assert!(support::all_commits_selected(window));
+        assert!(support::no_ref_marked(window));
         window.press("ctrl-shift-b", cx);
     })
     .unwrap();
@@ -1576,7 +1662,7 @@ fn keyboard_picker_moves_the_highlight_and_keeps_same_oid_inspection_explicit(
     .unwrap();
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, cx| {
-        assert!(support::all_commits_selected(window));
+        assert!(support::no_ref_marked(window));
         window.click("proofread-list-column", cx);
         window.press("ctrl-shift-b", cx);
     })

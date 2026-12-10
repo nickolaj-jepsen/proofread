@@ -4144,7 +4144,9 @@ fn a_commit_on_a_branch_with_a_review_in_progress_offers_to_continue_that_review
     review_and_mark(cx, handle, "topic", NOW);
     support::run_command_via(cx, handle, "back to the repository");
     settle_until(cx, handle, |window| {
-        window.try_find("proofread-sidebar-all-commits").is_some()
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/main")
+            .is_some()
             && label_of(window, "proofread-commit-subject").is_some()
     });
 
@@ -4733,7 +4735,9 @@ fn the_review_picker_offers_the_other_branches_and_choosing_one_reviews_it_again
     open_reading_repository(cx, handle, reading.path());
     settle_until(cx, handle, |window| {
         window.try_find("proofread-review-switch").is_some()
-            && window.try_find("proofread-sidebar-all-commits").is_some()
+            && window
+                .try_find("proofread-sidebar-ref/refs/heads/main")
+                .is_some()
     });
 
     // Before any review exists, the chevron still lists the branches to review,
