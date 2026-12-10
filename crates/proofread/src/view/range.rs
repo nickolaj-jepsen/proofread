@@ -124,11 +124,20 @@ impl RangeChoice {
 }
 
 /// The item that reviews `choice`, chosen `on` a branch: the Review menu's
-/// first item and the footer's button.
-pub(super) fn range_item(choice: &RangeChoice, on: Option<String>) -> MenuItem {
+/// first item and the footer's button. While the branch is being read
+/// (`on` is `Err`), the item waits, with why.
+pub(super) fn range_item(choice: &RangeChoice, on: Result<Option<String>, String>) -> MenuItem {
     let pin = |id: &str| PinnedRevision::new(id, id);
-    let (label, action) = match &choice.range {
-        Ok(range) => (
+    let (label, action) = match (&choice.range, on) {
+        (Ok(range), Err(waiting)) => (
+            format!(
+                "Review these {} commits {}",
+                range.commits.len(),
+                range.label
+            ),
+            Err(waiting),
+        ),
+        (Ok(range), Ok(on)) => (
             format!(
                 "Review these {} commits {}",
                 range.commits.len(),
@@ -147,7 +156,7 @@ pub(super) fn range_item(choice: &RangeChoice, on: Option<String>) -> MenuItem {
                 })),
             )),
         ),
-        Err(reason) => (
+        (Err(reason), _) => (
             format!("Review these {} commits", choice.rows.clone().count()),
             Err(reason.clone()),
         ),

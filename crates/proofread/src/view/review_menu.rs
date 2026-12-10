@@ -405,6 +405,9 @@ fn pull_is_in(url: &str, repository: &str, number: u64) -> bool {
         && segments.last() == Some(&number.to_string().as_str())
 }
 
+/// Why a range waits while the branch that names its review is read.
+const LOOKING_FOR_BRANCH: &str = "Looking for its branch…";
+
 /// What the menu says while the forge is asked for the pull request.
 const LOOKING_FOR_PULL: &str = "Looking for a pull request…";
 
@@ -788,17 +791,28 @@ impl Proofread {
     }
 
     /// The branch a review of commits up to `newest` is named on, by the
-    /// rule the commit's own items follow: one branch, or none while they are
-    /// read or when several hold it.
-    pub(super) fn range_on(&self, newest: &str, cx: &App) -> Option<String> {
+    /// rule the commit's own items follow: one branch, or none when several
+    /// or none hold it, or the read of them failed. While they are being read
+    /// it is not known yet: `Err` says so.
+    pub(super) fn range_on(&self, newest: &str, cx: &App) -> Result<Option<String>, String> {
         let state = self.review_menu_state_without_range(newest, cx);
-        let holding = state.holding?;
+        let Some(holding) = state.holding else {
+            let reading = self
+                .holding
+                .iter()
+                .any(|read| read.key.commit == newest && read.result.is_none());
+            return if reading {
+                Err(LOOKING_FOR_BRANCH.to_owned())
+            } else {
+                Ok(None)
+            };
+        };
         let chosen = chosen_branches(
             &holding.branches,
             state.inspected.as_deref(),
             state.checked_out.as_deref(),
         );
-        (chosen.len() == 1).then(|| chosen[0].display.clone())
+        Ok((chosen.len() == 1).then(|| chosen[0].display.clone()))
     }
 
     /// The entries of the menu for `commit`, after making sure its branches

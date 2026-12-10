@@ -5059,6 +5059,17 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
     cx.update_window(handle, |_, window, cx| {
         window.click(range_row(&three), cx);
         window.click_with_modifiers(range_row(&one), gpui_kit::Modifiers::shift(), cx);
+        // Until the branch that names the review is read, the range waits
+        // for it rather than being reviewed on no branch.
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-range-review").disabled(),
+            Some(true)
+        );
+        assert_eq!(
+            range_label(window, "proofread-range-reason").as_deref(),
+            Some("Looking for its branch…")
+        );
     })
     .expect("select a range with the pointer");
     settle_until(cx, handle, |window, _| {
