@@ -3483,12 +3483,6 @@ impl ReviewDetail {
             && last_file
                 .as_ref()
                 .is_some_and(|path| !ends.iter().any(|(end, _)| end == path));
-        if spaced_on_header && let Some(path) = &last_file {
-            annotations.push(DiffAnnotation::file(
-                scroll::end_marker_id(path),
-                path.clone(),
-            ));
-        }
         // The composer sits under its line, or under its file's header. The one
         // for the whole change is in the strip above the diff.
         let composing = self.composer.clone();
@@ -3502,6 +3496,14 @@ impl ReviewDetail {
                 path.clone(),
             )),
             _ => {}
+        }
+        // Hung last on the header, under the file's cards and its composer: the
+        // room is the end of the review, and nothing of the file comes after it.
+        if spaced_on_header && let Some(path) = &last_file {
+            annotations.push(DiffAnnotation::file(
+                scroll::end_marker_id(path),
+                path.clone(),
+            ));
         }
         let composer_handlers = self.composer_handlers(&cx.entity());
         let composer_sentinels = self.scroll.sentinels();
