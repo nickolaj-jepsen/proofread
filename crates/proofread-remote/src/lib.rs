@@ -13,8 +13,8 @@ use std::io::{self, BufReader, Read, Write};
 use std::sync::Mutex;
 
 use proofread_remote_protocol::{
-    Answer, AnswerFrame, FrameError, FrameId, Hello, Request, RequestFrame, read_frame, read_line,
-    write_frame,
+    Answer, AnswerFrame, FrameError, FrameId, Hello, Request, RequestFrame, RequestId,
+    encode_frame, read_frame, read_line, write_frame,
 };
 
 /// Answer requests read from `input` on `output` until `input` ends.
@@ -44,9 +44,9 @@ pub fn serve(input: impl Read, output: impl Write + Send) -> io::Result<()> {
                 Ok(RequestFrame { id, request }) => {
                     let output = &output;
                     scope.spawn(move || {
-                        let answer = answer(request);
+                        let line = answer_line(id, answer(request));
                         // A peer that has gone cannot be told.
-                        send(output, &AnswerFrame { id, answer }).ok();
+                        send_line(output, &line).ok();
                     });
                 }
                 Err(error) => {
@@ -85,9 +85,49 @@ fn answer(request: Request) -> Answer {
     }
 }
 
+/// The line that answers request `id`: the answer, or, when the answer is too
+/// large for the app to read, a refusal that says so. Only that request fails;
+/// an oversized line would end the whole connection.
+fn answer_line(id: RequestId, answer: Answer) -> Vec<u8> {
+    encode_frame(&AnswerFrame { id, answer }).unwrap_or_else(|error| {
+        let answer = Answer::Refused(format!("The helper could not send its answer: {error}."));
+        encode_frame(&AnswerFrame { id, answer })
+            .expect("a short refusal is within the frame bound")
+    })
+}
+
+fn send_line(output: &Mutex<impl Write>, line: &[u8]) -> io::Result<()> {
+    let mut output = output
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    output.write_all(line)?;
+    output.flush()
+}
+
 fn send(output: &Mutex<impl Write>, message: &impl serde::Serialize) -> io::Result<()> {
     let mut output = output
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     write_frame(&mut *output, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proofread_remote_protocol::MAX_FRAME_BYTES;
+
+    #[test]
+    fn an_answer_over_the_frame_bound_is_refused_for_its_request_alone() {
+        let huge = Answer::Refused("x".repeat(MAX_FRAME_BYTES));
+        let line = answer_line(7, huge);
+        assert!(line.len() <= MAX_FRAME_BYTES);
+        let frame: AnswerFrame = read_frame(&mut line.as_slice())
+            .expect("the refusal is a readable frame")
+            .expect("one frame");
+        assert_eq!(frame.id, 7);
+        let Answer::Refused(reason) = frame.answer else {
+            panic!("expected a refusal, got {:?}", frame.answer);
+        };
+        assert!(reason.contains("larger than"), "{reason}");
+    }
 }
