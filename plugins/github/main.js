@@ -1153,13 +1153,19 @@ function readBranchPull(generation, provider, repository, branch, responses) {
   const refused = refusal(generation, provider, found, "list of pull requests");
   if (refused) return refused;
   const items = parse(found);
+  // `head` filters by the head repository's owner only: a pull request from
+  // another repository of the same owner names the same `owner:branch`.
+  const repositoryName = `${owner}/${name}`.toLowerCase();
   const pull = (Array.isArray(items) ? items : []).find(
     (item) =>
       item &&
       item.state === "open" &&
       typeof item.html_url === "string" &&
       item.head &&
-      item.head.ref === branch,
+      item.head.ref === branch &&
+      item.head.repo &&
+      typeof item.head.repo.full_name === "string" &&
+      item.head.repo.full_name.toLowerCase() === repositoryName,
   );
   return answer(generation, provider, {
     schema: BRANCH_PULL_SCHEMA,

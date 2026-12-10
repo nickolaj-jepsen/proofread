@@ -253,6 +253,9 @@ struct Inner {
     compare_cap: usize,
     /// The commits of the revisions with this head, oldest first.
     commits: BTreeMap<(String, String, String), Vec<PrCommit>>,
+    /// The repository a pull request's head is in, by its owner, repository
+    /// and number, when it is not the pull request's own.
+    head_repositories: BTreeMap<(String, String, u64), String>,
     /// Every comparison answers with this status when set.
     compare_failure: Option<u16>,
     /// The pull requests waiting for the account's review, by repository.
@@ -318,6 +321,7 @@ impl GitHub {
             trees: Trees::Serve,
             compare_cap: 300,
             commits: BTreeMap::new(),
+            head_repositories: BTreeMap::new(),
             compare_failure: None,
             waiting: BTreeMap::new(),
             waiting_failure: None,
@@ -526,6 +530,22 @@ impl GitHub {
         self.inner.lock().unwrap().commits.insert(
             (owner.to_owned(), repo.to_owned(), head.to_owned()),
             commits,
+        );
+        self
+    }
+
+    /// Serve pull request `number` of `owner/repo` with its head in another
+    /// repository, `head_repository` (`owner/name`).
+    pub fn with_head_repository(
+        self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        head_repository: &str,
+    ) -> Self {
+        self.inner.lock().unwrap().head_repositories.insert(
+            (owner.to_owned(), repo.to_owned(), number),
+            head_repository.to_owned(),
         );
         self
     }
@@ -813,7 +833,15 @@ fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>)
                             "https://github.com/{}/{}/pull/{}",
                             pr.owner, pr.repo, pr.number
                         ),
-                        "head": {"ref": pr.head_ref, "sha": pr.head_sha},
+                        "head": {
+                            "ref": pr.head_ref,
+                            "sha": pr.head_sha,
+                            "repo": {"full_name": inner
+                                .head_repositories
+                                .get(&(pr.owner.to_owned(), pr.repo.to_owned(), pr.number))
+                                .cloned()
+                                .unwrap_or_else(|| format!("{}/{}", pr.owner, pr.repo))},
+                        },
                     })
                 })
                 .collect();

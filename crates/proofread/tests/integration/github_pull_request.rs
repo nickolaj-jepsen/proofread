@@ -4974,6 +4974,30 @@ fn the_pull_request_of_a_branch_is_found_by_its_head(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_pull_request_whose_head_is_in_another_repository_of_the_owner_is_not_the_branchs(
+    cx: &mut TestAppContext,
+) {
+    let mut pull = pull_request();
+    pull.head_ref = "topic";
+    // `head=octo:topic` matches it, but its head is in octo/elsewhere.
+    let github = GitHub::serving([pull]).with_head_repository(
+        "octo",
+        "proofread",
+        12,
+        "octo/elsewhere",
+    );
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+
+    let answer = look_for_branch_pull(cx, handle, &view, "topic");
+    let proofread_extensions::ForgeBranchPull::Loaded(answer) = answer else {
+        panic!("not loaded: {answer:?}");
+    };
+    assert_eq!(answer.pull(), None, "another repository's branch");
+}
+
+#[gpui_kit::test]
 fn a_branch_named_like_an_attack_is_one_encoded_value_under_the_pulls_path(
     cx: &mut TestAppContext,
 ) {
