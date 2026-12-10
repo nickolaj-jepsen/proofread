@@ -264,6 +264,9 @@ struct Picker {
     reason: Option<&'static str>,
     /// Why the typed text could not be used, for a picker that takes typed text.
     problem: Option<String>,
+    /// The repositories offered in place of a folder that did not open, with
+    /// the text that named it, which they stay listed under.
+    nearby: Option<(proofread_git::Nearby, String)>,
 }
 
 /// One destination a picker offers.
@@ -298,6 +301,12 @@ enum PickerChoice {
     Repository(std::path::PathBuf),
     /// Choose a folder in the system's dialog and open it.
     Browse,
+    /// Open a repository offered for a folder that did not open; `typed` is
+    /// the text that named the folder, which the row stays listed under.
+    Nearby {
+        path: std::path::PathBuf,
+        typed: String,
+    },
     /// Open this existing worktree's review context.
     Worktree {
         path: std::path::PathBuf,
@@ -3143,6 +3152,7 @@ impl Proofread {
             command: command.clone(),
             reason,
             problem: None,
+            nearby: None,
         });
         let this = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -3381,6 +3391,9 @@ impl Proofread {
                 self.open_repository_at(path, open_repository::OpenOrigin::Chosen, window, cx)
             }
             PickerChoice::Browse => self.browse_for_repository(window, cx),
+            PickerChoice::Nearby { path, .. } => {
+                self.open_repository_at(path, open_repository::OpenOrigin::Chosen, window, cx)
+            }
             PickerChoice::Worktree { path, name } => self.choose_worktree(path, name, cx),
             PickerChoice::Ref(tip) => self.choose_ref(tip, cx),
             PickerChoice::Checkout(tip) => self.choose_checkout(tip, cx),
@@ -3505,6 +3518,9 @@ impl Proofread {
                 let keywords = match &row.choice {
                     PickerChoice::Repository(path) | PickerChoice::Worktree { path, .. } => {
                         path.display().to_string()
+                    }
+                    PickerChoice::Nearby { path, typed } => {
+                        format!("{} {typed}", path.display())
                     }
                     PickerChoice::Ref(Some(tip)) => format!("{} {}", tip.name(), tip.short_oid()),
                     PickerChoice::Ref(None) => "HEAD".to_owned(),
@@ -3760,7 +3776,8 @@ impl Proofread {
                             }
                             view.update(cx, |view, cx| {
                                 if let Some(picker) = &mut view.picker
-                                    && picker.problem.take().is_some()
+                                    && (picker.problem.take().is_some()
+                                        | picker.nearby.take().is_some())
                                 {
                                     window.refresh();
                                     cx.notify();

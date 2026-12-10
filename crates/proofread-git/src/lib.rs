@@ -97,6 +97,7 @@ mod commit;
 mod file_history;
 mod history;
 mod navigation;
+mod nearby;
 mod open;
 mod problem;
 mod remotes;
@@ -122,6 +123,7 @@ pub use history::{
 pub use navigation::{
     BRANCH_ACTIVITY_LIMIT, BranchActivity, NavigationCatalog, WorktreeEntry, read_navigation,
 };
+pub use nearby::{NEARBY_ENTRY_LIMIT, Nearby, NearbyRepository, nearby};
 pub use open::{HeadState, RepositoryOpen, RepositorySummary, open};
 pub use problem::Problem;
 pub use remotes::{RemoteAddress, read_remotes, web_address, without_credentials};

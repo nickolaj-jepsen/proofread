@@ -70,24 +70,37 @@ impl Proofread {
         .detach();
     }
 
-    /// The repository picker's rows: the repositories visited, most recent
-    /// first, then the way to the system's folder dialog.
+    /// The repository picker's rows: the repositories offered for a folder
+    /// that did not open, then those visited, most recent first, then the way
+    /// to the system's folder dialog.
     pub(super) fn repository_rows(&self, cx: &App) -> Vec<PickerRow> {
         let local = self.local.read(cx);
         let current = local.summary().map(|summary| summary.path().to_path_buf());
-        let mut rows: Vec<PickerRow> = local
-            .repositories()
-            .iter()
-            .map(|entry| PickerRow {
-                id: format!("proofread-repository/{}", entry.path().display()),
-                label: entry.name().to_owned(),
-                selected: current.as_deref() == Some(entry.path()),
-                hint: None,
-                group: None,
-                badge: None,
-                choice: PickerChoice::Repository(entry.path().to_path_buf()),
-            })
-            .collect();
+        let nearby = self
+            .picker
+            .as_ref()
+            .and_then(|picker| picker.nearby.as_ref());
+        let mut rows: Vec<PickerRow> = match nearby {
+            Some((proofread_git::Nearby::Inside(repository), typed)) => {
+                vec![nearby_row(repository, typed, NEARBY_INSIDE, true)]
+            }
+            Some((proofread_git::Nearby::Holds(repositories), typed)) => repositories
+                .iter()
+                .map(|repository| nearby_row(repository, typed, NEARBY_HELD, false))
+                .collect(),
+            _ => Vec::new(),
+        };
+        // Headings say which list is which only when there are two.
+        let visited = (!rows.is_empty()).then_some("Visited");
+        rows.extend(local.repositories().iter().map(|entry| PickerRow {
+            id: format!("proofread-repository/{}", entry.path().display()),
+            label: entry.name().to_owned(),
+            selected: current.as_deref() == Some(entry.path()),
+            hint: None,
+            group: visited,
+            badge: None,
+            choice: PickerChoice::Repository(entry.path().to_path_buf()),
+        }));
         rows.push(PickerRow {
             id: "proofread-repository-browse".to_owned(),
             label: BROWSE_ACTION.to_owned(),
@@ -136,6 +149,7 @@ impl Proofread {
         }
         if let Some(picker) = &mut self.picker {
             picker.problem = None;
+            picker.nearby = None;
             picker
                 .command
                 .update(cx, |state, cx| state.set_loading(true, window, cx));
@@ -155,11 +169,18 @@ impl Proofread {
     ) {
         let read = path.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let opened = cx
-                .background_spawn(async move { proofread_git::open(&read) })
+            let (opened, nearby) = cx
+                .background_spawn(async move {
+                    let opened = proofread_git::open(&read);
+                    // Neighbours are looked for only when they are offered.
+                    let nearby = matches!(opened, proofread_git::RepositoryOpen::Unusable { .. })
+                        .then(|| proofread_git::nearby(&read))
+                        .flatten();
+                    (opened, nearby)
+                })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                this.finish_opening_repository(opened, origin, window, cx);
+                this.finish_opening_repository(opened, nearby, origin, window, cx);
             })
             .ok();
         });
@@ -171,6 +192,7 @@ impl Proofread {
     fn finish_opening_repository(
         &mut self,
         opened: proofread_git::RepositoryOpen,
+        nearby: Option<proofread_git::Nearby>,
         origin: OpenOrigin,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -189,7 +211,24 @@ impl Proofread {
         let problem = match opened {
             // The reason names the folder once: the adapter's own words do
             // when the folder is not a repository, and a repository whose
-            // `HEAD` cannot be read is named here.
+            // `HEAD` cannot be read is named here. A folder with repositories
+            // near it says where they are; they are listed under it.
+            proofread_git::RepositoryOpen::Unusable { .. } if nearby.is_some() => {
+                let folder = opening.path.display();
+                match &nearby {
+                    Some(proofread_git::Nearby::Inside(repository)) => format!(
+                        "{folder} is not a repository; it is inside {}.",
+                        repository.name()
+                    ),
+                    Some(proofread_git::Nearby::Holds(repositories)) => match repositories.len() {
+                        1 => format!("{folder} is not a repository; it holds 1 repository."),
+                        held => {
+                            format!("{folder} is not a repository; it holds {held} repositories.")
+                        }
+                    },
+                    _ => format!("{folder} is not a repository."),
+                }
+            }
             proofread_git::RepositoryOpen::Unusable { problem, .. }
                 if problem.contains(&opening.path.display().to_string()) =>
             {
@@ -216,11 +255,51 @@ impl Proofread {
                     .update(cx, |state, cx| state.set_query(typed, window, cx));
             }
         }
+        let typed = match origin {
+            OpenOrigin::Typed(typed) => typed,
+            OpenOrigin::Chosen => String::new(),
+        };
         if let Some(picker) = &mut self.picker {
             picker.problem = Some(problem);
+            // Listed first, the first repository offered is the row the
+            // picker highlights, so Enter opens it.
+            picker.nearby = nearby.map(|nearby| (nearby, typed));
         }
         window.refresh();
         cx.notify();
+    }
+}
+
+/// The heading over the repository a folder lies inside.
+const NEARBY_INSIDE: &str = "Enclosing repository";
+
+/// The heading over the repositories a folder holds.
+const NEARBY_HELD: &str = "In this folder";
+
+/// A repository offered in place of a folder that did not open. It stays
+/// listed under the text that named the folder.
+fn nearby_row(
+    repository: &proofread_git::NearbyRepository,
+    typed: &str,
+    group: &'static str,
+    inside: bool,
+) -> PickerRow {
+    let path = repository.path().display().to_string();
+    PickerRow {
+        id: format!("proofread-repository-nearby/{path}"),
+        label: if inside {
+            format!("Open {}", repository.name())
+        } else {
+            repository.name().to_owned()
+        },
+        selected: false,
+        hint: Some(path),
+        group: Some(group),
+        badge: None,
+        choice: PickerChoice::Nearby {
+            path: repository.path().to_path_buf(),
+            typed: typed.to_owned(),
+        },
     }
 }
 

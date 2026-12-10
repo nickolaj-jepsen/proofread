@@ -25,6 +25,10 @@ impl Folder {
         }
     }
 
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
     /// A repository named `name` in this folder, with one commit.
     fn repository(&self, name: &str) -> PathBuf {
         let path = self.dir.path().join(name);
@@ -261,4 +265,91 @@ fn the_palette_names_both_ways_to_a_repository_with_their_keys(cx: &mut TestAppC
         );
     })
     .expect("render the Proofread window");
+}
+
+#[gpui_kit::test]
+fn a_folder_inside_a_repository_offers_it_and_enter_opens_it(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let alpha = folder.repository("alpha");
+    let src = alpha.join("src");
+    std::fs::create_dir_all(&src).expect("make a folder in the checkout");
+    let handle = open_proofread(cx);
+    show_sample(cx, handle);
+    answer_folder_dialog(cx, handle, "ctrl-o", Some(&src));
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-repository-problem").is_some()
+    });
+    let offered = format!("proofread-repository-nearby/{}", alpha.display());
+    cx.update_window(handle, |_, window, cx| {
+        let problem = window.find("proofread-repository-problem");
+        assert_eq!(
+            problem.label(),
+            Some(format!("{} is not a repository; it is inside alpha.", src.display()).as_str())
+        );
+        assert_eq!(
+            window.find(offered.clone()).label(),
+            Some(format!("Open alpha · {}", alpha.display()).as_str()),
+            "the repository is offered with where it is"
+        );
+        support::assert_highlighted(window, &offered);
+        // Nothing was opened for the reviewer: the sample is still on screen.
+        assert_eq!(titlebar_context(window).as_deref(), Some("Sample review"));
+        window.press("enter", cx);
+    })
+    .expect("accept the repository offered");
+    settle_until(cx, handle, |window| {
+        titlebar_repository(window).as_deref() == Some("alpha")
+    });
+}
+
+#[gpui_kit::test]
+fn a_typed_folder_of_repositories_lists_them_under_the_path(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let alpha = folder.repository("alpha");
+    let beta = folder.repository("beta");
+    folder.plain("notes");
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-shift-o", cx);
+        window.render_frame(cx);
+        support::click_picker_input(window, cx);
+        window.input(folder.path().to_string_lossy().as_ref(), cx);
+        window.press("enter", cx);
+    })
+    .expect("type the folder's path");
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-repository-problem").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let expected = format!(
+            "{} is not a repository; it holds 2 repositories.",
+            folder.path().display()
+        );
+        assert_eq!(
+            window.find("proofread-repository-problem").label(),
+            Some(expected.as_str())
+        );
+        // The rows stay listed under the path that was typed, which stays.
+        for repository in [&alpha, &beta] {
+            let row = format!("proofread-repository-nearby/{}", repository.display());
+            assert!(
+                window.try_find(row).is_some(),
+                "{} is offered",
+                repository.display()
+            );
+        }
+        assert_eq!(
+            support::picker_input(window).and_then(|field| field.value().map(str::to_owned)),
+            Some(folder.path().display().to_string())
+        );
+        window.click(
+            format!("proofread-repository-nearby/{}", beta.display()),
+            cx,
+        );
+    })
+    .expect("choose the second repository");
+    settle_until(cx, handle, |window| {
+        titlebar_repository(window).as_deref() == Some("beta")
+    });
 }

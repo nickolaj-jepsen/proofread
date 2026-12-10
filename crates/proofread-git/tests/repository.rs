@@ -7,8 +7,8 @@ mod support;
 
 use proofread_comparison::{ComparisonId, Content, FileStatus, SnapshotId};
 use proofread_git::{
-    ComparisonBase, ComparisonParent, HeadState, RepositoryOpen, describe_commit, open,
-    read_commit, read_commit_based, read_history,
+    ComparisonBase, ComparisonParent, HeadState, Nearby, RepositoryOpen, describe_commit, nearby,
+    open, read_commit, read_commit_based, read_history,
 };
 use support::{AUTHOR, AUTHORED_AT, Change, Fixture};
 
@@ -1847,5 +1847,79 @@ fn the_history_covers_head_local_branches_and_remote_tracking_refs() {
             .find_reference("refs/heads/origin/release")
             .is_err(),
         "a remote-tracking ref never becomes a local branch"
+    );
+}
+
+/// What `nearby` offers, as `(name, path)` pairs, or `None` for nothing.
+fn offered(nearby: Option<Nearby>) -> Option<(&'static str, Vec<(String, std::path::PathBuf)>)> {
+    let pairs = |repositories: &[proofread_git::NearbyRepository]| {
+        repositories
+            .iter()
+            .map(|repository| {
+                (
+                    repository.name().to_owned(),
+                    repository.path().to_path_buf(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    match nearby? {
+        Nearby::Inside(repository) => Some(("inside", pairs(&[repository]))),
+        Nearby::Holds(repositories) => Some(("holds", pairs(&repositories))),
+        _ => panic!("an unknown kind of neighbour"),
+    }
+}
+
+#[test]
+fn a_folder_inside_a_repository_offers_that_repository() {
+    let fixture = linear();
+    let deep = fixture.path().join("src/deep");
+    std::fs::create_dir_all(&deep).expect("make a folder in the checkout");
+    let name = fixture
+        .path()
+        .file_name()
+        .expect("a folder name")
+        .to_string_lossy()
+        .into_owned();
+    let expected = Some(("inside", vec![(name, fixture.path().to_path_buf())]));
+    assert_eq!(offered(nearby(&deep)), expected);
+    // Its own Git folder lies inside the checkout too.
+    assert_eq!(offered(nearby(fixture.path().join(".git"))), expected);
+}
+
+#[test]
+fn a_folder_of_repositories_offers_those_one_level_down_by_name() {
+    let folder = tempfile::TempDir::new().expect("a temporary directory");
+    for name in ["beta", "Alpha", ".hidden", "plain/nested"] {
+        let path = folder.path().join(name);
+        std::fs::create_dir_all(&path).expect("make a folder");
+        if name != "plain/nested" {
+            git2::Repository::init(&path).expect("a new repository");
+        }
+    }
+    git2::Repository::init(folder.path().join("plain/nested")).expect("a nested repository");
+    std::fs::write(folder.path().join("notes.txt"), "a file\n").expect("write a file");
+    assert_eq!(
+        offered(nearby(folder.path())),
+        Some((
+            "holds",
+            vec![
+                ("Alpha".to_owned(), folder.path().join("Alpha")),
+                ("beta".to_owned(), folder.path().join("beta")),
+            ]
+        )),
+        "hidden folders, files and repositories two levels down are not offered"
+    );
+}
+
+#[test]
+fn a_folder_with_no_repository_near_it_offers_nothing() {
+    let folder = tempfile::TempDir::new().expect("a temporary directory");
+    std::fs::create_dir_all(folder.path().join("plain")).expect("make a folder");
+    assert_eq!(offered(nearby(folder.path())), None);
+    assert_eq!(
+        offered(nearby(folder.path().join("missing"))),
+        None,
+        "a path that names no folder has no neighbours"
     );
 }
