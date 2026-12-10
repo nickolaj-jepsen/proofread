@@ -3502,8 +3502,6 @@ impl Proofread {
         // refreshes the window), so each marks the text typed so far.
         let query = command.read(cx).query(cx).trim().to_owned();
         let match_colour = cx.theme().list_highlight_foreground;
-        // The dialog's own inset (its `px_3`), which the palette steps back out of.
-        let inset = rem * 0.75;
         let items = rows
             .iter()
             .map(|row| {
@@ -3722,9 +3720,18 @@ impl Proofread {
             .flex()
             .flex_col()
             .min_w_0()
-            // The dialog insets its body; the search field's and the footer's
-            // hairlines run to the frame's edges, as a palette's do.
-            .mx(-inset)
+            // The picker's name, quiet above the search field it names (the
+            // field carries it as its accessible name).
+            .child(
+                div()
+                    .id("proofread-picker-title")
+                    .px_3()
+                    .pt_2p5()
+                    .text_size(proofread_theme::SMALL)
+                    .font_medium()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(kind.title()),
+            )
             .child(
                 groups
                     .into_iter()
@@ -3923,15 +3930,30 @@ impl Proofread {
                     }),
             );
         }
-        let hint = |keys: Kbd, words: &'static str| {
+        // The keys are read from the keymap, as every key the interface
+        // shows; a key that is not bound is not offered.
+        let hint = |keys: AnyElement, words: &'static str| {
             gpui_kit::base::h_flex()
                 .gap_1()
                 .items_center()
                 .child(keys)
                 .child(words)
         };
-        let enter =
-            gpui_kit::Keystroke::parse("enter").map_or_else(|_| Kbd::label("Enter"), Kbd::new);
+        let cap = |action: &dyn gpui_kit::Action| proofread_keys::key_cap(action, cx);
+        let moves = cap(&gpui_kit::base::actions::SelectUp)
+            .zip(cap(&gpui_kit::base::actions::SelectDown))
+            .filter(|_| has_rows)
+            .map(|(up, down)| {
+                gpui_kit::base::h_flex()
+                    .gap_0p5()
+                    .child(up)
+                    .child(down)
+                    .into_any_element()
+            });
+        let enter = cap(&gpui_kit::base::actions::Confirm { secondary: false });
+        // Escape first empties a search that has text, then closes.
+        let escape_verb = if query.is_empty() { "Close" } else { "Clear" };
+        let escape = cap(&gpui_kit::base::actions::Cancel);
         let hints = gpui_kit::base::h_flex()
             .id("proofread-picker-keys")
             .test_support()
@@ -3940,9 +3962,13 @@ impl Proofread {
             .items_center()
             .text_size(proofread_theme::SMALL)
             .text_color(muted)
-            .when(has_rows, |this| this.child(hint(Kbd::label("↑↓"), "Move")))
-            .child(hint(enter, kind.confirm_verb()))
-            .child(hint(Kbd::label("Esc"), "Close"));
+            .when_some(moves, |this, keys| this.child(hint(keys, "Move")))
+            .when_some(enter, |this, key| {
+                this.child(hint(key.into_any_element(), kind.confirm_verb()))
+            })
+            .when_some(escape, |this, key| {
+                this.child(hint(key.into_any_element(), escape_verb))
+            });
         let footer = gpui_kit::base::h_flex()
             .id("proofread-picker-footer")
             .test_support()
@@ -3963,14 +3989,14 @@ impl Proofread {
             .child(hints)
             .child(actions);
         dialog
-            .title(kind.title())
-            // One frame, as wide as a palette, its body inset by the scope
-            // line's own inset; the footer closes the frame's bottom edge.
+            // One frame as wide as a palette, filled edge to edge by the
+            // picker. It holds the keyboard for as long as it is open, and
+            // says so with the same outline a focused pane wears.
             .w(rem * 46.)
             .bg(cx.theme().popover)
-            .pt_3()
-            .px_3()
-            .pb_0()
+            .border_2()
+            .border_color(cx.theme().primary)
+            .p_0()
             // Escape or a click outside closes it, as every editor's palette.
             .close_button(false)
             // A picker is in and out at once: a palette that fades out would
@@ -6215,7 +6241,7 @@ mod tests {
     fn a_palette_row_marks_each_case_insensitive_occurrence_of_the_query() {
         assert_eq!(
             match_ranges("Review pull request…", "re"),
-            vec![0..2, 14..16usize]
+            vec![0..2, 12..14usize]
         );
         assert_eq!(match_ranges("Go to file", "TO"), vec![3..5usize]);
         assert_eq!(match_ranges("Go to file", ""), NONE);
