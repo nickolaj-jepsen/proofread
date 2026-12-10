@@ -162,9 +162,15 @@ pub(crate) fn detail(kind: &ReviewKind<'_>, facts: &ReviewFacts, now: i64) -> Op
 }
 
 /// "from 12 to 2 minutes ago" when both ends share a unit, "from 3 hours to 2
-/// minutes ago" when they do not.
+/// minutes ago" when they do not, and one time ("just now") when both read
+/// the same.
 fn span(now: i64, from: i64, to: i64) -> String {
     let (from, to) = (relative(now, from), relative(now, to));
+    // Commits made together read as one time: "just now", not "from just now
+    // to just now".
+    if from == to {
+        return to;
+    }
     fn unit(text: &str) -> Option<(&str, &str)> {
         text.strip_suffix(" ago")?.split_once(' ')
     }
@@ -365,10 +371,8 @@ mod tests {
             span(100_000, 100_000 - 3_600, 100_000 - 10),
             "from 1 hour ago to just now"
         );
-        assert_eq!(
-            span(100_000, 100_000 - 20, 100_000 - 10),
-            "from just now to just now"
-        );
+        assert_eq!(span(100_000, 100_000 - 20, 100_000 - 10), "just now");
+        assert_eq!(span(10_000, 10_000 - 330, 10_000 - 310), "5 minutes ago");
     }
 
     /// A branch that happens to be named like a 40-character hex word is
