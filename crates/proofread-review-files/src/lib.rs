@@ -59,3 +59,24 @@ fn digest(bytes: &[u8], seed: u64) -> u64 {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ReviewFiles;
+    use proofread_review_id::branch_draft_key;
+
+    /// Pins what earlier builds wrote: a local repository's draft key, and the
+    /// file that key names, for a fixed commondir. A remote repository's key is
+    /// added beside this one; this one must never change.
+    #[test]
+    fn a_local_repositorys_draft_key_and_file_name_are_pinned() {
+        let key = branch_draft_key("/work/project/.git", "main", "topic");
+        assert_eq!(key.source().as_str(), "git//work/project/.git");
+        assert_eq!(key.review().as_str(), "git/branch/main..topic");
+        let files = ReviewFiles::in_directory("/state/drafts");
+        assert_eq!(
+            files.path(&key, "json"),
+            std::path::PathBuf::from("/state/drafts/c21a3f4c44386294a4af1935a37cb6cf.json")
+        );
+    }
+}
