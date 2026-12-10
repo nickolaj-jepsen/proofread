@@ -18,10 +18,11 @@ use std::path::PathBuf;
 use proofread_atomic_file::read_bounded;
 use proofread_coverage::{
     ChangeIdentity, CoverageError, CoverageMode, CoverageSource, Difference, FileCoverage,
-    ReviewCoverage, Reviewed, SourceCount,
+    ReviewCoverage, Reviewed,
 };
 use proofread_review::{ComparisonId, FileId, ReviewKey};
 use proofread_review_store::CoverageStore as MarkStore;
+use proofread_ui_reader::coverage::{CoverageView, FileMark, Progress};
 use serde::Deserialize;
 
 use crate::review_files;
@@ -81,143 +82,6 @@ impl CoverageStore {
 struct Preferences {
     version: u32,
     coverage: String,
-}
-
-/// What the workspace knows of one file's coverage, for the row and the header.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FileMark {
-    /// No mark covers this change.
-    Unreviewed,
-    /// A mark covers this change: who made it, and when, and whether
-    /// Proofread's automatic rule made it rather than the reviewer.
-    Reviewed {
-        who: String,
-        when: String,
-        automatic: bool,
-        /// The plugin's name when a named plugin's run made the mark.
-        plugin: Option<String>,
-    },
-    /// A mark exists for an earlier change of this file; it covers nothing here,
-    /// and the file needs another look. `why` is what differs.
-    Earlier {
-        who: String,
-        when: String,
-        why: Difference,
-    },
-}
-
-impl FileMark {
-    /// What the mark says of who made it and when, in words that do not rest on
-    /// a symbol or a colour.
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::Unreviewed => "Not reviewed".to_owned(),
-            Self::Reviewed {
-                automatic: true,
-                when,
-                ..
-            } => format!("Reviewed automatically, after its end was shown · {when}"),
-            Self::Reviewed {
-                plugin: Some(_),
-                who,
-                when,
-                ..
-            } => format!("Reviewed by plugin {who} · {when}"),
-            Self::Reviewed { who, when, .. } => format!("Reviewed by {who} · {when}"),
-            Self::Earlier { who, when, why } => format!(
-                "Needs another look: {}. Earlier mark by {who} · {when}",
-                why.phrase()
-            ),
-        }
-    }
-
-    /// Whether the mark covers the change.
-    pub(crate) fn is_reviewed(&self) -> bool {
-        matches!(self, Self::Reviewed { .. })
-    }
-}
-
-/// The progress the reviewer is shown for the files of the comparison.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Progress {
-    pub(crate) reviewed: usize,
-    pub(crate) files: usize,
-    pub(crate) by: Vec<SourceCount>,
-    /// How many files were covered once and now show a different change.
-    pub(crate) needs_look: usize,
-}
-
-impl Progress {
-    /// The total as the list column's footer says it: `5 of 9 reviewed · 4 by
-    /// you · 1 by Test gaps`, then how many need another look.
-    pub(crate) fn footer(&self) -> String {
-        let mut text = format!("{} of {} reviewed", self.reviewed, self.files);
-        for count in &self.by {
-            text.push_str(" · ");
-            text.push_str(&brief(count));
-        }
-        match self.needs_look {
-            0 => {}
-            1 => text.push_str(" · 1 needs another look"),
-            count => text.push_str(&format!(" · {count} need another look")),
-        }
-        text
-    }
-
-    /// The total, said with who made the marks.
-    pub(crate) fn phrase(&self) -> String {
-        let noun = if self.files == 1 { "file" } else { "files" };
-        let mut text = format!("{} of {} {noun} reviewed", self.reviewed, self.files);
-        if !self.by.is_empty() {
-            let parts: Vec<String> = self.by.iter().map(tally).collect();
-            text.push_str(&format!(" ({})", parts.join(" · ")));
-        }
-        match self.needs_look {
-            0 => {}
-            1 => text.push_str(" · 1 needs another look"),
-            count => text.push_str(&format!(" · {count} need another look")),
-        }
-        text
-    }
-}
-
-/// One source's count as the footer says it, naming who marked the files but
-/// not how: `4 by you`, `1 by Test gaps`.
-fn brief(count: &SourceCount) -> String {
-    match &count.source {
-        CoverageSource::Reviewer => format!("{} by you", count.files),
-        CoverageSource::Automatic => format!("{} automatically", count.files),
-        CoverageSource::Plugin { title, .. } => format!("{} by {title}", count.files),
-        _ => format!("{} files", count.files),
-    }
-}
-
-/// The same count said to the reader at length: `4 by you, manually`.
-///
-/// The last arm is the required wildcard of a non-exhaustive source: a source
-/// a later build adds is shown as its bare count rather than guessed at.
-fn tally(count: &SourceCount) -> String {
-    match &count.source {
-        CoverageSource::Reviewer => format!("{} by you, manually", count.files),
-        CoverageSource::Automatic => format!("{} automatically", count.files),
-        CoverageSource::Plugin { title, .. } => format!("{} by {title}", count.files),
-        _ => format!("{} files", count.files),
-    }
-}
-
-/// Everything the detail region draws about coverage.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CoverageView {
-    pub(crate) mode: CoverageMode,
-    /// Each file's state, by identity. Empty while coverage is off.
-    pub(crate) marks: std::collections::HashMap<FileId, FileMark>,
-    /// The files that show as not reviewed because the reviewer unreviewed this
-    /// very change, so analyzers will not mark them until allowed.
-    pub(crate) held: std::collections::HashSet<FileId>,
-    pub(crate) progress: Option<Progress>,
-    pub(crate) notice: Option<String>,
-    /// The review whose marks these are.
-    pub(crate) review: Option<ReviewKey>,
 }
 
 /// What a plugin's marks became: each requested file is counted once.
@@ -766,55 +630,5 @@ mod tests {
         assert_eq!(store(&dir).load_mode(), CoverageMode::Manual);
         std::fs::write(dir.path().join("preferences.json"), "{ garbage").unwrap();
         assert_eq!(store(&dir).load_mode(), CoverageMode::Manual);
-    }
-
-    #[test]
-    fn the_total_says_how_many_files_need_another_look() {
-        let progress = |needs_look| Progress {
-            reviewed: 1,
-            files: 3,
-            by: Vec::new(),
-            needs_look,
-        };
-        assert_eq!(progress(0).phrase(), "1 of 3 files reviewed");
-        assert_eq!(
-            progress(1).phrase(),
-            "1 of 3 files reviewed · 1 needs another look"
-        );
-        assert_eq!(
-            progress(2).phrase(),
-            "1 of 3 files reviewed · 2 need another look"
-        );
-    }
-
-    #[test]
-    fn the_footer_names_who_marked_the_files_and_how_many_need_another_look() {
-        let progress = Progress {
-            reviewed: 6,
-            files: 9,
-            by: vec![
-                SourceCount {
-                    source: CoverageSource::Reviewer,
-                    files: 4,
-                },
-                SourceCount {
-                    source: CoverageSource::Automatic,
-                    files: 1,
-                },
-                SourceCount {
-                    source: CoverageSource::plugin("dev.example.tests", "Test gaps", 2),
-                    files: 1,
-                },
-            ],
-            needs_look: 2,
-        };
-        assert_eq!(
-            progress.footer(),
-            "6 of 9 reviewed · 4 by you · 1 automatically · 1 by Test gaps · 2 need another look"
-        );
-        assert_eq!(
-            progress.phrase(),
-            "6 of 9 files reviewed (4 by you, manually · 1 automatically · 1 by Test gaps) · 2 need another look"
-        );
     }
 }

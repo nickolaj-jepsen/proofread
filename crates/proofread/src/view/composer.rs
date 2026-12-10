@@ -16,7 +16,7 @@ use proofread_ui_findings::words as finding_words;
 
 use super::*;
 use crate::composer::{ComposerView, Scope, Site, Switch};
-use crate::detail::LinePick;
+use proofread_ui_reader::pick::LinePick;
 
 /// What the composer is writing.
 pub(super) enum Purpose {

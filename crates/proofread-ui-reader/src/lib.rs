@@ -6,7 +6,17 @@
 //! what the diff's scroll shows, from sentinels painted with the diff. They
 //! take the comparison, the tools and the diff's state as inputs; the detail
 //! pane that draws the review around them stays with the window.
+//!
+//! The data the pane takes also lives here: [`files`] is the changed-file list
+//! (each file's change in words, and its row), [`coverage`] what the workspace
+//! knows of coverage, [`pick`] the line the reviewer picked and [`chosen`] how
+//! the chosen option of a switch reads.
 
+pub mod chosen;
+pub mod coverage;
+pub mod files;
+mod identity;
 pub mod lines;
+pub mod pick;
 pub mod presentation;
 pub mod scroll;

@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use gpui_kit::base::StyledExt as _;
 
-use crate::detail::LinePick;
+use proofread_ui_reader::pick::LinePick;
 
 /// What a new finding can be about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,11 +113,15 @@ pub(crate) fn render(
                 } else {
                     label.clone()
                 };
-                crate::chosen::chosen(Button::new(id).xsmall(), switch.scope == scope, theme)
-                    .label(label)
-                    .accessibility_label(name)
-                    .disabled(!available)
-                    .on_click(move |_: &ClickEvent, window, cx| (handlers.scope)(scope, window, cx))
+                proofread_ui_reader::chosen::chosen(
+                    Button::new(id).xsmall(),
+                    switch.scope == scope,
+                    theme,
+                )
+                .label(label)
+                .accessibility_label(name)
+                .disabled(!available)
+                .on_click(move |_: &ClickEvent, window, cx| (handlers.scope)(scope, window, cx))
             };
         let waits = |scope: Scope| view.waiting.contains(&scope);
         div()

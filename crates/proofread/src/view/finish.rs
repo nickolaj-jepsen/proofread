@@ -1053,7 +1053,7 @@ impl Proofread {
         let choice = |id: &'static str, words: String, chosen: FinishDestination| {
             let on = destination == chosen;
             let unavailable = chosen == FinishDestination::GitHub && github_unavailable.is_some();
-            crate::chosen::chosen(Button::new(id).small(), on, &theme)
+            proofread_ui_reader::chosen::chosen(Button::new(id).small(), on, &theme)
                 .disabled(unavailable)
                 .label(words.clone())
                 .accessibility_label(format!(
@@ -1371,7 +1371,7 @@ impl Proofread {
                 Verdict::Approve => Box::new(crate::ChooseApproveVerdict),
                 Verdict::RequestChanges => Box::new(crate::ChooseRequestChangesVerdict),
             };
-            crate::chosen::chosen(
+            proofread_ui_reader::chosen::chosen(
                 Button::new(ElementId::Name(
                     format!("proofread-finish-verdict/{}", choice.token()).into(),
                 ))

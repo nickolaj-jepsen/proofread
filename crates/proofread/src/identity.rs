@@ -7,15 +7,7 @@
 //! integration tests.
 
 use gpui_kit::ElementId;
-use proofread_review::{ComparisonId, FileId, GroupId};
-
-/// The identity of the file-list row for one changed file.
-///
-/// The file's own identity, never its position, so the row keeps its selection
-/// and keyboard state when the list is re-read.
-pub fn file_row(id: &FileId) -> ElementId {
-    ElementId::Name(format!("proofread-file-row/{}", id.as_str()).into())
-}
+use proofread_review::{ComparisonId, GroupId};
 
 /// The identity of the parent-choice control for one commit's parent.
 ///

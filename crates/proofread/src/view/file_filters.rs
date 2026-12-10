@@ -37,16 +37,16 @@ impl Proofread {
             .map_or_else(|| plugin.to_owned(), |entry| entry.name().to_owned())
     }
 
-    fn facts_of(&self, entry: &crate::files::FileEntry, cx: &App) -> Facts {
+    fn facts_of(&self, entry: &proofread_ui_reader::files::FileEntry, cx: &App) -> Facts {
         let detail = self.detail.read(cx);
         Facts {
             unreviewed: matches!(
                 detail.file_mark(entry.id()),
-                Some(crate::coverage::FileMark::Unreviewed)
+                Some(proofread_ui_reader::coverage::FileMark::Unreviewed)
             ),
             needs_look: matches!(
                 detail.file_mark(entry.id()),
-                Some(crate::coverage::FileMark::Earlier { .. })
+                Some(proofread_ui_reader::coverage::FileMark::Earlier { .. })
             ),
             findings: detail.finding_count(entry.id()),
             updated: detail.changed_in_update(entry.path()),

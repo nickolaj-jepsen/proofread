@@ -43,8 +43,6 @@ pub(crate) use tool_controls::{FollowControl, ToolChoice};
 
 use crate::DETAIL_KEY_CONTEXT;
 use crate::composer::{self, ComposerView, Scope, Site};
-use crate::coverage::{CoverageView, FileMark};
-use crate::files::FileEntry;
 use crate::findings;
 use crate::{
     GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange, ShowPreviousFile, SwitchDiffLayout,
@@ -59,6 +57,9 @@ use proofread_ui_discussion::thread_card::{ReplyView, StageKind};
 use proofread_ui_findings::finding_card::FindingHandler;
 use proofread_ui_findings::finding_card::{self, CardHandlers, Frame};
 use proofread_ui_findings::words as finding_words;
+use proofread_ui_reader::coverage::{CoverageView, FileMark};
+use proofread_ui_reader::files::FileEntry;
+use proofread_ui_reader::pick::LinePick;
 use proofread_ui_reader::presentation::{ComparisonPresentation, ShownFile};
 use proofread_ui_reader::scroll::{self, Layout, ReadFile, ReadingScroll};
 
@@ -68,15 +69,6 @@ use proofread_ui_reader::scroll::{self, Layout, ReadFile, ReadingScroll};
 /// of commits: past this many, the least recently left comparison is forgotten
 /// and falls back to its first file and change.
 const REMEMBERED_COMPARISONS: usize = 64;
-
-/// One line the reviewer picked in the diff, by where it is rather than by a
-/// row: the file's displayed path, the side and the one-based line number.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LinePick {
-    pub(crate) path: String,
-    pub(crate) side: Side,
-    pub(crate) line: usize,
-}
 
 /// What the workspace says of a file whose content the reader cannot show yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -985,7 +977,7 @@ impl ReviewDetail {
     }
 
     /// The total over the files, while coverage is shown.
-    pub(crate) fn coverage_progress(&self) -> Option<&crate::coverage::Progress> {
+    pub(crate) fn coverage_progress(&self) -> Option<&proofread_ui_reader::coverage::Progress> {
         let view = self.coverage.as_ref().filter(|view| view.mode.is_shown())?;
         view.progress.as_ref()
     }
@@ -2141,7 +2133,7 @@ impl ReviewDetail {
     ) -> impl IntoElement {
         let option = |(id, label): (&'static str, &'static str), second: bool| {
             let choose = choose.clone();
-            crate::chosen::chosen(
+            proofread_ui_reader::chosen::chosen(
                 Button::new(id).xsmall().label(label),
                 spec.second_chosen == second,
                 theme,

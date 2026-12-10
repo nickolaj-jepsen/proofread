@@ -81,7 +81,12 @@ Registered packages:
   comparison through the tools the window hands it, so the tools a build
   registers and where a comparison comes from stay with the window. It must
   read `proofread-comparison`'s comparisons and sides, never the review model
-  (`proofread-review`), and draw with `proofread-theme`.
+  (`proofread-review`), and draw with `proofread-theme`. It holds the coverage
+  marks, the total and the view the file list and the header draw, so it links
+  `proofread-coverage` (the mark's `Difference`, the mode and the per-source
+  counts are that crate's own types), `proofread-review-id` (the `ReviewKey` the
+  view names) and `proofread-ui-discussion` (the thread count a row's name
+  says); none of them reaches the review model.
 * `proofread-ui-repositories` - the history pane (the `UI_GIT_RULE`): the UI
   rule, except that it draws the local Git adapter's own records
   (`HistoryEntry`, `CommitRef`, `RefKind`) rather than a copy of them, so it
@@ -202,7 +207,9 @@ DISCUSSION_RULE = {
 # The diff reader prepares the comparison it is handed through the tools it is
 # handed: the UI rule, and not the forge protocol, the local Git adapter, the
 # built-in tool or the sample, so which tools exist and where a comparison
-# comes from stay the window's to choose.
+# comes from stay the window's to choose. It may link `proofread-coverage`
+# (the coverage marks it draws are made of that crate's types), so that crate
+# is not forbidden here.
 READER_RULE = {
     "forbidden": UI_RULE["forbidden"]
     | {

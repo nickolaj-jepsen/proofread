@@ -393,7 +393,7 @@ impl Proofread {
                 self.write_on_file(window, cx);
             }
             ComposerPlace::Line { path, side, line } => self.write_on_line(
-                Some(crate::detail::LinePick {
+                Some(proofread_ui_reader::pick::LinePick {
                     path: path.clone(),
                     side: *side,
                     line: *line,

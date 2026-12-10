@@ -6814,9 +6814,12 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "proofread-comparison",
+ "proofread-coverage",
+ "proofread-review-id",
  "proofread-sample",
  "proofread-text-diff",
  "proofread-theme",
+ "proofread-ui-discussion",
 ]
 
 [[package]]

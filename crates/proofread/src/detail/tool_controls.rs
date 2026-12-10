@@ -121,7 +121,7 @@ impl ReviewDetail {
         let mut group =
             gpui_kit::component::button::ButtonGroup::new("proofread-comparison-tools").compact();
         group = group.child(
-            crate::chosen::chosen(
+            proofread_ui_reader::chosen::chosen(
                 Button::new("proofread-comparison-tool-text")
                     .xsmall()
                     .label("Text")
@@ -134,7 +134,7 @@ impl ReviewDetail {
         for tool in tools {
             let id = &tool.id;
             group = group.child(
-                crate::chosen::chosen(
+                proofread_ui_reader::chosen::chosen(
                     Button::new(format!("proofread-comparison-tool/{id}"))
                         .xsmall()
                         .label(tool.title.clone())

@@ -22,7 +22,7 @@ use gpui_kit::{
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     div, prelude::FluentBuilder as _, rems,
 };
-use proofread_review::{ChangedFile, Content, FileId, FileSide, FileStatus};
+use proofread_comparison::{ChangedFile, Content, FileId, FileSide, FileStatus};
 
 use crate::coverage::FileMark;
 use crate::identity;
@@ -91,7 +91,7 @@ fn opaque_side(side: &FileSide) -> Option<Opaque> {
 
 /// What one file's change is, said once for every place that names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FileChange {
+pub struct FileChange {
     glyph: &'static str,
     /// Whether the diff's own file header says all there is to say: a text
     /// file added, deleted or modified. Anything else — a rename, a mode change,
@@ -200,13 +200,13 @@ impl FileChange {
     }
 
     /// The kind of change in few words, for a row that cannot hold the sentence.
-    pub(crate) fn brief(&self) -> &str {
+    pub fn brief(&self) -> &str {
         &self.brief
     }
 
     /// What the diff's file header adds about a change with no text, if
     /// anything.
-    pub(crate) fn header_note(&self) -> Option<&str> {
+    pub fn header_note(&self) -> Option<&str> {
         self.header_note.as_deref()
     }
 
@@ -218,7 +218,7 @@ impl FileChange {
 
     /// Whether the change is an ordinary text edit the diff speaks for itself
     /// about.
-    pub(crate) fn is_plain(&self) -> bool {
+    pub fn is_plain(&self) -> bool {
         self.plain
     }
 
@@ -229,7 +229,7 @@ impl FileChange {
     }
 
     /// Why the file has no text diff, when it has none.
-    pub(crate) fn reason(&self) -> Option<&str> {
+    pub fn reason(&self) -> Option<&str> {
         self.reason.as_deref()
     }
 }
@@ -297,7 +297,7 @@ fn kind_and_size(media_type: &str, schema: &str, size: Option<u64>) -> String {
 
 /// One row of the file list: a file by its identity, path and change.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FileEntry {
+pub struct FileEntry {
     id: FileId,
     path: String,
     old_path: Option<String>,
@@ -306,7 +306,7 @@ pub(crate) struct FileEntry {
 
 impl FileEntry {
     /// A row for a file the comparison model describes.
-    pub(crate) fn of(file: &ChangedFile, no_text_diff: bool) -> Self {
+    pub fn of(file: &ChangedFile, no_text_diff: bool) -> Self {
         let old_path = match (file.original().version(), file.modified().version()) {
             (Some(original), Some(modified)) if original.path() != modified.path() => {
                 Some(original.path().to_owned())
@@ -323,7 +323,7 @@ impl FileEntry {
 
     /// A row for a file only the comparison tool knows: a path, and no claim
     /// about what kind of change it is.
-    pub(crate) fn path_only(id: FileId, path: String) -> Self {
+    pub fn path_only(id: FileId, path: String) -> Self {
         Self {
             id,
             path,
@@ -339,21 +339,21 @@ impl FileEntry {
         }
     }
 
-    pub(crate) fn id(&self) -> &FileId {
+    pub fn id(&self) -> &FileId {
         &self.id
     }
 
     /// The path the file has now.
-    pub(crate) fn path(&self) -> &str {
+    pub fn path(&self) -> &str {
         &self.path
     }
 
     /// The path the file had before, when it was renamed.
-    pub(crate) fn old_path(&self) -> Option<&str> {
+    pub fn old_path(&self) -> Option<&str> {
         self.old_path.as_deref()
     }
 
-    pub(crate) fn change(&self) -> &FileChange {
+    pub fn change(&self) -> &FileChange {
         &self.change
     }
 
@@ -364,14 +364,14 @@ impl FileEntry {
     }
 
     /// The row's accessible name: what changed, then where.
-    pub(crate) fn label(&self) -> String {
+    pub fn label(&self) -> String {
         format!("{}: {}", self.change.kind, self.path)
     }
 
     /// Whether the file's name matches what the reviewer typed in the name
     /// filter: the path it has, or the path a rename came from. `query` is
     /// lower case; nothing typed matches every file.
-    pub(crate) fn matches_name(&self, query: &str) -> bool {
+    pub fn matches_name(&self, query: &str) -> bool {
         query.is_empty()
             || self.path.to_lowercase().contains(query)
             || self
@@ -382,7 +382,7 @@ impl FileEntry {
 
     /// What a search over files matches: the path, the path a rename came from,
     /// and the words of the kind of change.
-    pub(crate) fn search_text(&self) -> String {
+    pub fn search_text(&self) -> String {
         format!(
             "{} {} {}",
             self.path,
@@ -392,7 +392,7 @@ impl FileEntry {
     }
 
     /// Where the file is: its directory, empty for a file at the root.
-    pub(crate) fn directory(&self) -> &str {
+    pub fn directory(&self) -> &str {
         self.path
             .rsplit_once('/')
             .map_or("", |(directory, _)| directory)
@@ -407,27 +407,27 @@ impl FileEntry {
 }
 
 /// What a row says besides its file's change.
-pub(crate) struct RowState<'a> {
+pub struct RowState<'a> {
     /// How many private findings are about the file, sent or not.
-    pub(crate) findings: usize,
+    pub findings: usize,
     /// How many of those the forge already has.
-    pub(crate) sent: usize,
+    pub sent: usize,
     /// How many forge threads are shown on the file.
-    pub(crate) threads: usize,
+    pub threads: usize,
     /// The title of the provider those threads come from.
-    pub(crate) provider: &'a str,
+    pub provider: &'a str,
     /// Its coverage, while coverage is shown.
-    pub(crate) mark: Option<&'a FileMark>,
+    pub mark: Option<&'a FileMark>,
     /// Whether its change differs from before the last review update.
-    pub(crate) updated: bool,
+    pub updated: bool,
     /// Whether it is the file on show.
-    pub(crate) selected: bool,
+    pub selected: bool,
     /// Whether the list holds the keyboard.
-    pub(crate) keyboard: bool,
+    pub keyboard: bool,
 }
 
 /// A request from a row to select one file.
-pub(crate) type SelectHandler = Rc<dyn Fn(&FileId, &mut Window, &mut App)>;
+pub type SelectHandler = Rc<dyn Fn(&FileId, &mut Window, &mut App)>;
 
 /// The count of private findings, in words: `1 finding`.
 fn findings_words(count: usize) -> String {
@@ -450,7 +450,7 @@ impl RowState<'_> {
     /// not say it all, the findings and threads of the file as labelled counts,
     /// and whose mark covers it when a plugin or the automatic rule made it.
     /// Nothing at all when there is nothing to say, so the row stays one line.
-    pub(crate) fn note(&self, entry: &FileEntry) -> Option<String> {
+    pub fn note(&self, entry: &FileEntry) -> Option<String> {
         let mut parts = Vec::new();
         if !entry.change.is_plain() {
             parts.push(entry.change.brief().to_owned());
@@ -488,7 +488,7 @@ impl RowState<'_> {
 /// rename came from, stay reachable in the tooltip and the accessible name. The
 /// trailing lane is reserved: a coverage mark belongs there, so it can appear
 /// without moving the name.
-pub(crate) fn file_row(
+pub fn file_row(
     entry: &FileEntry,
     state: RowState<'_>,
     on_select: SelectHandler,
@@ -522,7 +522,7 @@ pub(crate) fn file_row(
         .aria_label({
             let mut label = entry.label();
             if findings > 0 {
-                label = format!("{label}, {}", crate::findings::count_phrase(findings));
+                label = format!("{label}, {}", findings_words(findings));
             }
             if threads > 0 {
                 label = format!(
@@ -700,7 +700,7 @@ pub(crate) fn file_row(
 }
 
 /// The heading above the files of one directory.
-pub(crate) fn group_heading(first: &FileId, directory: &str, cx: &App) -> AnyElement {
+pub fn group_heading(first: &FileId, directory: &str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let name = if directory.is_empty() {
         "Repository root".to_owned()
@@ -823,7 +823,7 @@ fn coverage_cell(
 
 /// The pixel height a file row occupies at the window's current zoom: one line
 /// for a row with nothing more to say, two for one with a second line.
-pub(crate) fn row_height(window: &Window, with_note: bool) -> Pixels {
+pub fn row_height(window: &Window, with_note: bool) -> Pixels {
     window.rem_size()
         * if with_note {
             ROW_HEIGHT_REMS
@@ -833,14 +833,14 @@ pub(crate) fn row_height(window: &Window, with_note: bool) -> Pixels {
 }
 
 /// The pixel height of a directory heading.
-pub(crate) fn group_height(window: &Window) -> Pixels {
+pub fn group_height(window: &Window) -> Pixels {
     window.rem_size() * GROUP_HEIGHT_REMS
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_review::SideFacts;
+    use proofread_comparison::SideFacts;
 
     fn side(path: &str, content: Content, identity: &str, mode: &str) -> FileSide {
         FileSide::present_with(

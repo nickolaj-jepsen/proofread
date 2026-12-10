@@ -947,14 +947,6 @@ pub(crate) fn written_against(finding: &Finding) -> String {
     text
 }
 
-/// The count of findings about one file, said as a phrase for a row's name.
-pub(crate) fn count_phrase(count: usize) -> String {
-    match count {
-        1 => "1 finding".to_owned(),
-        count => format!("{count} findings"),
-    }
-}
-
 /// How many of `findings` are about `file`.
 pub(crate) fn count_in_file(findings: &[Finding], file: &FileId) -> usize {
     findings

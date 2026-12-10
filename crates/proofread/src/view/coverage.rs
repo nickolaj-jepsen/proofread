@@ -10,7 +10,7 @@ use proofread_coverage::{ChangeIdentity, CoverageError, CoverageMode, CoverageSo
 use proofread_review::FileId;
 
 use super::*;
-use crate::coverage::FileMark;
+use proofread_ui_reader::coverage::FileMark;
 
 impl Proofread {
     /// Whether what coverage knows is not what the screen shows: another

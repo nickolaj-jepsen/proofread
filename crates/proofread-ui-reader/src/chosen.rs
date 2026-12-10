@@ -14,7 +14,7 @@ use gpui_kit::component::Theme;
 use gpui_kit::component::button::Button;
 
 /// `button` drawn as the chosen option of its switch, or as one of the others.
-pub(crate) fn chosen(button: Button, is_chosen: bool, theme: &Theme) -> Button {
+pub fn chosen(button: Button, is_chosen: bool, theme: &Theme) -> Button {
     if is_chosen {
         button
             .outline()
