@@ -287,7 +287,7 @@ fn open_repository_until(
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        support::run_command(window, cx, "open repository");
+        support::run_command(window, cx, "switch repository");
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(fixture.path().to_string_lossy().as_ref(), cx);
@@ -2967,7 +2967,7 @@ fn pressing_enter_after_typing_a_repository_path_opens_it(cx: &mut TestAppContex
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        support::run_command(window, cx, "open repository");
+        support::run_command(window, cx, "switch repository");
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(fixture.path().to_string_lossy().as_ref(), cx);

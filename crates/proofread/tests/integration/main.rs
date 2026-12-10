@@ -15,6 +15,7 @@ mod handoff;
 mod initial_state;
 mod local_git;
 mod navigation;
+mod open_repository;
 mod plugin_actions;
 mod plugin_analyzer;
 mod plugin_comparison;

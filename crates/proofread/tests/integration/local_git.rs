@@ -454,7 +454,7 @@ fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
 /// field, and the dialog's own confirm button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
-    support::run_command(window, cx, "open repository");
+    support::run_command(window, cx, "switch repository");
     window.render_frame(cx);
     support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);
@@ -1201,7 +1201,7 @@ fn parent_shortcuts_stay_out_of_the_repository_picker(cx: &mut TestAppContext) {
     // field is focused, and the window's parent shortcuts must not change the
     // comparison behind it.
     cx.update_window(handle, |_, window, cx| {
-        support::run_command(window, cx, "open repository");
+        support::run_command(window, cx, "switch repository");
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.render_frame(cx);
@@ -2064,8 +2064,8 @@ fn an_unborn_repository_says_it_has_no_commits_yet(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         // The command is reachable from the keyboard wherever focus sits in the
-        // window, and it opens the same path dialog the pointer reaches.
-        window.press("ctrl-o", cx);
+        // window, and it opens the same picker the pointer reaches.
+        window.press("ctrl-shift-o", cx);
         window.render_frame(cx);
         assert!(
             support::picker_input(window)

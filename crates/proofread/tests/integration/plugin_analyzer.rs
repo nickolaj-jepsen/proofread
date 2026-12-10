@@ -501,7 +501,7 @@ fn tab_to(window: &mut Window, cx: &mut gpui_kit::App, id: &str) {
 fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, repository: &Repository) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        support::run_command(window, cx, "open repository");
+        support::run_command(window, cx, "switch repository");
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(repository.path().to_string_lossy().as_ref(), cx);
@@ -1349,7 +1349,7 @@ fn reopening_the_repository_clears_what_the_last_run_said_about_the_closed_revie
     run(cx, handle, ANALYZER);
     wait_for_status(cx, handle, "added");
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-o", cx);
+        window.press("ctrl-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(repository.path().to_string_lossy().as_ref(), cx);

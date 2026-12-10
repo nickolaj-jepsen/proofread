@@ -4452,7 +4452,7 @@ fn repository_with_remote(remote: Option<&str>) -> tempfile::TempDir {
 /// Open `path` through the production command, its path field and its Open button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
-    support::run_command(window, cx, "open repository");
+    support::run_command(window, cx, "switch repository");
     window.render_frame(cx);
     support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);

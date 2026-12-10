@@ -252,7 +252,7 @@ fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
 /// Open `path` through the production command, its path field, and its Open button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
-    support::run_command(window, cx, "open repository");
+    support::run_command(window, cx, "switch repository");
     window.render_frame(cx);
     support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);
@@ -1325,7 +1325,7 @@ fn the_repository_picker_searches_repositories_opened_in_this_session(cx: &mut T
     settle_until(cx, handle, |window| row_count(window) == 3);
 
     cx.update_window(handle, |_, window, cx| {
-        window.press("ctrl-o", cx);
+        window.press("ctrl-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(second.path().to_string_lossy().as_ref(), cx);

@@ -121,8 +121,10 @@ gpui_kit::actions!(
         SelectPreviousRefTip,
         /// Move the history selection to the next reference's tip.
         SelectNextRefTip,
-        /// Ask for a local repository path and open it.
+        /// Choose a folder in the system's dialog and open it as a repository.
         OpenRepository,
+        /// Choose one of the repositories visited, or type a path.
+        SwitchRepository,
         /// Ask for a pull request address and open it without a local clone.
         OpenPullRequest,
         /// Choose one of the repository's existing worktrees.
@@ -411,6 +413,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-p", SelectPreviousParent, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-n", SelectNextParent, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-o", OpenRepository, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(
+            "ctrl-shift-o",
+            SwitchRepository,
+            Some(WORKSPACE_KEY_CONTEXT),
+        ),
         KeyBinding::new("ctrl-shift-p", OpenPullRequest, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-w", ChooseWorktree, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-b", InspectRef, Some(WORKSPACE_KEY_CONTEXT)),

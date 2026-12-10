@@ -10,6 +10,14 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
+/// Said by the repository picker when the system's folder chooser could not
+/// be shown, as on a desktop without a file chooser portal.
+const FOLDER_CHOOSER_UNAVAILABLE: &str =
+    "The system folder chooser is not available. Type the repository's path instead.";
+
+/// The picker's row that asks the system for a folder.
+const BROWSE_ACTION: &str = "Browse for a folder…";
+
 /// A repository being checked before it replaces what the window shows.
 pub(super) struct OpeningRepository {
     /// The folder being read.
@@ -27,6 +35,84 @@ pub(super) enum OpenOrigin {
 }
 
 impl Proofread {
+    /// Ask the system for a folder, and open it as a repository.
+    ///
+    /// Cancelling the dialog changes nothing. A dialog that cannot be shown
+    /// opens the repository picker, which says so and takes a typed path.
+    pub(super) fn browse_for_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(chosen) = chosen.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Some(paths)) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.open_repository_at(path, OpenOrigin::Chosen, window, cx);
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    this.open_picker(PickerKind::Repository, window, cx);
+                    if let Some(picker) = &mut this.picker {
+                        picker.problem = Some(FOLDER_CHOOSER_UNAVAILABLE.to_owned());
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The repository picker's rows: the repositories visited, most recent
+    /// first, then the way to the system's folder dialog.
+    pub(super) fn repository_rows(&self, cx: &App) -> Vec<PickerRow> {
+        let local = self.local.read(cx);
+        let current = local.summary().map(|summary| summary.path().to_path_buf());
+        let mut rows: Vec<PickerRow> = local
+            .repositories()
+            .iter()
+            .map(|entry| PickerRow {
+                id: format!("proofread-repository/{}", entry.path().display()),
+                label: entry.name().to_owned(),
+                selected: current.as_deref() == Some(entry.path()),
+                hint: None,
+                group: None,
+                badge: None,
+                choice: PickerChoice::Repository(entry.path().to_path_buf()),
+            })
+            .collect();
+        rows.push(PickerRow {
+            id: "proofread-repository-browse".to_owned(),
+            label: BROWSE_ACTION.to_owned(),
+            selected: false,
+            hint: None,
+            group: None,
+            badge: None,
+            choice: PickerChoice::Browse,
+        });
+        rows
+    }
+
+    /// The chevron that opens the repository picker.
+    pub(super) fn repository_switch_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("proofread-repository-switch")
+            .small()
+            .ghost()
+            .icon(gpui_kit::component::Icon::new(IconName::ChevronDown))
+            .accessibility_label("Switch repository")
+            .tooltip("Switch repository")
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_picker(PickerKind::Repository, window, cx);
+            }))
+    }
+
     /// The words the title bar shows while a named folder is being read.
     pub(super) fn opening_repository_label(&self) -> Option<String> {
         self.opening_repository

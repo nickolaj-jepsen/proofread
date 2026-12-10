@@ -332,7 +332,9 @@ fn continues_a_review(this: &Proofread, cx: &App) -> Option<String> {
 
 commands! {
     "open-repository", "Open repository…", [OpenRepository], ready,
-        |this, window, cx| this.open_repository_dialog(window, cx);
+        |this, window, cx| this.browse_for_repository(window, cx);
+    "switch-repository", "Switch repository…", [SwitchRepository], ready,
+        |this, window, cx| this.open_picker(PickerKind::Repository, window, cx);
     "review-pull-request", "Review pull request…", [OpenPullRequest], ready,
         |this, window, cx| this.open_pull_request_picker(window, cx);
     "compare-branches", "Compare branches…", [CompareBranches], ready,

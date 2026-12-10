@@ -205,7 +205,7 @@ enum PickerKind {
 impl PickerKind {
     fn title(self) -> &'static str {
         match self {
-            Self::Repository => "Repository",
+            Self::Repository => "Switch repository",
             Self::Worktree => "Worktree",
             Self::Ref => "Inspect ref",
             Self::Checkout => "Check out branch",
@@ -236,7 +236,7 @@ impl PickerKind {
 
     fn placeholder(self) -> &'static str {
         match self {
-            Self::Repository => "Search visited repositories, or type a repository path",
+            Self::Repository => "Search visited repositories, or type a path",
             Self::Worktree => "Search existing worktrees",
             Self::Ref => "Search local branches and cached remote refs",
             Self::Checkout => "Search the local branches of this checkout",
@@ -296,6 +296,8 @@ struct Badge {
 enum PickerChoice {
     /// Open this repository (its last active checkout in this session).
     Repository(std::path::PathBuf),
+    /// Choose a folder in the system's dialog and open it.
+    Browse,
     /// Open this existing worktree's review context.
     Worktree {
         path: std::path::PathBuf,
@@ -1327,17 +1329,6 @@ impl Proofread {
         self.sync_review_groups(cx);
         self.note_review(cx);
         cx.notify();
-    }
-
-    /// Open the searchable repository picker.
-    ///
-    /// The path is entered, not guessed: opening walks no parent directory and
-    /// consults no environment override. Repositories visited earlier in this
-    /// session are listed beside the field, so returning to one is a selection
-    /// rather than retyping its path. Both the dialog's confirm button and Enter
-    /// reach the same command.
-    fn open_repository_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_picker(PickerKind::Repository, window, cx);
     }
 
     /// Replace the workspace's repository context with `path`.
@@ -3072,21 +3063,30 @@ impl Proofread {
         let repository = {
             let local = self.local.read(cx);
             let Some(summary) = local.summary() else {
-                let name = match local.state() {
+                let (name, switchable) = match local.state() {
                     LocalRepositoryState::Opening { path } => {
-                        format!("Opening {}…", display_name(path))
+                        (format!("Opening {}…", display_name(path)), false)
                     }
-                    LocalRepositoryState::Failed { path, .. } => display_name(path),
-                    _ => NO_REPOSITORY.to_owned(),
+                    LocalRepositoryState::Failed { path, .. } => (display_name(path), true),
+                    _ => (NO_REPOSITORY.to_owned(), true),
                 };
-                return div()
+                // With no repository open, the chevron still reaches the
+                // repositories visited.
+                let switchable = switchable && !local.repositories().is_empty();
+                let status = div()
                     .id("proofread-context")
                     .role(Role::Status)
                     .test_support()
                     .aria_label(name.clone())
                     .text_size(proofread_theme::SMALL)
                     .text_color(theme.muted_foreground)
-                    .child(name)
+                    .child(name);
+                let chevron = switchable.then(|| self.repository_switch_button(cx));
+                return gpui_kit::base::h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(status)
+                    .children(chevron)
                     .into_any_element();
             };
             summary.repository_name()
@@ -3107,15 +3107,7 @@ impl Proofread {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.back_to_repository(window, cx);
             }));
-        let chevron = Button::new("proofread-repository-switch")
-            .small()
-            .ghost()
-            .icon(gpui_kit::component::Icon::new(IconName::ChevronDown))
-            .accessibility_label("Switch repository")
-            .tooltip("Switch repository")
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.open_picker(PickerKind::Repository, window, cx);
-            }));
+        let chevron = self.repository_switch_button(cx);
         place_control(
             "proofread-repository-place",
             "Repository",
@@ -3175,21 +3167,7 @@ impl Proofread {
             PickerKind::FindingAction => self.finding_action_rows(cx),
             PickerKind::PullRequest => self.waiting_rows(cx),
             PickerKind::Reviews => self.review_rows(cx),
-            PickerKind::Repository => local
-                .repositories()
-                .iter()
-                .map(|entry| PickerRow {
-                    id: format!("proofread-repository/{}", entry.path().display()),
-                    label: entry.name().to_owned(),
-                    selected: local
-                        .summary()
-                        .is_some_and(|summary| summary.path() == entry.path()),
-                    hint: None,
-                    group: None,
-                    badge: None,
-                    choice: PickerChoice::Repository(entry.path().to_path_buf()),
-                })
-                .collect(),
+            PickerKind::Repository => self.repository_rows(cx),
             PickerKind::Worktree => {
                 let Some(catalog) = local.catalog() else {
                     return Vec::new();
@@ -3402,6 +3380,7 @@ impl Proofread {
             PickerChoice::Repository(path) => {
                 self.open_repository_at(path, open_repository::OpenOrigin::Chosen, window, cx)
             }
+            PickerChoice::Browse => self.browse_for_repository(window, cx),
             PickerChoice::Worktree { path, name } => self.choose_worktree(path, name, cx),
             PickerChoice::Ref(tip) => self.choose_ref(tip, cx),
             PickerChoice::Checkout(tip) => self.choose_checkout(tip, cx),
@@ -3538,6 +3517,7 @@ impl Proofread {
                     PickerChoice::File { search, .. } => search.clone(),
                     PickerChoice::WaitingPullRequest(address) => format!("{label} {address}"),
                     PickerChoice::Filter(_)
+                    | PickerChoice::Browse
                     | PickerChoice::Command(_)
                     | PickerChoice::Review(_)
                     | PickerChoice::Run(_)
@@ -3654,7 +3634,7 @@ impl Proofread {
             PickerKind::FindingAction => "No finding action matches.".to_owned(),
             PickerKind::Reviews => "No review, pull request or branch matches.".to_owned(),
             PickerKind::Repository => {
-                "No visited repository matches. Type a path and choose Open.".to_owned()
+                "No visited repository matches. Enter opens the path as typed.".to_owned()
             }
             PickerKind::Checkout => self.local.read(cx).catalog_problem().map_or_else(
                 || {
@@ -4096,6 +4076,12 @@ impl Proofread {
         let sidebar_toggle = self.render_sidebar_toggle(cx);
         let commands = self.render_commands_control(cx);
         let switcher = self.render_review_switcher(cx);
+        // With nothing open, "No repository" is followed by the chevron to the
+        // repositories visited, as a repository's own name is.
+        let visited_switch = (self.active.is_none()
+            && opening.is_none()
+            && !self.local.read(cx).repositories().is_empty())
+        .then(|| self.repository_switch_button(cx));
         let theme = cx.theme();
         // The repository, then the review in it: a path read left to right,
         // each place reached by its name.
@@ -4159,14 +4145,20 @@ impl Proofread {
             .children(places)
             .when(!is_local && !in_forge_review && opening.is_none(), |this| {
                 this.child(
-                    div()
-                        .id("proofread-context")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(context.to_owned())
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(theme.muted_foreground)
-                        .child(context.to_owned()),
+                    gpui_kit::base::h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            div()
+                                .id("proofread-context")
+                                .role(Role::Status)
+                                .test_support()
+                                .aria_label(context.to_owned())
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.muted_foreground)
+                                .child(context.to_owned()),
+                        )
+                        .children(visited_switch),
                 )
             })
             .when(self.state_unavailable, |this| {
@@ -4233,7 +4225,7 @@ impl Proofread {
                                 .tab_stop(false)
                                 .label(OPEN_REPOSITORY_ACTION)
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.open_repository_dialog(window, cx);
+                                    this.browse_for_repository(window, cx);
                                 })),
                         )
                         .child(

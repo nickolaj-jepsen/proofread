@@ -323,7 +323,7 @@ fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
 /// Open `path` through the production command, its path field, and its Open button.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
     window.render_frame(cx);
-    support::run_command(window, cx, "open repository");
+    support::run_command(window, cx, "switch repository");
     window.render_frame(cx);
     support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);
@@ -2391,7 +2391,7 @@ fn reopening_the_same_checkout_during_a_write_still_lands_the_actual_branch(
             Some("refs/heads/main"),
             "the write is still running when the reopen is submitted"
         );
-        window.press("ctrl-o", cx);
+        window.press("ctrl-shift-o", cx);
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(fixture.path().to_string_lossy().as_ref(), cx);

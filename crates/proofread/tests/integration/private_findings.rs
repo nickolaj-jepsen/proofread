@@ -289,7 +289,7 @@ fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &Fixt
 fn open_repository(cx: &mut TestAppContext, handle: AnyWindowHandle, fixture: &Fixture) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        support::run_command(window, cx, "open repository");
+        support::run_command(window, cx, "switch repository");
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(fixture.path().to_string_lossy().as_ref(), cx);

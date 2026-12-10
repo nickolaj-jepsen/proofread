@@ -1425,7 +1425,7 @@ fn open_local_review(cx: &mut TestAppContext, state: &Path, local: &Local) -> An
     let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(store)));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        support::run_command(window, cx, "open repository");
+        support::run_command(window, cx, "switch repository");
         window.render_frame(cx);
         support::click_picker_input(window, cx);
         window.input(local.dir.path().to_string_lossy().as_ref(), cx);

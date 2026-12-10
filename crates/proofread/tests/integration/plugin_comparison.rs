@@ -1533,7 +1533,7 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8
 
 /// Open `path` through the production repository command and its picker.
 fn open_repository(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) {
-    support::run_command(window, cx, "open repository");
+    support::run_command(window, cx, "switch repository");
     window.render_frame(cx);
     support::click_picker_input(window, cx);
     window.input(path.to_string_lossy().as_ref(), cx);
