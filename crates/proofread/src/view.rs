@@ -82,6 +82,7 @@ mod finish_history;
 mod finish_panel;
 mod loading;
 mod narrow;
+mod open_repository;
 mod open_review;
 mod plugin_runs;
 mod pull_request;
@@ -432,6 +433,8 @@ pub struct Proofread {
     local: Entity<LocalGit>,
     /// The searchable picker that is open, if one is.
     picker: Option<Picker>,
+    /// A named folder being read before it replaces what the window shows.
+    opening_repository: Option<open_repository::OpeningRepository>,
     /// The "Connect account" dialog, while it is open.
     account: Option<AccountDialog>,
     /// The history list's retained scroll position. The virtualized list renders
@@ -771,6 +774,7 @@ impl Proofread {
             comparison_work_dropped_for: None,
             local,
             picker: None,
+            opening_repository: None,
             account: None,
             sidebar: SidebarState::new(sidebar_focus),
             waiting: waiting::WaitingState::default(),
@@ -1334,15 +1338,6 @@ impl Proofread {
     /// reach the same command.
     fn open_repository_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_picker(PickerKind::Repository, window, cx);
-    }
-
-    /// Hand an entered path to the local-repository capability.
-    fn open_repository(&mut self, path: String, cx: &mut Context<Self>) {
-        let path = path.trim().to_owned();
-        if path.is_empty() {
-            return;
-        }
-        self.choose_repository(path.into(), cx);
     }
 
     /// Replace the workspace's repository context with `path`.
@@ -3404,7 +3399,9 @@ impl Proofread {
         match choice {
             PickerChoice::BranchTarget(tip) => self.choose_branch_target(tip, window, cx),
             PickerChoice::BranchFeature(tip) => self.choose_branch_feature(tip, cx),
-            PickerChoice::Repository(path) => self.choose_repository(path, cx),
+            PickerChoice::Repository(path) => {
+                self.open_repository_at(path, open_repository::OpenOrigin::Chosen, window, cx)
+            }
             PickerChoice::Worktree { path, name } => self.choose_worktree(path, name, cx),
             PickerChoice::Ref(tip) => self.choose_ref(tip, cx),
             PickerChoice::Checkout(tip) => self.choose_checkout(tip, cx),
@@ -3776,8 +3773,9 @@ impl Proofread {
                             // The rows mark the typed text, so they are built
                             // again for each change to it.
                             window.refresh();
-                            // Editing the address clears the stale reason.
-                            if kind != PickerKind::PullRequest {
+                            // Editing the address or the path clears the
+                            // stale reason.
+                            if kind != PickerKind::PullRequest && kind != PickerKind::Repository {
                                 return;
                             }
                             view.update(cx, |view, cx| {
@@ -3823,6 +3821,20 @@ impl Proofread {
                     cx.theme().foreground,
                 ));
             }
+            // A folder that could not be opened is answered here, under the
+            // path, so the next try starts from what was typed.
+            if let Some(problem) = self
+                .picker
+                .as_ref()
+                .and_then(|picker| picker.problem.clone())
+            {
+                notes.push(note(
+                    "proofread-repository-problem",
+                    Role::Alert,
+                    problem,
+                    cx.theme().danger,
+                ));
+            }
             // Enter reads the path as typed when no visited repository matches
             // it, so typing a path and pressing Enter does what the Open
             // button beside it does; the placeholder and the footer say so.
@@ -3838,8 +3850,7 @@ impl Proofread {
                         cx.propagate();
                         return;
                     }
-                    window.close_dialog(cx);
-                    opener.update(cx, |view, cx| view.open_repository(path, cx));
+                    opener.update(cx, |view, cx| view.open_typed_repository(path, window, cx));
                 });
         } else if kind == PickerKind::PullRequest {
             if let Some(problem) = self
@@ -3913,8 +3924,7 @@ impl Proofread {
                             {
                                 return;
                             }
-                            window.close_dialog(cx);
-                            view.open_repository(path, cx);
+                            view.open_typed_repository(path, window, cx);
                         });
                     }),
             );
@@ -4061,7 +4071,23 @@ impl Proofread {
 
     fn render_chrome(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_local = self.active == Some(ActiveSource::Local);
-        let local_context = is_local.then(|| self.render_local_context(cx));
+        // A folder being read before it opens takes the repository's place,
+        // whatever the window still shows below.
+        let opening = self.opening_repository_label();
+        let local_context = match &opening {
+            Some(label) => Some(
+                div()
+                    .id("proofread-context")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(label.clone())
+                    .text_size(proofread_theme::SMALL)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label.clone())
+                    .into_any_element(),
+            ),
+            None => is_local.then(|| self.render_local_context(cx)),
+        };
         // A local repository's chooser REPLACES the wordmark: the window title
         // still names the application, and the band's space belongs to the
         // repository, checkout and actual branch. Other sources keep the
@@ -4131,7 +4157,7 @@ impl Proofread {
                 )
             })
             .children(places)
-            .when(!is_local && !in_forge_review, |this| {
+            .when(!is_local && !in_forge_review && opening.is_none(), |this| {
                 this.child(
                     div()
                         .id("proofread-context")

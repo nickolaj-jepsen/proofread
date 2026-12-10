@@ -2009,38 +2009,52 @@ fn a_path_that_is_not_a_repository_is_reported_and_the_workspace_still_works(
     cx: &mut TestAppContext,
 ) {
     let directory = TempDir::new().expect("a temporary directory");
+    let typed = directory.path().display().to_string();
     let handle = open_proofread(cx);
     cx.update_window(handle, |_, window, cx| {
+        // The sample is on screen: a path that cannot be opened must not cost
+        // the reviewer what they were reading.
+        support::run_command(window, cx, "Open sample review");
+        window.render_frame(cx);
         open_repository(window, cx, directory.path());
     })
-    .expect("open the repository dialog");
+    .expect("open the repository picker");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-repository-unusable").is_some()
+        window.try_find("proofread-repository-problem").is_some()
     });
 
     cx.update_window(handle, |_, window, cx| {
-        let problem = window.find("proofread-repository-unusable");
+        let problem = window.find("proofread-repository-problem");
         assert_eq!(problem.role(), Some(Role::Alert));
         let label = problem.label().unwrap_or_default().to_owned();
         assert!(
-            label.contains("could not be opened as a Git repository"),
-            "the history region says what failed: {label}"
+            label.contains("does not look like a Git repository"),
+            "the picker says what failed: {label}"
         );
-        assert!(
-            label.contains(&directory.path().display().to_string()),
-            "the failure names the path the user chose: {label}"
+        assert_eq!(
+            label.matches(&typed).count(),
+            1,
+            "the failure names the path the user chose, once: {label}"
         );
-
-        // The rest of the workspace is unaffected: the built-in review still
-        // opens and shows sample data.
-        support::run_command(window, cx, "Open sample review");
-        window.render_frame(cx);
+        // The picker stays open on the path that was typed, and the window
+        // still shows what it showed.
+        assert_eq!(
+            support::picker_input(window).and_then(|input| input.value().map(str::to_owned)),
+            Some(typed.clone())
+        );
         assert_eq!(
             window.find("proofread-context").label(),
             Some("Sample review")
         );
+        assert!(window.try_find("proofread-repository-unusable").is_none());
+
+        // Editing the path clears the stale reason.
+        window.input("/", cx);
     })
     .expect("render the Proofread window");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-repository-problem").is_none()
+    });
 }
 
 #[gpui_kit::test]
@@ -2370,23 +2384,20 @@ fn a_corrupt_head_is_reported_and_the_workspace_recovers(cx: &mut TestAppContext
     })
     .expect("open the repository dialog");
     settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-repository-unusable").is_some()
+        window.try_find("proofread-repository-problem").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
-        let label = window
-            .find("proofread-repository-unusable")
-            .label()
-            .unwrap_or_default()
-            .to_owned();
+        let problem = window.find("proofread-repository-problem");
+        let label = problem.label().unwrap_or_default().to_owned();
         assert!(
-            label.contains("HEAD"),
-            "an unreadable HEAD is a failure, not an empty history: {label}"
+            label.contains("HEAD") && label.contains(&fixture.path().display().to_string()),
+            "an unreadable HEAD is a failure of the named folder, not an empty history: {label}"
         );
-        assert_eq!(
-            window.find("proofread-repository-unusable").role(),
-            Some(Role::Alert)
-        );
+        assert_eq!(problem.role(), Some(Role::Alert));
         // The rest of the workspace still works.
+        window.press("escape", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
         support::run_command(window, cx, "Open sample review");
         window.render_frame(cx);
         assert_eq!(
