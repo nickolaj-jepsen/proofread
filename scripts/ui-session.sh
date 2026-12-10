@@ -8,11 +8,13 @@
 #   ui-session.sh stop               stop the session, also one whose processes died
 #
 # Scenarios: sample (the built-in sample review); branch (a generated repository
-# restored straight into its branch review, `review-keyed-store` into `main`).
+# restored straight into its branch review, `review-keyed-store` into `main`); pr
+# (pull request 12 of octo/proofread, served with a thread by the stand-in GitHub,
+# crate `proofread-github-standin`, on 127.0.0.1 with its made-up token).
 #
 # One session per checkout. Its folder, under $XDG_RUNTIME_DIR/proofread-ui/, holds
 # sway's runtime folder, the app's throwaway home, state, config and data folders,
-# the driver socket, both logs and the recorded process ids. Sway and the app start
+# the driver socket, the logs and the recorded process ids. Sway and the app start
 # with an empty environment plus what this script names, so they never reach the
 # desktop's compositor, D-Bus session or credentials. Run inside the dev shell: it
 # supplies sway, grim and Mesa's software Vulkan driver.
@@ -61,6 +63,73 @@ open_branch() {
     sleep 0.5
   done
   die "the app did not restore into the branch review"
+}
+
+# The stand-in GitHub on a free port of 127.0.0.1, its made-up token kept as the
+# app's GitHub account in the session's own data folder (where the app keeps an
+# account it is given), and a generated repository whose remote names the pull
+# request's repository, so the picker can list the pull requests waiting.
+prepare_pr() {
+  local target standin repo git_dir token url="" accounts=$session/data/proofread/accounts
+  (cd "$worktree" && cargo build --locked -p proofread-github-standin) || die "the stand-in GitHub did not build"
+  target=$(target_directory)
+  standin=$target/debug/proofread-github-standin
+  [ -x "$standin" ] || die "no stand-in GitHub at $standin after the build"
+  env -i "$(command -v setsid)" "$standin" --port 0 </dev/null >"$session/github.log" 2>&1 &
+  record github $!
+  for _ in $(seq 100); do
+    url=$(head -n 1 "$session/github.log")
+    [[ $url =~ ^http://127\.0\.0\.1:[0-9]+$ ]] && break
+    url=""
+    recorded github >/dev/null || break
+    sleep 0.1
+  done
+  [ -n "$url" ] || die "the stand-in GitHub did not print its address"
+
+  mkdir -p -m 700 "$session/data/proofread" "$accounts"
+  token=$(standin_token) || die "the stand-in's token is not in its scenario"
+  # An account file holds the origin it was connected for, then the token: the
+  # app sends the token to that origin only.
+  (umask 077 && printf '%s\n%s\n' "$url" "$token" >"$accounts/github.token")
+
+  repo=$session/repo
+  "$worktree/scripts/make-repo.sh" "$repo" >/dev/null || die "the repository could not be generated"
+  git -C "$repo" remote add origin https://github.com/octo/proofread.git
+  git_dir=$(cd "$repo/.git" && pwd -P)
+  mkdir -p "$session/state/proofread"
+  cat >"$session/state/proofread/workspace.json" <<JSON
+{"version":2,"recent_repositories":[{"repository":"$git_dir","name":"proofread","worktree":"$repo"}],
+ "active":{"repository":"$git_dir","worktree":"$repo"}}
+JSON
+  app_env=(PROOFREAD_GITHUB_API_URL="$url")
+  echo "$url" >"$session/github.url"
+}
+# Open the pull request by its address, as a reviewer does (Ctrl+Shift+P), and wait
+# for its title.
+open_pr() {
+  send 'key ctrl-shift-p' >/dev/null || die "the pull request dialog did not open"
+  send 'type "https://github.com/octo/proofread/pull/12"' >/dev/null || die "the pull request's address could not be typed"
+  send 'key enter' >/dev/null || die "the pull request dialog did not take the address"
+  for _ in $(seq 60); do
+    if send 'find "label:Follow a renamed file in the reader"' 2>/dev/null | grep -q '"count":[1-9]'; then
+      # The session's account holds only the made-up token; anything else reached the stand-in.
+      ! grep -q 'credential: another credential' "$session/github.log" ||
+        die "the stand-in received a credential that is not its made-up token ($session/github.log)"
+      return 0
+    fi
+    sleep 0.5
+  done
+  die "the pull request did not open (stand-in's requests: $session/github.log)"
+}
+
+# The stand-in's made-up token, read from its own source so the two never differ.
+standin_token() {
+  sed -n 's/^pub const TOKEN: \&str = "\(fake-[a-z-]*\)";$/\1/p' "$worktree/crates/proofread-github-standin/src/scenario.rs" | grep .
+}
+
+target_directory() {
+  (cd "$worktree" && cargo metadata --locked --offline --no-deps --format-version 1 |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 }
 
 scenarios() { declare -F | sed -n 's/^declare -f open_//p' | tr '\n' ' ' | sed 's/ $//'; }
@@ -118,13 +187,14 @@ stop_session() {
   [ -d "$session" ] || return 0
   stop_recorded app
   stop_recorded sway
+  stop_recorded github
   rm -rf -- "$session"
 }
 
 # A start that fails shows the end of both logs, then removes everything it started.
 abandon_start() {
   local log
-  for log in sway app; do
+  for log in sway app github; do
     [ -s "$session/$log.log" ] || continue
     echo "--- $log.log" >&2
     # A panic's message, not the end of its backtrace.
@@ -155,8 +225,7 @@ start() {
 
   (cd "$worktree" && cargo build --locked -p proofread-app --features driver)
   local target bin
-  target=$(cd "$worktree" && cargo metadata --locked --offline --no-deps --format-version 1 |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+  target=$(target_directory)
   bin=$target/debug/proofread
   [ -x "$bin" ] || die "no app at $bin after the build"
 
@@ -214,7 +283,7 @@ CONF
   [ "$exe" = "$want" ] || die "the session's process did not become the app within 10 s"
   environ=$(tr '\0' '\n' <"/proc/$app/environ")
   if ! grep -qx "WAYLAND_DISPLAY=$display" <<<"$environ" || ! grep -qx "XDG_RUNTIME_DIR=$run" <<<"$environ" ||
-    grep -q '^DISPLAY=' <<<"$environ"; then
+    grep -q '^DISPLAY=' <<<"$environ" || grep -Eq '^(GH|GITHUB)_TOKEN=' <<<"$environ"; then
     die "the app's environment is not the private session's"
   fi
 
@@ -234,6 +303,11 @@ CONF
   echo "session: $scenario, app pid $app, sway pid $(recorded sway)"
   echo "socket: $socket"
   echo "logs: $session/app.log $session/sway.log"
+  local github
+  if github=$(recorded github); then
+    echo "stand-in GitHub: $(cat "$session/github.url"), pid $github"
+    echo "stand-in requests: $session/github.log"
+  fi
 }
 
 # Arguments are joined into one command line; one that holds a space and no quote
@@ -278,11 +352,12 @@ sys.exit(1)' "$app") || die "the app has no window in the session's sway"
 
 stop() {
   need_session
-  local app sway
+  local app sway github
   app=$(recorded app) || app="none (exited)"
   sway=$(recorded sway) || sway="none (exited)"
+  github=$(recorded github) || github=""
   stop_session
-  echo "stopped: app $app, sway $sway"
+  echo "stopped: app $app, sway $sway${github:+, stand-in GitHub $github}"
 }
 
 verb=${1:-}
