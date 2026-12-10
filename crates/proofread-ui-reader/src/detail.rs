@@ -2941,8 +2941,12 @@ impl ReviewDetail {
         markers.extend(self.anchor_markers());
         let cursor_sentinels = sentinels.clone();
         let header_detail = cx.entity();
+        // Each file's header scrolls away with its file, as it did before the
+        // Kit pinned it: Proofread's scroll positions place a line at the top
+        // of the pane, where a pinned header would cover it.
         let diff = Diff::new(&self.diff)
             .soft_wrap(true)
+            .sticky_header(false)
             .render_header(move |file, _, cx| {
                 file_header(
                     file,

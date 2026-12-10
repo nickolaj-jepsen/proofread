@@ -229,6 +229,28 @@ mod tests {
         });
     }
 
+    /// Selected text keeps a light wash over its line in both themes: the Kit
+    /// once held `selection.background` to 30% and now draws it as the theme
+    /// file gives it, so the file gives the 30% itself.
+    #[gpui_kit::test]
+    fn selected_text_is_a_light_wash_in_both_themes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install(cx);
+            for (name, appearance) in [
+                (LIGHT, WindowAppearance::Light),
+                (DARK, WindowAppearance::Dark),
+            ] {
+                Theme::change(appearance, None, cx);
+                let alpha = Theme::global(cx).selection.a;
+                assert!(
+                    (alpha - 0.3).abs() < 0.01,
+                    "{name}: the text selection is drawn at {alpha}, not 0.3"
+                );
+            }
+        });
+    }
+
     /// A colour as red, green, blue and alpha, each 0 to 1.
     fn parse(value: &str) -> [f64; 4] {
         let hex = match value {
