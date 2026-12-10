@@ -104,15 +104,22 @@ impl Proofread {
             badge: None,
             choice: PickerChoice::Repository(entry.path().to_path_buf()),
         }));
-        rows.push(PickerRow {
-            id: "proofread-repository-browse".to_owned(),
-            label: BROWSE_ACTION.to_owned(),
-            selected: false,
-            hint: None,
-            group: None,
-            badge: None,
-            choice: PickerChoice::Browse,
-        });
+        // A dialog the system just failed to show is not offered again.
+        let chooser_failed = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.problem.as_deref() == Some(FOLDER_CHOOSER_UNAVAILABLE));
+        if !chooser_failed {
+            rows.push(PickerRow {
+                id: "proofread-repository-browse".to_owned(),
+                label: BROWSE_ACTION.to_owned(),
+                selected: false,
+                hint: None,
+                group: None,
+                badge: None,
+                choice: PickerChoice::Browse,
+            });
+        }
         rows
     }
 
@@ -263,9 +270,11 @@ impl Proofread {
             // The reason names the folder once: the adapter's own words do
             // when the folder is not a repository, and a repository whose
             // `HEAD` cannot be read is named here. A folder with repositories
-            // near it says where they are; they are listed under it.
+            // near it is named by its own name (its path is the field above,
+            // or was just chosen), and the repositories are listed under it,
+            // each with its path.
             proofread_git::RepositoryOpen::Unusable { .. } if nearby.is_some() => {
-                let folder = opening.path.display();
+                let folder = display_name(&opening.path);
                 match &nearby {
                     Some(proofread_git::Nearby::Inside(repository)) => format!(
                         "{folder} is not a repository; it is inside {}.",

@@ -322,7 +322,7 @@ fn a_folder_inside_a_repository_offers_it_and_enter_opens_it(cx: &mut TestAppCon
         let problem = window.find("proofread-repository-problem");
         assert_eq!(
             problem.label(),
-            Some(format!("{} is not a repository; it is inside alpha.", src.display()).as_str())
+            Some("src is not a repository; it is inside alpha.")
         );
         assert_eq!(
             window.find(offered.clone()).label(),
@@ -362,7 +362,11 @@ fn a_typed_folder_of_repositories_lists_them_under_the_path(cx: &mut TestAppCont
     cx.update_window(handle, |_, window, cx| {
         let expected = format!(
             "{} is not a repository; it holds 2 repositories.",
-            folder.path().display()
+            folder
+                .path()
+                .file_name()
+                .expect("a folder name")
+                .to_string_lossy()
         );
         assert_eq!(
             window.find("proofread-repository-problem").label(),
