@@ -559,7 +559,7 @@ impl Proofread {
             .border_color(theme.border)
             .child(
                 Button::new("proofread-findings-menu")
-                    .xsmall()
+                    .small()
                     .outline()
                     .flex_shrink_0()
                     .icon(Icon::new(IconName::Plus))
@@ -877,7 +877,7 @@ impl Proofread {
                         let owner = owner.clone();
                         this.child(
                             Button::new(button("keep"))
-                                .xsmall()
+                                .small()
                                 .outline()
                                 .label("Keep as it is")
                                 .accessibility_label(
@@ -895,7 +895,7 @@ impl Proofread {
                         let owner = owner.clone();
                         this.child(
                             Button::new(button("place"))
-                                .xsmall()
+                                .small()
                                 .outline()
                                 .label("Place on selected line")
                                 .accessibility_label(
@@ -913,7 +913,7 @@ impl Proofread {
                         let id = id.clone();
                         let owner = owner.clone();
                         Button::new(button("remove"))
-                            .xsmall()
+                            .small()
                             .outline()
                             .label("Remove")
                             .accessibility_label(

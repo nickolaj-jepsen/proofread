@@ -254,7 +254,7 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
             .child(comment(0))
             .child(
                 Button::new(key("fold"))
-                    .xsmall()
+                    .small()
                     .ghost()
                     .label(format!(
                         "Show {hidden} more comment{}",
@@ -275,7 +275,7 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
             let thread = id.clone();
             body = body.child(
                 Button::new(key("fold"))
-                    .xsmall()
+                    .small()
                     .ghost()
                     .label("Fold the thread")
                     .accessibility_label("Fold this thread to its first and last comments")
@@ -325,7 +325,7 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
         let settle = |name: &'static str, label: String, how: ReplySettle| {
             let (handler, thread) = (handlers.settle.clone(), id.clone());
             Button::new(key(name))
-                .xsmall()
+                .small()
                 .outline()
                 .accessibility_label(label.clone())
                 .label(label)
@@ -386,7 +386,7 @@ pub fn render(card: Card<'_>, handlers: &Handlers, cx: &App) -> AnyElement {
     let reply_button = (shown.replyable && !replying).then(|| {
         let (handler, thread) = (handlers.reply.clone(), id.clone());
         Button::new(key("reply"))
-            .xsmall()
+            .small()
             .outline()
             .label(if shown.unsent.is_some() {
                 format!("Continue reply on {}…", shown.provider)
@@ -807,7 +807,7 @@ fn reply_area(
                         )
                         .child(
                             Button::new("proofread-reply-connect")
-                                .xsmall()
+                                .small()
                                 .outline()
                                 .label("Connect account…")
                                 .accessibility_label(format!("Connect a {provider} account"))

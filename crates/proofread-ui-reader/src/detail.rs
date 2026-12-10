@@ -3268,7 +3268,7 @@ fn coverage_notes(
                 )
                 .child(
                     Button::new("proofread-allow-analyzers")
-                        .xsmall()
+                        .small()
                         .ghost()
                         .label("Allow")
                         .accessibility_label("Allow analyzers to mark this file reviewed again")
@@ -3335,7 +3335,7 @@ fn change_controls(
         let path = path.to_owned();
         Button::new(ElementId::Name(format!("{id}/{path}").into()))
             .icon(Icon::new(icon))
-            .xsmall()
+            .small()
             .ghost()
             .accessibility_label(format!("{name} in {path}"))
             .tooltip_with_action(name, action, Some(DETAIL_KEY_CONTEXT))
@@ -4111,7 +4111,7 @@ impl ReviewDetail {
                 .child("A draft finding on the whole change is waiting")
                 .child(
                     Button::new("proofread-whole-change-continue")
-                        .xsmall()
+                        .small()
                         .ghost()
                         .label("Continue")
                         .accessibility_label("Continue the draft finding on the whole change")

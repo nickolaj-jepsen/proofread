@@ -1067,7 +1067,7 @@ impl Proofread {
                         .pb_2()
                         .child(
                             Button::new("proofread-discussion-retry")
-                                .xsmall()
+                                .small()
                                 .outline()
                                 .label("Retry")
                                 .accessibility_label(format!("Load the {provider} threads again"))
@@ -1077,7 +1077,7 @@ impl Proofread {
                         )
                         .children(opened.filter(|_| account).map(|opened| {
                             Button::new("proofread-discussion-connect")
-                                .xsmall()
+                                .small()
                                 .outline()
                                 .label("Connect account…")
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1211,7 +1211,7 @@ impl Proofread {
                     .child(div().min_w_0().flex_1().truncate().child(heading))
                     .child(
                         Button::new("proofread-threads-refresh")
-                            .xsmall()
+                            .small()
                             .ghost()
                             .label("Read again")
                             .accessibility_label("Read the threads again")
