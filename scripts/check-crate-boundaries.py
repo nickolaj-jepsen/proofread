@@ -871,6 +871,38 @@ def self_test() -> list[str]:
             real_rule(crate, rule, None, "none")
         for name in ("gpui-shell", "quickjs-jit", "proofread", "proofread-extensions"):
             forbidden(crate, rule, name)
+    # No UI crate may link a store, named here rather than read from the rule so
+    # that dropping one from `UI_RULE` fails.
+    for crate, rule in (
+        ("proofread-theme", UI_RULE),
+        ("proofread-clock", UI_RULE),
+        ("proofread-keys", KEYS_RULE),
+        ("proofread-ui-discussion", DISCUSSION_RULE),
+        ("proofread-ui-findings", FINDINGS_RULE),
+        ("proofread-ui-reader", READER_RULE),
+        ("proofread-ui-repositories", UI_GIT_RULE),
+    ):
+        for name in (
+            "proofread-workspace-store",
+            "proofread-review-store",
+            "proofread-review-index",
+            "proofread-review-files",
+            "proofread-atomic-file",
+        ):
+            forbidden(crate, rule, name)
+    # The history pane must draw with the Git adapter's records and the theme:
+    # emptying `UI_GIT_RULE`'s `required` set must fail, so the names are
+    # literal and each is left out in turn.
+    for missing, kept in (
+        ("proofread-git", "proofread-theme"),
+        ("proofread-theme", "proofread-git"),
+    ):
+        expect(
+            f"proofread-ui-repositories without {missing}",
+            metadata_for({"proofread-ui-repositories": [(kept, None)], kept: [], missing: []}),
+            f"proofread-ui-repositories: normal dependency on {missing} is missing",
+            {"proofread-ui-repositories": UI_GIT_RULE},
+        )
     forbidden("proofread-theme", UI_RULE, "git2")
     forbidden("proofread-theme", UI_RULE, "libgit2-sys")
     real_rule("proofread-ui-repositories", UI_GIT_RULE, "git2", "none")
