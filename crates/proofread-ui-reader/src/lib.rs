@@ -10,9 +10,12 @@
 //! The data the pane takes also lives here: [`files`] is the changed-file list
 //! (each file's change in words, and its row), [`coverage`] what the workspace
 //! knows of coverage, [`pick`] the line the reviewer picked and [`chosen`] how
-//! the chosen option of a switch reads.
+//! the chosen option of a switch reads. [`composer`] draws the composer, the
+//! editor placed in the diff where a finding is written, from a snapshot the
+//! window owns, and reports what the reviewer asked for through handlers.
 
 pub mod chosen;
+pub mod composer;
 pub mod coverage;
 pub mod files;
 mod identity;

@@ -15,7 +15,7 @@ use proofread_review::{
 use proofread_ui_findings::words as finding_words;
 
 use super::*;
-use crate::composer::{ComposerView, Scope, Site, Switch};
+use proofread_ui_reader::composer::{ComposerView, Scope, Site, Switch};
 use proofread_ui_reader::pick::LinePick;
 
 /// What the composer is writing.

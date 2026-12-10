@@ -9,9 +9,9 @@ use proofread_review::{ComparisonContext, FindingId, ReviewKey};
 use proofread_review_id::branch_draft_key;
 
 use super::*;
-use crate::composer::Scope;
 use crate::detail::DetailEvent;
 use crate::scope::ReviewScope;
+use proofread_ui_reader::composer::Scope;
 use proofread_ui_reader::pick::LinePick;
 
 impl Proofread {

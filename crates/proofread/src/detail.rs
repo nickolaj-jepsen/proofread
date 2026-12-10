@@ -42,7 +42,6 @@ use tool_controls::ToolChoices;
 pub(crate) use tool_controls::{FollowControl, ToolChoice};
 
 use crate::DETAIL_KEY_CONTEXT;
-use crate::composer::{self, ComposerView, Scope, Site};
 use crate::findings;
 use crate::{
     GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange, ShowPreviousFile, SwitchDiffLayout,
@@ -57,6 +56,7 @@ use proofread_ui_discussion::thread_card::{ReplyView, StageKind};
 use proofread_ui_findings::finding_card::FindingHandler;
 use proofread_ui_findings::finding_card::{self, CardHandlers, Frame};
 use proofread_ui_findings::words as finding_words;
+use proofread_ui_reader::composer::{self, ComposerView, Scope, Site};
 use proofread_ui_reader::coverage::{CoverageView, FileMark};
 use proofread_ui_reader::files::FileEntry;
 use proofread_ui_reader::pick::LinePick;

@@ -9,7 +9,6 @@ mod analyzers;
 mod assets;
 mod branch;
 mod close_guard;
-mod composer;
 mod coverage;
 mod detail;
 mod filters;

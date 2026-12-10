@@ -6815,6 +6815,7 @@ dependencies = [
  "gpui-kit",
  "proofread-comparison",
  "proofread-coverage",
+ "proofread-keys",
  "proofread-review-id",
  "proofread-sample",
  "proofread-text-diff",

@@ -21,11 +21,11 @@ use gpui_kit::{
 
 use gpui_kit::base::StyledExt as _;
 
-use proofread_ui_reader::pick::LinePick;
+use crate::pick::LinePick;
 
 /// What a new finding can be about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Scope {
+pub enum Scope {
     /// The selected line, or the last line of the selected run.
     Line,
     /// The file the line is in, or the file on show.
@@ -36,7 +36,7 @@ pub(crate) enum Scope {
 
 /// Where a composer is drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Site {
+pub enum Site {
     /// Under a line of a file.
     Line(LinePick),
     /// Under the header of the file at this path.
@@ -47,57 +47,57 @@ pub(crate) enum Site {
 
 /// The scope switch of a composer that writes a new finding.
 #[derive(Clone, Debug)]
-pub(crate) struct Switch {
-    pub(crate) scope: Scope,
+pub struct Switch {
+    pub scope: Scope,
     /// What the line segment says ("Line 214"), or `None` when there is no line
     /// to write on.
-    pub(crate) line: Option<String>,
+    pub line: Option<String>,
 }
 
 /// One composer as it is drawn.
 #[derive(Clone)]
-pub(crate) struct ComposerView {
-    pub(crate) input: Entity<TextareaState>,
+pub struct ComposerView {
+    pub input: Entity<TextareaState>,
     /// "New finding" or "Edit finding".
-    pub(crate) heading: String,
+    pub heading: String,
     /// Where it sits in the diff.
-    pub(crate) site: Site,
+    pub site: Site,
     /// The scope switch, for a new finding. An edit keeps its finding's place,
     /// which it names instead.
-    pub(crate) switch: Option<Switch>,
+    pub switch: Option<Switch>,
     /// For an edit: where the finding is.
-    pub(crate) place: Option<String>,
+    pub place: Option<String>,
     /// What the line says, for a finding on a line.
-    pub(crate) quoted: Option<String>,
+    pub quoted: Option<String>,
     /// For words a plugin's action suggested: who suggested them.
-    pub(crate) suggestion: Option<String>,
+    pub suggestion: Option<String>,
     /// Why saving did not work, in words.
-    pub(crate) problem: Option<String>,
+    pub problem: Option<String>,
     /// Whether words are waiting in the place the reviewer may switch to, by
     /// scope, so the switch can say so.
-    pub(crate) waiting: Vec<Scope>,
+    pub waiting: Vec<Scope>,
 }
 
 /// What a composer control does when it is used.
-pub(crate) type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What choosing a scope does.
-pub(crate) type ScopeHandler = Rc<dyn Fn(Scope, &mut Window, &mut App)>;
+pub type ScopeHandler = Rc<dyn Fn(Scope, &mut Window, &mut App)>;
 
 /// What the composer's controls ask for.
 #[derive(Clone)]
-pub(crate) struct Handlers {
-    pub(crate) scope: ScopeHandler,
-    pub(crate) save: Handler,
-    pub(crate) discard: Handler,
-    pub(crate) close: Handler,
+pub struct Handlers {
+    pub scope: ScopeHandler,
+    pub save: Handler,
+    pub discard: Handler,
+    pub close: Handler,
 }
 
 /// The identity of the composer's annotation in the diff and of its root.
-pub(crate) const COMPOSER_ID: &str = "proofread-composer";
+pub const COMPOSER_ID: &str = "proofread-composer";
 
 /// Draw the composer. `sentinel` reports whether it is on screen.
-pub(crate) fn render(
+pub fn render(
     view: &ComposerView,
     handlers: &Handlers,
     sentinel: AnyElement,
@@ -113,15 +113,11 @@ pub(crate) fn render(
                 } else {
                     label.clone()
                 };
-                proofread_ui_reader::chosen::chosen(
-                    Button::new(id).xsmall(),
-                    switch.scope == scope,
-                    theme,
-                )
-                .label(label)
-                .accessibility_label(name)
-                .disabled(!available)
-                .on_click(move |_: &ClickEvent, window, cx| (handlers.scope)(scope, window, cx))
+                crate::chosen::chosen(Button::new(id).xsmall(), switch.scope == scope, theme)
+                    .label(label)
+                    .accessibility_label(name)
+                    .disabled(!available)
+                    .on_click(move |_: &ClickEvent, window, cx| (handlers.scope)(scope, window, cx))
             };
         let waits = |scope: Scope| view.waiting.contains(&scope);
         div()

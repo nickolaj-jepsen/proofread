@@ -86,7 +86,8 @@ Registered packages:
   `proofread-coverage` (the mark's `Difference`, the mode and the per-source
   counts are that crate's own types), `proofread-review-id` (the `ReviewKey` the
   view names) and `proofread-ui-discussion` (the thread count a row's name
-  says); none of them reaches the review model.
+  says); none of them reaches the review model. It also draws the composer
+  (the editor a finding is written in), with `proofread-keys`' key caps.
 * `proofread-ui-repositories` - the history pane (the `UI_GIT_RULE`): the UI
   rule, except that it draws the local Git adapter's own records
   (`HistoryEntry`, `CommitRef`, `RefKind`) rather than a copy of them, so it
