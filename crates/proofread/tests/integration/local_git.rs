@@ -12,7 +12,7 @@ use proofread_ui_repositories::identity as history_identity;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, Window, px};
 use tempfile::TempDir;
 
 /// A temporary real repository, created with libgit2.
@@ -496,7 +496,6 @@ fn settle_until(
                 .unwrap_or("")
                 .to_owned();
             let markers = [
-                "proofread-history-more",
                 "proofread-repository-opening",
                 "proofread-repository-unborn",
                 "proofread-repository-unusable",
@@ -2196,7 +2195,7 @@ fn reviewing_a_repository_changes_no_ref_head_index_or_working_file(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppContext) {
+fn history_is_read_a_page_at_a_time_as_the_list_is_scrolled(cx: &mut TestAppContext) {
     let fixture = Fixture::empty();
     for index in 0..55 {
         fixture.commit(
@@ -2209,9 +2208,7 @@ fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppC
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-history-more").is_some()
-    });
+    settle_until(cx, handle, |window, _| first_page_shown(window, &fixture));
     let root = fixture
         .repository
         .revparse_single("HEAD~54")
@@ -2233,32 +2230,21 @@ fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppC
                 .is_none(),
             "a commit below the viewport is not rendered"
         );
-        assert_eq!(
-            window.find("proofread-history-more").label(),
-            Some("Load more commits")
+        assert!(
+            window.try_find("proofread-history-more").is_none(),
+            "no control has to be pressed to read on"
         );
     })
     .expect("the bounded first page");
 
-    cx.update_window(handle, |_, window, cx| {
-        // The control sits below the list, so the keyboard command that reads
-        // the next page is the path that works from anywhere.
-        window.press("ctrl-l", cx);
-    })
-    .expect("load the next page");
-    settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-history-more").is_none()
-    });
-    // The whole history is read; the oldest commit is still virtualized until
-    // the selection reveals it.
-    settle_until(cx, handle, |window, cx| {
-        window.press("end", cx);
-        window.render_frame(cx);
+    // Scrolling towards the end of what was read reads the next page, so the
+    // wheel alone reaches the root commit, which only the second page holds.
+    scroll_history_until(cx, handle, 200., "the root commit", |window| {
         window
             .try_find(history_identity::commit_row(&proofread_git_comparison(
                 &root,
             )))
-            .is_some()
+            .is_some_and(|row| row.visible())
     });
     cx.update_window(handle, |_, window, _| {
         let row = window.find(history_identity::commit_row(&proofread_git_comparison(
@@ -2270,10 +2256,50 @@ fn history_is_read_one_page_at_a_time_and_continues_on_request(cx: &mut TestAppC
             ),
             "the row leads with its short id and subject"
         );
-        assert_eq!(row.selected(), Some(true));
-        assert!(row.visible(), "the revealed row is in view");
     })
     .expect("the whole history");
+}
+
+/// The repository opened and its first page of history is listed.
+fn first_page_shown(window: &Window, fixture: &Fixture) -> bool {
+    window
+        .try_find(history_identity::commit_row(&proofread_git_comparison(
+            &fixture.head(),
+        )))
+        .is_some()
+}
+
+/// Scroll the commit list a little at a time until `done` holds, or fail. A
+/// positive `step` scrolls towards older commits.
+fn scroll_history_until(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    step: f32,
+    what: &str,
+    mut done: impl FnMut(&Window) -> bool,
+) {
+    for _ in 0..200 {
+        let reached = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                done(window)
+            })
+            .expect("look at the commit list");
+        if reached {
+            return;
+        }
+        cx.update_window(handle, |_, window, cx| {
+            window.scroll(
+                "proofread-list-column",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-step))),
+                cx,
+            );
+        })
+        .expect("scroll the commit list");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("scrolling the commit list never reached {what}");
 }
 
 #[gpui_kit::test]
@@ -2708,9 +2734,7 @@ fn paging_continues_the_graph_and_reaches_a_cached_remote_tip(cx: &mut TestAppCo
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-history-more").is_some()
-    });
+    settle_until(cx, handle, |window, _| first_page_shown(window, &fixture));
 
     // The second page is not read yet, so the tip of the cached remote ref is
     // not a row: navigating to it must read further instead of selecting a
@@ -2805,9 +2829,7 @@ fn a_long_history_renders_only_the_rows_in_view(cx: &mut TestAppContext) {
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-history-more").is_some()
-    });
+    settle_until(cx, handle, |window, _| first_page_shown(window, &fixture));
 
     cx.update_window(handle, |_, window, _| {
         // The page is read in full but only the rows in view are rendered: a
@@ -3110,9 +3132,7 @@ fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
         open_repository(window, cx, fixture.path());
     })
     .expect("open the repository dialog");
-    settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-history-more").is_some()
-    });
+    settle_until(cx, handle, |window, _| first_page_shown(window, &fixture));
 
     // Ask for the cached remote tip (whose page is not read), then choose a
     // visible commit before that page can arrive.
@@ -3136,10 +3156,21 @@ fn a_queued_ref_reveal_never_overrides_a_newer_choice(cx: &mut TestAppContext) {
     .expect("choose a commit after queuing a reveal");
 
     // The page the reveal asked for does arrive: the whole history is read, so
-    // the load control goes away. Waiting on that keeps this test from touching
-    // the selection it is about to assert.
-    settle_until(cx, handle, |window, _| {
-        window.try_find("proofread-history-more").is_none()
+    // scrolling reaches the root. The wheel moves no selection, so waiting on
+    // it keeps this test from touching the selection it is about to assert.
+    scroll_history_until(cx, handle, 200., "the root commit", |window| {
+        window
+            .try_find(history_identity::commit_row(&proofread_git_comparison(
+                &root,
+            )))
+            .is_some()
+    });
+    scroll_history_until(cx, handle, -200., "the chosen commit", |window| {
+        window
+            .try_find(history_identity::commit_row(&proofread_git_comparison(
+                &chosen,
+            )))
+            .is_some()
     });
 
     cx.update_window(handle, |_, window, _| {

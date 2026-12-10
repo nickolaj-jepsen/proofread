@@ -1647,6 +1647,12 @@ impl LocalGit {
             _ => false,
         }
     }
+
+    /// Whether a further page exists and none is being read, so asking for
+    /// one now would start a read rather than be ignored.
+    pub(crate) fn ready_for_next_page(&self) -> bool {
+        self.has_more() && !self.page_in_flight
+    }
 }
 
 impl EventEmitter<LocalGitEvent> for LocalGit {}

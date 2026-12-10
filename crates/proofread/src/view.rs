@@ -35,8 +35,8 @@ use proofread_comparison::BranchComparisonMode;
 use proofread_comparison::PinnedRevision;
 use proofread_extensions::{ExtensionHost, ExtensionSources, GroupingState, PluginSlot};
 use proofread_git::{
-    BranchRequest, CommitDescription, ComparisonBase, ComparisonParent, HeadState, RefKind, RefTip,
-    commit_comparison_id,
+    BranchRequest, CommitDescription, ComparisonBase, ComparisonParent, HISTORY_PAGE_SIZE,
+    HeadState, RefKind, RefTip, commit_comparison_id,
 };
 use proofread_git::{FILE_HISTORY_LIMIT, FileHistoryEntry, FileHistoryPage, FileHistoryPath};
 use proofread_review::{
@@ -4309,7 +4309,6 @@ impl Proofread {
             },
             Ready {
                 rows: usize,
-                has_more: bool,
                 problem: Option<String>,
                 notice: Option<String>,
             },
@@ -4344,7 +4343,6 @@ impl Proofread {
                     } else {
                         LocalView::Ready {
                             rows: history.len(),
-                            has_more: *has_more,
                             problem: problem
                                 .clone()
                                 .map(|problem| format!("{}: {problem}", summary.display_name())),
@@ -4392,7 +4390,6 @@ impl Proofread {
             ),
             LocalView::Ready {
                 rows,
-                has_more,
                 problem,
                 notice,
             } => {
@@ -4414,7 +4411,7 @@ impl Proofread {
                         cx,
                     );
                 }
-                self.local_graph_body(rows, has_more, notice, window, cx)
+                self.local_graph_body(rows, notice, window, cx)
             }
         }
     }
@@ -4428,7 +4425,6 @@ impl Proofread {
     fn local_graph_body(
         &self,
         rows: usize,
-        has_more: bool,
         notice: Option<String>,
         window: &Window,
         cx: &mut Context<Self>,
@@ -4454,6 +4450,19 @@ impl Proofread {
             "proofread-commit-list",
             sizes,
             move |this, range, window, cx| {
+                // The history is read ahead of the reader: once the rows in
+                // view come within half a page of the last commit read, the
+                // next page is asked for, so scrolling reaches the end of the
+                // history without a control to press, and a list taller than
+                // what was read keeps reading until it is full. The read starts
+                // after this frame because a frame only lays rows out.
+                if range.end + HISTORY_PAGE_SIZE / 2 >= rows
+                    && this.local.read(cx).ready_for_next_page()
+                {
+                    cx.defer_in(window, |this, _, cx| {
+                        this.local.update(cx, |local, cx| local.load_more(cx))
+                    });
+                }
                 let on_select: history::SelectHandler =
                     Rc::new(cx.listener(|this, id: &ComparisonId, _, cx| {
                         this.select_comparison(id.clone(), cx)
@@ -4499,65 +4508,53 @@ impl Proofread {
                 local.checkout_notice().map(str::to_owned),
             )
         };
-        let trailing =
-            (has_more || notice.is_some() || checkout_busy.is_some() || checkout_notice.is_some())
-                .then(|| {
-                    div()
-                        .flex_shrink_0()
-                        .px_3()
-                        .py_2()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .when_some(notice, |this, notice| {
-                            this.child(
-                                div()
-                                    .id("proofread-navigation-problem")
-                                    .role(Role::Alert)
-                                    .test_support()
-                                    .aria_label(notice.clone())
-                                    .text_size(proofread_theme::SMALL)
-                                    .text_color(theme.danger)
-                                    .child(notice),
-                            )
-                        })
-                        .when_some(checkout_busy, |this, branch| {
-                            this.child(
-                                div()
-                                    .id("proofread-checkout-busy")
-                                    .role(Role::Status)
-                                    .test_support()
-                                    .aria_label(format!("Checking out {branch}…"))
-                                    .text_size(proofread_theme::SMALL)
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Checking out {branch}…")),
-                            )
-                        })
-                        .when_some(checkout_notice, |this, notice| {
-                            this.child(
-                                div()
-                                    .id("proofread-checkout-notice")
-                                    .role(Role::Alert)
-                                    .test_support()
-                                    .aria_label(notice.clone())
-                                    .text_size(proofread_theme::SMALL)
-                                    .text_color(theme.danger)
-                                    .child(notice),
-                            )
-                        })
-                        .when(has_more, |this| {
-                            this.child(
-                                Button::new("proofread-history-more")
-                                    .small()
-                                    .outline()
-                                    .label("Load more commits")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.local.update(cx, |local, cx| local.load_more(cx));
-                                    })),
-                            )
-                        })
-                        .into_any_element()
-                });
+        let trailing = (notice.is_some() || checkout_busy.is_some() || checkout_notice.is_some())
+            .then(|| {
+                div()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when_some(notice, |this, notice| {
+                        this.child(
+                            div()
+                                .id("proofread-navigation-problem")
+                                .role(Role::Alert)
+                                .test_support()
+                                .aria_label(notice.clone())
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.danger)
+                                .child(notice),
+                        )
+                    })
+                    .when_some(checkout_busy, |this, branch| {
+                        this.child(
+                            div()
+                                .id("proofread-checkout-busy")
+                                .role(Role::Status)
+                                .test_support()
+                                .aria_label(format!("Checking out {branch}…"))
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.muted_foreground)
+                                .child(format!("Checking out {branch}…")),
+                        )
+                    })
+                    .when_some(checkout_notice, |this, notice| {
+                        this.child(
+                            div()
+                                .id("proofread-checkout-notice")
+                                .role(Role::Alert)
+                                .test_support()
+                                .aria_label(notice.clone())
+                                .text_size(proofread_theme::SMALL)
+                                .text_color(theme.danger)
+                                .child(notice),
+                        )
+                    })
+                    .into_any_element()
+            });
         div()
             .id("proofread-history-body")
             .flex()
@@ -4565,7 +4562,16 @@ impl Proofread {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(div().flex().flex_1().min_w_0().min_h_0().child(list))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(list)
+                    .vertical_scrollbar(&self.history_scroll),
+            )
             .children(trailing)
             .into_any_element()
     }
