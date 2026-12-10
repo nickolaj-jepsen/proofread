@@ -239,22 +239,4 @@ fn send(output: &Mutex<impl Write>, message: &impl serde::Serialize) -> io::Resu
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use proofread_remote_protocol::MAX_FRAME_BYTES;
-
-    #[test]
-    fn an_answer_over_the_frame_bound_is_refused_for_its_request_alone() {
-        let huge = Answer::Refused("x".repeat(MAX_FRAME_BYTES));
-        let line = answer_line(7, huge);
-        assert!(line.len() <= MAX_FRAME_BYTES);
-        let frame: AnswerFrame = read_frame(&mut line.as_slice())
-            .expect("the refusal is a readable frame")
-            .expect("one frame");
-        assert_eq!(frame.id, 7);
-        let Answer::Refused(reason) = frame.answer else {
-            panic!("expected a refusal, got {:?}", frame.answer);
-        };
-        assert!(reason.contains("larger than"), "{reason}");
-    }
-}
+mod tests;
