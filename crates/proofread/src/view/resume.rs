@@ -142,6 +142,28 @@ impl Proofread {
             .is_some_and(|resume| matches!(resume.review.subject(), SavedSubject::PullRequest(_)))
     }
 
+    /// What the commits of the branch review on screen are, for the line that
+    /// says more than its name: read from the comparison once it is ready, and
+    /// until then what was last recorded. Only a review started from a commit
+    /// has any.
+    fn current_facts(
+        &self,
+        branch: &crate::branch::BranchReview,
+        request: &BranchRequest,
+    ) -> Option<proofread_comparison::ReviewFacts> {
+        request.shape()?;
+        if let Some(ready) = branch.ready_comparison() {
+            return Some(crate::review_name::facts_of(
+                ready.commits(),
+                ready.commits_truncated(),
+            ));
+        }
+        match self.review.committed_review.as_ref()?.subject() {
+            SavedSubject::Branch(kept) => kept.facts.clone(),
+            SavedSubject::PullRequest(_) => None,
+        }
+    }
+
     /// The review on screen as the state file records it.
     ///
     /// While a resumed review has not been shown, the record it was resumed
@@ -162,6 +184,9 @@ impl Proofread {
                     target: revision(request.base()),
                     feature: revision(request.head()),
                     mode: request.mode(),
+                    on: request.on().map(str::to_owned),
+                    shape: request.shape().cloned(),
+                    facts: self.current_facts(branch, request),
                 }),
                 place,
             )
@@ -357,7 +382,9 @@ impl Proofread {
             ),
             Repository::Open(_) => {
                 let pin = |revision: &SavedRevision| PinnedRevision::new(revision.name(), revision.id());
-                let request = BranchRequest::new(pin(&branch.target), pin(&branch.feature), branch.mode);
+                let request = BranchRequest::new(pin(&branch.target), pin(&branch.feature), branch.mode)
+                    .with_on(branch.on.clone())
+                    .with_shape(branch.shape.clone());
                 if let Some(resume) = self.review.resume.as_mut() {
                     resume.phase = Phase::Reading;
                 }

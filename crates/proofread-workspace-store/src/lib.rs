@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 
 use proofread_atomic_file::{read_bounded, replace_atomically};
-use proofread_comparison::BranchComparisonMode;
+use proofread_comparison::{BranchComparisonMode, ReviewFacts, ReviewPreset, ReviewShape};
 use serde::{Deserialize, Serialize};
 
 /// The newest document version this build reads.
@@ -395,6 +395,16 @@ pub struct SavedBranch {
     pub target: SavedRevision,
     pub feature: SavedRevision,
     pub mode: BranchComparisonMode,
+    /// The branch a commit or a range of commits was chosen on, which names
+    /// the review ("a1b2c3d on agent/foo"). Absent for a review of two named
+    /// branches, and for a commit that was chosen on no branch.
+    pub on: Option<String>,
+    /// How the review was started (its preset, a range's oldest commit), which
+    /// decides its name. Absent for a review of two named branches.
+    pub shape: Option<ReviewShape>,
+    /// What its commits are, taken when they were read, for the line under the
+    /// name. Absent until they have been read.
+    pub facts: Option<ReviewFacts>,
 }
 
 /// A pull request opened by its address, at the revisions that were read.
@@ -495,7 +505,18 @@ impl SavedReview {
     pub fn new(subject: SavedSubject, place: SavedPlace) -> Option<Self> {
         let fits = match &subject {
             SavedSubject::Branch(branch) => {
-                bounded(&branch.repository) && branch.target.fits() && branch.feature.fits()
+                bounded(&branch.repository)
+                    && branch.target.fits()
+                    && branch.feature.fits()
+                    && branch.on.as_deref().is_none_or(bounded)
+                    && branch.shape.as_ref().is_none_or(|shape| {
+                        shape.oldest.as_deref().is_none_or(bounded)
+                            && shape.reviewed_on.as_deref().is_none_or(short_enough)
+                    })
+                    && branch.facts.as_ref().is_none_or(|facts| {
+                        facts.subject.as_deref().is_none_or(short_enough)
+                            && facts.author.as_deref().is_none_or(short_enough)
+                    })
             }
             SavedSubject::PullRequest(pull) => {
                 bounded(&pull.provider)
@@ -628,6 +649,39 @@ struct BranchField {
     target: RevisionField,
     feature: RevisionField,
     mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape: Option<ShapeField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    facts: Option<FactsField>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ShapeField {
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oldest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewed_on: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FactsField {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    newest_seconds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oldest_seconds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authors: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -812,6 +866,20 @@ impl ReviewField {
                     target: revision(&branch.target),
                     feature: revision(&branch.feature),
                     mode: branch.mode.token().to_owned(),
+                    on: branch.on.clone(),
+                    shape: branch.shape.as_ref().map(|shape| ShapeField {
+                        kind: shape.preset.token().to_owned(),
+                        oldest: shape.oldest.clone(),
+                        reviewed_on: shape.reviewed_on.clone(),
+                    }),
+                    facts: branch.facts.as_ref().map(|facts| FactsField {
+                        subject: facts.subject.clone(),
+                        author: facts.author.clone(),
+                        newest_seconds: facts.newest_seconds,
+                        oldest_seconds: facts.oldest_seconds,
+                        count: facts.count,
+                        authors: facts.authors,
+                    }),
                 }),
                 None,
             ),
@@ -864,6 +932,24 @@ impl ReviewField {
                     target: SavedRevision::new(branch.target.name, branch.target.id),
                     feature: SavedRevision::new(branch.feature.name, branch.feature.id),
                     mode,
+                    on: branch.on,
+                    // A kind this build does not know is a review it names as
+                    // two branches, not a review it cannot open.
+                    shape: branch.shape.and_then(|shape| {
+                        Some(ReviewShape {
+                            preset: ReviewPreset::from_token(&shape.kind)?,
+                            oldest: shape.oldest,
+                            reviewed_on: shape.reviewed_on,
+                        })
+                    }),
+                    facts: branch.facts.map(|facts| ReviewFacts {
+                        subject: facts.subject,
+                        author: facts.author,
+                        newest_seconds: facts.newest_seconds,
+                        oldest_seconds: facts.oldest_seconds,
+                        count: facts.count,
+                        authors: facts.authors,
+                    }),
                 })
             }
             (None, Some(pull)) => SavedSubject::PullRequest(SavedPullRequest {
@@ -924,6 +1010,10 @@ fn absolute_checkout(path: PathBuf) -> PathBuf {
 }
 
 /// Whether a text field is worth reading at all.
+fn short_enough(value: &str) -> bool {
+    value.len() <= MAX_STATE_TEXT
+}
+
 fn bounded(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_STATE_TEXT
 }
@@ -1098,6 +1188,9 @@ mod tests {
                 target: SavedRevision::new("main", "a".repeat(40)),
                 feature: SavedRevision::new("topic", "b".repeat(40)),
                 mode: BranchComparisonMode::TipToTip,
+                on: None,
+                shape: None,
+                facts: None,
             }),
             SavedPlace {
                 file: Some("git/file/src/lib.rs".to_owned()),
@@ -1135,6 +1228,99 @@ mod tests {
             store.save(&state).expect("the state is written");
             assert_eq!(store.load(), state);
         }
+    }
+
+    /// The branch a commit was chosen on is kept, is not written when there is
+    /// none, and a file written without it still loads.
+    #[test]
+    fn the_branch_a_commit_was_chosen_on_is_kept_and_a_file_without_it_loads() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let store = WorkspaceStore::at(directory.path().join("workspace.json"));
+        let SavedSubject::Branch(branch) = branch_review().subject else {
+            unreachable!("a branch review");
+        };
+        let on = |name: Option<&str>| {
+            SavedReview::new(
+                SavedSubject::Branch(SavedBranch {
+                    on: name.map(str::to_owned),
+                    ..branch.clone()
+                }),
+                SavedPlace::default(),
+            )
+            .expect("a review that fits")
+        };
+        let state = saved().with_review(Some(on(Some("agent/foo"))));
+        store.save(&state).expect("the state is written");
+        assert_eq!(store.load(), state);
+        let loaded = store.load();
+        let Some(SavedSubject::Branch(kept)) = loaded.review().map(SavedReview::subject) else {
+            panic!("a branch review");
+        };
+        assert_eq!(kept.on.as_deref(), Some("agent/foo"));
+
+        store
+            .save(&saved().with_review(Some(on(None))))
+            .expect("saved");
+        let text = std::fs::read_to_string(store.path()).expect("the file");
+        assert!(!text.contains("\"on\""), "{text}");
+        assert_eq!(store.load().review(), Some(&on(None)));
+    }
+
+    /// How a review was started and what its commits are survive a save and a
+    /// load, are not written when absent, and a kind this build does not know
+    /// reads as a review of two named branches.
+    #[test]
+    fn the_shape_and_facts_of_a_review_are_kept() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let store = WorkspaceStore::at(directory.path().join("workspace.json"));
+        let SavedSubject::Branch(branch) = branch_review().subject else {
+            unreachable!("a branch review");
+        };
+        let with = |shape: Option<ReviewShape>, facts: Option<ReviewFacts>| {
+            SavedReview::new(
+                SavedSubject::Branch(SavedBranch {
+                    shape,
+                    facts,
+                    ..branch.clone()
+                }),
+                SavedPlace::default(),
+            )
+            .expect("a review that fits")
+        };
+        let shape = ReviewShape {
+            preset: ReviewPreset::Range,
+            oldest: Some("c".repeat(40)),
+            reviewed_on: Some("9 Dec".to_owned()),
+        };
+        let facts = ReviewFacts {
+            subject: Some("feat: add parser".to_owned()),
+            author: Some("Claude".to_owned()),
+            newest_seconds: Some(200),
+            oldest_seconds: Some(100),
+            count: Some(3),
+            authors: Some(1),
+        };
+        let kept = with(Some(shape), Some(facts));
+        store
+            .save(&saved().with_review(Some(kept.clone())))
+            .expect("saved");
+        assert_eq!(store.load().review(), Some(&kept));
+
+        store
+            .save(&saved().with_review(Some(with(None, None))))
+            .expect("saved");
+        let text = std::fs::read_to_string(store.path()).expect("the file");
+        assert!(!text.contains("shape") && !text.contains("facts"), "{text}");
+
+        let text = std::fs::read_to_string(store.path()).expect("the file");
+        let future = text.replacen(
+            "\"mode\"",
+            "\"shape\": {\"kind\": \"not-yet\"}, \"mode\"",
+            1,
+        );
+        assert_ne!(text, future);
+        std::fs::write(store.path(), future).expect("written");
+        assert_eq!(store.load().review(), Some(&with(None, None)));
     }
 
     /// What an update did comes back with the review it moved, and a state
@@ -1278,6 +1464,9 @@ mod tests {
             target: SavedRevision::new("main", "1"),
             feature: SavedRevision::new("topic", "2"),
             mode: BranchComparisonMode::MergeBase,
+            on: None,
+            shape: None,
+            facts: None,
         });
         assert_eq!(SavedReview::new(subject, SavedPlace::default()), None);
         let place = SavedPlace {

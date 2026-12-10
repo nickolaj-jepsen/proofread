@@ -22,6 +22,7 @@ mod comparison;
 mod id;
 mod mode;
 mod revision;
+mod shape;
 mod side;
 mod tool;
 mod wire;
@@ -35,6 +36,7 @@ pub use comparison::{
 pub use id::{ComparisonId, FileId, SnapshotId};
 pub use mode::BranchComparisonMode;
 pub use revision::short_revision;
+pub use shape::{ReviewFacts, ReviewPreset, ReviewShape};
 pub use side::Side;
 pub use tool::{
     ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,

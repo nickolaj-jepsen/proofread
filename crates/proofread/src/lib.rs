@@ -21,6 +21,7 @@ mod publications;
 mod replies;
 mod review_files;
 mod review_index;
+mod review_name;
 mod review_source;
 mod review_state;
 mod revisions;

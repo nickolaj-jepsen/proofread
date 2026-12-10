@@ -99,7 +99,7 @@ impl ReviewEntry {
         let age = proofread_clock::relative(now, self.known.touched);
         match &self.failure {
             Some(reason) => format!("could not be reopened: {reason} · {age}"),
-            None => age,
+            None => review_index::detail(&self.known, now).unwrap_or(age),
         }
     }
 

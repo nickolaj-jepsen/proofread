@@ -8,9 +8,11 @@
 
 use std::path::Path;
 
+use std::hash::{Hash, Hasher};
+
 use proofread_comparison::{
     BranchCommit, BranchComparison, BranchComparisonMode, Comparison, ComparisonId, PinnedRevision,
-    Snapshot, SnapshotId,
+    ReviewShape, Snapshot, SnapshotId,
 };
 
 use crate::commit::{changed_files, diff_against};
@@ -23,17 +25,70 @@ use crate::problem::Problem;
 /// Because the sides are commit identities, a read is repeatable: asking again
 /// after a branch moved compares what the reviewer chose, not where the names
 /// point now.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+///
+/// Two requests are equal when they are the same review: the same base, head
+/// and mode. The branch it was chosen `on` and the [shape](ReviewShape) it was
+/// started as are attributes that name it, not part of what is read, so the
+/// same review chosen from another branch is still the one review.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BranchRequest {
     base: PinnedRevision,
     head: PinnedRevision,
     mode: BranchComparisonMode,
+    on: Option<String>,
+    shape: Option<Box<ReviewShape>>,
+}
+
+impl PartialEq for BranchRequest {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.base, &self.head, self.mode) == (&other.base, &other.head, other.mode)
+    }
+}
+
+impl Eq for BranchRequest {}
+
+impl Hash for BranchRequest {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.base, &self.head, self.mode).hash(state);
+    }
 }
 
 impl BranchRequest {
     /// Asks for `head` compared with `base` in `mode`.
     pub fn new(base: PinnedRevision, head: PinnedRevision, mode: BranchComparisonMode) -> Self {
-        Self { base, head, mode }
+        Self {
+            base,
+            head,
+            mode,
+            on: None,
+            shape: None,
+        }
+    }
+
+    /// The same request for a commit or range chosen on the branch `on`, which
+    /// names the review. It is not part of what is read.
+    #[must_use]
+    pub fn with_on(mut self, on: Option<String>) -> Self {
+        self.on = on;
+        self
+    }
+
+    /// The branch the commit or range was chosen on, when there was one.
+    pub fn on(&self) -> Option<&str> {
+        self.on.as_deref()
+    }
+
+    /// The same request started as `shape`, which decides how the review is
+    /// named. A request with no shape is a review of two named branches.
+    #[must_use]
+    pub fn with_shape(mut self, shape: Option<ReviewShape>) -> Self {
+        self.shape = shape.map(Box::new);
+        self
+    }
+
+    /// How the review was started, when it was not as two named branches.
+    pub fn shape(&self) -> Option<&ReviewShape> {
+        self.shape.as_deref()
     }
 
     /// The target revision.
@@ -57,6 +112,8 @@ impl BranchRequest {
             base: self.base.clone(),
             head: self.head.clone(),
             mode,
+            on: self.on.clone(),
+            shape: self.shape.clone(),
         }
     }
 
@@ -85,6 +142,18 @@ pub fn pin_revision(path: impl AsRef<Path>, revision: &str) -> Result<PinnedRevi
         .and_then(|object| object.peel_to_commit())
         .map_err(|error| Problem::new(format!("`{revision}` does not name a commit: {error}")))?;
     Ok(PinnedRevision::new(revision, commit.id().to_string()))
+}
+
+/// Whether `commit` is `tip` or reachable from it: whether the branch at `tip`
+/// holds the commit. A name or id that does not resolve holds nothing.
+pub fn is_reachable_from(path: impl AsRef<Path>, commit: &str, tip: &str) -> bool {
+    let Ok(repository) = open_repository(path.as_ref()) else {
+        return false;
+    };
+    let (Ok(commit), Ok(tip)) = (git2::Oid::from_str(commit), git2::Oid::from_str(tip)) else {
+        return false;
+    };
+    commit == tip || repository.graph_descendant_of(tip, commit).unwrap_or(false)
 }
 
 /// What became of one pinned side of a branch review since it was pinned.
@@ -308,6 +377,7 @@ fn feature_commits(
             oid.to_string(),
             commit.summary().ok().flatten().unwrap_or("(no subject)"),
             commit.author().name().unwrap_or("unknown author"),
+            commit.author().when().seconds(),
         ));
     }
     Ok((commits, false))
@@ -331,4 +401,61 @@ fn find_commit<'repo>(
             revision.short_id()
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use proofread_comparison::{ReviewPreset, ReviewShape};
+
+    use super::*;
+
+    fn request() -> BranchRequest {
+        BranchRequest::new(
+            PinnedRevision::new("a".repeat(40), "a".repeat(40)),
+            PinnedRevision::new("b".repeat(40), "b".repeat(40)),
+            BranchComparisonMode::MergeBase,
+        )
+    }
+
+    /// The identity of a review is its base, head and mode: the branch it was
+    /// chosen on and how it was started name it, and choosing it again from
+    /// another branch is not a different review.
+    #[test]
+    fn the_same_review_chosen_on_another_branch_is_the_same_request() {
+        let plain = request();
+        let on_foo = request().with_on(Some("agent/foo".to_owned()));
+        let on_bar = request()
+            .with_on(Some("agent/bar".to_owned()))
+            .with_shape(Some(ReviewShape::new(ReviewPreset::Commit)));
+        assert_eq!(plain, on_foo);
+        assert_eq!(on_foo, on_bar);
+        assert_eq!(
+            HashSet::from([plain.clone(), on_foo, on_bar]).len(),
+            1,
+            "equal requests hash alike"
+        );
+        assert_ne!(plain, plain.in_mode(BranchComparisonMode::TipToTip));
+        let other_head = BranchRequest::new(
+            plain.base().clone(),
+            PinnedRevision::new("c".repeat(40), "c".repeat(40)),
+            plain.mode(),
+        );
+        assert_ne!(plain, other_head);
+    }
+
+    /// A request carries what names it through a change of mode.
+    #[test]
+    fn a_request_keeps_its_name_when_its_mode_changes() {
+        let named = request()
+            .with_on(Some("agent/foo".to_owned()))
+            .with_shape(Some(ReviewShape::new(ReviewPreset::Range)));
+        let moved = named.in_mode(BranchComparisonMode::TipToTip);
+        assert_eq!(moved.on(), Some("agent/foo"));
+        assert_eq!(
+            moved.shape().map(|shape| shape.preset),
+            Some(ReviewPreset::Range)
+        );
+    }
 }

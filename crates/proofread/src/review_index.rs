@@ -9,8 +9,9 @@ use proofread_review_index::{KnownReview, ReviewIndex};
 use proofread_review_store::{CoverageStore, DraftStore};
 
 use crate::review_files;
+use crate::review_name::ReviewKind;
 use crate::state::StateStore;
-use proofread_workspace_store::SavedSubject;
+use proofread_workspace_store::{SavedBranch, SavedSubject};
 
 /// The records that belong to the application state at `state`: a sibling of
 /// the drafts and the coverage, so a host that supplies no state keeps none of
@@ -36,12 +37,30 @@ pub(crate) fn order(reviews: &mut [KnownReview]) {
 /// What the title bar calls the review: "topic into main", or "#12".
 pub(crate) fn short_name(known: &KnownReview) -> String {
     match known.review.subject() {
-        SavedSubject::Branch(branch) => {
-            format!("{} into {}", branch.feature.name(), branch.target.name())
-        }
+        SavedSubject::Branch(branch) => crate::review_name::title(&kind_of(branch)),
         SavedSubject::PullRequest(pull) => pull_number(&pull.address)
             .map_or_else(|| pull.title.clone(), |number| format!("#{number}")),
     }
+}
+
+/// What the saved review is of, as its name goes.
+fn kind_of(branch: &SavedBranch) -> ReviewKind<'_> {
+    ReviewKind::of(
+        branch.target.name(),
+        branch.feature.name(),
+        branch.on.as_deref(),
+        branch.shape.as_ref(),
+    )
+}
+
+/// The line that says more than a branch review's name, from what its commits
+/// were when they were read: the picker's hint. Nothing when the record holds
+/// no facts, or a review of two named branches.
+pub(crate) fn detail(known: &KnownReview, now: i64) -> Option<String> {
+    let SavedSubject::Branch(branch) = known.review.subject() else {
+        return None;
+    };
+    crate::review_name::detail(&kind_of(branch), branch.facts.as_ref()?, now)
 }
 
 /// What a list calls the review: the short name, and a pull request's title.
@@ -87,6 +106,9 @@ mod tests {
                 target: SavedRevision::new("main", "1111111111111111111111111111111111111111"),
                 feature: SavedRevision::new("topic", "2222222222222222222222222222222222222222"),
                 mode: BranchComparisonMode::MergeBase,
+                on: None,
+                shape: None,
+                facts: None,
             }),
             SavedPlace::default(),
         )

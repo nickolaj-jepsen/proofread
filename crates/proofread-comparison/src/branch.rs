@@ -52,21 +52,29 @@ pub struct BranchCommit {
     id: String,
     subject: String,
     author: String,
+    authored_seconds: i64,
 }
 
 impl BranchCommit {
-    /// Describes one commit of the feature by its full identity, subject and
-    /// author.
+    /// Describes one commit of the feature by its full identity, subject,
+    /// author and the time it was authored, in seconds since the Unix epoch.
     pub fn new(
         id: impl Into<String>,
         subject: impl Into<String>,
         author: impl Into<String>,
+        authored_seconds: i64,
     ) -> Self {
         Self {
             id: id.into(),
             subject: subject.into(),
             author: author.into(),
+            authored_seconds,
         }
+    }
+
+    /// When the commit was authored, in seconds since the Unix epoch.
+    pub fn authored_seconds(&self) -> i64 {
+        self.authored_seconds
     }
 
     /// The full revision identity.

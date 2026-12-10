@@ -268,7 +268,9 @@ impl Proofread {
             moved("target branch", current.base()),
             moved("feature branch", current.head()),
             current.mode(),
-        );
+        )
+        .with_on(current.on().map(str::to_owned))
+        .with_shape(current.shape().cloned());
         self.review.pending_update = Some(PendingUpdate::Branch {
             request: request.clone(),
             from: (

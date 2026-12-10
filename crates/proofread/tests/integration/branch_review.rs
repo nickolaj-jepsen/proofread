@@ -1577,6 +1577,28 @@ fn picker_lists_a_started_review(cx: &mut TestAppContext, handle: AnyWindowHandl
     listed
 }
 
+/// What the review picker's started rows say, with the picker closed again.
+fn picker_started_rows(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Vec<String> {
+    let rows = cx
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-review-switch", cx);
+            window.render_frame(cx);
+            window
+                .find_all_by_role(Role::Button)
+                .into_iter()
+                .filter(|row| {
+                    row.path()
+                        .last()
+                        .is_some_and(|id| format!("{id}").starts_with("proofread-review-choice/"))
+                })
+                .filter_map(|row| row.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .expect("open the review picker");
+    press_key(cx, handle, "escape");
+    rows
+}
+
 #[gpui_kit::test]
 fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut TestAppContext) {
     let fixture = diverged();
@@ -1639,17 +1661,28 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
             Some(
                 format!(
                     "Feature {} · {}",
-                    fixture.topic_tip,
+                    short(&fixture.topic_tip),
                     short(&fixture.topic_tip)
                 )
                 .as_str()
             ),
-            "the head is the commit, pinned by its full id"
+            "the head is the commit, pinned by its full id and shown shortened"
         );
         assert_eq!(
             label_of(window, "proofread-branch-target").as_deref(),
-            Some(format!("Target {} · {}", fixture.root, short(&fixture.root)).as_str()),
-            "the base is its first parent, pinned by its full id"
+            Some(format!("Target {} · {}", short(&fixture.root), short(&fixture.root)).as_str()),
+            "the base is its first parent, pinned by its full id and shown shortened"
+        );
+        // `topic` is not checked out, so the commit was chosen on no branch.
+        assert_eq!(
+            label_of(window, "proofread-branch-title"),
+            Some(short(&fixture.topic_tip)),
+            "a commit on no checked-out branch is named by its short id"
+        );
+        let detail = label_of(window, "proofread-review-detail").expect("the detail line");
+        assert!(
+            detail.starts_with("Propose the feature · Ada Lovelace · ") && detail.ends_with(" ago"),
+            "{detail}"
         );
     })
     .expect("the commit's review");
@@ -1672,6 +1705,36 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
         picker_lists_a_started_review(cx, handle),
         "the review is listed with the reviews that were started"
     );
+    // The row's hint is the review's detail line, from the facts its record
+    // holds, not only when it was last touched.
+    let rows = picker_started_rows(cx, handle);
+    assert!(
+        rows.iter().any(|row| row.contains(&format!(
+            "{} · Drafting · Propose the feature · Ada Lovelace · ",
+            short(&fixture.topic_tip)
+        ))),
+        "{rows:?}"
+    );
+
+    // Choosing the same commit again returns to the same review: the draft
+    // and its finding are still there.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-titlebar-repository", cx);
+    })
+    .expect("go back to the repository by its name");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_none()
+    });
+    click_commit(cx, handle, &fixture.topic_tip, "Propose the feature");
+    open_review_menu(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/commit", cx);
+    })
+    .expect("choose This commit alone again");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_some()
+            && visible_label(window, "Findings · 1")
+    });
 
     // The next run reopens the same review with its finding.
     let mut restarted = cx.new_app();
@@ -1682,10 +1745,42 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
                 label
                     == format!(
                         "Feature {} · {}",
-                        fixture.topic_tip,
+                        short(&fixture.topic_tip),
                         short(&fixture.topic_tip)
                     )
             })
             && visible_label(window, "Findings · 1")
+    });
+
+    // A commit on the checked-out branch is named on it, and the name is
+    // kept across a restart.
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-titlebar-repository", cx);
+        })
+        .expect("go back to the repository by its name");
+    settle_until(&mut restarted, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_none()
+    });
+    click_commit(
+        &mut restarted,
+        handle,
+        &fixture.main_tip,
+        "Land unrelated work",
+    );
+    open_review_menu(&mut restarted, handle);
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.click("proofread-review-preset/commit", cx);
+        })
+        .expect("choose This commit alone");
+    let title = format!("{} on main", short(&fixture.main_tip));
+    settle_until(&mut restarted, handle, |window, _| {
+        label_of(window, "proofread-branch-title").as_deref() == Some(title.as_str())
+    });
+    let mut again = restarted.new_app();
+    let handle = open_with_state(&mut again, root.path());
+    settle_until(&mut again, handle, |window, _| {
+        label_of(window, "proofread-branch-title").as_deref() == Some(title.as_str())
     });
 }

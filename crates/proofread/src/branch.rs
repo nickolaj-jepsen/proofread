@@ -22,7 +22,18 @@ use proofread_comparison::BranchComparison;
 use proofread_comparison::BranchComparisonMode;
 use proofread_git::BranchRequest;
 
+use crate::review_name::{self, ReviewKind};
 use crate::view::Proofread;
+
+/// What the review of `request` is of, as its name goes.
+fn review_kind(request: &BranchRequest) -> ReviewKind<'_> {
+    ReviewKind::of(
+        request.base().name(),
+        request.head().name(),
+        request.on(),
+        request.shape(),
+    )
+}
 
 /// What the workspace knows about the branch comparison it was asked for.
 pub(crate) enum BranchState {
@@ -214,7 +225,31 @@ pub(crate) fn header_identity(
     cx: &mut Context<Proofread>,
 ) -> (String, Vec<AnyElement>) {
     let request = review.request();
-    let title = format!("{} into {}", request.head().name(), request.base().name());
+    let kind = review_kind(request);
+    let title = review_name::title(&kind);
+    // The line that says more than the title: what the commits are.
+    let line = review.ready_comparison().and_then(|ready| {
+        let facts = review_name::facts_of(ready.commits(), ready.commits_truncated());
+        review_name::detail(&kind, &facts, proofread_clock::Clock::now(cx))
+    });
+    let muted_text = cx.theme().muted_foreground;
+    let mut facts = Vec::new();
+    if let Some(line) = line {
+        facts.push(
+            div()
+                .id("proofread-review-detail")
+                .role(Role::Label)
+                .test_support()
+                .min_w_0()
+                .flex_shrink_1()
+                .truncate()
+                .aria_label(line.clone())
+                .text_size(proofread_theme::SMALL)
+                .text_color(muted_text)
+                .child(line)
+                .into_any_element(),
+        );
+    }
     // Drawn as the boards draw a pull request's branches: the feature chip
     // "into" the target chip, then the feature's head. Each named fact keeps
     // its words for assistive technology and its whole id in a tooltip.
@@ -255,30 +290,30 @@ pub(crate) fn header_identity(
                 .child(request.head().short_id()),
         )
         .into_any_element();
-    let facts = vec![
+    facts.extend([
         named(
             "proofread-branch-feature",
             format!(
                 "Feature {} · {}",
-                request.head().name(),
+                review_name::shown(request.head().name()),
                 request.head().short_id()
             ),
             format!("Feature {}: {}", request.head().name(), request.head().id()),
-            request.head().name(),
+            &review_name::shown(request.head().name()),
         ),
         word("into".to_owned()),
         named(
             "proofread-branch-target",
             format!(
                 "Target {} · {}",
-                request.base().name(),
+                review_name::shown(request.base().name()),
                 request.base().short_id()
             ),
             format!("Target {}: {}", request.base().name(), request.base().id()),
-            request.base().name(),
+            &review_name::shown(request.base().name()),
         ),
         at,
-    ];
+    ]);
     (title, facts)
 }
 
@@ -302,7 +337,8 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
     let check = crate::view::check_button(None, cx);
     let theme = cx.theme();
     let mode = request.mode();
-    let title = format!("{} into {}", request.head().name(), request.base().name());
+    let kind = review_kind(request);
+    let title = review_name::title(&kind);
     let (merge_base, target_line) = match &review.state {
         BranchState::Ready(ready) => (
             Some(match ready.merge_base() {

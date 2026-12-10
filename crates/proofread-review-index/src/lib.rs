@@ -319,6 +319,9 @@ fn derive(source: &str, review: &str, found: Found) -> Option<KnownReview> {
                     target: SavedRevision::new(target, base),
                     feature: SavedRevision::new(feature, head),
                     mode: BranchComparisonMode::MergeBase,
+                    on: None,
+                    shape: None,
+                    facts: None,
                 }),
                 checkout.filter(|path| path.is_dir()),
                 unopenable,
@@ -435,6 +438,9 @@ mod tests {
                 target: SavedRevision::new("main", "1111111111111111111111111111111111111111"),
                 feature: SavedRevision::new(feature, "2222222222222222222222222222222222222222"),
                 mode: BranchComparisonMode::MergeBase,
+                on: None,
+                shape: None,
+                facts: None,
             }),
             SavedPlace::default(),
         )
@@ -466,6 +472,68 @@ mod tests {
         index.save(&known("older", 10)).expect("save");
         index.save(&known("newer", 20)).expect("save");
         assert_eq!(index.all(), vec![known("newer", 20), known("older", 10)]);
+    }
+
+    /// The branch a commit was chosen on is part of its record, and choosing
+    /// the same commit on another branch is still the one review.
+    #[test]
+    fn a_record_keeps_the_branch_a_commit_was_chosen_on() {
+        let directory = TempDir::new().expect("a directory");
+        let index = index(&directory);
+        let on = |name: &str| {
+            let mut record = known("topic", 10);
+            let SavedSubject::Branch(branch) = record.review.subject().clone() else {
+                unreachable!("a branch review");
+            };
+            record.review = SavedReview::new(
+                SavedSubject::Branch(SavedBranch {
+                    on: Some(name.to_owned()),
+                    ..branch
+                }),
+                SavedPlace::default(),
+            )
+            .expect("a review");
+            record
+        };
+        index.save(&on("agent/foo")).expect("save");
+        assert_eq!(index.all(), vec![on("agent/foo")]);
+        index.save(&on("agent/bar")).expect("save");
+        assert_eq!(index.all(), vec![on("agent/bar")]);
+    }
+
+    /// How a review was started and what its commits are come back with the
+    /// record, and a record written without them lists the review as before.
+    #[test]
+    fn a_record_keeps_the_kind_and_the_facts_of_its_review() {
+        use proofread_comparison::{ReviewFacts, ReviewPreset, ReviewShape};
+        let directory = TempDir::new().expect("a directory");
+        let index = index(&directory);
+        let mut record = known("topic", 10);
+        let SavedSubject::Branch(branch) = record.review.subject().clone() else {
+            unreachable!("a branch review");
+        };
+        record.review = SavedReview::new(
+            SavedSubject::Branch(SavedBranch {
+                shape: Some(ReviewShape {
+                    preset: ReviewPreset::Range,
+                    oldest: Some("3".repeat(40)),
+                    reviewed_on: None,
+                }),
+                facts: Some(ReviewFacts {
+                    subject: Some("feat: add parser".to_owned()),
+                    author: Some("Claude".to_owned()),
+                    newest_seconds: Some(200),
+                    oldest_seconds: Some(100),
+                    count: Some(3),
+                    authors: Some(1),
+                }),
+                ..branch
+            }),
+            SavedPlace::default(),
+        )
+        .expect("a review");
+        index.save(&record).expect("save");
+        assert_eq!(index.all(), vec![record]);
     }
 
     #[test]

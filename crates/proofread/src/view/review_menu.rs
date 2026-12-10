@@ -8,36 +8,21 @@
 //! resolves to the same commit, never by a short one that can grow ambiguous.
 
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use proofread_comparison::{ReviewPreset, ReviewShape};
 
 use super::*;
 
-/// What an item of the menu reviews.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PresetKind {
-    /// The commit alone: its first parent to it.
-    Commit,
-}
-
-impl PresetKind {
-    /// The kind's name in the item's identity.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Commit => "commit",
-        }
-    }
-}
-
 /// One item of the menu: the review it starts, or why it cannot.
-pub(super) struct ReviewPreset {
-    kind: PresetKind,
+pub(super) struct MenuItem {
+    kind: ReviewPreset,
     label: String,
     request: Result<BranchRequest, &'static str>,
 }
 
-impl ReviewPreset {
+impl MenuItem {
     /// The item's identity: `proofread-review-preset/<kind>`.
     fn id(&self) -> String {
-        format!("proofread-review-preset/{}", self.kind.name())
+        format!("proofread-review-preset/{}", self.kind.token())
     }
 
     /// What the item says: its name, or its name and why it is unavailable.
@@ -50,27 +35,25 @@ impl ReviewPreset {
 }
 
 /// The reviews the commit on screen can start, in the menu's order.
-pub(super) fn commit_presets(description: &CommitDescription) -> Vec<ReviewPreset> {
+pub(super) fn commit_presets(description: &CommitDescription) -> Vec<MenuItem> {
     let id = description.metadata().id();
     let pin = |id: &str| PinnedRevision::new(id, id);
     let alone = description
         .first_parent()
         .map(|parent| {
             BranchRequest::new(pin(parent.oid()), pin(id), BranchComparisonMode::MergeBase)
+                .with_shape(Some(ReviewShape::new(ReviewPreset::Commit)))
         })
         .ok_or("it has no parent to compare with");
-    vec![ReviewPreset {
-        kind: PresetKind::Commit,
+    vec![MenuItem {
+        kind: ReviewPreset::Commit,
         label: "This commit alone".to_owned(),
         request: alone,
     }]
 }
 
 /// The header's **Review** button and the menu it opens.
-pub(super) fn review_menu_button(
-    presets: Vec<ReviewPreset>,
-    view: Entity<Proofread>,
-) -> AnyElement {
+pub(super) fn review_menu_button(presets: Vec<MenuItem>, view: Entity<Proofread>) -> AnyElement {
     let presets = Rc::new(presets);
     Button::new("proofread-review-menu")
         .small()
@@ -118,6 +101,21 @@ impl Proofread {
     fn start_preset_review(&mut self, request: BranchRequest, cx: &mut Context<Self>) {
         self.picker = None;
         self.leave_resume(cx);
-        self.show_branch(request, cx);
+        let on = self.branch_for_commit(request.head().id(), cx);
+        self.show_branch(request.with_on(on), cx);
+    }
+
+    /// The branch a commit chosen from the history is named as "on".
+    ///
+    /// The seam for the rule that picks the branch from the menu: for now the
+    /// checked-out branch, when it holds the commit, and no branch otherwise.
+    fn branch_for_commit(&self, commit: &str, cx: &App) -> Option<String> {
+        let local = self.local.read(cx);
+        let summary = local.summary()?;
+        let proofread_git::HeadState::Branch { name } = summary.head() else {
+            return None;
+        };
+        let tip = summary.head_oid()?;
+        proofread_git::is_reachable_from(summary.path(), commit, tip).then(|| name.clone())
     }
 }
