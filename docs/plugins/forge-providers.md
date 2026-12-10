@@ -208,6 +208,8 @@ A request belongs to one provider and one generation. An answer is accepted only
 
 The account and its token (the provider never sees it; reads carry it, written by the host only, and only to the origin the account was connected for, over `https` or to this computer's loopback host), the network, selecting findings, the preview, the confirmation and the single send of a reply or a submission, recording what was sent, rechecking the head before sending, and pausing on a change.
 
+Redirects: the host follows up to three redirects of a read within the address's own origin (scheme, host and port) and none of a write. A read redirected to another origin is not followed: the provider receives the redirect answer itself, status and all, and no other host ever sees the token.
+
 ## Examples
 
 - `fixtures/forge-example-plugin`: the smallest provider; declares only `open` and answers with data of its own. Start here.
