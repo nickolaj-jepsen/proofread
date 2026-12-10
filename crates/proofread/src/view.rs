@@ -218,6 +218,20 @@ impl PickerKind {
         }
     }
 
+    /// What Enter does to the highlighted row, as the footer says it.
+    fn confirm_verb(self) -> &'static str {
+        match self {
+            Self::Repository | Self::Worktree | Self::Reviews => "Open",
+            Self::Ref => "Inspect",
+            Self::Checkout => "Check out",
+            Self::BranchTarget | Self::BranchFeature => "Choose",
+            Self::File => "Go to",
+            Self::Filter => "Apply",
+            Self::Commands | Self::FindingAction => "Run",
+            Self::PullRequest => "Review",
+        }
+    }
+
     fn placeholder(self) -> &'static str {
         match self {
             Self::Repository => "Search visited repositories, or type a repository path",
@@ -3138,10 +3152,11 @@ impl Proofread {
             problem: None,
         });
         let this = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let view = this.clone();
+            let rem = window.rem_size();
             this.update(cx, |this, cx| {
-                this.render_picker_dialog(view, dialog, kind, cx)
+                this.render_picker_dialog(view, dialog, kind, rem, cx)
             })
         });
         command.update(cx, |state, cx| state.focus(window, cx));
@@ -3461,11 +3476,17 @@ impl Proofread {
     /// Command owns query, filtering, highlighted selection and keyboard/pointer
     /// confirmation. The captured model maps its unfiltered positions to canonical
     /// destinations; an abandoned picker/context cannot confirm in its successor.
+    ///
+    /// The surface follows the palettes of the editors reviewers come from: one
+    /// frame anchored near the top, the picker's name above a large search
+    /// field, rows that mark the typed text, and a footer that names the keys
+    /// and carries any word about the list. Escape or a click outside closes it.
     fn render_picker_dialog(
         &self,
         this: Entity<Proofread>,
         dialog: Dialog,
         kind: PickerKind,
+        rem: Pixels,
         cx: &mut App,
     ) -> Dialog {
         let Some(picker) = &self.picker else {
@@ -3475,6 +3496,14 @@ impl Proofread {
         let owner = command.entity_id();
         let context = self.local.read(cx).context_key();
         let rows = Rc::new(self.picker_rows(kind, cx));
+        // Move is offered while a row is listed to move through.
+        let has_rows = command.read(cx).matched_count() > 0;
+        // The rows are built again whenever the query changes (`on_query`
+        // refreshes the window), so each marks the text typed so far.
+        let query = command.read(cx).query(cx).trim().to_owned();
+        let match_colour = cx.theme().list_highlight_foreground;
+        // The dialog's own inset (its `px_3`), which the palette steps back out of.
+        let inset = rem * 0.75;
         let items = rows
             .iter()
             .map(|row| {
@@ -3514,6 +3543,7 @@ impl Proofread {
                     | PickerChoice::ConnectAccount(_)
                     | PickerChoice::FindingAction { .. } => label.clone(),
                 };
+                let query = query.clone();
                 CommandItem::new()
                     .label(label.clone())
                     .keywords([keywords])
@@ -3548,20 +3578,25 @@ impl Proofread {
                             .w_full()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_3()
                             .text_base()
-                            .when(active, |this| this.text_color(cx.theme().primary))
-                            .child(div().flex_1().min_w_0().child(label.clone()).when_some(
-                                hint.clone(),
-                                |this, hint| {
-                                    this.child(
-                                        div()
-                                            .text_size(proofread_theme::SMALL)
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(hint),
-                                    )
-                                },
-                            ))
+                            // The current destination wears the list's check
+                            // at the row's end, so the accent stays for the
+                            // typed text.
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(highlight_query(&label, &query, match_colour))
+                                    .when_some(hint.clone(), |this, hint| {
+                                        this.child(
+                                            div()
+                                                .text_size(proofread_theme::SMALL)
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(hint),
+                                        )
+                                    }),
+                            )
                             .when_some(badge, |this, badge| this.child(render_badge(badge, cx)))
                             .when_some(key.clone(), |this, key| {
                                 this.child(div().flex_shrink_0().child(Kbd::new(key)))
@@ -3686,20 +3721,19 @@ impl Proofread {
             })
             .flex()
             .flex_col()
-            .gap_2()
             .min_w_0()
-            // The dialog holds the keyboard for as long as it is open, and
-            // says so with the same outline a focused pane wears.
-            .border_2()
-            .border_color(cx.theme().primary)
-            .rounded_md()
-            .p_1()
+            // The dialog insets its body; the search field's and the footer's
+            // hairlines run to the frame's edges, as a palette's do.
+            .mx(-inset)
             .child(
                 groups
                     .into_iter()
                     .fold(Command::new(&command).items(items), Command::group)
+                    .bordered(false)
+                    .large()
                     .placeholder(kind.placeholder())
-                    .max_h(rems(20.))
+                    .aria_label(kind.title())
+                    .max_h(rems(26.))
                     .empty(move |state, _, cx| {
                         let message = if kind == PickerKind::PullRequest {
                             if state.query(cx).trim().is_empty() {
@@ -3716,6 +3750,9 @@ impl Proofread {
                             .role(Role::Status)
                             .test_support()
                             .aria_label(message.clone())
+                            .px_2()
+                            .py_6()
+                            .text_center()
                             .text_base()
                             .text_color(cx.theme().muted_foreground)
                             .child(message)
@@ -3723,6 +3760,9 @@ impl Proofread {
                     .on_query({
                         let view = this.clone();
                         move |_, window, cx| {
+                            // The rows mark the typed text, so they are built
+                            // again for each change to it.
+                            window.refresh();
                             // Editing the address clears the stale reason.
                             if kind != PickerKind::PullRequest {
                                 return;
@@ -3745,25 +3785,38 @@ impl Proofread {
                         }
                     }),
             );
+        // Words about the list (why it opened, what could not be read, what a
+        // typed address lacks) stand at the footer's leading edge, under the
+        // rows they are about.
+        let note = |id: &'static str, role: Role, words: String, colour| {
+            div()
+                .id(id)
+                .role(role)
+                .test_support()
+                .aria_label(words.clone())
+                .text_size(proofread_theme::SMALL)
+                .text_color(colour)
+                .child(words)
+                .into_any_element()
+        };
+        let muted = cx.theme().muted_foreground;
+        let mut notes: Vec<AnyElement> = Vec::new();
         if kind == PickerKind::Repository {
             if let Some(reason) = self.picker.as_ref().and_then(|picker| picker.reason) {
-                content = content.child(
-                    div()
-                        .id("proofread-compare-needs-repository")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(reason)
-                        .text_base()
-                        .child(reason),
-                );
+                notes.push(note(
+                    "proofread-compare-needs-repository",
+                    Role::Status,
+                    reason.to_owned(),
+                    cx.theme().foreground,
+                ));
             }
             // Enter reads the path as typed when no visited repository matches
             // it, so typing a path and pressing Enter does what the Open
-            // button beside it does.
+            // button beside it does; the placeholder and the footer say so.
             let typed = command.clone();
             let opener = this.clone();
-            content = content
-                .capture_action(move |_: &gpui_kit::base::actions::Confirm, window, cx| {
+            content =
+                content.capture_action(move |_: &gpui_kit::base::actions::Confirm, window, cx| {
                     let (matched, path) = {
                         let state = typed.read(cx);
                         (state.matched_count(), state.query(cx).trim().to_owned())
@@ -3774,32 +3827,19 @@ impl Proofread {
                     }
                     window.close_dialog(cx);
                     opener.update(cx, |view, cx| view.open_repository(path, cx));
-                })
-                .child(
-                    div()
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            "Enter opens the highlighted repository, or the path you typed. \
-                             Open does the same.",
-                        ),
-                );
+                });
         } else if kind == PickerKind::PullRequest {
             if let Some(problem) = self
                 .picker
                 .as_ref()
                 .and_then(|picker| picker.problem.clone())
             {
-                content = content.child(
-                    div()
-                        .id("proofread-pull-request-problem")
-                        .role(Role::Alert)
-                        .test_support()
-                        .aria_label(problem.clone())
-                        .text_size(proofread_theme::SMALL)
-                        .text_color(cx.theme().danger)
-                        .child(problem),
-                );
+                notes.push(note(
+                    "proofread-pull-request-problem",
+                    Role::Alert,
+                    problem,
+                    cx.theme().danger,
+                ));
             }
             // Enter reads the address as typed: there is no row to choose, so
             // typing a link and pressing Enter does what Open does.
@@ -3821,53 +3861,28 @@ impl Proofread {
             // A checkout the catalog could not attribute to this repository,
             // or a main checkout it cannot identify, is stated here rather than
             // silently missing from the list.
-            content = content.child(
-                div()
-                    .id("proofread-picker-catalog-problem")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(problem.to_owned())
-                    .text_size(proofread_theme::SMALL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(problem.to_owned()),
-            );
+            notes.push(note(
+                "proofread-picker-catalog-problem",
+                Role::Status,
+                problem.to_owned(),
+                muted,
+            ));
         }
         if kind == PickerKind::File
             && let Some(line) = self.file_filter_picker_line(cx)
         {
-            content = content.child(
-                div()
-                    .id("proofread-picker-filter-summary")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(line.clone())
-                    .text_size(proofread_theme::SMALL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(line),
-            );
+            notes.push(note(
+                "proofread-picker-filter-summary",
+                Role::Status,
+                line,
+                muted,
+            ));
         }
-        let close = {
-            let this = this.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                window.close_dialog(cx);
-                this.update(cx, |view, _| view.picker = None);
-            }
-        };
-        let mut footer = gpui_kit::base::h_flex().justify_end().gap_2().child(
-            Button::new(match kind {
-                PickerKind::Repository => "proofread-repository-cancel",
-                PickerKind::PullRequest => "proofread-pull-request-cancel",
-                _ => "proofread-picker-cancel",
-            })
-            .small()
-            .ghost()
-            .label("Cancel")
-            .on_click(close),
-        );
+        let mut actions = gpui_kit::base::h_flex().flex_shrink_0().gap_2();
         if kind == PickerKind::Repository {
             let this = this.clone();
             let command = command.clone();
-            footer = footer.child(
+            actions = actions.child(
                 Button::new("proofread-repository-open")
                     .small()
                     .outline()
@@ -3894,7 +3909,7 @@ impl Proofread {
         if kind == PickerKind::PullRequest {
             let this = this.clone();
             let typed = command.clone();
-            footer = footer.child(
+            actions = actions.child(
                 Button::new("proofread-pull-request-open")
                     .small()
                     .outline()
@@ -3908,14 +3923,61 @@ impl Proofread {
                     }),
             );
         }
+        let hint = |keys: Kbd, words: &'static str| {
+            gpui_kit::base::h_flex()
+                .gap_1()
+                .items_center()
+                .child(keys)
+                .child(words)
+        };
+        let enter =
+            gpui_kit::Keystroke::parse("enter").map_or_else(|_| Kbd::label("Enter"), Kbd::new);
+        let hints = gpui_kit::base::h_flex()
+            .id("proofread-picker-keys")
+            .test_support()
+            .flex_shrink_0()
+            .gap_3()
+            .items_center()
+            .text_size(proofread_theme::SMALL)
+            .text_color(muted)
+            .when(has_rows, |this| this.child(hint(Kbd::label("↑↓"), "Move")))
+            .child(hint(enter, kind.confirm_verb()))
+            .child(hint(Kbd::label("Esc"), "Close"));
+        let footer = gpui_kit::base::h_flex()
+            .id("proofread-picker-footer")
+            .test_support()
+            .w_full()
+            .gap_3()
+            .items_center()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                gpui_kit::base::v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .children(notes),
+            )
+            .child(hints)
+            .child(actions);
         dialog
             .title(kind.title())
+            // One frame, as wide as a palette, its body inset by the scope
+            // line's own inset; the footer closes the frame's bottom edge.
+            .w(rem * 46.)
+            .bg(cx.theme().popover)
+            .pt_3()
+            .px_3()
+            .pb_0()
+            // Escape or a click outside closes it, as every editor's palette.
+            .close_button(false)
             // A picker is in and out at once: a palette that fades out would
             // still sit over the window, and take the keys, for a moment after
             // the command it ran had moved on.
             .entrance(DialogEntrance::None)
-            .child(content)
-            .footer(footer)
+            .child(content.child(footer))
             .on_close(move |_, _, cx| {
                 this.update(cx, |view, _| {
                     if view
@@ -6077,6 +6139,54 @@ fn place_control(
 
 /// A picker row's state word: drawn as a tag when it asks for the reader,
 /// as quiet text when it only says where something stands.
+/// `text` with each case-insensitive occurrence of `query` in `colour`: the
+/// palette filters by substring, so this marks what made the row match.
+fn highlight_query(text: &str, query: &str, colour: gpui_kit::Hsla) -> gpui_kit::StyledText {
+    let style = gpui_kit::HighlightStyle {
+        color: Some(colour),
+        ..Default::default()
+    };
+    let highlights = match_ranges(text, query)
+        .into_iter()
+        .map(|range| (range, style))
+        .collect::<Vec<_>>();
+    gpui_kit::StyledText::new(text.to_owned()).with_highlights(highlights)
+}
+
+/// The byte ranges of `text` that equal `query` ignoring case, left to right
+/// and without overlaps.
+fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let query: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    let mut ranges = Vec::new();
+    if query.is_empty() {
+        return ranges;
+    }
+    let mut next = 0;
+    for (start, _) in text.char_indices() {
+        if start < next {
+            continue;
+        }
+        let mut wanted = query.iter();
+        let mut end = None;
+        'text: for (offset, character) in text[start..].char_indices() {
+            for lower in character.to_lowercase() {
+                if wanted.next() != Some(&lower) {
+                    break 'text;
+                }
+            }
+            if wanted.len() == 0 {
+                end = Some(start + offset + character.len_utf8());
+                break;
+            }
+        }
+        if let Some(end) = end {
+            ranges.push(start..end);
+            next = end;
+        }
+    }
+    ranges
+}
+
 fn render_badge(badge: Badge, cx: &App) -> AnyElement {
     if badge.loud {
         gpui_kit::component::tag::Tag::warning()
@@ -6092,5 +6202,25 @@ fn render_badge(badge: Badge, cx: &App) -> AnyElement {
             .text_color(cx.theme().muted_foreground)
             .child(badge.words)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::match_ranges;
+
+    const NONE: Vec<std::ops::Range<usize>> = Vec::new();
+
+    #[test]
+    fn a_palette_row_marks_each_case_insensitive_occurrence_of_the_query() {
+        assert_eq!(
+            match_ranges("Review pull request…", "re"),
+            vec![0..2, 14..16usize]
+        );
+        assert_eq!(match_ranges("Go to file", "TO"), vec![3..5usize]);
+        assert_eq!(match_ranges("Go to file", ""), NONE);
+        assert_eq!(match_ranges("Go to file", "files"), NONE);
+        // Byte ranges stay on character boundaries past a wide character.
+        assert_eq!(match_ranges("Æble · file", "file"), vec![9..13usize]);
     }
 }
