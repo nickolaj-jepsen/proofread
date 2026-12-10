@@ -1600,6 +1600,89 @@ fn picker_started_rows(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Vec<
     rows
 }
 
+/// A commit's subject is its review's name and is not bounded: the title bar
+/// shortens it with an ellipsis, so its control stays inside the window and the
+/// bar keeps one row.
+#[gpui_kit::test]
+fn a_commit_review_with_a_very_long_subject_keeps_the_title_bar_in_one_row(
+    cx: &mut TestAppContext,
+) {
+    let fixture = diverged();
+    let subject = format!("fix: {}", "word ".repeat(40).trim_end());
+    assert!(subject.chars().count() >= 200);
+    let long = {
+        let parent = fixture.repository.find_commit(fixture.topic_tip).unwrap();
+        let signature = git2::Signature::new(
+            "Ada Lovelace",
+            "ada@example.com",
+            &git2::Time::new(1_709_543_520 + 7_200, 60),
+        )
+        .unwrap();
+        fixture
+            .repository
+            .commit(
+                Some("refs/heads/topic"),
+                &signature,
+                &signature,
+                &subject,
+                &parent.tree().unwrap(),
+                &[&parent],
+            )
+            .expect("a commit with a long subject")
+    };
+    let root = state_root();
+    let handle = open_with_state(cx, root.path());
+    cx.simulate_window_resize(
+        handle,
+        gpui_kit::size(gpui_kit::px(1000.), gpui_kit::px(700.)),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() >= 2
+    });
+    open_menu_listing(
+        cx,
+        handle,
+        &long,
+        &subject,
+        "proofread-review-preset/commit",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/commit", cx);
+    })
+    .expect("choose This commit alone");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-branch-review").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let band = window.find("proofread-titlebar").bounds();
+        let name = window.find("proofread-titlebar-review");
+        assert!(name.visible(), "the review's name stays visible");
+        let bounds = name.bounds();
+        assert!(
+            bounds.left() >= band.left() && bounds.right() <= window.viewport_size().width,
+            "the name stays inside the window: {bounds:?} in {band:?}"
+        );
+        assert!(
+            bounds.size.width <= gpui_kit::px(320.),
+            "the name is bounded, leaving room for the other places: {bounds:?}"
+        );
+        assert!(
+            bounds.size.height < band.size.height,
+            "the title bar keeps one row: {bounds:?} in {band:?}"
+        );
+        assert!(
+            name.label().is_some_and(|label| label.contains(&subject)),
+            "the full subject is still its accessible name"
+        );
+    })
+    .expect("the title bar");
+}
+
 #[gpui_kit::test]
 fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut TestAppContext) {
     let fixture = diverged();
@@ -1683,12 +1766,15 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
         // Only `topic` holds the commit, so it was chosen on that branch.
         assert_eq!(
             label_of(window, "proofread-branch-title"),
-            Some(format!("{} on topic", short(&fixture.topic_tip))),
-            "a commit is named on the one branch that holds it"
+            Some("Propose the feature".to_owned()),
+            "a commit is named by its subject"
         );
         let detail = label_of(window, "proofread-review-detail").expect("the detail line");
         assert!(
-            detail.starts_with("Propose the feature · Ada Lovelace · ") && detail.ends_with(" ago"),
+            detail.starts_with(&format!(
+                "{} on topic · Ada Lovelace · ",
+                short(&fixture.topic_tip)
+            )) && detail.ends_with(" ago"),
             "{detail}"
         );
     })
@@ -1717,10 +1803,15 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
     let rows = picker_started_rows(cx, handle);
     assert!(
         rows.iter().any(|row| row.contains(&format!(
-            "{} on topic · Drafting · Propose the feature · Ada Lovelace · ",
+            "Propose the feature · Drafting · 1 finding · {} on topic · Ada Lovelace · ",
             short(&fixture.topic_tip)
         ))),
         "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("Propose the feature · Drafting · 1 finding · ")),
+        "the row counts the findings not sent, right after its state: {rows:?}"
     );
 
     // Choosing the same commit again returns to the same review: the draft
@@ -1792,7 +1883,7 @@ fn a_commit_reviewed_alone_takes_a_finding_and_reopens_after_a_restart(cx: &mut 
             window.click("proofread-review-preset/commit", cx);
         })
         .expect("choose This commit alone");
-    let title = format!("{} on main", short(&fixture.main_tip));
+    let title = "Land unrelated work".to_owned();
     settle_until(&mut restarted, handle, |window, _| {
         label_of(window, "proofread-branch-title").as_deref() == Some(title.as_str())
     });
@@ -1994,7 +2085,7 @@ fn each_branch_preset_opens_its_base_and_head_pinned_as_the_menu_says(cx: &mut T
         cx,
         handle,
         "proofread-review-preset/to-tip",
-        &format!("{}..tip on topic", short(&fixture.t1)),
+        &format!("topic from {}", short(&fixture.t1)),
         &format!("Target {} · {}", short(&fixture.t1), short(&fixture.t1)),
         &format!("Feature topic · {}", short(&fixture.t2)),
     );
@@ -2012,7 +2103,7 @@ fn each_branch_preset_opens_its_base_and_head_pinned_as_the_menu_says(cx: &mut T
         cx,
         handle,
         "proofread-review-preset/up-to-here",
-        &format!("up to {} on topic", short(&fixture.t2)),
+        &format!("topic up to {}", short(&fixture.t2)),
         &format!("Target {} · {}", short(&fixture.root), short(&fixture.root)),
         &format!("Feature {} · {}", short(&fixture.t2), short(&fixture.t2)),
     );
@@ -2071,7 +2162,7 @@ fn a_commit_only_a_remote_tracking_branch_holds_uses_that_branch(cx: &mut TestAp
         cx,
         handle,
         "proofread-review-preset/to-tip",
-        &format!("{}..tip on origin/x", short(&fixture.root)),
+        &format!("origin/x from {}", short(&fixture.root)),
         &format!("Target {} · {}", short(&fixture.root), short(&fixture.root)),
         &format!("Feature origin/x · {}", short(&fixture.x1)),
     );
@@ -2101,7 +2192,7 @@ fn a_commit_on_two_branches_gets_a_section_for_each(cx: &mut TestAppContext) {
         cx,
         handle,
         "proofread-review-preset/to-tip/other",
-        &format!("{}..tip on other", short(&fixture.root)),
+        &format!("other from {}", short(&fixture.root)),
         &format!("Target {} · {}", short(&fixture.root), short(&fixture.root)),
         &format!("Feature other · {}", short(&fixture.o1)),
     );
@@ -2137,7 +2228,7 @@ fn the_branch_last_revealed_names_the_menu_of_a_commit_clicked_after(cx: &mut Te
         cx,
         handle,
         "proofread-review-preset/to-tip",
-        &format!("{}..tip on other", short(&fixture.root)),
+        &format!("other from {}", short(&fixture.root)),
         &format!("Target {} · {}", short(&fixture.root), short(&fixture.root)),
         &format!("Feature other · {}", short(&fixture.o1)),
     );
@@ -2159,7 +2250,7 @@ fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
         cx,
         handle,
         "proofread-review-preset/to-tip",
-        &format!("{}..tip on topic", short(&fixture.t1)),
+        &format!("topic from {}", short(&fixture.t1)),
         &format!("Target {} · {}", short(&fixture.t1), short(&fixture.t1)),
         &format!("Feature topic · {}", short(&fixture.t2)),
     );
@@ -2205,7 +2296,7 @@ fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
         // was chosen on did not follow the head.
         assert_eq!(
             label_of(window, "proofread-branch-title").as_deref(),
-            Some(format!("{}..tip on topic", short(&fixture.t1)).as_str()),
+            Some(format!("topic from {}", short(&fixture.t1)).as_str()),
             "the title keeps its base and its branch"
         );
     })
@@ -2217,7 +2308,7 @@ fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
     let handle = open_with_state(&mut restarted, root.path());
     settle_until(&mut restarted, handle, |window, _| {
         label_of(window, "proofread-branch-title").as_deref()
-            == Some(format!("{}..tip on topic", short(&fixture.t1)).as_str())
+            == Some(format!("topic from {}", short(&fixture.t1)).as_str())
             && label_of(window, "proofread-branch-feature").as_deref()
                 == Some(format!("Feature topic · {}", short(&t3)).as_str())
     });
@@ -2279,8 +2370,7 @@ fn a_right_click_on_a_commit_row_offers_that_commits_reviews(cx: &mut TestAppCon
     })
     .expect("choose This commit alone");
     settle_until(cx, handle, |window, _| {
-        label_of(window, "proofread-branch-title")
-            == Some(format!("{} on topic", short(&fixture.topic_tip)))
+        label_of(window, "proofread-branch-title") == Some("Propose the feature".to_owned())
     });
 }
 
@@ -2807,8 +2897,7 @@ fn a_review_without_work_does_not_count_as_your_last_review(cx: &mut TestAppCont
     })
     .expect("review the commit alone");
     settle_until(cx, handle, |window, _| {
-        label_of(window, "proofread-branch-title").as_deref()
-            == Some(format!("{} on topic", short(&t3)).as_str())
+        label_of(window, "proofread-branch-title").as_deref() == Some("Topic three")
     });
     back_to_repository(cx, handle);
     let t4 = push_commit(&fixture, "refs/heads/topic", t3, "t4.txt", "Topic four");

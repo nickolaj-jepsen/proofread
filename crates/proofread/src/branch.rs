@@ -338,12 +338,13 @@ pub(crate) fn header_identity(
 ) -> (String, Vec<AnyElement>) {
     let request = review.request();
     let kind = review_kind(request);
-    let title = review_name::title(&kind);
+    let facts = review
+        .own_comparison()
+        .map(|ready| review_name::facts_of(ready.commits(), ready.commits_truncated()))
+        .unwrap_or_default();
+    let title = review_name::title(&kind, &facts);
     // The line that says more than the title: what the commits are.
-    let line = review.own_comparison().and_then(|ready| {
-        let facts = review_name::facts_of(ready.commits(), ready.commits_truncated());
-        review_name::detail(&kind, &facts, proofread_clock::Clock::now(cx))
-    });
+    let line = review_name::detail(&kind, &facts, proofread_clock::Clock::now(cx));
     let muted_text = cx.theme().muted_foreground;
     let mut facts = Vec::new();
     if let Some(line) = line {
@@ -451,7 +452,13 @@ pub(crate) fn render_branch_band(review: &BranchReview, cx: &mut Context<Proofre
     let theme = cx.theme();
     let mode = request.mode();
     let kind = review_kind(request);
-    let title = review_name::title(&kind);
+    let title = review_name::title(
+        &kind,
+        &review
+            .ready_comparison()
+            .map(|ready| review_name::facts_of(ready.commits(), ready.commits_truncated()))
+            .unwrap_or_default(),
+    );
     let (merge_base, target_line) = match &review.state {
         BranchState::Ready(ready) => (
             Some(match ready.merge_base() {

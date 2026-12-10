@@ -37,7 +37,9 @@ pub(crate) fn order(reviews: &mut [KnownReview]) {
 /// What the title bar calls the review: "topic into main", or "#12".
 pub(crate) fn short_name(known: &KnownReview) -> String {
     match known.review.subject() {
-        SavedSubject::Branch(branch) => crate::review_name::title(&kind_of(branch)),
+        SavedSubject::Branch(branch) => {
+            crate::review_name::title(&kind_of(branch), &branch.facts.clone().unwrap_or_default())
+        }
         SavedSubject::PullRequest(pull) => pull_number(&pull.address)
             .map_or_else(|| pull.title.clone(), |number| format!("#{number}")),
     }

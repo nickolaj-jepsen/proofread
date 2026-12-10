@@ -75,29 +75,56 @@ impl<'a> ReviewKind<'a> {
     }
 }
 
-/// The review's title: "topic into main", "a1b2c3d on agent/foo",
-/// "a1b2c3d..9f8e7d6 on agent/foo", "since a1b2c3d on agent/foo",
-/// "a1b2c3d..tip on agent/foo", "up to a1b2c3d on agent/foo". Without a branch
-/// a commit stands alone: "a1b2c3d".
-pub(crate) fn title(kind: &ReviewKind<'_>) -> String {
+/// The review's title: "topic into main"; a commit's subject; "3 commits on
+/// agent/foo"; "agent/foo from a1b2c3d"; "agent/foo up to a1b2c3d"; "New on
+/// agent/foo". The facts say what the commits are: while they are unread (or
+/// the list was cut short) a commit reads by its id and a range by its ends.
+pub(crate) fn title(kind: &ReviewKind<'_>, facts: &ReviewFacts) -> String {
     let on = |text: String, branch: &Option<&str>| match branch {
         Some(branch) => format!("{text} on {branch}"),
         None => text,
     };
+    let branch_then = |branch: &Option<&str>, tail: String| match branch {
+        Some(branch) => format!("{branch} {tail}"),
+        None => capitalised(&tail),
+    };
     match kind {
         ReviewKind::Branches { feature, target } => format!("{feature} into {target}"),
-        ReviewKind::Commit { id, on: branch } => on(short(id), branch),
-        ReviewKind::ToTip { from, on: branch } => on(format!("{}..tip", short(from)), branch),
-        ReviewKind::UpToHere { id, on: branch } => on(format!("up to {}", short(id)), branch),
+        ReviewKind::Commit { id, on: branch } => match facts.subject.as_deref() {
+            Some(subject) if !subject.trim().is_empty() => subject.trim().to_owned(),
+            _ => on(short(id), branch),
+        },
+        ReviewKind::ToTip { from, on: branch } => {
+            branch_then(branch, format!("from {}", short(from)))
+        }
+        ReviewKind::UpToHere { id, on: branch } => {
+            branch_then(branch, format!("up to {}", short(id)))
+        }
         ReviewKind::Range {
             oldest,
             newest,
             on: branch,
-        } => on(format!("{}..{}", short(oldest), short(newest)), branch),
-        ReviewKind::Since {
-            from, on: branch, ..
-        } => on(format!("since {}", short(from)), branch),
+        } => match facts.count {
+            Some(count) => on(plural(count, "commit"), branch),
+            None => on(ends(oldest, newest), branch),
+        },
+        ReviewKind::Since { on: branch, .. } => match branch {
+            Some(branch) => format!("New on {branch}"),
+            None => "New commits".to_owned(),
+        },
     }
+}
+
+/// "0573456 – c6ae963": the ends of a range, joined with an en dash.
+fn ends(oldest: &str, newest: &str) -> String {
+    format!("{} \u{2013} {}", short(oldest), short(newest))
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// What the commits a review holds are, as far as they were read: the facts
@@ -132,21 +159,28 @@ pub(crate) fn facts_of(commits: &[BranchCommit], truncated: bool) -> ReviewFacts
 /// not read, or when what the line needs is not known.
 pub(crate) fn detail(kind: &ReviewKind<'_>, facts: &ReviewFacts, now: i64) -> Option<String> {
     match kind {
-        ReviewKind::Branches { .. } => None,
-        ReviewKind::Commit { .. } => Some(format!(
-            "{} · {} · {}",
-            facts.subject.as_deref()?,
-            facts.author.as_deref()?,
-            relative(now, facts.newest_seconds?)
-        )),
-        ReviewKind::ToTip { .. } | ReviewKind::UpToHere { .. } | ReviewKind::Range { .. } => {
-            let count = facts.count?;
+        ReviewKind::Branches { .. } | ReviewKind::ToTip { .. } | ReviewKind::UpToHere { .. } => {
+            None
+        }
+        ReviewKind::Commit { id, on } => {
+            let place = match on {
+                Some(branch) => format!("{} on {branch}", short(id)),
+                None => short(id),
+            };
+            Some(format!(
+                "{place} · {} · {}",
+                facts.author.as_deref()?,
+                relative(now, facts.newest_seconds?)
+            ))
+        }
+        ReviewKind::Range { oldest, newest, .. } => {
+            facts.count?;
             let by = match facts.authors? {
                 1 => format!("by {}", facts.author.as_deref()?),
                 authors => format!("by {authors} authors"),
             };
             let span = span(now, facts.oldest_seconds?, facts.newest_seconds?);
-            Some(format!("{} {by} · {span}", plural(count, "commit")))
+            Some(format!("{} · {by} · {span}", ends(oldest, newest)))
         }
         ReviewKind::Since { reviewed_on, .. } => {
             let commits = match facts.count {
@@ -154,8 +188,8 @@ pub(crate) fn detail(kind: &ReviewKind<'_>, facts: &ReviewFacts, now: i64) -> Op
                 None => "New commits".to_owned(),
             };
             Some(match reviewed_on {
-                Some(date) => format!("{commits} since you reviewed on {date}"),
-                None => format!("{commits} since you reviewed"),
+                Some(date) => format!("{commits} since your review on {date}"),
+                None => format!("{commits} since your review"),
             })
         }
     }
@@ -240,6 +274,15 @@ mod tests {
         let up_shape = shape(ReviewPreset::UpToHere);
         let since_shape = shape(ReviewPreset::Since);
         let range_shape = shape(ReviewPreset::Range);
+        let unread = ReviewFacts::default();
+        let read = facts_of(
+            &[
+                commit("test(parser): cover empty input", "Claude", 9_000),
+                commit("b", "Claude", 8_000),
+                commit("a", "Claude", 7_000),
+            ],
+            false,
+        );
         let titles = [
             (
                 ReviewKind::of("main", "topic", None, None),
@@ -249,33 +292,58 @@ mod tests {
             (ReviewKind::of(B, A, on, Some(&branch_shape)), &ids),
             (
                 ReviewKind::of(B, A, on, Some(&commit_shape)),
+                "test(parser): cover empty input",
+            ),
+            (
+                ReviewKind::of(B, "agent/foo", on, Some(&to_tip_shape)),
+                "agent/foo from 9f8e7d6",
+            ),
+            (
+                ReviewKind::of(B, A, on, Some(&up_shape)),
+                "agent/foo up to a1b2c3d",
+            ),
+            (
+                ReviewKind::of(B, "agent/foo", on, Some(&since_shape)),
+                "New on agent/foo",
+            ),
+            (
+                ReviewKind::of("0123456789", B, on, Some(&range_shape)),
+                "3 commits on agent/foo",
+            ),
+        ];
+        for (kind, expected) in titles {
+            assert_eq!(title(&kind, &read), expected);
+        }
+        // Before the commits are read a commit reads by its id, and a range by
+        // its two ends joined with an en dash, never "a..b".
+        let unread_titles = [
+            (
+                ReviewKind::of(B, A, on, Some(&commit_shape)),
                 "a1b2c3d on agent/foo",
             ),
             (ReviewKind::of(B, A, None, Some(&commit_shape)), "a1b2c3d"),
             (
-                ReviewKind::of(B, "agent/foo", on, Some(&to_tip_shape)),
-                "9f8e7d6..tip on agent/foo",
-            ),
-            (
-                ReviewKind::of(B, A, on, Some(&up_shape)),
-                "up to a1b2c3d on agent/foo",
-            ),
-            (
-                ReviewKind::of(B, "agent/foo", on, Some(&since_shape)),
-                "since 9f8e7d6 on agent/foo",
-            ),
-            (
                 ReviewKind::of("0123456789", B, on, Some(&range_shape)),
-                "a1b2c3d..9f8e7d6 on agent/foo",
+                "a1b2c3d \u{2013} 9f8e7d6 on agent/foo",
             ),
             (
                 ReviewKind::of("0123456789", B, None, Some(&range_shape)),
-                "a1b2c3d..9f8e7d6",
+                "a1b2c3d \u{2013} 9f8e7d6",
+            ),
+            (
+                ReviewKind::of(B, "agent/foo", None, Some(&to_tip_shape)),
+                "From 9f8e7d6",
             ),
         ];
-        for (kind, expected) in titles {
-            assert_eq!(title(&kind), expected);
+        for (kind, expected) in unread_titles {
+            assert_eq!(title(&kind, &unread), expected);
         }
+        // A subject of only whitespace names nothing: the id stands in.
+        let blank = facts_of(&[commit("  \t ", "Claude", 9_000)], false);
+        assert_eq!(
+            title(&ReviewKind::of(B, A, None, Some(&commit_shape)), &blank),
+            "a1b2c3d"
+        );
     }
 
     #[test]
@@ -286,10 +354,10 @@ mod tests {
         let commit_shape = shape(ReviewPreset::Commit);
         assert_eq!(
             detail(&ReviewKind::of(B, A, None, Some(&commit_shape)), &one, now).as_deref(),
-            Some("feat: add parser · Claude · 5 minutes ago")
+            Some("a1b2c3d · Claude · 5 minutes ago")
         );
         let range_shape = shape(ReviewPreset::Range);
-        let range = ReviewKind::of(B, A, None, Some(&range_shape));
+        let range = ReviewKind::of("0123456789", B, None, Some(&range_shape));
         let by_one = facts_of(
             &[
                 commit("c", "Claude", now - 120),
@@ -300,7 +368,7 @@ mod tests {
         );
         assert_eq!(
             detail(&range, &by_one, now).as_deref(),
-            Some("3 commits by Claude · from 12 to 2 minutes ago")
+            Some("a1b2c3d \u{2013} 9f8e7d6 · by Claude · from 12 to 2 minutes ago")
         );
         let by_two = facts_of(
             &[
@@ -311,19 +379,40 @@ mod tests {
         );
         assert_eq!(
             detail(&range, &by_two, now).as_deref(),
-            Some("2 commits by 2 authors · from 2 hours to 2 minutes ago")
+            Some("a1b2c3d \u{2013} 9f8e7d6 · by 2 authors · from 2 hours to 2 minutes ago")
         );
         let since_shape = shape(ReviewPreset::Since);
         let since = ReviewKind::of(B, "agent/foo", None, Some(&since_shape));
         assert_eq!(
             detail(&since, &by_two, now).as_deref(),
-            Some("2 new commits since you reviewed on 9 Dec")
+            Some("2 new commits since your review on 9 Dec")
         );
         assert_eq!(
             detail(&since, &none, now).as_deref(),
-            Some("New commits since you reviewed on 9 Dec")
+            Some("New commits since your review on 9 Dec")
         );
         assert_eq!(detail(&range, &none, now), None);
+        // A commit on a branch says where it is; the other two kinds are
+        // named by their titles alone.
+        let on_branch = ReviewKind::of(B, A, Some("agent/parser"), Some(&commit_shape));
+        assert_eq!(
+            detail(&on_branch, &one, now).as_deref(),
+            Some("a1b2c3d on agent/parser · Claude · 5 minutes ago")
+        );
+        let to_tip_shape = shape(ReviewPreset::ToTip);
+        let up_shape = shape(ReviewPreset::UpToHere);
+        assert_eq!(
+            detail(
+                &ReviewKind::of(B, "x", None, Some(&to_tip_shape)),
+                &by_two,
+                now
+            ),
+            None
+        );
+        assert_eq!(
+            detail(&ReviewKind::of(B, A, None, Some(&up_shape)), &by_two, now),
+            None
+        );
         assert_eq!(
             detail(&ReviewKind::of("main", "topic", None, None), &one, now),
             None
@@ -351,7 +440,7 @@ mod tests {
         let since = shape(ReviewPreset::Since);
         assert_eq!(
             detail(&ReviewKind::of(B, "x", None, Some(&since)), &cut, now).as_deref(),
-            Some("New commits since you reviewed on 9 Dec")
+            Some("New commits since your review on 9 Dec")
         );
     }
 

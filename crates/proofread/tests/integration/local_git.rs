@@ -5109,14 +5109,21 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
     })
     .expect("review the range from the footer");
 
-    let title = format!("{}..{} on main", short(&one), short(&three));
+    let title = "3 commits on main".to_owned();
     settle_until(cx, handle, |window, _| {
         range_label(window, "proofread-branch-title").as_deref() == Some(title.as_str())
             && range_label(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
     });
     cx.update_window(handle, |_, window, _| {
         let detail = range_label(window, "proofread-review-detail").expect("the detail line");
-        assert!(detail.starts_with("3 commits by Ada Lovelace"), "{detail}");
+        assert!(
+            detail.starts_with(&format!(
+                "{} \u{2013} {} \u{b7} by Ada Lovelace",
+                short(&one),
+                short(&three)
+            )),
+            "{detail}"
+        );
         let names = |path: &str| {
             window
                 .find_all_by_role(Role::ListItem)

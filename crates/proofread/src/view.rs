@@ -296,9 +296,9 @@ struct PickerRow {
 }
 
 /// The word at the end of a picker row, and whether it asks for the reader.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Badge {
-    words: &'static str,
+    words: String,
     loud: bool,
 }
 
@@ -3875,7 +3875,7 @@ impl Proofread {
                 let id = row.id.clone();
                 let active = row.selected;
                 let hint = row.hint.clone();
-                let badge = row.badge;
+                let badge = row.badge.clone();
                 let (key, unavailable) = match &row.choice {
                     PickerChoice::Command(choice) => {
                         (choice.key.clone(), choice.unavailable.is_some())
@@ -3921,7 +3921,7 @@ impl Proofread {
                         // A command says its key, or why it cannot run now, in
                         // its name, so neither is only a picture; a row's
                         // state word is in its name too.
-                        let named = match badge {
+                        let named = match &badge {
                             Some(badge) => format!("{label} · {}", badge.words),
                             None => label.clone(),
                         };
@@ -3955,17 +3955,24 @@ impl Proofread {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(highlight_query(&label, &query, match_colour))
+                                    .child(div().truncate().child(highlight_query(
+                                        &label,
+                                        &query,
+                                        match_colour,
+                                    )))
                                     .when_some(hint.clone(), |this, hint| {
                                         this.child(
                                             div()
+                                                .truncate()
                                                 .text_size(proofread_theme::SMALL)
                                                 .text_color(cx.theme().muted_foreground)
                                                 .child(hint),
                                         )
                                     }),
                             )
-                            .when_some(badge, |this, badge| this.child(render_badge(badge, cx)))
+                            .when_some(badge.clone(), |this, badge| {
+                                this.child(render_badge(badge, cx))
+                            })
                             .when_some(key.clone(), |this, key| {
                                 this.child(div().flex_shrink_0().child(Kbd::new(key)))
                             })
@@ -4892,7 +4899,7 @@ impl Proofread {
     /// The list when every ref is hidden: why it is empty, and the way back.
     fn all_hidden_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let text = "Every branch is hidden, so no commits are shown.";
+        let text = "Every branch, remote and tag is hidden.";
         div()
             .id("proofread-history-body")
             .flex()

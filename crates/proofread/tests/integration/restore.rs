@@ -3020,9 +3020,9 @@ fn a_since_review_saved_by_the_earlier_build_still_opens(cx: &mut TestAppContext
     });
 
     let (mut restarted, handle) = restart(cx, &root);
-    let title = format!("since {} on topic", short(&first));
+    let title = "New on topic";
     settle_until(&mut restarted, handle, |window| {
-        label_of(window, "proofread-branch-title").as_deref() == Some(title.as_str())
+        label_of(window, "proofread-branch-title").as_deref() == Some(title)
             && label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 1")
     });
     restarted

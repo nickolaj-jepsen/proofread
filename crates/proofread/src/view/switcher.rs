@@ -93,6 +93,11 @@ impl ReviewsState {
     }
 }
 
+/// "1 needs you", "2 need you".
+fn needs_you(count: usize) -> String {
+    format!("{count} {} you", if count == 1 { "needs" } else { "need" })
+}
+
 /// One review as the lists show it.
 pub(super) struct ReviewEntry {
     /// The review's own identity, the tail of every element id.
@@ -114,6 +119,16 @@ impl ReviewEntry {
         match &self.failure {
             Some(reason) => format!("could not be reopened: {reason} · {age}"),
             None => review_index::detail(&self.known, now).unwrap_or(age),
+        }
+    }
+
+    /// "1 finding", "2 findings": the private findings not yet sent, said
+    /// right after the state, before the detail.
+    pub(super) fn findings(&self) -> Option<String> {
+        match self.known.unsent {
+            0 => None,
+            1 => Some("1 finding".to_owned()),
+            count => Some(format!("{count} findings")),
         }
     }
 
@@ -514,8 +529,28 @@ impl Proofread {
         let now = Clock::now(cx);
         let entries = self.review_entries(cx);
         let badge = |state: ReviewState| Badge {
-            words: state.words(),
+            words: state.words().to_owned(),
             loud: state.asks_for_you(),
+        };
+        // The state, then the findings not sent: "Drafting · 1 finding".
+        let entry_badge = |entry: &ReviewEntry| -> Option<Badge> {
+            if entry.failure.is_some() {
+                return None;
+            }
+            let state = entry.state.map(badge);
+            let Some(findings) = entry.findings() else {
+                return state;
+            };
+            Some(match state {
+                Some(state) => Badge {
+                    words: format!("{} · {findings}", state.words),
+                    ..state
+                },
+                None => Badge {
+                    words: findings,
+                    loud: false,
+                },
+            })
         };
         let entry_row = |entry: &ReviewEntry| PickerRow {
             id: format!("proofread-review-choice/{}", entry.id),
@@ -528,7 +563,7 @@ impl Proofread {
                 STARTED
             }),
             // A review that cannot be reopened says why, not where it stood.
-            badge: entry.state.filter(|_| entry.failure.is_none()).map(badge),
+            badge: entry_badge(entry),
             choice: PickerChoice::Review(entry.id.clone()),
         };
         let mut needs: Vec<PickerRow> = self
@@ -691,11 +726,9 @@ impl Proofread {
             .small()
             .ghost()
             .icon(Icon::new(IconName::ChevronDown))
-            .when(waiting > 0, |this| {
-                this.label(format!("{waiting} need you"))
-            })
+            .when(waiting > 0, |this| this.label(needs_you(waiting)))
             .accessibility_label(if waiting > 0 {
-                format!("Switch review · {waiting} need you")
+                format!("Switch review · {}", needs_you(waiting))
             } else {
                 "Switch review".to_owned()
             })
@@ -710,11 +743,17 @@ impl Proofread {
         let go = Button::new("proofread-titlebar-review")
             .small()
             .ghost()
+            // A commit's subject names its review and is not bounded: it
+            // truncates, and the tooltip and accessible name keep all of it.
+            .min_w(rems(2.))
+            .max_w(rems(16.))
             .label(name.clone())
             .accessibility_label(format!("Review {name}"))
             .selected(reviewing)
-            .when(!reviewing, |this| {
-                this.tooltip("Return to this review, at the revisions it was pinned to")
+            .tooltip(if reviewing {
+                name.clone()
+            } else {
+                format!("{name}\nReturn to this review, at the revisions it was pinned to")
             })
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.return_to_named_review(window, cx);
@@ -786,5 +825,16 @@ mod location_tests {
         assert_eq!(remote.path(), std::path::Path::new("/srv/app"));
         let local = known_location(&pull_request_record(None)).expect("a location");
         assert_eq!(local.host(), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_you;
+
+    #[test]
+    fn the_count_of_reviews_that_need_you_agrees_in_number() {
+        assert_eq!(needs_you(1), "1 needs you");
+        assert_eq!(needs_you(2), "2 need you");
     }
 }

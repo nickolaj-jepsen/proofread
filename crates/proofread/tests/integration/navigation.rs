@@ -2471,7 +2471,7 @@ fn hiding_every_ref_says_so_and_show_all_brings_them_back(cx: &mut TestAppContex
         assert_eq!(row_count(window), 0);
         assert_eq!(
             window.find("proofread-history-all-hidden").label(),
-            Some("Every branch is hidden, so no commits are shown.")
+            Some("Every branch, remote and tag is hidden.")
         );
     })
     .expect("the list says why it is empty");
