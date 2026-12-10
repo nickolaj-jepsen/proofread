@@ -5,11 +5,11 @@
 
 mod support;
 
+use proofread_comparison::{ComparisonId, Content, FileStatus, SnapshotId};
 use proofread_git::{
     ComparisonBase, ComparisonParent, HeadState, RepositoryOpen, describe_commit, open,
     read_commit, read_commit_based, read_history,
 };
-use proofread_review::{ComparisonId, Content, FileStatus, SnapshotId};
 use support::{AUTHOR, AUTHORED_AT, Change, Fixture};
 
 /// A fixture repository with three linear commits on `main`.
@@ -922,7 +922,7 @@ fn a_small_binary_blob_is_carried_as_opaque_approved_bytes() {
 fn a_binary_blob_over_the_artifact_bound_is_described_with_its_real_size() {
     let fixture = Fixture::empty();
     let big: &'static [u8] = Box::leak(
-        std::iter::repeat_n(0u8, proofread_review::MAX_ARTIFACT_SIDE_BYTES + 1)
+        std::iter::repeat_n(0u8, proofread_comparison::MAX_ARTIFACT_SIDE_BYTES + 1)
             .collect::<Vec<u8>>()
             .into_boxed_slice(),
     );

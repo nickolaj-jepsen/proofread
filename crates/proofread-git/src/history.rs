@@ -18,7 +18,7 @@
 
 use std::path::Path;
 
-use proofread_review::ComparisonId;
+use proofread_comparison::ComparisonId;
 
 use crate::HeadState;
 use crate::commit_comparison_id;

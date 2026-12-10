@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 
 use proofread_atomic_file::{read_bounded, replace_atomically};
-use proofread_review::BranchComparisonMode;
+use proofread_comparison::BranchComparisonMode;
 use serde::{Deserialize, Serialize};
 
 /// The document version this build writes.

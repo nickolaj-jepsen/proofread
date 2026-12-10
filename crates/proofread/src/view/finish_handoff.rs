@@ -38,10 +38,11 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, Styled as _, Subscription, TestSupportExt as _, Window, div, rems,
 };
+use proofread_comparison::BranchComparisonMode;
 use proofread_extensions::{HandoffDocument, HandoffFormat, HandoffState};
 use proofread_review::{
-    BranchComparisonMode, Destination, Finding, FindingId, HandoffComparison, HandoffRemote,
-    HandoffRepository, HandoffRequest, HandoffRevisions, Inclusion,
+    Destination, Finding, FindingId, HandoffComparison, HandoffRemote, HandoffRepository,
+    HandoffRequest, HandoffRevisions, Inclusion,
 };
 
 use super::finish::{FinishDestination, FinishPanel, SUMMARY_PAUSE};

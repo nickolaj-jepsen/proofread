@@ -63,9 +63,9 @@
 //! Git paths are bytes. [`FileHistoryPath`] keeps the raw bytes as its identity
 //! and the adapter's lossless escaped display string beside them, so two
 //! distinct byte paths can never be followed as one file and a path shown by
-//! [`proofread_review::Comparison`] round-trips exactly. [`FileHistoryChange::file`] is
+//! [`proofread_comparison::Comparison`] round-trips exactly. [`FileHistoryChange::file`] is
 //! derived the same way the commit review derives a
-//! [`proofread_review::FileId`], from the raw path pair itself, so it selects
+//! [`proofread_comparison::FileId`], from the raw path pair itself, so it selects
 //! that file in the commit's own first-parent comparison.
 //!
 //! # Bounds
@@ -82,7 +82,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use proofread_review::{ComparisonId, FileId};
+use proofread_comparison::{ComparisonId, FileId};
 
 use crate::Problem;
 use crate::commit::{diff_against, display_path, file_id};
@@ -102,7 +102,7 @@ pub const MAX_FILE_HISTORY_LIMIT: usize = 500;
 /// Git paths are bytes, and two distinct byte paths must never be followed as
 /// one file. Equality, ordering, and hashing are therefore over the raw bytes;
 /// [`Self::display`] is the same lossless escaped form a
-/// [`proofread_review::Comparison`] shows, so a path taken from a row can be
+/// [`proofread_comparison::Comparison`] shows, so a path taken from a row can be
 /// passed back here and compared with this identity.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileHistoryPath {
@@ -121,7 +121,7 @@ impl FileHistoryPath {
     /// A path identity from the escaped display form the review model shows.
     ///
     /// This is the inverse of the adapter's lossless path escaping: a string
-    /// this adapter produced for a [`proofread_review::Comparison`] always parses back to
+    /// this adapter produced for a [`proofread_comparison::Comparison`] always parses back to
     /// the bytes it came from. `None` means the text is not such a path — an
     /// unknown escape or a truncated `\NNN` — and no file may be followed from
     /// it.
@@ -182,7 +182,7 @@ fn raw_from_display(display: &str) -> Option<Vec<u8>> {
 
 /// What one commit did to the followed file.
 ///
-/// The kinds mirror [`proofread_review::FileStatus`], so a row can say "renamed"
+/// The kinds mirror [`proofread_comparison::FileStatus`], so a row can say "renamed"
 /// or "deleted" in the same words the review uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]

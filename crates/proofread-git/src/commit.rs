@@ -9,7 +9,7 @@
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use proofread_review::{
+use proofread_comparison::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, MAX_ARTIFACT_SIDE_BYTES,
     SideFacts, Snapshot, SnapshotId,
 };

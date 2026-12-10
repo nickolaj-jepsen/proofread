@@ -5,8 +5,8 @@
 
 mod support;
 
+use proofread_comparison::{BranchComparisonMode, FileStatus};
 use proofread_git::{BranchRequest, pin_revision, read_branch_comparison};
-use proofread_review::{BranchComparisonMode, FileStatus};
 use support::Fixture;
 
 /// A history that diverged from a common root.
@@ -61,7 +61,7 @@ fn diverged() -> Diverged {
     }
 }
 
-fn paths(comparison: &proofread_review::Comparison) -> Vec<(String, FileStatus)> {
+fn paths(comparison: &proofread_comparison::Comparison) -> Vec<(String, FileStatus)> {
     comparison
         .files()
         .iter()

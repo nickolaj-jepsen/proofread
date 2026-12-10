@@ -22,7 +22,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 use proofread_atomic_file::{read_bounded, replace_atomically};
-use proofread_review::BranchComparisonMode;
+use proofread_comparison::BranchComparisonMode;
 use proofread_review_files::ReviewFiles;
 use proofread_review_id::{ReviewId, ReviewKey, ReviewSourceId, branch_draft_key};
 use proofread_workspace_store::{

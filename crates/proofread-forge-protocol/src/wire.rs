@@ -16,7 +16,7 @@
 //! This is an experimental wire contract for the feasibility proof, not a
 //! production-stable SDK. Its version belongs to the contract that carries it.
 
-use proofread_review::MAX_ARTIFACT_SIDE_BYTES;
+use proofread_comparison::MAX_ARTIFACT_SIDE_BYTES;
 
 /// The one content encoding this boundary carries.
 pub const CONTENT_ENCODING_BASE64: &str = "base64";

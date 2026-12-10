@@ -7,45 +7,12 @@
 //! forge's pull request, or a plugin can supply the same shape and the
 //! workspace presents it through the same reader.
 
-use crate::Comparison;
+use proofread_comparison::{BranchComparisonMode, Comparison};
 
 /// A revision id as a sentence names it: its first seven characters. The full
 /// id is the name wherever the id is the point.
 pub fn short_revision(id: &str) -> String {
     id.chars().take(7).collect()
-}
-
-/// How a target and a feature revision become one original/modified pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BranchComparisonMode {
-    /// The feature tip against the point where it left the target.
-    ///
-    /// This is the default: work that landed on the target after the feature
-    /// began is not presented as something the feature proposes.
-    MergeBase,
-    /// The feature tip against the target tip, as the two trees stand.
-    ///
-    /// Anything the target gained since the feature left it appears as a
-    /// reversal, which is exactly what makes this mode honest about divergence.
-    TipToTip,
-}
-
-impl BranchComparisonMode {
-    /// The mode's name for a reader.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::MergeBase => "Merge base",
-            Self::TipToTip => "Tip to tip",
-        }
-    }
-
-    /// A stable token naming the mode inside identities.
-    pub fn token(self) -> &'static str {
-        match self {
-            Self::MergeBase => "merge-base",
-            Self::TipToTip => "tip-to-tip",
-        }
-    }
 }
 
 /// One side of a branch comparison, pinned to the revision it named when it

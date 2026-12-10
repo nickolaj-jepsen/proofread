@@ -14,16 +14,20 @@
 //! positions, so selection and navigation survive reordering and
 //! re-rendering. Review-scoped identities live with the review model instead.
 
+mod bound;
 mod comparison;
 mod id;
+mod mode;
 mod side;
 mod tool;
 
+pub use bound::MAX_ARTIFACT_SIDE_BYTES;
 pub use comparison::{
     ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,
     ReadLater, SideFacts, Snapshot, UnloadedContent,
 };
 pub use id::{ComparisonId, FileId, SnapshotId};
+pub use mode::BranchComparisonMode;
 pub use side::Side;
 pub use tool::{
     ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,

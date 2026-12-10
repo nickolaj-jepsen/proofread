@@ -6679,6 +6679,7 @@ name = "proofread-git"
 version = "0.1.0"
 dependencies = [
  "git2",
+ "proofread-comparison",
  "proofread-review",
  "tempfile",
 ]
@@ -6723,7 +6724,7 @@ name = "proofread-review-index"
 version = "0.1.0"
 dependencies = [
  "proofread-atomic-file",
- "proofread-review",
+ "proofread-comparison",
  "proofread-review-files",
  "proofread-review-id",
  "proofread-workspace-store",
@@ -6819,7 +6820,7 @@ name = "proofread-workspace-store"
 version = "0.1.0"
 dependencies = [
  "proofread-atomic-file",
- "proofread-review",
+ "proofread-comparison",
  "serde",
  "serde_json",
  "tempfile",

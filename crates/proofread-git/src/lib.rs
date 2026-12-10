@@ -43,7 +43,7 @@
 //!
 //! A text side within [`MAX_TEXT_SIDE_BYTES`] carries its UTF-8 content as
 //! [`Content::Text`]. A binary blob within
-//! [`proofread_review::MAX_ARTIFACT_SIDE_BYTES`] is [`Content::Artifact`]: its
+//! [`proofread_comparison::MAX_ARTIFACT_SIDE_BYTES`] is [`Content::Artifact`]: its
 //! exact bytes under the one generic, source-neutral media type this adapter
 //! declares (`application/octet-stream`, schema `git/blob`). The adapter never
 //! guesses what those bytes mean; a comparison tool that accepts that source
@@ -85,7 +85,7 @@
 //! display paths, and a rename between two names that a lossy conversion would
 //! collapse is still a rename. Ordinary paths are unchanged.
 //!
-//! A [`proofread_review::FileId`] is derived separately, from the raw paths a
+//! A [`proofread_comparison::FileId`] is derived separately, from the raw paths a
 //! file had and which of those sides exist, then hashed with Git's in-memory
 //! object hashing (no object is written). It is not the display path: a
 //! deleted path is not a file renamed onto it, so display text cannot be the
@@ -126,7 +126,7 @@ pub use open::{HeadState, RepositoryOpen, RepositorySummary, open};
 pub use problem::Problem;
 pub use remotes::{RemoteAddress, read_remotes, web_address, without_credentials};
 
-use proofread_review::ComparisonId;
+use proofread_comparison::ComparisonId;
 
 /// The largest blob side this adapter reads into a review, in bytes.
 ///

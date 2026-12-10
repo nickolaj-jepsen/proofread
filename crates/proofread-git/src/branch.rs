@@ -8,10 +8,8 @@
 
 use std::path::Path;
 
-use proofread_review::{
-    BranchCommit, BranchComparison, BranchComparisonMode, Comparison, ComparisonId, PinnedRevision,
-    Snapshot, SnapshotId,
-};
+use proofread_comparison::{BranchComparisonMode, Comparison, ComparisonId, Snapshot, SnapshotId};
+use proofread_review::{BranchCommit, BranchComparison, PinnedRevision};
 
 use crate::commit::{changed_files, diff_against};
 use crate::open::{open_repository, short};

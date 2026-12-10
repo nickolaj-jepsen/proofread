@@ -1079,7 +1079,7 @@ mod tests {
     #[test]
     fn oversized_content_is_refused_rather_than_truncated() {
         let request = fixture();
-        let oversized = vec![b'x'; proofread_review::MAX_ARTIFACT_SIDE_BYTES + 1];
+        let oversized = vec![b'x'; proofread_comparison::MAX_ARTIFACT_SIDE_BYTES + 1];
         let value = result(
             &request,
             vec![review(
@@ -1097,7 +1097,7 @@ mod tests {
         let error = translate_result(&value, &request).expect_err("one side is bounded");
         assert!(error.contains("at most"), "{error}");
         assert!(
-            error.contains(&proofread_review::MAX_ARTIFACT_SIDE_BYTES.to_string()),
+            error.contains(&proofread_comparison::MAX_ARTIFACT_SIDE_BYTES.to_string()),
             "{error}"
         );
     }

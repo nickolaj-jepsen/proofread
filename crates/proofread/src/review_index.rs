@@ -70,7 +70,7 @@ fn pull_number(address: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_review::BranchComparisonMode;
+    use proofread_comparison::BranchComparisonMode;
     use proofread_workspace_store::{
         SavedBranch, SavedPlace, SavedPullRequest, SavedReview, SavedRevision,
     };

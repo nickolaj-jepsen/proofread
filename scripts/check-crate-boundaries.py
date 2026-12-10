@@ -25,7 +25,8 @@ Registered packages:
   one implementation without depending on another store's document.
 * `proofread-workspace-store` - the workspace document and its load/save. Path
   resolution stays in composition: it may not link `proofread-extensions`, the
-  window, or coverage.
+  window, coverage or the review model (`proofread-review`); the branch
+  comparison mode it saves comes from `proofread-comparison`.
 * `proofread-review-store` - the private drafts with
   their sidecars, the reviewer's marks (through `proofread-coverage`, the
   pure model) and the publication history, in a directory composition hands down. It may not link
@@ -35,8 +36,8 @@ Registered packages:
   open it again) and the reviews older drafts and marks name, in directories
   composition hands down. It embeds the workspace document's review, so it is
   its own owner rather than part of the review store; it reads drafts and
-  marks as plain keys and revisions and may not link the review store,
-  `proofread-extensions` or the window.
+  marks as plain keys and revisions and may not link the review store, the
+  review model (`proofread-review`), `proofread-extensions` or the window.
 * `proofread-repository-session` - which local read is current and the one
   checkout command's settlement, decided from explicit inputs over the
   adapter's types as parameters. It may not reach GPUI, a Git library or the
@@ -249,8 +250,8 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-workspace-store": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION
-        | {"proofread-extensions", "proofread-coverage"},
-        "required": frozenset({"proofread-atomic-file", "proofread-review"}),
+        | {"proofread-extensions", "proofread-coverage", "proofread-review"},
+        "required": frozenset({"proofread-atomic-file", "proofread-comparison"}),
     },
     "proofread-review-store": {
         "forbidden": HEAVY_PACKAGES
@@ -268,11 +269,11 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-review-index": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION
-        | {"proofread-extensions", "proofread-review-store"},
+        | {"proofread-extensions", "proofread-review-store", "proofread-review"},
         "required": frozenset(
             {
                 "proofread-atomic-file",
-                "proofread-review",
+                "proofread-comparison",
                 "proofread-review-files",
                 "proofread-review-id",
                 "proofread-workspace-store",
@@ -803,6 +804,8 @@ def self_test() -> list[str]:
     real_rule("proofread-ui-repositories", UI_GIT_RULE, "git2", "none")
     real_rule("proofread-ui-repositories", UI_GIT_RULE, "libgit2-sys", "none")
     forbidden("proofread-keys", KEYS_RULE, "proofread-review")
+    forbidden("proofread-workspace-store", RULES["proofread-workspace-store"], "proofread-review")
+    forbidden("proofread-review-index", RULES["proofread-review-index"], "proofread-review")
     forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-forge-protocol")
     for name in (
         "proofread-forge-protocol",

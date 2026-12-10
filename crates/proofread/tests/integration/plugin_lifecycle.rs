@@ -270,7 +270,7 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
 /// The value length that makes one `note` field fill a side exactly to the
 /// contract's bound: seven header bytes, one key-length byte, a four-byte key
 /// and a two-byte value length leave this much for the value.
-const LARGE_NOTE_BYTES: usize = proofread_review::MAX_ARTIFACT_SIDE_BYTES - 14;
+const LARGE_NOTE_BYTES: usize = proofread_comparison::MAX_ARTIFACT_SIDE_BYTES - 14;
 
 /// A `PRR1` record of exactly one side bound's worth of bytes.
 fn large_record(fill: u8) -> Vec<u8> {
