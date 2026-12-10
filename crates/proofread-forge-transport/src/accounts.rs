@@ -24,12 +24,13 @@
 //! the origin the token is bound to, then the token. A file from before the
 //! origin was recorded holds only the token; it is not sent anywhere, and the
 //! reviewer connects again. The file is created readable and writable by the
-//! current user only (mode `0600` on Unix; Windows keeps it in the user's own
-//! profile directory, protected by that directory's access rules). It is plain
-//! text on disk: this is a deliberate, documented stand-in for the operating
-//! system's credential store, which a later change can replace behind this one
-//! type without touching a provider. The token is never written to the
-//! workspace state file or to a log, and `Secret` prints as redacted.
+//! current user only (mode `0600` on Unix, in a `0700` directory; Windows keeps
+//! it in the user's own profile directory, protected by that directory's access
+//! rules), written beside its place and renamed into it. It is plain text on
+//! disk: this is a deliberate, documented stand-in for the operating system's
+//! credential store, which a later change can replace behind this one type
+//! without touching a provider. The token is never written to the workspace
+//! state file or to a log, and `Secret` prints as redacted.
 
 use std::fmt;
 use std::fs;
@@ -176,22 +177,53 @@ impl AccountStore {
                 "The account cannot be kept: this provider's id cannot name an account.".to_owned(),
             );
         };
-        fs::create_dir_all(directory)
+        create_private_dir(directory)
             .and_then(|()| write_private(&file, &format!("{origin}\n{token}\n")))
             .map_err(|error| format!("The account could not be kept: {error}"))
     }
 
-    /// Forgets the account for `provider`.
+    /// Forgets the account for `provider`, with any copy a write that did not
+    /// finish left beside it.
     pub fn forget(&self, provider: &str) -> Result<(), String> {
         let Some(file) = self.file(provider) else {
             return Ok(());
         };
-        match fs::remove_file(file) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("The account could not be removed: {error}")),
-        }
+        remove_if_present(&staging(&file))
+            .and_then(|()| remove_if_present(&file))
+            .map_err(|error| format!("The account could not be removed: {error}"))
     }
+}
+
+/// Where a token file is written before it is renamed into place.
+fn staging(path: &Path) -> PathBuf {
+    path.with_extension("token.new")
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Creates the accounts directory readable only by the current user, and
+/// narrows one that already exists.
+#[cfg(unix)]
+fn create_private_dir(directory: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
+}
+
+/// Windows keeps the directory under the per-user `%LOCALAPPDATA%` tree; see
+/// [`write_private`].
+#[cfg(not(unix))]
+fn create_private_dir(directory: &Path) -> io::Result<()> {
+    fs::create_dir_all(directory)
 }
 
 #[cfg(unix)]
@@ -200,17 +232,24 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     // Written beside the target and renamed into place, so a reader never sees
-    // a half-written token and the file is never wider than 0600.
-    let staging = path.with_extension("token.new");
-    let mut file = fs::OpenOptions::new()
+    // a half-written file. A staging file a crash left behind is removed first,
+    // so the one written is always new, and so never wider than 0600.
+    let staging = staging(path);
+    remove_if_present(&staging)?;
+    let written = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
-        .open(&staging)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    fs::rename(staging, path)
+        .open(&staging)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&staging, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    written
 }
 
 /// Windows (and any other non-Unix target) has no mode bits to narrow. The file
@@ -219,9 +258,13 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
 /// the target and renamed into place like the Unix path.
 #[cfg(not(unix))]
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
-    let staging = path.with_extension("token.new");
-    fs::write(&staging, text)?;
-    fs::rename(staging, path)
+    let staging = staging(path);
+    remove_if_present(&staging)?;
+    let written = fs::write(&staging, text).and_then(|()| fs::rename(&staging, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    written
 }
 
 #[cfg(test)]
@@ -390,5 +433,58 @@ mod tests {
             assert!(!store.is_connected(id, BASE), "{id}");
         }
         assert!(!directory.exists(), "nothing was kept for them");
+    }
+
+    #[test]
+    fn forgetting_leaves_no_staging_file_and_connecting_clears_one() {
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        let file = store.file("github").unwrap();
+        let staging = staging(&file);
+
+        // A crash between writing and renaming left a staging file behind.
+        store.connect("github", BASE, "ghp_example").unwrap();
+        fs::write(&staging, "https://api.github.com\nghp_half_written\n").unwrap();
+        store.forget("github").unwrap();
+        assert!(!file.exists() && !staging.exists());
+
+        // A leftover one, even a wider one, is not reused.
+        fs::write(&staging, "left over").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&staging, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        store.connect("github", BASE, "ghp_example").unwrap();
+        assert!(!staging.exists(), "connecting leaves no staging file");
+        assert_eq!(store.token("github", BASE).unwrap().expose(), "ghp_example");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_accounts_directory_is_private_to_the_current_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let directory = directory(line!());
+        let store = AccountStore::at(&directory);
+        store.connect("github", BASE, "ghp_example").unwrap();
+        assert_eq!(mode(&directory.join("accounts")), 0o700, "created private");
+
+        fs::set_permissions(
+            directory.join("accounts"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        store.connect("github", BASE, "ghp_example").unwrap();
+        assert_eq!(mode(&directory.join("accounts")), 0o700, "narrowed");
+        let _ = fs::remove_dir_all(&directory);
     }
 }
