@@ -19,8 +19,8 @@
 //! # Where the token lives
 //!
 //! One file per provider under `<data home>/accounts/`, named after the
-//! provider id (`<id>.token`), which may hold only characters a file name keeps
-//! as they are, so two providers never share a file. The file is two lines:
+//! provider id (`<id>.token`), which may hold only lowercase letters, digits, `.`, `-` and `_`
+//! (characters a file name keeps as they are, whatever its case rules), so two providers never share a file. The file is two lines:
 //! the origin the token is bound to, then the token. A file from before the
 //! origin was recorded holds only the token; it is not sent anywhere, and the
 //! reviewer connects again. The file is created readable and writable by the
@@ -100,16 +100,17 @@ fn token_origin(base: &str) -> Option<String> {
 }
 
 /// Whether `provider` names its own account file: the name is kept exactly as
-/// it is, so two ids can never share a file.
+/// it is, and only in lowercase, so two ids can never share a file, not even
+/// on a file system that ignores case.
 fn names_a_file(provider: &str) -> bool {
     provider.len() <= MAX_PROVIDER_LEN
         && provider
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric())
-        && provider
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+            .is_some_and(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+        && provider.chars().all(|ch| {
+            ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.')
+        })
 }
 
 /// The accounts the reviewer connected, keyed by provider id and bound to the
@@ -441,7 +442,16 @@ mod tests {
     fn ids_that_a_file_name_would_change_have_no_account() {
         let directory = directory(line!());
         let store = AccountStore::at(&directory);
-        for id in ["git:hub", "git@hub", "git/hub", "../github", ".hidden", ""] {
+        for id in [
+            "git:hub",
+            "git@hub",
+            "git/hub",
+            "../github",
+            ".hidden",
+            "",
+            "GitHub",
+            "gitHub",
+        ] {
             assert!(store.connect(id, BASE, "ghp_example").is_err(), "{id}");
             assert!(!store.is_connected(id, BASE), "{id}");
         }

@@ -92,17 +92,18 @@ pub(crate) const MAX_TEXT_BYTES: usize = 768 * 1024;
 const MAX_PROVIDER_ID: usize = 64;
 
 /// Whether `id` can name a forge provider. The id also names the provider's
-/// account file, which keeps only these characters as they are, so two ids
-/// that differ in any other character would share one account.
+/// account file, which keeps only these characters as they are, and only in
+/// lowercase: on a case-insensitive file system `GitHub` and `github` would
+/// otherwise share one account.
 fn is_provider_id(id: &str) -> bool {
     id.len() <= MAX_PROVIDER_ID
         && id
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric())
-        && id
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+            .is_some_and(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+        && id.chars().all(|ch| {
+            ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '-' | '_')
+        })
 }
 
 /// The longest provider title this contract carries.
@@ -558,8 +559,8 @@ impl ForgeState {
         let id = id.trim();
         if !is_provider_id(id) {
             return Err(format!(
-                "a forge provider id must be at most {MAX_PROVIDER_ID} letters, digits, \
-                 `.`, `-` or `_`, starting with a letter or digit; got {id:?}"
+                "a forge provider id must be at most {MAX_PROVIDER_ID} lowercase letters, \
+                 digits, `.`, `-` or `_`, starting with a letter or digit; got {id:?}"
             ));
         }
         let title = title.trim();
@@ -1587,13 +1588,14 @@ mod tests {
         let mut state = ForgeState::default();
         state.begin_load("dev.example.forge");
         for id in [
-            "git:hub", "git@hub", "octo/hub", "git#hub", "git+hub", "_github",
+            "git:hub", "git@hub", "octo/hub", "git#hub", "git+hub", "_github", "GitHub", "gitHub",
+            "9Hub",
         ] {
             assert_eq!(
                 state.register_provider(id, "Forge", ProviderOptions::default()),
                 Err(format!(
-                    "a forge provider id must be at most 64 letters, digits, `.`, `-` or `_`, \
-                     starting with a letter or digit; got {id:?}"
+                    "a forge provider id must be at most 64 lowercase letters, digits, `.`, \
+                     `-` or `_`, starting with a letter or digit; got {id:?}"
                 )),
             );
         }
