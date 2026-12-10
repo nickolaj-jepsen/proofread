@@ -14,9 +14,52 @@ boundaries:
 # Run the workspace tests through nextest, then the doctests, which nextest cannot run. Filters select nextest tests only, for example `just test navigation:: coverage::`; the doctests always run.
 [positional-arguments]
 test *filters:
+    #!/usr/bin/env bash
+    trap 'scripts/dev-recipes.py warn' EXIT
+    set -e
     cargo nextest run --locked --workspace --no-fail-fast "$@"
     cargo test --locked --workspace --doc
 
 # Check, then test, one gate at a time on this machine: a second gate waits and names the first, and `kill <pid>` from that line stops it and everything it started.
 gate:
     scripts/gate.sh 'just check' 'just test'
+
+# Test one crate: `just t proofread-theme [filter...]`. The seven small crates that link GPUI select the whole workspace and filter to the crate, so the GPUI stack is not rebuilt with other features (their doctest step covers the whole workspace); every other crate uses `-p`. A crate with no tests passes (a filter that matches nothing does not), and one with no library target has no doctest step.
+[positional-arguments]
+t crate *filters:
+    #!/usr/bin/env bash
+    trap 'scripts/dev-recipes.py warn' EXIT
+    set -e
+    crate="$1"
+    shift
+    scope="$(scripts/dev-recipes.py scope "$crate")"
+    doc_scope="$(scripts/dev-recipes.py doc-scope "$crate")"
+    # A crate with no tests passes; a filter that matches nothing still fails.
+    no_tests=()
+    if [ "$#" -eq 0 ]; then
+        no_tests=(--no-tests pass)
+    fi
+    if [ "$scope" = small ]; then
+        cargo nextest run --locked --workspace --no-fail-fast "${no_tests[@]}" -E "package(=$crate)" "$@"
+    else
+        cargo nextest run --locked -p "$crate" --no-fail-fast "${no_tests[@]}" "$@"
+    fi
+    # A crate with no library target has no doctests: the scope is empty.
+    if [ -n "$doc_scope" ]; then
+        # shellcheck disable=SC2086
+        cargo test --locked $doc_scope --doc
+    fi
+
+# Run one module of the `proofread` integration tests, and only that module: `just ui-test coverage`.
+ui-test module:
+    #!/usr/bin/env bash
+    trap 'scripts/dev-recipes.py warn' EXIT
+    set -e
+    case "{{ module }}" in
+        ''|*[!a-z0-9_]*) echo "ui-test: not a module name: {{ module }}" >&2; exit 2 ;;
+    esac
+    cargo nextest run --locked -p proofread --test integration --no-fail-fast -E "test(/^{{ module }}::/)"
+
+# Clean the workspace's own crates and keep the compiled dependencies.
+prune:
+    scripts/dev-recipes.py prune
