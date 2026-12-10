@@ -3282,7 +3282,7 @@ fn closing_with_words_still_being_typed_does_not_ask_and_keeps_them(cx: &mut Tes
 // revisions that were read.
 // ---------------------------------------------------------------------------
 
-use support::github::{GitHub, PrFile, PullRequest};
+use proofread_github_standin::{GitHub, PrFile, PullRequest};
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
 const BASE_SHA: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";
@@ -3473,7 +3473,7 @@ fn a_pull_request_that_cannot_be_fetched_is_said_and_the_draft_stays_readable(
     drop(github);
 
     // Offline: nothing answers at the address the provider is pointed at.
-    let offline = format!("http://{}", support::github::refused_address());
+    let offline = format!("http://{}", proofread_github_standin::refused_address());
     let (mut restarted, handle) = restart_pull_request(cx, &root, &offline);
     settle_until(&mut restarted, handle, |window| {
         label_of(window, "proofread-resume-problem")
@@ -3529,7 +3529,7 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
 ) {
     let token = "ghp_resume_token";
     let github = GitHub::serving([pull_request()])
-        .require_token(token, support::github::Hidden::AsUnauthorized);
+        .require_token(token, proofread_github_standin::Hidden::AsUnauthorized);
     let root = Root::new();
     // The first run had the account connected, as the reviewer's own does.
     let handle = open_app_with(cx, &root, root.github_sources(&github.url()));
@@ -3568,7 +3568,7 @@ fn a_private_pull_request_asks_for_an_account_on_resume_and_returns_once_it_is_c
     let address = github.url().trim_start_matches("http://").to_owned();
     github.stop();
     let revoked = GitHub::serving_at(&address, [pull_request()])
-        .require_token("another", support::github::Hidden::AsUnauthorized);
+        .require_token("another", proofread_github_standin::Hidden::AsUnauthorized);
     let (mut restarted, handle) = restart_pull_request(cx, &root, &revoked.url());
     settle_until(&mut restarted, handle, |window| {
         label_of(window, "proofread-resume-problem")

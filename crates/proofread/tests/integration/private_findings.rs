@@ -9,7 +9,7 @@
 
 use crate::support;
 
-use support::github::{GitHub, PrFile, PullRequest};
+use proofread_github_standin::{GitHub, PrFile, PullRequest};
 
 use std::path::{Path, PathBuf};
 

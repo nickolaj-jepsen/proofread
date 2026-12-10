@@ -15,7 +15,7 @@ use crate::support;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
-use support::github::{Discussion, GitHub, ReviewComment};
+use proofread_github_standin::{Discussion, GitHub, ReviewComment};
 use support::plugins::*;
 
 const VIEWER_ID: &str = "dev.proofread.example.text-viewer";

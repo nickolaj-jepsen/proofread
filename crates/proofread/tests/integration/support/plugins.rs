@@ -4,7 +4,7 @@
 //! The packages are the repository's real ones: the bundled directory is the
 //! checkout's `plugins/`, and manually installed packages are copies of the
 //! checkout's `fixtures/` placed in a temporary plugin directory. GitHub is the
-//! local helper in [`super::github`]; nothing here reaches the network.
+//! stand-in from [`proofread_github_standin`]; nothing here reaches the network.
 
 #![allow(dead_code)] // Not every helper has a caller today.
 
@@ -14,8 +14,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
-
-use super::github::{PrFile, PullRequest};
+use proofread_github_standin::{PrFile, PullRequest};
 
 pub const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
 pub const BASE_SHA: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";

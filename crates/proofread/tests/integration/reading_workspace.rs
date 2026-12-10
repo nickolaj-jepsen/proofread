@@ -1037,7 +1037,7 @@ fn diff_header_top(window: &Window, path: &str) -> gpui_kit::Pixels {
 mod pull_request_reading {
     use super::*;
     use proofread_extensions::ExtensionSources;
-    use support::github::{GitHub, PrFile, PullRequest};
+    use proofread_github_standin::{GitHub, PrFile, PullRequest};
 
     const URL: &str = "https://github.com/octo/proofread/pull/12";
     const BASE_SHA: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";
@@ -1117,7 +1117,7 @@ mod pull_request_reading {
 fn a_pull_request_is_read_through_the_same_file_list_and_shows_its_renames(
     cx: &mut TestAppContext,
 ) {
-    let github = support::github::GitHub::serving([pull_request_reading::pull_request()]);
+    let github = proofread_github_standin::GitHub::serving([pull_request_reading::pull_request()]);
     let (handle, _directory) = pull_request_reading::open(cx, &github);
 
     cx.update_window(handle, |_, window, cx| {

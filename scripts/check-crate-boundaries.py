@@ -125,6 +125,13 @@ Registered packages:
   coverage record or the window: reaching `proofread-coverage` would rebuild
   the review model whenever coverage changed and would make the coverage edit
   measure no real split.
+* `proofread-github-standin` - the stand-in GitHub, for development only: the
+  integration tests' local server and a binary a session points the app at
+  (the `STANDIN_RULE`). It speaks GitHub's REST API as plain HTTP and JSON, so
+  it may not reach GPUI, the script runtime, Git, an HTTP client or any
+  `proofread-*` crate: neither the app, the window and its UI crates, nor the
+  account store that holds the tokens. It stands where the network is, outside
+  the app, and the app's tests link it as a dev-dependency only.
 * `proofread-text-diff` - the built-in tool reaches review data through
   `proofread-comparison` only; depending on `proofread-review` again would make
   the tracer's split meaningless and pull the whole review model into the tool,
@@ -137,6 +144,10 @@ by two things: each rule above forbids it (the `TOKEN_HOLDER`), and
 `check_token_holder` fails any workspace member, registered, unguarded or new,
 that reaches it unless it is `proofread-extensions` (which makes the requests) or
 the window and app that link the host (`TOKEN_HOLDER_LINKERS`).
+
+The dev-only crates (`DEV_ONLY`, the stand-in GitHub) never ship:
+`check_dev_only` fails any workspace member that reaches one over normal
+edges. A test links one as a dev-dependency.
 
 The guard is closed-world: every workspace member must either be registered in
 `RULES` or be named in `UNGUARDED`, the members deliberately left without a
@@ -179,6 +190,11 @@ HEAVY_PACKAGES = frozenset(
         "ureq",
     }
 )
+
+# Crates for development only: a test links one as a dev-dependency, and no
+# member reaches one over normal edges, so none ships in the app.
+# `check_dev_only` enforces it for every member, registered or not.
+DEV_ONLY = frozenset({"proofread-github-standin"})
 
 # Window composition: feature crates point at their narrow inputs, never back
 # at the crate that composes the window.
@@ -318,6 +334,13 @@ GIT_RULE = {
     "required": frozenset({"proofread-comparison"}),
 }
 
+# The stand-in GitHub stands where the network is: plain HTTP and JSON, and no
+# Proofread crate at all (the app, the window, its UI crates and the account
+# store included), so a test or a session talks to it only over the wire.
+STANDIN_RULE = {
+    "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-*"}
+}
+
 # Workspace members deliberately without a rule: the window composition, the
 # app, and the extension host and sample that may reach anything.
 UNGUARDED = frozenset(
@@ -415,6 +438,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
         "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-extensions"},
     },
     "proofread-forge-transport": TRANSPORT_RULE,
+    "proofread-github-standin": STANDIN_RULE,
     "proofread-review": {
         "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-coverage"},
         "required": frozenset({"proofread-comparison", "proofread-review-id"}),
@@ -549,6 +573,20 @@ def check_token_holder(
     return problems
 
 
+def check_dev_only(graph: Graph, dev_only: frozenset[str] = DEV_ONLY) -> list[str]:
+    """Every workspace member that reaches a dev-only crate as a normal dependency."""
+    problems: list[str] = []
+    for member in sorted(graph.members, key=graph.name):
+        if graph.name(member) in dev_only:
+            continue
+        for label in forbidden_labels(graph, dev_only, closure(graph, member)):
+            problems.append(
+                f"{graph.name(member)}: normal dependency on {label}, which is for "
+                "development only (link it as a dev-dependency)"
+            )
+    return problems
+
+
 def violations(
     graph: Graph,
     rules: dict[str, dict[str, frozenset[str]]],
@@ -609,7 +647,11 @@ def check_cargo_metadata() -> list[str]:
         raise GuardError(f"cargo metadata output is not JSON: {error}") from error
     graph = normal_edges(metadata)
     return list(
-        dict.fromkeys(violations(graph, RULES, UNGUARDED) + check_token_holder(graph))
+        dict.fromkeys(
+            violations(graph, RULES, UNGUARDED)
+            + check_token_holder(graph)
+            + check_dev_only(graph)
+        )
     )
 
 
@@ -1036,8 +1078,27 @@ def self_test() -> list[str]:
         "proofread-forge-protocol",
         "proofread-review",
         "proofread-text-diff",
+        "proofread-github-standin",
     ):
         forbidden(crate, RULES[crate], "proofread-forge-transport")
+    # The stand-in GitHub links no Proofread crate and nothing that draws, runs
+    # a script, reads Git or makes requests: it is only reached over the wire.
+    real_rule("proofread-github-standin", RULES["proofread-github-standin"], "serde_json", "none")
+    for name in (
+        "proofread",
+        "proofread-app",
+        "proofread-extensions",
+        "proofread-forge-protocol",
+        "proofread-review",
+        "proofread-theme",
+        "proofread-ui-reader",
+        "gpui-kit",
+        "gpui-pre-reqwest",
+        "quickjs-jit",
+        "git2",
+        "reqwest",
+    ):
+        forbidden("proofread-github-standin", RULES["proofread-github-standin"], name)
     # Whatever the rules say, only the host and the window and app that link it
     # may reach the token holder: through a direct edge, a middle crate, or a
     # member no rule covers.
@@ -1076,6 +1137,37 @@ def self_test() -> list[str]:
         frozenset({"holder"}),
     ) != ["tool: normal dependency on holder 0.1.0, which only holder may reach"]:
         failures.append("self-test token holder: the holder and linkers are parameters")
+    # No member, registered or not, links a dev-only crate as a normal
+    # dependency: directly, through a middle crate, or as a new member. A
+    # dev-dependency is fine, and the crate itself is not judged.
+    for crate, middle in (
+        ("proofread-app", None),
+        ("proofread", "proofread-extensions"),
+        ("proofread-new-member", None),
+    ):
+        path = {crate: [(middle or "proofread-github-standin", None)]}
+        if middle:
+            path[middle] = [("proofread-github-standin", None)]
+        path["proofread-github-standin"] = [("serde_json", None)]
+        found = check_dev_only(normal_edges(metadata_for(path)))
+        if found != [
+            f"{name}: normal dependency on proofread-github-standin 0.1.0, which is for "
+            "development only (link it as a dev-dependency)"
+            for name in sorted([crate] + ([middle] if middle else []))
+        ]:
+            failures.append(f"self-test dev-only crate reached by {crate}: got {found}")
+    found = check_dev_only(
+        normal_edges(
+            metadata_for(
+                {
+                    "proofread": [("proofread-github-standin", "dev"), ("serde_json", None)],
+                    "proofread-github-standin": [("serde_json", None)],
+                }
+            )
+        )
+    )
+    if found:
+        failures.append(f"self-test dev-only crate as a dev-dependency: unexpected {found}")
     # The transport links its HTTP client and nothing that draws, runs a script,
     # hosts plugins or reads Git; `TRANSPORT_RULE` is not in the UI loop above,
     # so each family is planted here.

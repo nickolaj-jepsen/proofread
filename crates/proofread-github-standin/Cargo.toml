@@ -1,0 +1,15 @@
+[package]
+name = "proofread-github-standin"
+description = "A stand-in for GitHub's REST API on a local port, for development only: the integration tests' server, and a binary that serves one built-in pull request."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Development only: never published, whatever the workspace says.
+publish = false
+license.workspace = true
+
+[dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

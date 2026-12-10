@@ -6665,6 +6665,7 @@ dependencies = [
  "proofread-coverage",
  "proofread-extensions",
  "proofread-git",
+ "proofread-github-standin",
  "proofread-keys",
  "proofread-repository-session",
  "proofread-review",
@@ -6764,6 +6765,13 @@ dependencies = [
  "git2",
  "proofread-comparison",
  "tempfile",
+]
+
+[[package]]
+name = "proofread-github-standin"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

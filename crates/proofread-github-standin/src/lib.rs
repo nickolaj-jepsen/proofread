@@ -1,11 +1,13 @@
 //! A controlled local HTTP endpoint that stands in for the GitHub REST API.
 //!
 //! The real bundled GitHub plugin is pointed at this server through the host's
-//! API-base override. The server answers the handful of read endpoints a pull
-//! request needs, behaves like GitHub for a private repository (it answers
-//! `404` to a request that carries no accepted credential), and records every
-//! request it received so a test can assert what actually crossed the wire.
-#![allow(dead_code)] // The endpoint records and offers more than today's tests read.
+//! API-base override (`PROOFREAD_GITHUB_API_URL`). The server answers the
+//! handful of read endpoints a pull request needs, behaves like GitHub for a
+//! private repository (it answers `404` to a request that carries no accepted
+//! credential), and records every request it received so a test can assert
+//! what actually crossed the wire.
+//!
+//! Development only: `proofread`'s integration tests use this library.
 
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, Window};
 use proofread::{ExtensionSources, StateStore};
-use support::github::{GitHub, PrFile, PullRequest};
+use proofread_github_standin::{GitHub, PrFile, PullRequest};
 use tempfile::TempDir;
 
 const TOOLS_PLUGIN: &str = "dev.proofread.example.review-tools";

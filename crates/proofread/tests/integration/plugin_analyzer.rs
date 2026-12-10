@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, Window};
 use proofread::{ExtensionSources, StateStore};
-use support::github::{GitHub, PrFile, PullRequest};
+use proofread_github_standin::{GitHub, PrFile, PullRequest};
 use tempfile::TempDir;
 
 const ANALYZER_PLUGIN: &str = "dev.proofread.fixture.analyzer";

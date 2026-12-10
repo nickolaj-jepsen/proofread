@@ -16,7 +16,7 @@ use proofread_extensions::ExtensionSources;
 
 use crate::support;
 
-use support::github::{GitHub, PrFile, PullRequest};
+use proofread_github_standin::{GitHub, PrFile, PullRequest};
 
 const PR_URL: &str = "https://github.com/octo/proofread/pull/12";
 const BASE_SHA: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";

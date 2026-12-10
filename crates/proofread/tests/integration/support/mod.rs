@@ -1,5 +1,4 @@
 //! Native observations and physical input helpers shared by the integration tests.
-pub mod github;
 pub mod plugins;
 
 use std::future::Future as _;

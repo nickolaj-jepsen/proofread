@@ -15,7 +15,7 @@ use proofread_extensions::ExtensionSources;
 
 use crate::support;
 
-use support::github::{
+use proofread_github_standin::{
     ConversationComment, Discussion, GitHub, Hidden, PrFile, PullRequest, ReplyBehavior,
     ReviewComment, ReviewSummary, Waiting, many_commits, many_files,
 };
@@ -520,7 +520,7 @@ fn a_rejected_account_is_reported_distinctly_and_can_be_replaced(cx: &mut TestAp
 fn an_unreachable_service_is_reported_and_trying_again_opens_it_once_it_is_back(
     cx: &mut TestAppContext,
 ) {
-    let address = support::github::refused_address();
+    let address = proofread_github_standin::refused_address();
     let environment = Environment::new(format!("http://{address}"));
     let (handle, _view) = open(cx, &environment);
 
@@ -2882,7 +2882,7 @@ const MODES_UNKNOWN: &str =
 
 fn a_review_opens_with_modes_unknown_when(
     cx: &mut TestAppContext,
-    behavior: support::github::Trees,
+    behavior: proofread_github_standin::Trees,
 ) {
     let github = GitHub::serving([pull_request_with_a_script()]).with_modes(
         "tools/build.sh",
@@ -2912,12 +2912,12 @@ fn a_review_opens_with_modes_unknown_when(
 
 #[gpui_kit::test]
 fn a_tree_github_cannot_show_leaves_modes_unknown_but_the_review_opens(cx: &mut TestAppContext) {
-    a_review_opens_with_modes_unknown_when(cx, support::github::Trees::Status(404));
+    a_review_opens_with_modes_unknown_when(cx, proofread_github_standin::Trees::Status(404));
 }
 
 #[gpui_kit::test]
 fn a_truncated_tree_leaves_modes_unknown_but_the_review_opens(cx: &mut TestAppContext) {
-    a_review_opens_with_modes_unknown_when(cx, support::github::Trees::Truncated);
+    a_review_opens_with_modes_unknown_when(cx, proofread_github_standin::Trees::Truncated);
 }
 
 #[gpui_kit::test]
@@ -2925,7 +2925,7 @@ fn marks_carry_on_paths_and_contents_when_modes_are_not_known_and_the_update_say
     cx: &mut TestAppContext,
 ) {
     let github = GitHub::serving([pull_request()]);
-    github.on_trees(support::github::Trees::Status(404));
+    github.on_trees(proofread_github_standin::Trees::Status(404));
     let (_environment, handle, _view) = open_and_wait(cx, &github);
     press(cx, handle, "r");
     press(cx, handle, "r");
@@ -2963,7 +2963,7 @@ fn a_mark_made_while_modes_were_known_carries_when_the_update_cannot_read_them(
     press(cx, handle, "r");
     press(cx, handle, "r");
     // The newer revisions' trees cannot be read.
-    github.on_trees(support::github::Trees::Status(404));
+    github.on_trees(proofread_github_standin::Trees::Status(404));
     let mut pushed = pull_request();
     pushed.head_sha = NEWER_HEAD_SHA;
     github.advance(pushed);
@@ -2992,7 +2992,7 @@ fn modes_after_the_directory_form_is_refused(cx: &mut TestAppContext, status: u1
         "100644",
         "100755",
     );
-    github.on_trees(support::github::Trees::RefuseDirectoryForm(status));
+    github.on_trees(proofread_github_standin::Trees::RefuseDirectoryForm(status));
     let (_environment, handle, _view) = open_and_wait(cx, &github);
     cx.update_window(handle, |_, window, _| {
         let row = file_row(window, "tools/build.sh");
@@ -3038,7 +3038,7 @@ fn modes_are_read_by_a_documented_request_when_the_directory_form_answers_422(
 // ---------------------------------------------------------------------------
 
 fn commit_id(index: usize) -> String {
-    support::github::commit_sha(index + 1)
+    proofread_github_standin::commit_sha(index + 1)
 }
 
 fn row_of(window: &gpui_kit::Window, index: usize) -> Option<String> {

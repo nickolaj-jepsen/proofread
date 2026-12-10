@@ -37,6 +37,7 @@ serde_json = "1"
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 git2 = { workspace = true }
+proofread-github-standin = { path = "../proofread-github-standin" }
 tempfile = "3.27"
 
 [lints]
