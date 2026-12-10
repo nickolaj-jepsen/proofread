@@ -1,11 +1,17 @@
-//! The diff the reviewer reads, below the window that composes it.
+//! The review reader, below the window that composes it: the detail pane's
+//! entity, with its diff, file list, marks and composer.
+//!
+//! [`detail`] holds [`detail::ReviewDetail`], the entity that draws one
+//! comparison's changes with the findings, threads and composer placed in
+//! them. The window creates it, pushes it inputs and applies what it asks for
+//! ([`detail::DetailEvent`] and the plugin intents); it holds neither the
+//! window nor the extension host.
 //!
 //! [`presentation`] prepares a comparison for display away from the UI thread;
 //! [`lines`] keeps a patch's lines in the order the diff draws them and moves
 //! the selected line through them; [`scroll`] knows the reading position and
 //! what the diff's scroll shows, from sentinels painted with the diff. They
-//! take the comparison, the tools and the diff's state as inputs; the detail
-//! pane that draws the review around them stays with the window.
+//! take the comparison, the tools and the diff's state as inputs.
 //!
 //! The data the pane takes also lives here: [`files`] is the changed-file list
 //! (each file's change in words, and its row), [`coverage`] what the workspace
@@ -21,6 +27,7 @@
 pub mod chosen;
 pub mod composer;
 pub mod coverage;
+pub mod detail;
 pub mod files;
 mod identity;
 pub mod lines;

@@ -175,7 +175,7 @@ impl ReviewDetail {
     }
 
     /// The findings drawn under the line the reviewer has selected.
-    pub(crate) fn findings_at_selected_line(&self, cx: &App) -> Vec<Finding> {
+    pub fn findings_at_selected_line(&self, cx: &App) -> Vec<Finding> {
         let Some(pick) = self.selected_line(cx) else {
             return Vec::new();
         };

@@ -10,7 +10,6 @@ mod assets;
 mod branch;
 mod close_guard;
 mod coverage;
-mod detail;
 mod filters;
 mod findings;
 mod follow;

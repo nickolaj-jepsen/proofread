@@ -8,7 +8,7 @@
 
 use proofread_extensions::ComparisonToolSelection;
 
-use crate::detail::{FileNote, FileNotes, PluginIntent, PluginIntents, ToolChoice};
+use proofread_ui_reader::detail::{FileNote, FileNotes, PluginIntent, PluginIntents, ToolChoice};
 
 use super::*;
 

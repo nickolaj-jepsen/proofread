@@ -11,7 +11,7 @@ use gpui_kit::base::Placement;
 
 use super::column::ColumnTab;
 use super::*;
-use crate::detail::{NarrowAsk, NarrowBar};
+use proofread_ui_reader::detail::{NarrowAsk, NarrowBar};
 
 impl Proofread {
     /// Whether the window can keep a review's list column beside a diff of

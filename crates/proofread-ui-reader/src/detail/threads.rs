@@ -18,7 +18,7 @@ pub(super) fn card_id(id: &ThreadId) -> ElementId {
 }
 
 /// What a card's controls ask the workspace for, as events of the detail.
-pub(crate) fn handlers(detail: &Entity<ReviewDetail>) -> Handlers {
+pub fn handlers(detail: &Entity<ReviewDetail>) -> Handlers {
     let by_thread = |make: fn(ThreadId) -> DetailEvent| -> ThreadHandler {
         let detail = detail.clone();
         std::rc::Rc::new(move |id, _, cx| {
@@ -124,7 +124,7 @@ impl InDiff {
 
 impl ReviewDetail {
     /// Show the reply that is open under a thread, or none.
-    pub(crate) fn set_reply(&mut self, reply: Option<ReplyView>, cx: &mut Context<Self>) {
+    pub fn set_reply(&mut self, reply: Option<ReplyView>, cx: &mut Context<Self>) {
         let same = self
             .reply
             .as_ref()
@@ -145,7 +145,7 @@ impl ReviewDetail {
     }
 
     /// Say what the last thread command said, in the bar above the diff.
-    pub(crate) fn set_thread_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+    pub fn set_thread_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
         if self.thread_note != note {
             self.thread_note = note;
             cx.notify();
@@ -153,7 +153,7 @@ impl ReviewDetail {
     }
 
     /// Whether the thread is open in full, when it is long.
-    pub(crate) fn is_unfolded(&self, id: &ThreadId) -> bool {
+    pub fn is_unfolded(&self, id: &ThreadId) -> bool {
         self.unfolded.contains(id.as_str())
     }
 
@@ -327,18 +327,14 @@ impl ReviewDetail {
     }
 
     /// The keyboard was just put in the reply, which may not be drawn yet.
-    pub(crate) fn expect_keyboard_in_reply(&mut self) {
+    pub fn expect_keyboard_in_reply(&mut self) {
         self.reply_drawn.held = true;
     }
 
     /// Show a thread where it can be read and written in: its file opened, and
     /// its line at the top. A thread that has no place in this comparison has no
     /// card in the diff and is not revealed.
-    pub(crate) fn make_room_for_thread(
-        &mut self,
-        placement: &Placement,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub fn make_room_for_thread(&mut self, placement: &Placement, cx: &mut Context<Self>) -> bool {
         let path = match placement {
             Placement::Line { path, .. } | Placement::File { path } => path,
             Placement::Outdated => return false,

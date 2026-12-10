@@ -6813,14 +6813,18 @@ name = "proofread-ui-reader"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "proofread-clock",
  "proofread-comparison",
  "proofread-coverage",
  "proofread-keys",
+ "proofread-review",
+ "proofread-review-discussion",
  "proofread-review-id",
  "proofread-sample",
  "proofread-text-diff",
  "proofread-theme",
  "proofread-ui-discussion",
+ "proofread-ui-findings",
 ]
 
 [[package]]

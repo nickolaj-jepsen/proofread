@@ -34,13 +34,23 @@ use proofread_review_discussion::{Placement, ThreadId};
 mod cards;
 mod narrow;
 mod selection;
-pub(crate) mod threads;
+pub mod threads;
 mod tool_controls;
 
-pub(crate) use narrow::{NarrowAsk, NarrowBar};
+pub use narrow::{NarrowAsk, NarrowBar};
 use tool_controls::ToolChoices;
-pub(crate) use tool_controls::{FollowControl, ToolChoice};
+pub use tool_controls::{FollowControl, ToolChoice};
 
+use crate::composer::{self, ComposerView, Scope, Site};
+use crate::coverage::{CoverageView, FileMark};
+use crate::files::FileEntry;
+use crate::pick::LinePick;
+use crate::presentation::{ComparisonPresentation, ShownFile};
+use crate::scroll::{self, Layout, ReadFile, ReadingScroll};
+use crate::{
+    DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
+    ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, WORKSPACE_KEY_CONTEXT,
+};
 use gpui_kit::Action as _;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::StyledExt as _;
@@ -51,16 +61,6 @@ use proofread_ui_findings::finding_card::FindingHandler;
 use proofread_ui_findings::finding_card::{self, CardHandlers, Frame};
 use proofread_ui_findings::per_file;
 use proofread_ui_findings::words as finding_words;
-use proofread_ui_reader::composer::{self, ComposerView, Scope, Site};
-use proofread_ui_reader::coverage::{CoverageView, FileMark};
-use proofread_ui_reader::files::FileEntry;
-use proofread_ui_reader::pick::LinePick;
-use proofread_ui_reader::presentation::{ComparisonPresentation, ShownFile};
-use proofread_ui_reader::scroll::{self, Layout, ReadFile, ReadingScroll};
-use proofread_ui_reader::{
-    DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
-    ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, WORKSPACE_KEY_CONTEXT,
-};
 
 /// How many comparisons' navigation positions are remembered at once.
 ///
@@ -71,7 +71,7 @@ const REMEMBERED_COMPARISONS: usize = 64;
 
 /// What the workspace says of a file whose content the reader cannot show yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FileNote {
+pub enum FileNote {
     /// The content could not be read, and this says why.
     Problem(String),
     /// The content is being read now.
@@ -79,7 +79,7 @@ pub(crate) enum FileNote {
 }
 
 /// The files the workspace has something to say about, by comparison and file.
-pub(crate) type FileNotes = std::collections::HashMap<(ComparisonId, FileId), FileNote>;
+pub type FileNotes = std::collections::HashMap<(ComparisonId, FileId), FileNote>;
 
 /// What the detail region asks the workspace to do: about private findings,
 /// threads and how the diff is read.
@@ -87,7 +87,7 @@ pub(crate) type FileNotes = std::collections::HashMap<(ComparisonId, FileId), Fi
 /// The region draws the controls and the findings it is given; the draft
 /// itself belongs to the workspace, which answers these requests.
 #[derive(Clone, Debug)]
-pub(crate) enum DetailEvent {
+pub enum DetailEvent {
     /// Write a finding on the selected line (`None`) or on a given one.
     WriteOnLine(Option<LinePick>),
     /// Write a finding on the selected file.
@@ -157,7 +157,7 @@ pub(crate) enum DetailEvent {
 /// comparison on screen. The workspace applies it to the extension host, which
 /// only the workspace talks to.
 #[derive(Clone, Debug)]
-pub(crate) enum PluginIntent {
+pub enum PluginIntent {
     /// The reviewer chose the tool that shows the comparison: a loaded plugin's
     /// contribution, by its id, or the built-in text tool (`None`).
     ToolSelected(Option<String>),
@@ -181,7 +181,7 @@ pub(crate) enum PluginIntent {
 /// are next flushed as for an emitted [`DetailEvent`]: plugin work for a
 /// comparison the detail has left must be gone by the frame that draws the
 /// next one, and a chosen tool must show in that frame.
-pub(crate) type PluginIntents = std::rc::Rc<dyn Fn(PluginIntent, &mut App)>;
+pub type PluginIntents = std::rc::Rc<dyn Fn(PluginIntent, &mut App)>;
 
 /// Why the visit to a file may have ended.
 #[derive(Clone, Copy)]
@@ -225,15 +225,18 @@ struct ShownComparison {
 
 /// How much a comparison changed: its files and its lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ChangeTotals {
-    pub(crate) files: usize,
-    pub(crate) added: usize,
-    pub(crate) removed: usize,
+pub struct ChangeTotals {
+    /// How many files changed.
+    pub files: usize,
+    /// How many lines were added.
+    pub added: usize,
+    /// How many lines were removed.
+    pub removed: usize,
 }
 
 impl ChangeTotals {
     /// The totals as a sentence, for the bar's accessible name.
-    pub(crate) fn sentence(self) -> String {
+    pub fn sentence(self) -> String {
         let plural = |count: usize, one: &str, many: &str| {
             format!("{count} {}", if count == 1 { one } else { many })
         };
@@ -268,7 +271,7 @@ pub struct DetailPosition {
 impl DetailPosition {
     /// A position saved by an earlier run: the file by identity and by the path
     /// it showed, and the ordinal of the change in it.
-    pub(crate) fn restored(file: Option<FileId>, path: Option<String>, change: usize) -> Self {
+    pub fn restored(file: Option<FileId>, path: Option<String>, change: usize) -> Self {
         Self {
             file,
             path,
@@ -278,17 +281,17 @@ impl DetailPosition {
     }
 
     /// The file's stable identity, when a file is selected.
-    pub(crate) fn file(&self) -> Option<&FileId> {
+    pub fn file(&self) -> Option<&FileId> {
         self.file.as_ref()
     }
 
     /// The path the selected file displays.
-    pub(crate) fn path(&self) -> Option<&str> {
+    pub fn path(&self) -> Option<&str> {
         self.path.as_deref()
     }
 
     /// The ordinal of the current change within the file.
-    pub(crate) fn change(&self) -> usize {
+    pub fn change(&self) -> usize {
         self.change
     }
 
@@ -514,11 +517,11 @@ pub struct ReviewDetail {
 /// How the reviewer reads a diff: every file in one scroll or one file at a
 /// time, unified or split.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReadingChoices {
+pub struct ReadingChoices {
     /// One file at a time instead of every file in one scroll.
-    pub(crate) single_file: bool,
+    pub single_file: bool,
     /// Side by side instead of unified.
-    pub(crate) split: bool,
+    pub split: bool,
 }
 
 /// Which way a change step left its file.
@@ -541,7 +544,7 @@ impl ReviewDetail {
     /// plugin tools exist and what is known of files not read yet, and
     /// `plugin_intents` applies what the region asks about the comparison on
     /// screen.
-    pub(crate) fn new(
+    pub fn new(
         tools: Arc<ComparisonTools>,
         plugin_intents: PluginIntents,
         cx: &mut Context<Self>,
@@ -629,22 +632,22 @@ impl ReviewDetail {
     ///
     /// The window asks this so a failure or a wait is stated where the
     /// comparison would be, instead of hiding behind the region's empty state.
-    pub(crate) fn has_status(&self) -> bool {
+    pub fn has_status(&self) -> bool {
         self.pending.is_some() || self.error.is_some()
     }
 
     /// Whether a comparison is being prepared and none is shown yet.
-    pub(crate) fn is_pending(&self) -> bool {
+    pub fn is_pending(&self) -> bool {
         self.pending.is_some()
     }
 
     /// Whether the selected comparison could not be prepared.
-    pub(crate) fn has_failed(&self) -> bool {
+    pub fn has_failed(&self) -> bool {
         self.error.is_some()
     }
 
     /// Show the findings of the open draft, or none when no draft is open.
-    pub(crate) fn set_findings(&mut self, findings: Option<Vec<Finding>>, cx: &mut Context<Self>) {
+    pub fn set_findings(&mut self, findings: Option<Vec<Finding>>, cx: &mut Context<Self>) {
         if self.findings != findings {
             self.findings = findings;
             cx.notify();
@@ -652,7 +655,7 @@ impl ReviewDetail {
     }
 
     /// Show the composer that is open, or none.
-    pub(crate) fn set_composer(&mut self, composer: Option<ComposerView>, cx: &mut Context<Self>) {
+    pub fn set_composer(&mut self, composer: Option<ComposerView>, cx: &mut Context<Self>) {
         // A composer that is the same one, drawn again, keeps what is known of
         // where the keyboard is.
         let same = self
@@ -668,7 +671,7 @@ impl ReviewDetail {
     }
 
     /// Show which places hold words that are not a finding yet.
-    pub(crate) fn set_waiting(&mut self, waiting: Vec<ComposerPlace>, cx: &mut Context<Self>) {
+    pub fn set_waiting(&mut self, waiting: Vec<ComposerPlace>, cx: &mut Context<Self>) {
         if self.waiting != waiting {
             self.waiting = waiting;
             cx.notify();
@@ -676,16 +679,15 @@ impl ReviewDetail {
     }
 
     /// Say what the last finding command said, in the bar above the diff.
-    pub(crate) fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+    pub fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
         if self.notice != notice {
             self.notice = notice;
             cx.notify();
         }
     }
 
-    /// Show what the history says about each finding.
     /// Offer these plugin actions on every finding's card.
-    pub(crate) fn set_finding_actions(
+    pub fn set_finding_actions(
         &mut self,
         offers: Vec<finding_card::ActionOffer>,
         cx: &mut Context<Self>,
@@ -696,7 +698,8 @@ impl ReviewDetail {
         }
     }
 
-    pub(crate) fn set_stands(&mut self, stands: finding_card::Stands, cx: &mut Context<Self>) {
+    /// Show what the history says about each finding.
+    pub fn set_stands(&mut self, stands: finding_card::Stands, cx: &mut Context<Self>) {
         if self.stands != stands {
             self.stands = stands;
             cx.notify();
@@ -705,7 +708,7 @@ impl ReviewDetail {
 
     /// Show the GitHub threads of the review, or none where it has no thread
     /// discussion.
-    pub(crate) fn set_threads(
+    pub fn set_threads(
         &mut self,
         threads: Option<Vec<ShownThread>>,
         provider: String,
@@ -719,12 +722,12 @@ impl ReviewDetail {
     }
 
     /// The title of the provider the shown threads come from.
-    pub(crate) fn thread_provider(&self) -> &str {
+    pub fn thread_provider(&self) -> &str {
         &self.thread_provider
     }
 
     /// How many forge threads are shown on the file at `path`, for its row.
-    pub(crate) fn thread_count(&self, path: &str) -> usize {
+    pub fn thread_count(&self, path: &str) -> usize {
         self.threads.as_deref().map_or(0, |threads| {
             threads
                 .iter()
@@ -755,7 +758,7 @@ impl ReviewDetail {
     }
 
     /// Show the reviewer's coverage, or none where there is no review to cover.
-    pub(crate) fn set_coverage(&mut self, coverage: Option<CoverageView>, cx: &mut Context<Self>) {
+    pub fn set_coverage(&mut self, coverage: Option<CoverageView>, cx: &mut Context<Self>) {
         let restoring = self.restoring;
         if self.coverage != coverage {
             // What was seen under another mode is not evidence for this one:
@@ -884,7 +887,7 @@ impl ReviewDetail {
     /// what was seen of its end; a visit to a file whose change differs, or that
     /// `next` no longer has, ends here, because the end that was painted was the
     /// end of a different change.
-    pub(crate) fn carry_visit_into(&mut self, next: &Comparison) {
+    pub fn carry_visit_into(&mut self, next: &Comparison) {
         // The same goes for the ends a continuous scroll has seen.
         self.ends_carried = std::mem::take(&mut self.ends_seen)
             .into_iter()
@@ -908,7 +911,7 @@ impl ReviewDetail {
 
     /// The reviewer unmarked the selected file: leaving it does not mark it
     /// again, and what was seen of its end is not counted again this visit.
-    pub(crate) fn note_unmarked(&mut self, cx: &mut Context<Self>) {
+    pub fn note_unmarked(&mut self, cx: &mut Context<Self>) {
         self.visit = self.visit_of_selected(false, true);
         if let Some(file) = self.selected_file_id() {
             self.not_remarked.insert(file);
@@ -971,25 +974,25 @@ impl ReviewDetail {
     }
 
     /// One file's coverage state, for its row; `None` while coverage is off.
-    pub(crate) fn file_mark(&self, file: &FileId) -> Option<&FileMark> {
+    pub fn file_mark(&self, file: &FileId) -> Option<&FileMark> {
         self.coverage.as_ref()?.marks.get(file)
     }
 
     /// The total over the files, while coverage is shown.
-    pub(crate) fn coverage_progress(&self) -> Option<&proofread_ui_reader::coverage::Progress> {
+    pub fn coverage_progress(&self) -> Option<&crate::coverage::Progress> {
         let view = self.coverage.as_ref().filter(|view| view.mode.is_shown())?;
         view.progress.as_ref()
     }
 
     /// The sent and not-yet-sent findings of one file, for its row.
-    pub(crate) fn finding_ids_in_file(&self, file: &FileId) -> Vec<proofread_review::FindingId> {
+    pub fn finding_ids_in_file(&self, file: &FileId) -> Vec<proofread_review::FindingId> {
         self.findings
             .as_deref()
             .map_or_else(Vec::new, |findings| per_file::ids_in_file(findings, file))
     }
 
     /// Mark the files whose change differs from before the last update.
-    pub(crate) fn set_updated_paths(
+    pub fn set_updated_paths(
         &mut self,
         paths: std::collections::BTreeSet<String>,
         cx: &mut Context<Self>,
@@ -1001,24 +1004,24 @@ impl ReviewDetail {
     }
 
     /// Whether the file at `path` changed in the update just made.
-    pub(crate) fn changed_in_update(&self, path: &str) -> bool {
+    pub fn changed_in_update(&self, path: &str) -> bool {
         self.updated_paths.contains(path)
     }
 
     /// How many private findings are about one file, for its row.
-    pub(crate) fn finding_count(&self, file: &FileId) -> usize {
+    pub fn finding_count(&self, file: &FileId) -> usize {
         self.findings
             .as_deref()
             .map_or(0, |findings| per_file::count_in_file(findings, file))
     }
 
     /// The comparison on screen.
-    pub(crate) fn comparison(&self) -> Option<&Comparison> {
+    pub fn comparison(&self) -> Option<&Comparison> {
         self.comparison.as_ref()
     }
 
     /// The identity of the selected file.
-    pub(crate) fn selected_file_id(&self) -> Option<FileId> {
+    pub fn selected_file_id(&self) -> Option<FileId> {
         self.selected().map(|file| file.file.clone())
     }
 
@@ -1028,7 +1031,7 @@ impl ReviewDetail {
     }
 
     /// The file whose diff displays `path`.
-    pub(crate) fn file_at_path(&self, path: &str) -> Option<FileId> {
+    pub fn file_at_path(&self, path: &str) -> Option<FileId> {
         self.shown
             .as_ref()?
             .files
@@ -1042,14 +1045,14 @@ impl ReviewDetail {
     /// has no text diff, and no comparison-wide band repeats that above the
     /// selected file's diff. Takes effect on the next frame; it is the
     /// workspace's own observation, so it does not ask for one.
-    pub(crate) fn set_files_listed(&mut self, listed: bool) {
+    pub fn set_files_listed(&mut self, listed: bool) {
         self.files_listed = listed;
     }
 
     /// Say whether the files on screen are a commit's. A commit is read like a
     /// review (one scroll or one file at a time, the position following the
     /// scroll) but has no list, no coverage and no findings.
-    pub(crate) fn set_history(&mut self, history: bool) {
+    pub fn set_history(&mut self, history: bool) {
         self.history = history;
     }
 
@@ -1060,17 +1063,13 @@ impl ReviewDetail {
     }
 
     /// How the reviewer reads: the choices the workspace remembers.
-    pub(crate) fn reading_choices(&self) -> ReadingChoices {
+    pub fn reading_choices(&self) -> ReadingChoices {
         self.choices
     }
 
     /// Restore the reviewer's remembered choices. It is not a change they made,
     /// so nothing is announced.
-    pub(crate) fn restore_reading_choices(
-        &mut self,
-        choices: ReadingChoices,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn restore_reading_choices(&mut self, choices: ReadingChoices, cx: &mut Context<Self>) {
         if self.choices != choices {
             self.choices = choices;
             cx.notify();
@@ -1079,13 +1078,13 @@ impl ReviewDetail {
 
     /// Say whether the main area is wide enough for a split diff. A window too
     /// narrow shows unified and leaves the reviewer's choice as it was.
-    pub(crate) fn set_room_for_split(&mut self, room: bool) {
+    pub fn set_room_for_split(&mut self, room: bool) {
         self.room_for_split = room;
     }
 
     /// Say what the bar holds while the window has no list column, or `None`
     /// while it has one.
-    pub(crate) fn set_narrow(&mut self, narrow: Option<NarrowBar>) {
+    pub fn set_narrow(&mut self, narrow: Option<NarrowBar>) {
         self.narrow = narrow;
     }
 
@@ -1096,7 +1095,7 @@ impl ReviewDetail {
 
     /// Switch between every file in one scroll and one file at a time, and stay
     /// on the same file and change.
-    pub(crate) fn switch_files_view(&mut self, cx: &mut Context<Self>) {
+    pub fn switch_files_view(&mut self, cx: &mut Context<Self>) {
         if !self.follows_scroll() {
             return;
         }
@@ -1106,14 +1105,14 @@ impl ReviewDetail {
     }
 
     /// Switch between unified and split, and stay on the same file and change.
-    pub(crate) fn switch_diff_layout(&mut self, cx: &mut Context<Self>) {
+    pub fn switch_diff_layout(&mut self, cx: &mut Context<Self>) {
         self.choices.split = !self.choices.split;
         cx.emit(DetailEvent::ReadingChoicesChanged);
         self.reveal_selected(cx);
     }
 
     /// Put the keyboard in the diff itself, where lines are selected.
-    pub(crate) fn focus_diff(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_diff(&self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.diff.read(cx).focus_handle(cx);
         handle.focus(window, cx);
     }
@@ -1124,7 +1123,7 @@ impl ReviewDetail {
     /// This is how a keyboard-only reviewer reaches a line: `p` and `n` choose
     /// the change, this command selects its first line, and the diff's own keys
     /// move the selection. A file with no changed text line has none to select.
-    pub(crate) fn select_current_line(
+    pub fn select_current_line(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1155,7 +1154,7 @@ impl ReviewDetail {
     /// A selection is one line or a run of them. A finding is anchored to the
     /// last line of the run: the diff reports a run as its first and last
     /// lines, and the last is where a selection grown downwards ends.
-    pub(crate) fn selected_line(&self, cx: &App) -> Option<LinePick> {
+    pub fn selected_line(&self, cx: &App) -> Option<LinePick> {
         // The diff clears its selection when the files it holds change, and the
         // detail clears it when the reviewer moves to another file by a command,
         // so what it reports is a selection still on show.
@@ -1183,7 +1182,7 @@ impl ReviewDetail {
     ///
     /// Returns whether the finding is somewhere on screen: a finding whose file
     /// left the review is nowhere.
-    pub(crate) fn reveal_finding(&mut self, finding: &Finding, cx: &mut Context<Self>) -> bool {
+    pub fn reveal_finding(&mut self, finding: &Finding, cx: &mut Context<Self>) -> bool {
         let Some(file) = finding.shown_file() else {
             // A comparison finding is in the strip, which holds it in view; a
             // finding whose file left the review is nowhere on screen.
@@ -1277,7 +1276,7 @@ impl ReviewDetail {
     /// A landing intent belongs to one selection. The first comparison started
     /// after the intent claims it; a second start finds it already claimed and
     /// discards it, because it was chosen for the selection that was abandoned.
-    pub(crate) fn begin_comparison(&mut self, comparison: &ComparisonId, cx: &mut Context<Self>) {
+    pub fn begin_comparison(&mut self, comparison: &ComparisonId, cx: &mut Context<Self>) {
         claim_landing(&mut self.landing);
         self.reset(Leaving::Replaced(comparison), cx);
         self.pending = Some(comparison.clone());
@@ -1290,7 +1289,7 @@ impl ReviewDetail {
     /// The caller has already checked that this result belongs to the
     /// comparison the workspace currently shows; the detail still takes
     /// ownership of the comparison from the boundary inwards.
-    pub(crate) fn show_prepared(
+    pub fn show_prepared(
         &mut self,
         comparison: &Comparison,
         presentation: ComparisonPresentation,
@@ -1319,7 +1318,7 @@ impl ReviewDetail {
     }
 
     /// Report that the selected comparison could not be prepared.
-    pub(crate) fn show_problem(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+    pub fn show_problem(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.pending = None;
         self.reset(Leaving::Failed, cx);
         (self.plugin_intents)(PluginIntent::ComparisonCleared, cx);
@@ -1577,7 +1576,7 @@ impl ReviewDetail {
 
     /// The changed files of the displayed comparison, in order, each with the
     /// kind of change it is.
-    pub(crate) fn file_entries(&self) -> &[FileEntry] {
+    pub fn file_entries(&self) -> &[FileEntry] {
         self.shown
             .as_ref()
             .map_or(&[], |shown| shown.entries.as_slice())
@@ -1591,7 +1590,7 @@ impl ReviewDetail {
     /// only from the ordinary rule) and its path is returned so the move can be
     /// said. Nothing else changes: the draft, coverage and findings do not
     /// depend on what is listed.
-    pub(crate) fn set_listed_files(
+    pub fn set_listed_files(
         &mut self,
         listed: Option<(ComparisonId, std::collections::BTreeSet<FileId>)>,
         cx: &mut Context<Self>,
@@ -1612,20 +1611,20 @@ impl ReviewDetail {
     }
 
     /// Whether the file filter lists the file: true while none is applied.
-    pub(crate) fn lists_file(&self, file: &FileId) -> bool {
+    pub fn lists_file(&self, file: &FileId) -> bool {
         self.listed
             .as_ref()
             .is_none_or(|(_, keep)| keep.contains(file))
     }
 
     /// The position of the selected file among [`Self::file_entries`].
-    pub(crate) fn selected_file_index(&self) -> Option<usize> {
+    pub fn selected_file_index(&self) -> Option<usize> {
         self.shown.as_ref().map(|_| self.scroll.file())
     }
 
     /// The display path of the file the region currently selects.
     /// What the shown comparison changed, or `None` when none is shown.
-    pub(crate) fn change_totals(&self) -> Option<ChangeTotals> {
+    pub fn change_totals(&self) -> Option<ChangeTotals> {
         let shown = self.shown.as_ref()?;
         let (added, removed) = shown
             .files
@@ -1644,6 +1643,7 @@ impl ReviewDetail {
         })
     }
 
+    /// The path of the file the reading position is at.
     pub fn selected_file_path(&self) -> Option<String> {
         self.selected().map(|file| file.path.clone())
     }
@@ -2132,7 +2132,7 @@ impl ReviewDetail {
     ) -> impl IntoElement {
         let option = |(id, label): (&'static str, &'static str), second: bool| {
             let choose = choose.clone();
-            proofread_ui_reader::chosen::chosen(
+            crate::chosen::chosen(
                 Button::new(id).xsmall().label(label),
                 spec.second_chosen == second,
                 theme,
@@ -3378,7 +3378,7 @@ impl ReviewDetail {
 
     /// Make the file at `path` the one the coverage keys act on, without moving
     /// the scroll: a header's own control was used.
-    pub(crate) fn choose_for_command(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub fn choose_for_command(&mut self, path: &str, cx: &mut Context<Self>) {
         let Some(index) = self.scroll.index_of(path) else {
             return;
         };
@@ -3413,7 +3413,7 @@ impl ReviewDetail {
     /// The files whose content is read when it comes near the view: the one the
     /// reviewer is at, and, in a continuous scroll, the files painted and the
     /// one after them.
-    pub(crate) fn files_near_the_view(&self) -> Vec<FileId> {
+    pub fn files_near_the_view(&self) -> Vec<FileId> {
         let mut files: Vec<FileId> = self.selected_file_id().into_iter().collect();
         for file in &self.near_view {
             if !files.contains(file) {

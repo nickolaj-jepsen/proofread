@@ -4,7 +4,7 @@
 //! One reader serves a local branch comparison and a pull request: the list is
 //! built from whatever comparison the detail region shows, so no source has a
 //! layout of its own. Everything here is workspace composition; the retained
-//! selection belongs to [`ReviewDetail`](crate::detail::ReviewDetail).
+//! selection belongs to [`ReviewDetail`](proofread_ui_reader::detail::ReviewDetail).
 
 use gpui_kit::{Rems, rems};
 use proofread_review::FileId;

@@ -23,10 +23,10 @@ use proofread_review::{ReviewId, ReviewKey, ReviewSourceId};
 use proofread_review_id::branch_draft_key;
 
 use super::*;
-use crate::detail::DetailPosition;
 use crate::revisions::Applied;
 use crate::scope::ReviewScope;
 use proofread_review_index::KnownReview;
+use proofread_ui_reader::detail::DetailPosition;
 use proofread_workspace_store::{
     SavedBranch, SavedPlace, SavedPullRequest, SavedReview, SavedRevision, SavedSubject,
     SavedUpdate,

@@ -18,9 +18,9 @@ use proofread_git::{BranchRequest, TipMove};
 use proofread_review::{BranchComparison, ComparisonContext, PinnedRevision};
 
 use super::*;
-use crate::detail::DetailPosition;
 use crate::local_git::LocalGitEvent;
 use crate::revisions::{Applied, Behind, Move, MoveKind, Origin, Progress, plan_update};
+use proofread_ui_reader::detail::DetailPosition;
 use proofread_ui_reader::presentation::ComparisonPresentation;
 
 /// How often the workspace looks at the branches of the review on screen.

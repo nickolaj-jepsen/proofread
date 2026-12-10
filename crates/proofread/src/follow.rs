@@ -32,8 +32,8 @@ use proofread_git::{
 use proofread_review::ComparisonId;
 
 use crate::Proofread;
-use crate::detail::DetailPosition;
 use crate::identity;
+use proofread_ui_reader::detail::DetailPosition;
 use proofread_ui_repositories::history::{self, SelectHandler};
 
 /// The history pane's title while a file's history is in scope.

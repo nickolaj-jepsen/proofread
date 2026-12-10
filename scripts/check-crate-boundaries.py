@@ -74,20 +74,22 @@ Registered packages:
   publishing and running a plugin's action stay with the window. The reader
   may draw cards, never the reverse. It must draw with `proofread-review`'s
   findings, `proofread-keys`' key caps and `proofread-theme`.
-* `proofread-ui-reader` - the diff the reviewer reads: a comparison prepared
-  for display, its patch lines and the diff's reading position and scroll (the
-  `READER_RULE`): the UI rule, and not the forge protocol, the local Git
-  adapter, the built-in text diff or the sample review either. It prepares a
-  comparison through the tools the window hands it, so the tools a build
-  registers and where a comparison comes from stay with the window. It must
-  read `proofread-comparison`'s comparisons and sides, never the review model
-  (`proofread-review`), and draw with `proofread-theme`. It holds the coverage
+* `proofread-ui-reader` - the review reader: the detail pane's entity
+  (`ReviewDetail`), with the diff, the changed-file list, the coverage marks and
+  the composer it draws (the `READER_RULE`): the UI rule, and not the forge
+  protocol, the local Git adapter, the built-in text diff or the sample review
+  either. The window creates the entity, pushes it inputs and applies the
+  intents it reports. It prepares a comparison through the tools the window
+  hands it, so the tools a build registers and where a comparison comes from
+  stay with the window. It must read `proofread-comparison`'s comparisons and
+  sides and draw with `proofread-theme`. It holds the review model's findings
+  and names them in what it asks for, and draws finding cards through
+  `proofread-ui-findings` and thread cards through `proofread-ui-discussion`, so
+  it must link `proofread-review` and both card crates. It holds the coverage
   marks, the total and the view the file list and the header draw, so it links
   `proofread-coverage` (the mark's `Difference`, the mode and the per-source
-  counts are that crate's own types), `proofread-review-id` (the `ReviewKey` the
-  view names) and `proofread-ui-discussion` (the thread count a row's name
-  says); none of them reaches the review model. It also draws the composer
-  (the editor a finding is written in), with `proofread-keys`' key caps.
+  counts are that crate's own types) and `proofread-review-id` (the `ReviewKey`
+  the view names). It draws key caps with `proofread-keys`.
 * `proofread-ui-repositories` - the history pane (the `UI_GIT_RULE`): the UI
   rule, except that it draws the local Git adapter's own records
   (`HistoryEntry`, `CommitRef`, `RefKind`) rather than a copy of them, so it
@@ -205,12 +207,15 @@ DISCUSSION_RULE = {
     ),
 }
 
-# The diff reader prepares the comparison it is handed through the tools it is
-# handed: the UI rule, and not the forge protocol, the local Git adapter, the
-# built-in tool or the sample, so which tools exist and where a comparison
-# comes from stay the window's to choose. It may link `proofread-coverage`
-# (the coverage marks it draws are made of that crate's types), so that crate
-# is not forbidden here.
+# The reader is the detail pane's entity: it prepares the comparison it is
+# handed through the tools it is handed, and draws the findings, threads and
+# composer placed in it. The UI rule, and not the forge protocol, the local Git
+# adapter, the built-in tool or the sample, so which tools exist and where a
+# comparison comes from stay the window's to choose. It holds the review
+# model's findings, names a finding and a composer's place in what it asks for,
+# and draws finding cards through `proofread-ui-findings`, whose own rule
+# requires the review model, so `proofread-review` is not forbidden here; nor
+# is `proofread-coverage`, whose types the coverage marks it draws are made of.
 READER_RULE = {
     "forbidden": UI_RULE["forbidden"]
     | {
@@ -218,9 +223,18 @@ READER_RULE = {
         "proofread-git",
         "proofread-text-diff",
         "proofread-sample",
-        "proofread-review",
     },
-    "required": frozenset({"proofread-comparison", "proofread-theme"}),
+    "required": frozenset(
+        {
+            "proofread-comparison",
+            "proofread-coverage",
+            "proofread-keys",
+            "proofread-review",
+            "proofread-theme",
+            "proofread-ui-discussion",
+            "proofread-ui-findings",
+        }
+    ),
 }
 
 # A finding's card draws the review model's findings and the stands and offers
@@ -836,7 +850,6 @@ def self_test() -> list[str]:
         "proofread-git",
         "proofread-text-diff",
         "proofread-sample",
-        "proofread-review",
     ):
         forbidden("proofread-ui-reader", READER_RULE, name)
     for name in ("proofread-forge-protocol", "proofread-git", "proofread-ui-reader"):

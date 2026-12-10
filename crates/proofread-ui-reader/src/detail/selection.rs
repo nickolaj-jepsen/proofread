@@ -2,13 +2,13 @@
 //!
 //! The diff component can only extend its own selection one way and cannot step
 //! onto a removed line or into the next file, so Proofread steps through its own
-//! list of a file's lines ([`proofread_ui_reader::lines`]) and hands the diff the line it
+//! list of a file's lines ([`crate::lines`]) and hands the diff the line it
 //! chose. The view scrolls only when the chosen line is not on screen: the line
 //! carries a marker that reports whether it was painted, and the step that left
 //! it off screen brings it to the top.
 
 use super::*;
-use proofread_ui_reader::lines::{self, Spot};
+use crate::lines::{self, Spot};
 
 /// The identity of the marker on the end of the selection.
 pub(super) const CURSOR: &str = "proofread-cursor";
@@ -20,7 +20,7 @@ impl ReviewDetail {
     /// With nothing selected the first line of the current change is selected.
     /// A step past a file's last line enters the next file with a line to
     /// select; extending stops at the end of the file it started in.
-    pub(crate) fn move_selected_line(
+    pub fn move_selected_line(
         &mut self,
         delta: isize,
         extend: bool,
@@ -191,7 +191,7 @@ impl ReviewDetail {
     /// Put the place a composer is about to open at where the reviewer can see
     /// it. A file that is shown as its header (it is Reviewed) is opened for
     /// it, and keeps its mark.
-    pub(crate) fn make_room_for(&mut self, site: &Site, cx: &mut Context<Self>) {
+    pub fn make_room_for(&mut self, site: &Site, cx: &mut Context<Self>) {
         match site {
             Site::Line(pick) => {
                 self.scroll.collapse(&pick.path, false, cx);
@@ -235,7 +235,7 @@ impl ReviewDetail {
     }
 
     /// The keyboard was just put in the composer, which may not be drawn yet.
-    pub(crate) fn expect_keyboard_in_composer(&mut self) {
+    pub fn expect_keyboard_in_composer(&mut self) {
         self.composer_drawn.held = true;
     }
 }

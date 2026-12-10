@@ -11,7 +11,7 @@ use super::*;
 
 /// What a view the bar cannot open itself is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NarrowAsk {
+pub enum NarrowAsk {
     /// The Findings list, over the diff.
     Findings,
     /// The Threads list, over the diff.
@@ -26,22 +26,22 @@ pub(crate) enum NarrowAsk {
 
 /// What the workspace gives the bar of a window with no list column.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct NarrowBar {
+pub struct NarrowBar {
     /// How many findings the draft holds.
-    pub(crate) findings: usize,
+    pub findings: usize,
     /// How many threads the forge has on the review, once they are known.
-    pub(crate) threads: Option<usize>,
+    pub threads: Option<usize>,
     /// The file filter's control as the list's header words it ("Show: all"),
     /// while a plugin offers filters or one is on.
-    pub(crate) filter: Option<String>,
+    pub filter: Option<String>,
     /// The Plugin runs entry's name, with what the runs are doing.
-    pub(crate) plugin_runs: String,
+    pub plugin_runs: String,
     /// The follow-a-file control the wide bar has: its name, and why it is
     /// unavailable when it is.
-    pub(crate) follow: (String, Option<String>),
+    pub follow: (String, Option<String>),
     /// The review's own facts, whole: the branches and revisions it is pinned
     /// to, which the header's second row may cut short.
-    pub(crate) details: Vec<String>,
+    pub details: Vec<String>,
 }
 
 /// The name of the file at the end of a path.

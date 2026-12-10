@@ -41,7 +41,6 @@ use proofread_review_discussion::{
 };
 
 use super::*;
-use crate::detail::DetailEvent;
 use crate::replies::Replies;
 use crate::scope::ReviewScope;
 use proofread_clock::Clock;
@@ -50,6 +49,7 @@ use proofread_ui_discussion::discussion::{
     self, ReplyOutcome, ReplySettle, ShownThread, UnconfirmedReply, first_words,
 };
 use proofread_ui_discussion::thread_card::{self, Card, Confirmation, ReplyStage, ReplyView};
+use proofread_ui_reader::detail::DetailEvent;
 
 /// What the workspace holds about the discussion of the review on screen.
 #[derive(Default)]
@@ -1099,7 +1099,7 @@ impl Proofread {
                             .text_color(theme.foreground)
                             .child("Outdated · no place in this review as pinned"),
                     );
-                    let handlers = crate::detail::threads::handlers(&self.detail);
+                    let handlers = proofread_ui_reader::detail::threads::handlers(&self.detail);
                     let now = Clock::now(cx);
                     for shown in outdated {
                         let replying = self

@@ -48,7 +48,6 @@ use proofread_sample::{SampleCommit, SampleReview};
 use crate::branch::{self, BranchReview};
 use crate::close_guard::CloseGuard;
 use crate::coverage::{Coverage, CoverageStore};
-use crate::detail::{ChangeTotals, DetailPosition, ReadingChoices, ReviewDetail};
 use crate::findings::Findings;
 use crate::follow::{self, FollowOrigin, FollowScope};
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
@@ -58,6 +57,7 @@ use crate::review_source::{self, ActiveSource};
 use crate::state::StateStore;
 use crate::tools;
 use proofread_repository_session::KnownRepository;
+use proofread_ui_reader::detail::{ChangeTotals, DetailPosition, ReadingChoices, ReviewDetail};
 use proofread_ui_reader::files;
 use proofread_ui_repositories::history;
 use proofread_ui_repositories::history::ReviewSection;
@@ -4642,14 +4642,15 @@ impl Proofread {
     /// The bar's control to follow the selected file through history, or to
     /// return from following it: offered where the commit's file can be
     /// followed, and while it is.
-    fn follow_control(&self, cx: &App) -> Option<crate::detail::FollowControl> {
+    fn follow_control(&self, cx: &App) -> Option<proofread_ui_reader::detail::FollowControl> {
         let following = self.follow.is_some();
         let can_follow = !following
             && self.review.branch.is_none()
             && self.active == Some(ActiveSource::Local)
             && self.detail.read(cx).has_comparison()
             && self.detail.read(cx).selected_file_path().is_some();
-        (following || can_follow).then_some(crate::detail::FollowControl { following })
+        (following || can_follow)
+            .then_some(proofread_ui_reader::detail::FollowControl { following })
     }
 
     fn render_detail_pane(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

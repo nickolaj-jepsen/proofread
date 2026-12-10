@@ -6,11 +6,11 @@ use super::*;
 
 /// A comparison tool a loaded plugin offers, as the chooser names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ToolChoice {
+pub struct ToolChoice {
     /// The contribution's stable identity within its plugin.
-    pub(crate) id: String,
+    pub id: String,
     /// The title the chooser shows.
-    pub(crate) title: String,
+    pub title: String,
 }
 
 /// The tools the chooser offers beside the built-in text tool, and the one
@@ -25,15 +25,15 @@ pub(super) struct ToolChoices {
 
 /// The follow-a-file control as the workspace offers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FollowControl {
+pub struct FollowControl {
     /// Whether the file's history is open now, so the control leaves it.
-    pub(crate) following: bool,
+    pub following: bool,
 }
 
 impl ReviewDetail {
     /// Say which comparison tools loaded plugins offer, and which one is
     /// selected: a plugin tool's id, or `None` for the built-in text tool.
-    pub(crate) fn set_tool_choices(
+    pub fn set_tool_choices(
         &mut self,
         tools: Vec<ToolChoice>,
         selected: Option<String>,
@@ -48,7 +48,7 @@ impl ReviewDetail {
 
     /// Say what is known of files whose content is not shown yet: why one could
     /// not be read, or that it is being read now.
-    pub(crate) fn set_file_notes(&mut self, notes: FileNotes, cx: &mut Context<Self>) {
+    pub fn set_file_notes(&mut self, notes: FileNotes, cx: &mut Context<Self>) {
         if self.file_notes != notes {
             self.file_notes = notes;
             cx.notify();
@@ -56,13 +56,13 @@ impl ReviewDetail {
     }
 
     /// What the bar offers for following the selected file, as last set.
-    pub(crate) fn follow(&self) -> Option<FollowControl> {
+    pub fn follow(&self) -> Option<FollowControl> {
         self.follow
     }
 
     /// Say whether the bar offers to follow the selected file, or to return from
     /// following it.
-    pub(crate) fn set_follow(&mut self, follow: Option<FollowControl>, cx: &mut Context<Self>) {
+    pub fn set_follow(&mut self, follow: Option<FollowControl>, cx: &mut Context<Self>) {
         if self.follow != follow {
             self.follow = follow;
             cx.notify();
@@ -121,7 +121,7 @@ impl ReviewDetail {
         let mut group =
             gpui_kit::component::button::ButtonGroup::new("proofread-comparison-tools").compact();
         group = group.child(
-            proofread_ui_reader::chosen::chosen(
+            crate::chosen::chosen(
                 Button::new("proofread-comparison-tool-text")
                     .xsmall()
                     .label("Text")
@@ -134,7 +134,7 @@ impl ReviewDetail {
         for tool in tools {
             let id = &tool.id;
             group = group.child(
-                proofread_ui_reader::chosen::chosen(
+                crate::chosen::chosen(
                     Button::new(format!("proofread-comparison-tool/{id}"))
                         .xsmall()
                         .label(tool.title.clone())

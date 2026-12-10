@@ -1,6 +1,6 @@
 [package]
 name = "proofread-ui-reader"
-description = "Proofread's diff reader: a comparison prepared for display, its patch lines and the diff's reading position and scroll."
+description = "Proofread's review reader: the detail pane's entity, with the diff, the changed-file list, the coverage marks and the composer it draws."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,12 +9,16 @@ license.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
+proofread-clock = { path = "../proofread-clock" }
 proofread-comparison = { path = "../proofread-comparison" }
 proofread-coverage = { path = "../proofread-coverage" }
 proofread-keys = { path = "../proofread-keys" }
+proofread-review = { path = "../proofread-review" }
+proofread-review-discussion = { path = "../proofread-review-discussion" }
 proofread-review-id = { path = "../proofread-review-id" }
 proofread-theme = { path = "../proofread-theme" }
 proofread-ui-discussion = { path = "../proofread-ui-discussion" }
+proofread-ui-findings = { path = "../proofread-ui-findings" }
 
 [dev-dependencies]
 proofread-sample = { path = "../proofread-sample" }
