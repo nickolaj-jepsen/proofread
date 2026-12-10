@@ -93,6 +93,8 @@
           common
           // {
             cargoArtifacts = craneLib.buildDepsOnly common;
+            # Only the app: the workspace also has development binaries (the stand-in GitHub).
+            cargoExtraArgs = "--locked -p proofread-app";
             nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeWrapper ];
 
             # Wayland and Vulkan are opened by soname at runtime. The bundled

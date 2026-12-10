@@ -7,7 +7,10 @@
 //! credential), and records every request it received so a test can assert
 //! what actually crossed the wire.
 //!
-//! Development only: `proofread`'s integration tests use this library.
+//! Development only: `proofread`'s integration tests use this library, and the
+//! `proofread-github-standin` binary serves [`scenario`] for a session.
+
+pub mod scenario;
 
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
@@ -258,7 +261,13 @@ struct Inner {
     waiting_failure: Option<u16>,
     /// How long a repository's search takes to answer.
     waiting_delays: BTreeMap<(String, String), Duration>,
+    /// Told of every request as it is answered.
+    report: Option<Report>,
 }
+
+/// What [`GitHub::reporting`] is told: each request, and the status it was
+/// answered with (`None` when the endpoint hung up without answering).
+type Report = Box<dyn Fn(&Received, Option<u16>) + Send>;
 
 /// The running endpoint. Dropping it stops the server.
 pub struct GitHub {
@@ -274,6 +283,14 @@ impl GitHub {
 
     /// Serve on a specific address, such as one a test saw refuse connections.
     pub fn serving_at(address: &str, pulls: impl IntoIterator<Item = PullRequest>) -> Self {
+        Self::try_serving_at(address, pulls).expect("bind the local endpoint")
+    }
+
+    /// Serve on a specific address, or say why it cannot be bound.
+    pub fn try_serving_at(
+        address: &str,
+        pulls: impl IntoIterator<Item = PullRequest>,
+    ) -> std::io::Result<Self> {
         let pulls = pulls
             .into_iter()
             .map(|pr| ((pr.owner.to_owned(), pr.repo.to_owned(), pr.number), pr))
@@ -303,12 +320,11 @@ impl GitHub {
             waiting: BTreeMap::new(),
             waiting_failure: None,
             waiting_delays: BTreeMap::new(),
+            report: None,
         }));
-        let listener = TcpListener::bind(address).expect("bind the local endpoint");
-        let address = listener.local_addr().expect("endpoint address");
-        listener
-            .set_nonblocking(true)
-            .expect("non-blocking endpoint");
+        let listener = TcpListener::bind(address)?;
+        let address = listener.local_addr()?;
+        listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         {
             let inner = inner.clone();
@@ -325,11 +341,11 @@ impl GitHub {
                 }
             });
         }
-        Self {
+        Ok(Self {
             address,
             inner,
             stop,
-        }
+        })
     }
 
     /// Make the pull requests private: only this bearer token unlocks them.
@@ -339,6 +355,13 @@ impl GitHub {
             inner.required_token = Some(token.to_owned());
             inner.hidden = hidden;
         }
+        self
+    }
+
+    /// Tell `report` of every request as it is answered, with the status it
+    /// got (`None` when the endpoint hung up without answering).
+    pub fn reporting(self, report: impl Fn(&Received, Option<u16>) + Send + 'static) -> Self {
+        self.inner.lock().unwrap().report = Some(Box::new(report));
         self
     }
 
@@ -647,6 +670,9 @@ fn serve(mut stream: TcpStream, inner: &Mutex<Inner>) {
     let answer = {
         let mut inner = inner.lock().unwrap();
         let answer = route(&mut inner, &received, &host);
+        if let Some(report) = &inner.report {
+            report(&received, (!answer.hang_up).then_some(answer.status));
+        }
         inner.received.push(received);
         answer
     };
