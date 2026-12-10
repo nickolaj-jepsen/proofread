@@ -14,49 +14,92 @@
 //! again or hand the same findings to someone else.
 //!
 //! The document is prepared by a handoff format a plugin contributes (the
-//! bundled Markdown formatter). The host asks it with the ticked findings and
-//! the review's identity only. It is asked again when a tick, the outcome (after
-//! a pause in typing, like the GitHub summary), the format or the review
-//! changes, and an answer for a request that is no longer the one the panel
-//! describes is never previewed, copied or saved.
+//! bundled Markdown formatter). The window asks the host with the ticked
+//! findings and the review's identity only (`finish_handoff_window.rs`). It is
+//! asked again when a tick, the outcome (after a pause in typing, like the
+//! GitHub summary), the format or the review changes, and an answer for a
+//! request that is no longer the one the panel describes is never previewed,
+//! copied or saved.
+//!
+//! This is the handoff half of the [`FinishPanel`] entity: [`HandoffSide`] is
+//! what the panel keeps (what the last copy or save said, the outcome's typing
+//! pause, the text in the preview), [`HandoffInputs`] is what the window pushes
+//! for the side to draw (the format, the findings and their ticks, the document
+//! the host prepared), and the `impl FinishPanel` here draws the side and runs
+//! Copy and Save on the text it was pushed. What the reviewer asks for that
+//! changes the window's state (a tick, the outcome, the next format) is reported
+//! as a [`FinishEvent`].
 //!
 //! What survives a restart is what the draft keeps: the ticks the reviewer left
 //! out and the requested outcome. The chosen format, the side of the panel and
 //! what the last copy or save said do not.
 
 use crate::words::plural;
-use proofread_ui_findings::words as finding_words;
 use std::path::{Path, PathBuf};
 
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     input::{IndentInline, InputEvent, OutdentInline, Textarea, TextareaState},
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, Styled as _, Subscription, TestSupportExt as _, Window, div, rems,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
-use proofread_comparison::BranchComparisonMode;
-use proofread_extensions::{HandoffDocument, HandoffFormat, HandoffState};
-use proofread_review::{
-    Destination, Finding, FindingId, HandoffComparison, HandoffRemote, HandoffRepository,
-    HandoffRequest, HandoffRevisions, Inclusion,
+use proofread_extensions::{HandoffDocument, HandoffFormat};
+use proofread_review::{FindingId, HandoffRepository, HandoffRevisions};
+
+use super::finish_panel::{
+    FinishDestination, FinishEvent, FinishIntents, FinishPanel, SUMMARY_PAUSE,
 };
 
-use super::finish_panel::{FinishDestination, SUMMARY_PAUSE};
-use super::*;
-use proofread_clock::describe_time;
+/// The review a handoff describes: its repository and its exact revisions.
+pub(super) type Subject = (HandoffRepository, HandoffRevisions);
 
 /// The handoff side's two text fields: the outcome the reviewer types and the
-/// read-only preview of the document. A copy shares the subscription, so the
-/// window can draw the side from a copy while the panel holds the fields.
-#[derive(Clone)]
+/// read-only preview of the document.
 pub(super) struct HandoffPane {
     outcome: Entity<TextareaState>,
     preview: Entity<TextareaState>,
-    _subscription: Rc<Subscription>,
+    _subscription: Subscription,
+}
+
+impl HandoffPane {
+    /// The two fields, the outcome holding `outcome`. What is typed is reported
+    /// as [`FinishEvent::HandoffOutcome`] from outside the panel's update, so the
+    /// window can keep the text and then tell the panel whether it could.
+    pub(super) fn new(
+        outcome: String,
+        intents: &FinishIntents,
+        window: &mut Window,
+        cx: &mut Context<FinishPanel>,
+    ) -> Self {
+        let outcome = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("What should be done about these findings? (optional)")
+                .default_value(outcome)
+        });
+        let preview = cx.new(|cx| TextareaState::new(window, cx));
+        let intents = intents.clone();
+        let subscription = window.subscribe(
+            &outcome,
+            cx,
+            move |outcome, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let typed = outcome.read(cx).value().to_string();
+                    intents(FinishEvent::HandoffOutcome(typed), window, cx);
+                }
+            },
+        );
+        Self {
+            outcome,
+            preview,
+            _subscription: subscription,
+        }
+    }
 }
 
 /// What the last Copy or Save said.
@@ -68,33 +111,64 @@ struct Note {
     detail: Option<String>,
 }
 
-/// The review a handoff describes: its repository and its exact revisions.
-type Subject = (HandoffRepository, HandoffRevisions);
-
-/// What the workspace remembers about handing findings off.
+/// What the panel keeps of the handoff side.
 #[derive(Default)]
-pub(super) struct HandoffUi {
-    /// The format the reviewer chose, when more than one is available.
-    format: Option<String>,
+pub(super) struct HandoffSide {
     /// Whether a save is waiting on the platform's prompt or on the write.
     saving: bool,
     note: Option<Note>,
-    /// What the review on screen is, as the document will say it, or why it
-    /// cannot be said. Read when the side is shown and when the review moves.
-    subject: Option<Result<Subject, String>>,
-    /// The revisions `subject` was read at, so a moved review is noticed
-    /// without reading the repository again.
-    revisions: Option<HandoffRevisions>,
-    /// The format and the request the host was last asked about. It is asked
-    /// again only when what the reviewer has decided differs, so a failure is
-    /// never retried in a loop.
-    asked: Option<(String, HandoffRequest)>,
     /// The text the preview field holds now.
     previewed: String,
     /// Counts the changes of the outcome, so only the last one's pause counts.
     typing: u64,
     /// Whether the outcome changed in the last [`SUMMARY_PAUSE`].
     typing_pending: bool,
+}
+
+impl HandoffSide {
+    /// The panel opens: nothing said, nothing previewed.
+    pub(super) fn reset(&mut self) {
+        self.note = None;
+        self.saving = false;
+        self.previewed = String::new();
+        self.typing_pending = false;
+    }
+}
+
+/// One finding as the handoff side lists it.
+pub(super) struct HandoffRow {
+    pub(super) id: FindingId,
+    pub(super) place: String,
+    pub(super) text: String,
+    pub(super) ticked: bool,
+    /// What the reviewer should know before ticking it for a handoff.
+    pub(super) notes: Vec<String>,
+}
+
+/// What the handoff side draws and decides on that the window holds, pushed
+/// while that side is shown.
+#[derive(Default)]
+pub(super) struct HandoffInputs {
+    /// How many handoff formats plugins offer.
+    pub(super) formats: usize,
+    /// The format the handoff is asked of.
+    pub(super) format: Option<HandoffFormat>,
+    /// The review the handoff describes, once it has been read.
+    pub(super) subject: Option<Subject>,
+    /// What a newer announced revision says, when one was.
+    pub(super) behind: Option<String>,
+    /// The draft's findings, with their ticks for the handoff.
+    pub(super) rows: Vec<HandoffRow>,
+    /// How many findings are ticked for the handoff.
+    pub(super) selected: usize,
+    /// The document that answers what the panel describes now, and only that.
+    pub(super) document: Option<HandoffDocument>,
+    /// Why the format failed, when it did.
+    pub(super) failure: Option<String>,
+    /// Why no request can be made from what is decided, when none can.
+    pub(super) unprepared: Option<String>,
+    /// Whether a finding or a reply is open in its editor.
+    pub(super) writing_open: bool,
 }
 
 /// Why Copy and Save are not available, and how to say it.
@@ -164,266 +238,52 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     written
 }
 
-impl Proofread {
-    /// How many findings are in the handoff's selection.
-    pub(super) fn selected_for_handoff(&self) -> usize {
-        self.review.findings.selected(Destination::Handoff).len()
-    }
-
-    /// A tick in the panel: leave the finding out of the handoff, or put it back.
-    fn toggle_handoff_tick(&mut self, id: &FindingId, cx: &mut Context<Self>) {
-        let result = match self.review.findings.inclusion(Destination::Handoff, id) {
-            Some(Inclusion::In) => self.review.findings.leave_out(Destination::Handoff, id),
-            Some(Inclusion::LeftOut) => self.review.findings.put_in(Destination::Handoff, id),
-            _ => return,
-        };
-        if result.is_ok() {
-            self.review.handoff.note = None;
-        }
-        cx.notify();
-    }
-
-    /// The revisions of the review on screen, as a handoff states them, or why
-    /// they cannot be stated yet.
-    fn handoff_revisions(&self, cx: &App) -> Result<HandoffRevisions, String> {
-        if let Some(branch) = &self.review.branch {
-            let Some(ready) = branch.ready_comparison() else {
-                return Err("The comparison is still being read.".to_owned());
-            };
-            let comparison = match ready.mode() {
-                BranchComparisonMode::MergeBase => HandoffComparison::MergeBaseToHead,
-                BranchComparisonMode::TipToTip => HandoffComparison::TipToTip,
-            };
-            return Ok(HandoffRevisions {
-                comparison,
-                base: ready.base().clone(),
-                head: ready.head().clone(),
-                merge_base: ready.merge_base().map(str::to_owned),
-            });
-        }
-        if !matches!(&self.active, Some(ActiveSource::Forge { .. })) {
-            return Err(
-                "Findings are written in a branch review or a pull request. \
-                        Open one first."
-                    .to_owned(),
-            );
-        }
-        let host = self.extensions.read(cx);
-        let Some(reviews) = host.forge_reviews() else {
-            return Err("The pull request is not shown yet.".to_owned());
-        };
-        let Some(review) = reviews.reviews().first() else {
-            return Err("The pull request is not shown yet.".to_owned());
-        };
-        let metadata = review.metadata();
-        let revision = |role: &str| {
-            metadata
-                .revisions()
-                .iter()
-                .find(|revision| revision.role().eq_ignore_ascii_case(role))
-                .map(|revision| revision.revision().clone())
-        };
-        let (Some(base), Some(head)) = (revision("Base"), revision("Head")) else {
-            return Err("The pull request does not name its revisions.".to_owned());
-        };
-        Ok(HandoffRevisions {
-            comparison: HandoffComparison::MergeBaseToHead,
-            base,
-            head,
-            merge_base: revision("Merge base").map(|revision| revision.id().to_owned()),
-        })
-    }
-
-    /// Which repository the review on screen is, in terms a recipient can use.
-    fn handoff_repository(&self, cx: &App) -> Result<HandoffRepository, String> {
-        if self.review.branch.is_some() {
-            let Some(summary) = self.local.read(cx).summary() else {
-                return Err("The repository is not open.".to_owned());
-            };
-            let remotes = proofread_git::read_remotes(summary.path())
-                .into_iter()
-                .map(|remote| HandoffRemote {
-                    name: remote.name,
-                    url: remote.url,
-                })
-                .collect();
-            return Ok(HandoffRepository::Local {
-                name: summary.repository_name(),
-                remotes,
-            });
-        }
-        let Some(ActiveSource::Forge { provider }) = &self.active else {
-            return Err(
-                "Findings are written in a branch review or a pull request. \
-                        Open one first."
-                    .to_owned(),
-            );
-        };
-        let host = self.extensions.read(cx);
-        let Some(reviews) = host.forge_reviews() else {
-            return Err("The pull request is not shown yet.".to_owned());
-        };
-        let Some(review) = reviews.reviews().first() else {
-            return Err("The pull request is not shown yet.".to_owned());
-        };
-        let metadata = review.metadata();
-        let forge = host
-            .forge_providers()
-            .into_iter()
-            .find(|entry| entry.id() == provider)
-            .map_or_else(|| provider.clone(), |entry| entry.title().to_owned());
-        // The host namespaces a review's identity by its provider; the forge's
-        // own `owner/repo#number` is what a recipient can use.
-        let identity = metadata.id().as_str();
-        let identity = identity
-            .strip_prefix(&format!("forge/{provider}/review/"))
-            .unwrap_or(identity);
-        let (repository, number) = match identity.rsplit_once('#') {
-            Some((repository, number)) => (repository.to_owned(), number.parse().ok()),
-            None => (identity.to_owned(), None),
-        };
-        Ok(HandoffRepository::PullRequest {
-            forge,
-            repository,
-            number,
-            title: metadata.title().to_owned(),
-            url: host.forge_opened_address().map(|(_, url)| url),
-        })
-    }
-
-    /// The identity and revisions of the review on screen, as a handoff states
-    /// them, or why it cannot be stated yet.
-    pub(super) fn handoff_subject(&self, cx: &App) -> Result<Subject, String> {
-        let revisions = self.handoff_revisions(cx)?;
-        let repository = self.handoff_repository(cx)?;
-        Ok((repository, revisions))
-    }
-
-    /// The format the handoff is asked of: the reviewer's choice when there is
-    /// one, otherwise the first available.
-    fn handoff_format(&self, cx: &App) -> Option<HandoffFormat> {
-        let formats = self.extensions.read(cx).handoff_formats();
-        self.review
-            .handoff
-            .format
-            .as_ref()
-            .and_then(|chosen| formats.iter().find(|format| format.id() == chosen))
-            .or_else(|| formats.first())
-            .cloned()
-    }
-
-    /// The request the panel describes now: the ticked findings, the outcome,
-    /// and the review as it was last read.
-    fn desired_handoff(&self) -> Result<HandoffRequest, String> {
-        let Some(subject) = &self.review.handoff.subject else {
-            return Err("The handoff is not prepared yet.".to_owned());
-        };
-        let (repository, revisions) = subject.clone()?;
-        let (Some(draft), Some(scope)) =
-            (self.review.findings.draft(), self.review.findings.scope())
-        else {
-            return Err("There is no draft to hand off.".to_owned());
-        };
-        HandoffRequest::of_draft(
-            draft,
-            repository,
-            revisions,
-            &scope.base_revision,
-            &scope.head_revision,
-        )
-        .map_err(|problem| problem.message())
-    }
-
-    /// What the host should be asked for: the format and the request, when both
-    /// can be had.
-    fn wanted_handoff(&self, cx: &App) -> Option<(String, HandoffRequest)> {
-        let request = self.desired_handoff().ok()?;
-        let format = self.handoff_format(cx)?;
-        Some((format.id().to_owned(), request))
-    }
-
-    /// The document that answers what the panel describes now, and only that:
-    /// an answer for another selection, outcome or review is never returned.
-    fn current_handoff(&self, cx: &App) -> Option<HandoffDocument> {
-        let wanted = self.desired_handoff().ok()?;
-        match self.extensions.read(cx).handoff_state() {
-            HandoffState::Ready {
-                request, document, ..
-            } if *request == wanted => Some(document),
-            _ => None,
-        }
-    }
-
+impl FinishPanel {
     /// Whether the panel is open on the handoff side.
-    fn handoff_side_open(&self, cx: &App) -> bool {
-        let panel = self.review.finish.read(cx);
-        panel.is_open() && panel.destination() == FinishDestination::Handoff
-    }
-
-    /// The two text fields of the side, with the outcome the draft keeps.
-    pub(super) fn new_handoff_pane(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> HandoffPane {
-        let outcome_text = self
-            .review
-            .findings
-            .draft()
-            .map(|draft| draft.summary(Destination::Handoff).to_owned())
-            .unwrap_or_default();
-        let outcome = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("What should be done about these findings? (optional)")
-                .default_value(outcome_text)
-        });
-        let preview = cx.new(|cx| TextareaState::new(window, cx));
-        let subscription = cx.subscribe_in(&outcome, window, |this, outcome, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                let typed = outcome.read(cx).value().to_string();
-                this.outcome_changed(&typed, cx);
-            }
-        });
-        HandoffPane {
-            outcome,
-            preview,
-            _subscription: Rc::new(subscription),
-        }
-    }
-
-    /// Forget what the side asked and showed, so it asks afresh when it is
-    /// shown again (which is how a failed format is retried).
-    pub(super) fn reset_handoff(&mut self, cx: &mut Context<Self>) {
-        let state = &mut self.review.handoff;
-        state.note = None;
-        state.saving = false;
-        state.subject = None;
-        state.revisions = None;
-        state.asked = None;
-        state.previewed = String::new();
-        state.typing_pending = false;
-        self.extensions
-            .update(cx, |host, cx| host.release_handoff(cx));
+    fn handoff_side_open(&self) -> bool {
+        self.is_open() && self.destination() == FinishDestination::Handoff
     }
 
     /// Say nothing about the last copy or save.
     pub(super) fn clear_handoff_note(&mut self) {
-        self.review.handoff.note = None;
+        self.handoff.note = None;
     }
 
-    /// Let go of the document the host holds, when the side is left or the panel
-    /// closes. The ticks and the outcome stay.
-    pub(super) fn release_handoff_side(&mut self, cx: &mut Context<Self>) {
-        self.review.handoff.asked = None;
-        self.review.handoff.typing_pending = false;
-        self.extensions
-            .update(cx, |host, cx| host.release_handoff(cx));
+    /// Whether the outcome changed in the last [`SUMMARY_PAUSE`].
+    pub(super) fn handoff_typing_pending(&self) -> bool {
+        self.handoff.typing_pending
     }
 
-    /// The outcome changed: the document is prepared again once the reviewer
-    /// pauses, and until then it is out of date.
-    fn outcome_changed(&mut self, typed: &str, cx: &mut Context<Self>) {
-        self.review.handoff.note = if self.review.findings.set_outcome(typed).is_err() {
+    /// The text the preview field holds now.
+    pub(super) fn handoff_previewed(&self) -> &str {
+        &self.handoff.previewed
+    }
+
+    /// The side is left or the panel closes: the outcome's pause is over.
+    pub(super) fn release_handoff_side(&mut self) {
+        self.handoff.typing_pending = false;
+    }
+
+    /// Show `text` in the preview.
+    pub(super) fn show_preview(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preview) = self.open.as_ref().map(|open| open.handoff.preview.clone()) else {
+            return;
+        };
+        let shown = text.clone();
+        preview.update(cx, |state, cx| state.set_value(shown, window, cx));
+        self.handoff.previewed = text;
+    }
+
+    /// The outcome changed, and the window could keep it (`kept`) or not: the
+    /// document is prepared again once the reviewer pauses, and until then it
+    /// is out of date.
+    pub(super) fn outcome_changed(&mut self, kept: bool, cx: &mut Context<Self>) {
+        self.handoff.note = if !kept {
             Some(Note {
                 text: "This outcome is too long to keep.".to_owned(),
                 alert: true,
@@ -432,15 +292,15 @@ impl Proofread {
         } else {
             None
         };
-        let state = &mut self.review.handoff;
+        let state = &mut self.handoff;
         state.typing = state.typing.wrapping_add(1);
         state.typing_pending = true;
         let generation = state.typing;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SUMMARY_PAUSE).await;
             let _ = this.update(cx, |this, cx| {
-                if this.review.handoff.typing == generation {
-                    this.review.handoff.typing_pending = false;
+                if this.handoff.typing == generation {
+                    this.handoff.typing_pending = false;
                     cx.notify();
                 }
             });
@@ -449,91 +309,16 @@ impl Proofread {
         cx.notify();
     }
 
-    /// Whether the side shows something other than what the reviewer has
-    /// decided since it last asked: the draw then asks.
-    pub(super) fn handoff_is_stale(&self, cx: &App) -> bool {
-        if !self.handoff_side_open(cx) || self.review.handoff.typing_pending {
-            return false;
-        }
-        let state = &self.review.handoff;
-        let shown = self
-            .current_handoff(cx)
-            .map(|document| document.text().to_owned())
-            .unwrap_or_default();
-        state.subject.is_none()
-            || state.revisions != self.handoff_revisions(cx).ok()
-            || state.asked != self.wanted_handoff(cx)
-            || state.previewed != shown
-    }
-
-    /// Make the format prepare what the panel describes now, and show it in the
-    /// preview only once it is the answer to exactly that.
-    pub(super) fn advance_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.handoff_side_open(cx) || self.review.handoff.typing_pending {
-            return;
-        }
-        self.review.handoff.revisions = self.handoff_revisions(cx).ok();
-        self.review.handoff.subject = Some(self.handoff_subject(cx));
-        let wanted = self.wanted_handoff(cx);
-        if self.review.handoff.asked != wanted {
-            match &wanted {
-                Some((format, request)) => {
-                    let (format, request) = (format.clone(), request.clone());
-                    self.extensions.update(cx, |host, cx| {
-                        let _ = host.prepare_handoff(&format, request, cx);
-                    });
-                }
-                None => self
-                    .extensions
-                    .update(cx, |host, cx| host.release_handoff(cx)),
-            }
-            self.review.handoff.asked = wanted;
-        }
-        let text = self
-            .current_handoff(cx)
-            .map(|document| document.text().to_owned())
-            .unwrap_or_default();
-        if self.review.handoff.previewed != text
-            && let Some(preview) = self
-                .review
-                .finish
-                .read(cx)
-                .handoff()
-                .map(|pane| pane.preview.clone())
-        {
-            let shown = text.clone();
-            preview.update(cx, |state, cx| state.set_value(shown, window, cx));
-            self.review.handoff.previewed = text;
-        }
-        window.refresh();
-        cx.notify();
-    }
-
-    /// Open Finish review on the handoff side, or say why there is nothing to
-    /// hand off.
-    pub(super) fn open_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_findings(cx);
-        if self.review.findings.draft().is_none() {
-            self.review.findings.say(
-                "Findings are written in a branch review or a pull request. Open one \
-                 first.",
-            );
-            cx.notify();
-            return;
-        }
-        self.open_finish_panel_on(FinishDestination::Handoff, window, cx);
-    }
-
     /// Put exactly the previewed text on the clipboard.
-    fn copy_handoff(&mut self, cx: &mut Context<Self>) {
-        if !self.handoff_side_open(cx) {
+    pub(super) fn copy_handoff(&mut self, cx: &mut Context<Self>) {
+        if !self.handoff_side_open() {
             return;
         }
-        let document = match (self.handoff_block(cx), self.current_handoff(cx)) {
+        let document = match (self.handoff_block(cx), self.inputs.handoff.document.clone()) {
             (None, Some(document)) => document,
             (block, _) => {
-                self.review.handoff.note = Some(Note {
-                    text: block.map_or_else(|| self.handoff_unprepared(cx), |block| block.words),
+                self.handoff.note = Some(Note {
+                    text: block.map_or_else(Self::handoff_unprepared, |block| block.words),
                     alert: true,
                     detail: None,
                 });
@@ -544,7 +329,7 @@ impl Proofread {
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
             document.text().to_owned(),
         ));
-        self.review.handoff.note = Some(Note {
+        self.handoff.note = Some(Note {
             text: "Copied to the clipboard.".to_owned(),
             alert: false,
             detail: None,
@@ -553,15 +338,15 @@ impl Proofread {
     }
 
     /// Ask where to save exactly the previewed text, and write it there.
-    fn save_handoff(&mut self, cx: &mut Context<Self>) {
-        if !self.handoff_side_open(cx) || self.review.handoff.saving {
+    pub(super) fn save_handoff(&mut self, cx: &mut Context<Self>) {
+        if !self.handoff_side_open() || self.handoff.saving {
             return;
         }
-        let document = match (self.handoff_block(cx), self.current_handoff(cx)) {
+        let document = match (self.handoff_block(cx), self.inputs.handoff.document.clone()) {
             (None, Some(document)) => document,
             (block, _) => {
-                self.review.handoff.note = Some(Note {
-                    text: block.map_or_else(|| self.handoff_unprepared(cx), |block| block.words),
+                self.handoff.note = Some(Note {
+                    text: block.map_or_else(Self::handoff_unprepared, |block| block.words),
                     alert: true,
                     detail: None,
                 });
@@ -571,8 +356,8 @@ impl Proofread {
         };
         let text = document.text().to_owned();
         let prompt = cx.prompt_for_new_path(&save_directory(), Some(document.file_name()));
-        self.review.handoff.saving = true;
-        self.review.handoff.note = None;
+        self.handoff.saving = true;
+        self.handoff.note = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let chosen = prompt.await;
@@ -607,8 +392,8 @@ impl Proofread {
                 }),
             };
             this.update(cx, |this, cx| {
-                this.review.handoff.saving = false;
-                this.review.handoff.note = outcome;
+                this.handoff.saving = false;
+                this.handoff.note = outcome;
                 cx.notify();
             })
             .ok();
@@ -617,14 +402,14 @@ impl Proofread {
     }
 
     /// The words for a handoff that is not there although nothing says why.
-    fn handoff_unprepared(&self, _cx: &App) -> String {
+    fn handoff_unprepared() -> String {
         "The handoff is still being prepared.".to_owned()
     }
 
     /// Why Copy and Save are not available now, or `None` when they are.
     fn handoff_block(&self, cx: &App) -> Option<Block> {
-        let host = self.extensions.read(cx);
-        if host.handoff_formats().is_empty() {
+        let inputs = &self.inputs.handoff;
+        if inputs.formats == 0 {
             return Some(Block {
                 id: "proofread-finish-handoff-blocked",
                 words: "No handoff format is available: the plugin that provides one is turned \
@@ -634,40 +419,41 @@ impl Proofread {
                 busy: false,
             });
         }
+
         let blocked = |words: String| Block {
             id: "proofread-finish-handoff-blocked",
             words,
             alert: false,
             busy: false,
         };
-        if let Err(why) = self.desired_handoff() {
-            return Some(blocked(if self.selected_for_handoff() == 0 {
+        if let Some(why) = &inputs.unprepared {
+            return Some(blocked(if inputs.selected == 0 {
                 "Nothing is ticked, so there is nothing to copy or save. Tick a finding.".to_owned()
             } else {
-                why
+                why.clone()
             }));
         }
-        if self.writing_is_open() {
+        if inputs.writing_open {
             return Some(blocked(format!(
                 "A finding or a reply is still open in its editor. Save it ({}) or \
                      cancel it first; nothing is lost either way.",
                 proofread_keys::save_text(cx)
             )));
         }
-        if self.review.handoff.typing_pending {
+        if self.handoff.typing_pending {
             return Some(blocked(
                 "The text is prepared again when you stop typing.".to_owned(),
             ));
         }
-        if self.current_handoff(cx).is_none() {
-            return Some(match host.handoff_state() {
-                HandoffState::Failed { message, .. } => Block {
+        if inputs.document.is_none() {
+            return Some(match &inputs.failure {
+                Some(message) => Block {
                     id: "proofread-finish-handoff-failed",
                     words: format!("{message} Your draft, ticks and outcome are untouched."),
                     alert: true,
                     busy: false,
                 },
-                _ => Block {
+                None => Block {
                     id: "proofread-finish-handoff-preparing",
                     words: "Preparing the handoff".to_owned(),
                     alert: false,
@@ -675,26 +461,10 @@ impl Proofread {
                 },
             });
         }
-        if self.review.handoff.saving {
+        if self.handoff.saving {
             return Some(blocked("Waiting for the save prompt.".to_owned()));
         }
         None
-    }
-
-    /// Choose the next available format. Only offered when there are several.
-    fn next_handoff_format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let formats = self.extensions.read(cx).handoff_formats();
-        if formats.len() < 2 {
-            return;
-        }
-        let current = self.handoff_format(cx).map(|format| format.id().to_owned());
-        let at = formats
-            .iter()
-            .position(|format| Some(format.id()) == current.as_deref())
-            .unwrap_or(0);
-        self.review.handoff.format = Some(formats[(at + 1) % formats.len()].id().to_owned());
-        self.review.handoff.note = None;
-        self.advance_handoff(window, cx);
     }
 
     /// The handoff's side of the panel: its body, top to bottom, and its foot.
@@ -704,17 +474,11 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, AnyElement) {
         let theme = cx.theme().clone();
-        let host = self.extensions.read(cx);
-        let formats = host.handoff_formats();
-        let format = self.handoff_format(cx);
-        let draft_findings: Vec<Finding> = self
-            .review
-            .findings
-            .draft()
-            .map(|draft| draft.findings().to_vec())
-            .unwrap_or_default();
-        let selected = self.selected_for_handoff();
-        let state = &self.review.handoff;
+        let inputs = &self.inputs.handoff;
+        let formats = inputs.formats;
+        let format = inputs.format.clone();
+        let selected = inputs.selected;
+        let state = &self.handoff;
         let line = |id: &'static str, text: String| {
             div()
                 .id(id)
@@ -771,23 +535,21 @@ impl Proofread {
                             theme.danger
                         }),
                 )
-                .when(formats.len() > 1, |row| {
+                .when(formats > 1, |row| {
                     row.child(
                         Button::new("proofread-finish-handoff-change-format")
                             .xsmall()
                             .ghost()
                             .label("Change format")
                             .accessibility_label("Use the next handoff format")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.next_handoff_format(window, cx)
-                            })),
+                            .on_click(self.on(|| FinishEvent::HandoffNextFormat)),
                     )
                 })
                 .into_any_element(),
         );
 
         // The review it describes: exactly the revisions being read.
-        if let Some(Ok((repository, revisions))) = &state.subject {
+        if let Some((repository, revisions)) = &inputs.subject {
             let what = match repository {
                 HandoffRepository::PullRequest {
                     repository, number, ..
@@ -812,7 +574,7 @@ impl Proofread {
                 .into_any_element(),
             );
         }
-        if let Some(behind) = self.review.revisions.behind() {
+        if let Some(behind) = &inputs.behind {
             body.push(
                 alert(
                     "proofread-finish-handoff-newer",
@@ -820,7 +582,7 @@ impl Proofread {
                         "A newer revision was announced: {} The handoff still describes the \
                          revisions being read; update the review first to hand off the newer \
                          ones.",
-                        behind.text(&self.opened_provider_title(cx))
+                        behind
                     ),
                     false,
                 )
@@ -857,7 +619,7 @@ impl Proofread {
         );
 
         // The findings, in full, with a tick each.
-        let count_words = if draft_findings.is_empty() {
+        let count_words = if inputs.rows.is_empty() {
             "There are no findings to hand off. Write one on a line, a file or the whole \
              comparison."
                 .to_owned()
@@ -876,13 +638,13 @@ impl Proofread {
                 .font_medium()
                 .into_any_element(),
         );
-        for finding in &draft_findings {
-            body.push(self.handoff_row(finding, cx));
+        for row in &inputs.rows {
+            body.push(self.handoff_row(row, cx));
         }
 
         // The preview: the document as raw text, which is what is copied and
         // saved.
-        let document = self.current_handoff(cx);
+        let document = inputs.document.clone();
         let preview_label = match &document {
             Some(document) => format!(
                 "Preview of {}: this is the exact text that Copy handoff and Save handoff… use.",
@@ -971,9 +733,7 @@ impl Proofread {
                             .accessibility_label(
                                 "Close and keep the ticks and the requested outcome",
                             )
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.close_submission(window, cx)
-                            })),
+                            .on_click(self.on(|| FinishEvent::Close)),
                     )
                     .child(
                         Button::new("proofread-finish-handoff-save")
@@ -986,9 +746,7 @@ impl Proofread {
                             } else {
                                 "Save handoff, not available yet; the reason is shown above"
                             })
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.save_handoff(cx)),
-                            ),
+                            .on_click(self.on(|| FinishEvent::HandoffSave)),
                     )
                     .child(
                         Button::new("proofread-finish-handoff-copy")
@@ -1001,9 +759,7 @@ impl Proofread {
                             } else {
                                 "Copy handoff, not available yet; the reason is shown above"
                             })
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.copy_handoff(cx)),
-                            ),
+                            .on_click(self.on(|| FinishEvent::HandoffCopy)),
                     ),
             )
             .into_any_element();
@@ -1012,36 +768,16 @@ impl Proofread {
 
     /// One finding: its tick, its place and its words in full, and anything the
     /// reviewer should know before ticking it for a handoff.
-    fn handoff_row(&self, finding: &Finding, cx: &mut Context<Self>) -> AnyElement {
+    fn handoff_row(&self, row: &HandoffRow, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let id: FindingId = finding.id().clone();
-        let ticked = self
-            .review
-            .findings
-            .inclusion(Destination::Handoff, &id)
-            .is_some_and(|state| state == Inclusion::In);
-        let place = finding_words::place(finding);
-        let provider = self.opened_provider_title(cx);
-        // A handoff records no delivery, so a finding the forge has is as good
-        // as any; a line that was not found is quoted as it was written.
-        let mut notes = Vec::new();
-        if let Some((record, _)) = self.review.findings.standing(&id).sent.last() {
-            notes.push(format!(
-                "Already on {provider}, sent {}. A handoff is separate: tick it as you like.",
-                describe_time(record.at())
-            ));
-        }
-        if finding.is_unmatched() {
-            notes.push(
-                "Its line was not found in the updated review, so it cannot go to GitHub; the \
-                 handoff quotes it as it was written."
-                    .to_owned(),
-            );
-        }
+        let id: FindingId = row.id.clone();
+        let ticked = row.ticked;
+        let place = row.place.clone();
+        let notes = row.notes.clone();
         let name = if notes.is_empty() {
-            format!("{place}: {}", finding.text())
+            format!("{place}: {}", row.text)
         } else {
-            format!("{place}: {} · {}", finding.text(), notes.join(" "))
+            format!("{place}: {} · {}", row.text, notes.join(" "))
         };
         let tick_id = id.clone();
         div()
@@ -1061,11 +797,7 @@ impl Proofread {
                 ))
                 .accessibility_label(format!("Include in the handoff: {place}"))
                 .checked(ticked)
-                .on_click(
-                    cx.listener(move |this, _: &bool, _, cx| {
-                        this.toggle_handoff_tick(&tick_id, cx)
-                    }),
-                ),
+                .on_click(self.on::<bool, _>(move || FinishEvent::HandoffTick(tick_id.clone()))),
             )
             .child(
                 div()
@@ -1086,7 +818,7 @@ impl Proofread {
                             .min_w_0()
                             .whitespace_normal()
                             .text_base()
-                            .child(finding.text().to_owned()),
+                            .child(row.text.clone()),
                     )
                     .children(notes.into_iter().map(|note| {
                         div()

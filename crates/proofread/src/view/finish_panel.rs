@@ -13,8 +13,9 @@
 //!
 //! The window draws the panel by calling [`FinishPanel::render_panel`] where
 //! the panel goes, so the element tree, its ids and the focus order are the
-//! ones the window drew itself. The handoff side is still drawn by the window
-//! (`finish_handoff.rs`) and handed in.
+//! ones the window drew itself. The handoff side is the panel's too: its state
+//! and drawing are in `finish_handoff.rs`, and what it draws that the window
+//! holds arrives in [`FinishInputs::handoff`].
 
 use crate::words::plural;
 use proofread_review_discussion::short_revision;
@@ -43,7 +44,7 @@ use proofread_extensions::{PreparedSubmission, SentReview};
 use proofread_review::{FindingId, SubmittedPlace, Verdict};
 use proofread_review_store::SubmissionAttempt;
 
-use super::finish_handoff::HandoffPane;
+use super::finish_handoff::{HandoffInputs, HandoffPane, HandoffSide};
 use super::finish_history::{HistoryView, Settle, SettleHandler, finish_history};
 use proofread_keys::{bound_key, key_cap};
 
@@ -87,6 +88,17 @@ pub(super) enum FinishEvent {
     UpdateReview,
     /// Send the review.
     Send,
+    /// Leave a finding out of the handoff, or put it back.
+    HandoffTick(FindingId),
+    /// The requested outcome's text changed to this.
+    HandoffOutcome(String),
+    /// Use the next handoff format.
+    HandoffNextFormat,
+    /// Put the previewed handoff on the clipboard, if it can be at this moment.
+    HandoffCopy,
+    /// Ask where to save the previewed handoff and write it, if it can be at
+    /// this moment.
+    HandoffSave,
 }
 
 /// How the panel reports a [`FinishEvent`]. The window supplies it; the panel
@@ -125,22 +137,25 @@ pub(super) struct FinishInputs {
     pub(super) blocker: Option<String>,
     /// Whether the host paused the submission because the pull request moved.
     pub(super) paused: bool,
+    /// What the handoff side draws that the window holds, while that side is
+    /// shown.
+    pub(super) handoff: HandoffInputs,
 }
 
 /// The panel's fields while it is open: the summary and the subscription that
 /// reports what is typed, and the handoff side's fields.
-struct Editors {
+pub(super) struct Editors {
     summary: Entity<TextareaState>,
     _subscription: Subscription,
     /// The handoff side's outcome and preview fields.
-    handoff: HandoffPane,
+    pub(super) handoff: HandoffPane,
 }
 
 /// The Finish review panel: what it keeps between frames, and between being
 /// closed and opened again on the same review.
 pub(super) struct FinishPanel {
     /// The editors, while the panel is open.
-    open: Option<Editors>,
+    pub(super) open: Option<Editors>,
     destination: FinishDestination,
     /// The reviewer's explicit choice. Nothing is chosen until they choose.
     verdict: Option<Verdict>,
@@ -169,8 +184,11 @@ pub(super) struct FinishPanel {
     hold: bool,
     /// Keyboard ownership of the panel.
     focus: FocusHandle,
-    inputs: FinishInputs,
+    pub(super) inputs: FinishInputs,
     intents: FinishIntents,
+    /// What the handoff side keeps: the last copy or save's words and the
+    /// outcome's typing pause.
+    pub(super) handoff: HandoffSide,
 }
 
 /// One finding as the panel lists it.
@@ -250,6 +268,7 @@ impl FinishPanel {
             focus: cx.focus_handle().tab_stop(true),
             inputs: FinishInputs::default(),
             intents,
+            handoff: HandoffSide::default(),
         }
     }
 
@@ -293,11 +312,6 @@ impl FinishPanel {
         self.open.as_ref().map(|open| &open.summary)
     }
 
-    /// The handoff side's fields, while the panel is open.
-    pub(super) fn handoff(&self) -> Option<&HandoffPane> {
-        self.open.as_ref().map(|open| &open.handoff)
-    }
-
     /// The panel opens: at its top, with nothing said, on `destination`. The
     /// verdict kept with the draft (`kept`) comes back when none is chosen.
     pub(super) fn reset(&mut self, destination: FinishDestination, kept: Option<Verdict>) {
@@ -311,6 +325,7 @@ impl FinishPanel {
         self.raw_open = false;
         self.typing_pending = false;
         self.hold = false;
+        self.handoff.reset();
         self.destination = destination;
         if self.verdict.is_none() {
             self.verdict = kept;
@@ -318,11 +333,11 @@ impl FinishPanel {
     }
 
     /// Make the panel's editors: the summary, holding `summary`, and the
-    /// handoff side's fields.
+    /// handoff side's fields, the outcome holding `outcome`.
     pub(super) fn open(
         &mut self,
         summary: String,
-        handoff: HandoffPane,
+        outcome: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -341,6 +356,7 @@ impl FinishPanel {
                     intents(FinishEvent::Summary(typed), window, cx);
                 }
             });
+        let handoff = HandoffPane::new(outcome, &self.intents, window, cx);
         self.open = Some(Editors {
             summary: input,
             _subscription: subscription,
@@ -353,6 +369,7 @@ impl FinishPanel {
         self.open = None;
         self.typing_pending = false;
         self.raw_open = false;
+        self.inputs = FinishInputs::default();
     }
 
     /// Change the side shown.
@@ -454,7 +471,7 @@ impl FinishPanel {
     }
 
     /// A handler that reports `event` from outside the panel's update.
-    fn on<E: ?Sized + 'static, F: Fn() -> FinishEvent + 'static>(
+    pub(super) fn on<E: ?Sized + 'static, F: Fn() -> FinishEvent + 'static>(
         &self,
         event: F,
     ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
@@ -468,19 +485,14 @@ impl FinishPanel {
         Rc::new(move |settle, window, cx| intents(FinishEvent::Settle(settle), window, cx))
     }
 
-    /// The panel, or nothing while it is closed. `handoff` is the handoff
-    /// side's body and foot, drawn by the window while that side is shown.
-    pub(super) fn render_panel(
-        &self,
-        handoff: Option<(Vec<AnyElement>, AnyElement)>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// The panel, or nothing while it is closed.
+    pub(super) fn render_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.open.as_ref()?;
         let destination = self.destination;
         let theme = cx.theme().clone();
-        let (body, foot) = match handoff {
-            Some(side) => side,
-            None => self.finish_github(panel, cx),
+        let (body, foot) = match destination {
+            FinishDestination::Handoff => self.finish_handoff(&panel.handoff, cx),
+            FinishDestination::GitHub => self.finish_github(panel, cx),
         };
         let provider = self.inputs.provider_title.clone();
         let github_unavailable = self.inputs.github_unavailable.clone();

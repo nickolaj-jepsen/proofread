@@ -32,8 +32,9 @@
 //! module is the window's side: it opens and closes the panel, pushes
 //! [`FinishInputs`], applies each [`FinishEvent`] the panel reports to the
 //! draft, the publication history and the host, and follows the submission
-//! the host has in flight. The handoff side's body is
-//! [`Proofread::finish_handoff`] (`finish_handoff.rs`).
+//! the host has in flight. The handoff side is the panel's too
+//! (`finish_handoff.rs`); what it asks of the draft and the host is the
+//! window's (`finish_handoff_window.rs`).
 //!
 //! None of this touches coverage: a finding, a summary and a verdict mark no
 //! file.
@@ -48,6 +49,7 @@ use proofread_review::{
     SubmittedPlace, Verdict,
 };
 
+use super::finish_handoff::HandoffInputs;
 use super::finish_history::Settle;
 use super::finish_panel::{
     FinishDestination, FinishEvent, FinishInputs, FinishIntents, FinishPanel, Groups, Row, Stage,
@@ -77,13 +79,17 @@ pub(super) struct SubmissionState {
 
 /// The panel of a review that has just been put on screen: closed, reporting
 /// to this window.
-pub(super) fn new_finish_panel(cx: &mut Context<Proofread>) -> Entity<FinishPanel> {
+pub(super) fn new_finish_panel(cx: &mut Context<Proofread>) -> (Entity<FinishPanel>, Subscription) {
     let this = cx.weak_entity();
     let intents: FinishIntents = Rc::new(move |event, window, cx| {
         this.update(cx, |this, cx| this.apply_finish_event(event, window, cx))
             .ok();
     });
-    cx.new(|cx| FinishPanel::new(intents, cx))
+    let panel = cx.new(|cx| FinishPanel::new(intents, cx));
+    // The window draws the panel from its own render: draw it again when the
+    // panel changes by itself (a typing pause ending, a save finishing).
+    let observer = cx.observe(&panel, |_, _, cx| cx.notify());
+    (panel, observer)
 }
 
 impl Proofread {
@@ -133,6 +139,23 @@ impl Proofread {
             FinishEvent::PrepareAgain => self.prepare_again(cx),
             FinishEvent::UpdateReview => self.run_command("update-review", window, cx),
             FinishEvent::Send => self.send_review(cx),
+            FinishEvent::HandoffTick(id) => self.toggle_handoff_tick(&id, cx),
+            FinishEvent::HandoffOutcome(typed) => self.outcome_changed(&typed, cx),
+            FinishEvent::HandoffNextFormat => self.next_handoff_format(window, cx),
+            // The panel decides from the inputs it holds, so give it what is
+            // true now: a click may arrive before the next frame is drawn.
+            FinishEvent::HandoffCopy => {
+                self.push_finish_inputs(cx);
+                self.review
+                    .finish
+                    .update(cx, |panel, cx| panel.copy_handoff(cx));
+            }
+            FinishEvent::HandoffSave => {
+                self.push_finish_inputs(cx);
+                self.review
+                    .finish
+                    .update(cx, |panel, cx| panel.save_handoff(cx));
+            }
         }
     }
 
@@ -310,10 +333,15 @@ impl Proofread {
             .draft()
             .map(|draft| draft.summary(Destination::Forge).to_owned())
             .unwrap_or_default();
-        let handoff = self.new_handoff_pane(window, cx);
+        let outcome = self
+            .review
+            .findings
+            .draft()
+            .map(|draft| draft.summary(Destination::Handoff).to_owned())
+            .unwrap_or_default();
         self.review
             .finish
-            .update(cx, |panel, cx| panel.open(summary, handoff, window, cx));
+            .update(cx, |panel, cx| panel.open(summary, outcome, window, cx));
         self.focus_finish(window, cx);
         self.advance_handoff(window, cx);
         cx.notify();
@@ -385,7 +413,9 @@ impl Proofread {
             .update(cx, |panel, _| panel.set_destination(destination));
         match destination {
             FinishDestination::Handoff => {
-                self.clear_handoff_note();
+                self.review
+                    .finish
+                    .update(cx, |panel, _| panel.clear_handoff_note());
                 self.advance_handoff(window, cx);
             }
             FinishDestination::GitHub => self.release_handoff_side(cx),
@@ -988,15 +1018,11 @@ impl Proofread {
     }
 
     /// The panel, or nothing while it is closed. The panel draws itself where
-    /// the window puts it; the handoff side is drawn here and handed in.
+    /// the window puts it.
     pub(super) fn render_finish_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let panel = self.review.finish.read(cx);
-        let handoff_shown = panel.destination() == FinishDestination::Handoff;
-        let pane = panel.handoff()?.clone();
-        let handoff = handoff_shown.then(|| self.finish_handoff(&pane, cx));
         self.review
             .finish
-            .update(cx, |panel, cx| panel.render_panel(handoff, cx))
+            .update(cx, |panel, cx| panel.render_panel(cx))
     }
 
     /// Push what the panel draws, while it is open. The window calls this at
@@ -1037,6 +1063,11 @@ impl Proofread {
         };
         let groups = self.finish_groups(prepared_current, cx);
         let ledger = self.review.findings.ledger();
+        let handoff = if self.review.finish.read(cx).destination() == FinishDestination::Handoff {
+            self.handoff_inputs(cx)
+        } else {
+            HandoffInputs::default()
+        };
         FinishInputs {
             provider_title: self.opened_provider_title(cx),
             github_unavailable: self.github_unavailable(cx),
@@ -1057,6 +1088,7 @@ impl Proofread {
             blocker: self.send_blocker(cx),
             paused: matches!(host.forge_submission(), Some(ForgeSubmission::Paused(_))),
             stage,
+            handoff,
         }
     }
 }

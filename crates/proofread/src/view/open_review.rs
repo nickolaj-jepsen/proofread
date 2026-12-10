@@ -18,7 +18,7 @@ use super::column::ColumnState;
 use super::composer::Composer;
 use super::discussion::DiscussionState;
 use super::finish::{SubmissionState, new_finish_panel};
-use super::finish_handoff::HandoffUi;
+use super::finish_handoff_window::HandoffUi;
 use super::finish_panel::FinishPanel;
 use super::runs::RunsUi;
 use crate::actions::ActionUi;
@@ -51,8 +51,10 @@ pub(super) struct OpenReview {
     /// The Finish review panel: the verdict chosen, the summary, what GitHub
     /// last accepted, and the panel's keyboard focus.
     pub(super) finish: Entity<FinishPanel>,
-    /// The agent handoff, the second side of the Finish review panel, and what
-    /// the last copy or save said.
+    /// Draws the window again when the panel changes by itself.
+    _finish_observer: Subscription,
+    /// What the window asks of the draft and the host for the agent handoff,
+    /// the second side of the Finish review panel.
     pub(super) handoff: HandoffUi,
     /// The list column: its open tab and what was typed in the name filter.
     pub(super) column: ColumnState,
@@ -105,6 +107,7 @@ pub(super) struct OpenReview {
 
 impl OpenReview {
     pub(super) fn new(findings: Findings, cx: &mut Context<Proofread>) -> Self {
+        let (finish, finish_observer) = new_finish_panel(cx);
         Self {
             findings,
             narrow_list: false,
@@ -113,7 +116,8 @@ impl OpenReview {
             discussion: DiscussionState::default(),
             reply_focus: cx.focus_handle().tab_stop(true),
             submission: SubmissionState::default(),
-            finish: new_finish_panel(cx),
+            finish,
+            _finish_observer: finish_observer,
             handoff: HandoffUi::default(),
             column: ColumnState::default(),
             file_filter: FilterUi::default(),

@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, InputEvent as _, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
 
 use crate::support;
@@ -671,6 +671,71 @@ fn what_is_previewed_is_what_is_copied_and_what_is_saved_and_nothing_is_recorded
         "no publication record exists"
     );
     assert!(reviewer.github.writes().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_copy_pressed_before_the_next_frame_is_refused_for_what_is_true_now(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]);
+    let reviewer = reviewer(cx, github, None);
+    let handle = reviewer.handle;
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "]");
+    write_line(cx, handle, SECOND);
+    begin_handoff(cx, handle);
+    preview_holds(cx, handle, FIRST);
+    preview_holds(cx, handle, SECOND);
+    let stale = preview(cx, handle);
+    assert_eq!(clipboard(cx), None);
+
+    // Untick a finding and press Copy with no frame drawn between the two: the
+    // panel was last given its inputs before the untick.
+    // The helpers draw a frame around every pointer step, so both clicks are
+    // sent as native events at where the last frame put the two buttons.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let tick = window
+            .find("proofread-finish-handoff-tick/finding-1")
+            .bounds()
+            .center();
+        let copy = window
+            .find("proofread-finish-handoff-copy")
+            .bounds()
+            .center();
+        for position in [tick, copy] {
+            window.dispatch_event(
+                gpui_kit::MouseDownEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position,
+                    modifiers: window.modifiers(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                gpui_kit::MouseUpEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position,
+                    modifiers: window.modifiers(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        }
+    })
+    .expect("untick and copy");
+    assert_ne!(
+        clipboard(cx).as_deref(),
+        Some(stale.as_str()),
+        "the document from before the untick was copied"
+    );
+    assert_eq!(clipboard(cx), None, "nothing reached the clipboard");
+    assert_eq!(
+        note_of(cx, handle).as_deref(),
+        Some("Preparing the handoff")
+    );
 }
 
 #[gpui_kit::test]

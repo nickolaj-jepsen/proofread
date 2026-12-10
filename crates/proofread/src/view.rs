@@ -76,6 +76,7 @@ mod findings;
 mod findings_tab;
 mod finish;
 mod finish_handoff;
+mod finish_handoff_window;
 mod finish_history;
 mod finish_panel;
 mod loading;
