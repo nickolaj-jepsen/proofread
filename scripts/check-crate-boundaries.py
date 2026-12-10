@@ -52,8 +52,9 @@ Registered packages:
 * `proofread-theme`, `proofread-clock` - UI leaves (the `UI_RULE`). They draw
   with `gpui-kit` and its closure (which carries the HTTP client the Kit's asset
   loader uses) but may not reach the shell, the script runtime, Git, the
-  window, the extension host or any store: a look or a clock cannot gain data
-  or capabilities. `proofread-clock` links `gpui-kit` only for the `Global`
+  window, the extension host, the forge protocol, any store, or the account
+  store that holds the tokens (`proofread-forge-transport`): a look or a clock
+  cannot gain data or capabilities. `proofread-clock` links `gpui-kit` only for the `Global`
   trait and `App`.
 * `proofread-keys` - the key the interface shows for an action, read from the
   live keymap (the `KEYS_RULE`): the UI rule, and no other `proofread-*` crate
@@ -95,7 +96,8 @@ Registered packages:
   (`HistoryEntry`, `CommitRef`, `RefKind`) rather than a copy of them, so it
   links `proofread-git` and through it the Git library. It must still draw
   with `proofread-theme`, and may not reach the shell, the script runtime, the
-  window, the extension host or any store.
+  window, the extension host, the forge protocol, any store or the account
+  store.
 * `proofread-coverage` - the pure coverage model. It names a review with
   `proofread-review-id` and takes changed files from `proofread-comparison`; it
   may not reach the review model (a coverage edit must not rebuild it, and a
@@ -103,15 +105,17 @@ Registered packages:
   composition.
 * `proofread-forge-protocol` - a forge provider's answers read as plain data
   against the request they answer. It may not reach GPUI, the script runtime,
-  Git or an HTTP client (a URL parser is fine), nor the extension host or the
-  window: an answer read there cannot gain an account, the network or a view.
+  Git or an HTTP client (a URL parser is fine), nor the extension host, the
+  account store (`proofread-forge-transport`) or the window: an answer read
+  there cannot gain an account, the network or a view.
 * `proofread-forge-transport` - the connected accounts' tokens and the
   requests the host makes with them (the `TRANSPORT_RULE`). It links the HTTP
   client and must take its requests and responses from
   `proofread-forge-protocol` (so the edge runs transport to protocol, never
-  back), but it may not reach GPUI, the Kit, the shell, the script runtime,
-  Git, the extension host or the window: the code that holds a token can
-  neither run a script nor draw.
+  back), but it may not reach any `gpui*` package other than its own HTTP client
+  `gpui-pre-reqwest` (which the rule's `allowed` list exempts from the `gpui*`
+  family), the shell, the script runtime, Git, the extension host or the
+  window: the code that holds a token can neither run a script nor draw.
 * `proofread-review` - the review contracts. They own review data, not the
   coverage record or the window: reaching `proofread-coverage` would rebuild
   the review model whenever coverage changed and would make the coverage edit
@@ -122,6 +126,12 @@ Registered packages:
   and depending back on `proofread` would give a feature the window's own
   composition. It may not reach `proofread-coverage` either: the diff knows
   comparison values, not review progress.
+
+The token holder, `proofread-forge-transport`, is kept out of every other layer
+by two things: each rule above forbids it (the `TOKEN_HOLDER`), and
+`check_token_holder` fails any workspace member, registered, unguarded or new,
+that reaches it unless it is `proofread-extensions` (which makes the requests) or
+the window and app that link the host (`TOKEN_HOLDER_LINKERS`).
 
 The guard is closed-world: every workspace member must either be registered in
 `RULES` or be named in `UNGUARDED`, the members deliberately left without a
@@ -169,10 +179,24 @@ HEAVY_PACKAGES = frozenset(
 # at the crate that composes the window.
 WINDOW_COMPOSITION = frozenset({"proofread"})
 
+# The crate that holds the connected accounts' tokens and attaches them to a
+# request. Its account store and its exchange are public, so any crate that links
+# it can read a token or make an authenticated request.
+TOKEN_HOLDER = frozenset({"proofread-forge-transport"})
+
+# The only workspace members that may reach the token holder, directly or
+# through another crate: the extension host that makes the requests, and the
+# window and app that link the host. `check_token_holder` enforces it for every
+# member, registered or not.
+TOKEN_HOLDER_LINKERS = frozenset(
+    {"proofread", "proofread-app", "proofread-extensions", "proofread-forge-transport"}
+)
+
 # A UI crate draws with `gpui-kit` and its resolved closure (so `gpui*`, and the
 # HTTP client the Kit's asset loader pulls, are allowed), but it never owns the
 # shell, the script runtime, Git, the window's composition, the extension host
-# or a store: it takes narrow inputs and emits intents.
+# or a store, the forge protocol, or the account store that holds the tokens: it
+# takes narrow inputs and emits intents.
 UI_RULE = {
     "forbidden": frozenset(
         {
@@ -181,6 +205,7 @@ UI_RULE = {
             "libgit2*",
             "quickjs*",
             "proofread-extensions",
+            "proofread-forge-protocol",
             "proofread-workspace-store",
             "proofread-review-store",
             "proofread-review-index",
@@ -188,6 +213,7 @@ UI_RULE = {
             "proofread-atomic-file",
         }
     )
+    | TOKEN_HOLDER
     | WINDOW_COMPOSITION
 }
 
@@ -204,11 +230,11 @@ UI_GIT_RULE = {
 KEYS_RULE = {"forbidden": UI_RULE["forbidden"] | {"proofread-*"}}
 
 # A thread card draws the shared threads of `proofread-review-discussion` and
-# reports intents: the UI rule, and not the forge protocol (reading a provider's
-# answers is the host's job) nor the review model, so a card can never parse or
-# hold what a provider sent.
+# reports intents: the UI rule (which already keeps out the forge protocol,
+# since reading a provider's answers is the host's job) and not the review
+# model, so a card can never parse or hold what a provider sent.
 DISCUSSION_RULE = {
-    "forbidden": UI_RULE["forbidden"] | {"proofread-forge-protocol", "proofread-review"},
+    "forbidden": UI_RULE["forbidden"] | {"proofread-review"},
     "required": frozenset(
         {"proofread-keys", "proofread-review-discussion", "proofread-theme"}
     ),
@@ -226,7 +252,6 @@ DISCUSSION_RULE = {
 READER_RULE = {
     "forbidden": UI_RULE["forbidden"]
     | {
-        "proofread-forge-protocol",
         "proofread-git",
         "proofread-text-diff",
         "proofread-sample",
@@ -251,27 +276,21 @@ READER_RULE = {
 # never the reader.
 FINDINGS_RULE = {
     "forbidden": UI_RULE["forbidden"]
-    | {"proofread-forge-protocol", "proofread-git", "proofread-ui-reader"},
+    | {"proofread-git", "proofread-ui-reader"},
     "required": frozenset({"proofread-keys", "proofread-review", "proofread-theme"}),
 }
 
 # The forge transport holds the account tokens and makes the host's requests
-# with them. Its HTTP client is published beside GPUI as `gpui-pre-reqwest` and
-# reaches no other `gpui*` package, so the `gpui*` family cannot be forbidden
-# whole; GPUI is forbidden by the packages every drawing crate links
-# (`gpui-pre`, `gpui-fast`, `gpui-base`, the Kit and its components), and the
-# script runtime by the shell and the `quickjs*` family. Neither the extension
-# host that runs plugins nor the window may be reached, nor Git.
+# with them. Its HTTP client is published beside GPUI as `gpui-pre-reqwest`,
+# whose own closure reaches no other `gpui*` package; so the whole `gpui*`
+# family (the drawing and platform packages, the Kit and its components) is
+# forbidden except that one name, which the rule `allowed` list exempts. The
+# script runtime is forbidden by the shell and the `quickjs*` family. Neither the
+# extension host that runs plugins nor the window may be reached, nor Git.
 TRANSPORT_RULE = {
     "forbidden": frozenset(
         {
-            "gpui",
-            "gpui-base",
-            "gpui-component*",
-            "gpui-fast*",
-            "gpui-kit*",
-            "gpui-pre",
-            "gpui-shell",
+            "gpui*",
             "quickjs*",
             "git2",
             "libgit2*",
@@ -280,6 +299,7 @@ TRANSPORT_RULE = {
         }
     )
     | WINDOW_COMPOSITION,
+    "allowed": frozenset({"gpui-pre-reqwest"}),
     "required": frozenset({"proofread-forge-protocol"}),
 }
 
@@ -296,14 +316,15 @@ UNGUARDED = frozenset(
 )
 
 RULES: dict[str, dict[str, frozenset[str]]] = {
-    "proofread-comparison": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION},
-    "proofread-review-id": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION},
+    "proofread-comparison": {"forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION},
+    "proofread-review-id": {"forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION},
     "proofread-review-discussion": {
-        "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-review"},
+        "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-review"},
         "required": frozenset({"proofread-comparison", "proofread-review-id"}),
     },
     "proofread-review-files": {
         "forbidden": HEAVY_PACKAGES
+        | TOKEN_HOLDER
         | WINDOW_COMPOSITION
         | {
             "proofread-extensions",
@@ -315,17 +336,20 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     },
     "proofread-atomic-file": {
         "forbidden": HEAVY_PACKAGES
+        | TOKEN_HOLDER
         | WINDOW_COMPOSITION
         | {"proofread-review", "proofread-workspace-store", "proofread-review-store"},
     },
     "proofread-workspace-store": {
         "forbidden": HEAVY_PACKAGES
+        | TOKEN_HOLDER
         | WINDOW_COMPOSITION
         | {"proofread-extensions", "proofread-coverage", "proofread-review"},
         "required": frozenset({"proofread-atomic-file", "proofread-comparison"}),
     },
     "proofread-review-store": {
         "forbidden": HEAVY_PACKAGES
+        | TOKEN_HOLDER
         | WINDOW_COMPOSITION
         | {"proofread-extensions", "proofread-workspace-store"},
         "required": frozenset(
@@ -339,6 +363,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     },
     "proofread-review-index": {
         "forbidden": HEAVY_PACKAGES
+        | TOKEN_HOLDER
         | WINDOW_COMPOSITION
         | {"proofread-extensions", "proofread-review-store", "proofread-review"},
         "required": frozenset(
@@ -353,6 +378,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     },
     "proofread-repository-session": {
         "forbidden": HEAVY_PACKAGES
+        | TOKEN_HOLDER
         | WINDOW_COMPOSITION
         | {"proofread-extensions", "proofread-git"},
     },
@@ -365,20 +391,22 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-ui-repositories": UI_GIT_RULE,
     "proofread-coverage": {
         "forbidden": HEAVY_PACKAGES
+        | TOKEN_HOLDER
         | WINDOW_COMPOSITION
         | {"proofread-review"},
         "required": frozenset({"proofread-comparison", "proofread-review-id"}),
     },
     "proofread-forge-protocol": {
-        "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-extensions"},
+        "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-extensions"},
     },
     "proofread-forge-transport": TRANSPORT_RULE,
     "proofread-review": {
-        "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-coverage"},
+        "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-coverage"},
         "required": frozenset({"proofread-comparison", "proofread-review-id"}),
     },
     "proofread-text-diff": {
         "forbidden": HEAVY_PACKAGES
+        | TOKEN_HOLDER
         | WINDOW_COMPOSITION
         | {"proofread-review", "proofread-coverage"},
         "required": frozenset({"proofread-comparison"}),
@@ -466,14 +494,44 @@ def closure(graph: Graph, start: str) -> frozenset[str]:
 
 
 def forbidden_labels(
-    graph: Graph, patterns: frozenset[str], reached: frozenset[str]
+    graph: Graph,
+    patterns: frozenset[str],
+    reached: frozenset[str],
+    allowed: frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Labels of reached packages whose real name matches a forbidden pattern."""
+    """Labels of reached packages whose real name matches a forbidden pattern.
+
+    A package named in `allowed` is exempt from the patterns: a rule uses it to
+    forbid a family but for one member it legitimately links.
+    """
     return sorted(
         graph.label(package_id)
         for package_id in reached
-        if any(fnmatchcase(graph.name(package_id), pattern) for pattern in patterns)
+        if graph.name(package_id) not in allowed
+        and any(fnmatchcase(graph.name(package_id), pattern) for pattern in patterns)
     )
+
+
+def check_token_holder(
+    graph: Graph,
+    holders: frozenset[str] = TOKEN_HOLDER,
+    linkers: frozenset[str] = TOKEN_HOLDER_LINKERS,
+) -> list[str]:
+    """Every workspace member that reaches a token holder, if it may not.
+
+    This holds for every member, registered, unguarded or new, so no rule has to
+    remember to forbid the holder: only the `linkers` may reach it.
+    """
+    problems: list[str] = []
+    for member in sorted(graph.members, key=graph.name):
+        if graph.name(member) in linkers:
+            continue
+        for label in forbidden_labels(graph, holders, closure(graph, member)):
+            problems.append(
+                f"{graph.name(member)}: normal dependency on {label}, which only "
+                f"{', '.join(sorted(linkers))} may reach"
+            )
+    return problems
 
 
 def violations(
@@ -509,7 +567,8 @@ def violations(
         for start in starts:
             reached = closure(graph, start)
             patterns = rule.get("forbidden", frozenset())
-            for label in forbidden_labels(graph, patterns, reached):
+            allowed = rule.get("allowed", frozenset())
+            for label in forbidden_labels(graph, patterns, reached, allowed):
                 problems.append(f"{package}: normal dependency on {label}")
             for name, targets in required.items():
                 if targets and not any(target in reached for target in targets):
@@ -533,7 +592,10 @@ def check_cargo_metadata() -> list[str]:
         metadata = json.loads(result.stdout)
     except json.JSONDecodeError as error:
         raise GuardError(f"cargo metadata output is not JSON: {error}") from error
-    return violations(normal_edges(metadata), RULES, UNGUARDED)
+    graph = normal_edges(metadata)
+    return list(
+        dict.fromkeys(violations(graph, RULES, UNGUARDED) + check_token_holder(graph))
+    )
 
 
 def _package_name(package: object) -> str:
@@ -871,7 +933,8 @@ def self_test() -> list[str]:
             real_rule(crate, rule, None, "none")
         for name in ("gpui-shell", "quickjs-jit", "proofread", "proofread-extensions"):
             forbidden(crate, rule, name)
-    # No UI crate may link a store, named here rather than read from the rule so
+    # No UI crate may link a store, the forge protocol or the account store (the
+    # token holder), named here rather than read from the rule so
     # that dropping one from `UI_RULE` fails.
     for crate, rule in (
         ("proofread-theme", UI_RULE),
@@ -888,6 +951,8 @@ def self_test() -> list[str]:
             "proofread-review-index",
             "proofread-review-files",
             "proofread-atomic-file",
+            "proofread-forge-protocol",
+            "proofread-forge-transport",
         ):
             forbidden(crate, rule, name)
     # The history pane must draw with the Git adapter's records and the theme:
@@ -922,6 +987,63 @@ def self_test() -> list[str]:
         forbidden("proofread-ui-reader", READER_RULE, name)
     for name in ("proofread-forge-protocol", "proofread-git", "proofread-ui-reader"):
         forbidden("proofread-ui-findings", FINDINGS_RULE, name)
+    # No other layer may link the account store that holds the tokens: each
+    # registered rule forbids it, and the crates are named here so that dropping
+    # `TOKEN_HOLDER` from one rule fails.
+    for crate in (
+        "proofread-comparison",
+        "proofread-review-id",
+        "proofread-review-discussion",
+        "proofread-review-files",
+        "proofread-atomic-file",
+        "proofread-workspace-store",
+        "proofread-review-store",
+        "proofread-review-index",
+        "proofread-repository-session",
+        "proofread-coverage",
+        "proofread-forge-protocol",
+        "proofread-review",
+        "proofread-text-diff",
+    ):
+        forbidden(crate, RULES[crate], "proofread-forge-transport")
+    # Whatever the rules say, only the host and the window and app that link it
+    # may reach the token holder: through a direct edge, a middle crate, or a
+    # member no rule covers.
+    def token_edges(edges: dict) -> list[str]:
+        graph = normal_edges(metadata_for(edges))
+        return check_token_holder(graph)
+
+    for crate, middle in (
+        ("proofread-git", None),
+        ("proofread-sample", "proofread-forge-protocol"),
+        ("proofread-theme", "proofread-ui-findings"),
+        ("proofread-new-member", None),
+    ):
+        path = {crate: [(middle or "proofread-forge-transport", None)]}
+        if middle:
+            path[middle] = [("proofread-forge-transport", None)]
+        path["proofread-forge-transport"] = [("gpui-pre-reqwest", None)]
+        found = token_edges(path)
+        if not any(
+            f"{crate}: normal dependency on proofread-forge-transport 0.1.0" in problem
+            for problem in found
+        ):
+            failures.append(f"self-test token holder reached by {crate}: got {found}")
+    for crate in ("proofread-extensions", "proofread", "proofread-app"):
+        found = token_edges(
+            {
+                crate: [("proofread-forge-transport", None)],
+                "proofread-forge-transport": [("gpui-pre-reqwest", None)],
+            }
+        )
+        if found:
+            failures.append(f"self-test token holder linked by {crate}: unexpected {found}")
+    if check_token_holder(
+        normal_edges(metadata_for({"tool": [("holder", None)], "holder": []})),
+        frozenset({"holder"}),
+        frozenset({"holder"}),
+    ) != ["tool: normal dependency on holder 0.1.0, which only holder may reach"]:
+        failures.append("self-test token holder: the holder and linkers are parameters")
     # The transport links its HTTP client and nothing that draws, runs a script,
     # hosts plugins or reads Git; `TRANSPORT_RULE` is not in the UI loop above,
     # so each family is planted here.
@@ -934,8 +1056,15 @@ def self_test() -> list[str]:
         "gpui-base",
         "gpui-component",
         "gpui-fast",
+        "gpui-fps",
         "gpui-kit",
         "gpui-pre",
+        "gpui-pre-http-client",
+        "gpui-pre-linux",
+        "gpui-pre-platform",
+        "gpui-pre-refineable",
+        "gpui-pre-util",
+        "gpui-pre-wgpu",
         "gpui-shell",
         "quickjs-jit",
         "quickjs-jit-runtime",
