@@ -3,7 +3,8 @@
 //! Relative times ("5 minutes ago") are read against one clock, held as a
 //! global, so a test can hold the moment still and assert the words a reviewer
 //! reads. Without one the system clock answers. A recorded moment is told
-//! absolutely, in UTC, by [`describe_time`] and [`describe_date`]. A record is
+//! absolutely, in UTC, by [`describe_time`] and [`describe_date`], and its day
+//! where the reviewer is by [`describe_local_date`]. A record is
 //! stamped with the system clock's [`now`], which the held clock never changes.
 
 use std::sync::Arc;
@@ -78,12 +79,33 @@ pub fn describe_time(seconds: u64) -> String {
 /// A day as the reviewer reads it where the hour does not matter: "26 Nov 2026"
 /// (UTC).
 pub fn describe_date(seconds: u64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let (year, month, day) = civil_date(seconds);
     format!("{day} {} {year}", MONTHS[(month - 1) as usize])
 }
+
+/// A day as the reviewer reads it where they are: "26 Nov 2026" in the
+/// system's time zone, so a review made late in the evening is not dated the
+/// next day.
+pub fn describe_local_date(seconds: i64) -> String {
+    describe_date_in(seconds, jiff::tz::TimeZone::system())
+}
+
+fn describe_date_in(seconds: i64, zone: jiff::tz::TimeZone) -> String {
+    let Ok(at) = jiff::Timestamp::from_second(seconds) else {
+        return describe_date(seconds.max(0) as u64);
+    };
+    let day = at.to_zoned_datetime(zone);
+    format!(
+        "{} {} {}",
+        day.day(),
+        MONTHS[(day.month() - 1) as usize],
+        day.year()
+    )
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 /// The year, month and day of a time, in UTC.
 fn civil_date(seconds: u64) -> (i64, i64, i64) {
@@ -108,7 +130,7 @@ fn civil_date(seconds: u64) -> (i64, i64, i64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{describe_time, relative};
+    use super::{describe_date_in, describe_time, relative};
 
     const NOW: i64 = 1_800_000_000;
 
@@ -138,5 +160,16 @@ mod tests {
     fn times_are_told_in_utc() {
         assert_eq!(describe_time(0), "1970-01-01 00:00 UTC");
         assert_eq!(describe_time(1_709_543_520), "2024-03-04 09:12 UTC");
+    }
+
+    #[test]
+    fn a_local_day_is_the_day_where_the_reviewer_is() {
+        // 23:30 UTC on 9 Dec 2026 is already 10 Dec two hours east, and still
+        // 9 Dec five hours west.
+        let late = 1_796_859_000;
+        let zone = |hours| jiff::tz::TimeZone::fixed(jiff::tz::offset(hours));
+        assert_eq!(describe_date_in(late, zone(0)), "9 Dec 2026");
+        assert_eq!(describe_date_in(late, zone(2)), "10 Dec 2026");
+        assert_eq!(describe_date_in(late, zone(-5)), "9 Dec 2026");
     }
 }

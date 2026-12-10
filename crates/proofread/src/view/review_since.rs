@@ -146,9 +146,9 @@ fn last_reviews<'a>(
     last
 }
 
-/// "9 Dec": the day without its year.
+/// "9 Dec": the day without its year, where the reviewer is.
 fn day(seconds: i64) -> String {
-    let date = proofread_clock::describe_date(seconds.max(0) as u64);
+    let date = proofread_clock::describe_local_date(seconds);
     date.rsplit_once(' ')
         .map_or(date.clone(), |(day, _)| day.to_owned())
 }
@@ -297,6 +297,7 @@ mod tests {
 
     #[test]
     fn a_day_reads_without_its_year() {
-        assert_eq!(day(1_765_324_800), "10 Dec");
+        // Noon UTC is 10 Dec in every time zone but the farthest.
+        assert_eq!(day(1_765_368_000), "10 Dec");
     }
 }

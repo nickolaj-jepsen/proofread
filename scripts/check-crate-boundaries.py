@@ -71,7 +71,7 @@ Registered packages:
   window, the extension host, the forge protocol, any store, or the account
   store that holds the tokens (`proofread-forge-transport`): a look or a clock
   cannot gain data or capabilities. `proofread-clock` links `gpui-kit` only for the `Global`
-  trait and `App`.
+  trait and `App`, and `jiff` only for the reviewer's local date.
 * `proofread-keys` - the key the interface shows for an action, read from the
   live keymap (the `KEYS_RULE`): the UI rule, and no other `proofread-*` crate
   at all. It reads only the keymap; it declares no action, key context or

@@ -1,6 +1,6 @@
 [package]
 name = "proofread-clock"
-description = "Proofread's clock: the moment relative times are measured from, held as a global, the words for how long ago, the system time that stamps a record, and a recorded time or day in UTC."
+description = "Proofread's clock: the moment relative times are measured from, held as a global, the words for how long ago, the system time that stamps a record, a recorded time or day in UTC, and a day in the reviewer's own time zone."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 gpui-kit.workspace = true
+jiff.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
