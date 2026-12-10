@@ -2769,11 +2769,23 @@ fn tags_are_a_section_with_a_count_an_eye_and_rows_that_reveal(cx: &mut TestAppC
     let root = ref_oid(&fixture, "refs/tags/v1");
     let handle = open_proofread(cx);
     open_folder_fixture(cx, handle, fixture.path());
-    cx.update_window(handle, |_, window, _| {
+    cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             window.find("proofread-sidebar-section/tags").label(),
             Some("Tags · 1")
         );
+        assert_eq!(
+            window.find("proofread-sidebar-section/tags").expanded(),
+            Some(false),
+            "tags start closed"
+        );
+        assert!(
+            window
+                .try_find("proofread-sidebar-ref/refs/tags/v1")
+                .is_none()
+        );
+        window.click("proofread-sidebar-section/tags", cx);
+        window.render_frame(cx);
         assert_eq!(
             window.find("proofread-sidebar-ref/refs/tags/v1").label(),
             Some("v1")
@@ -2789,6 +2801,45 @@ fn tags_are_a_section_with_a_count_an_eye_and_rows_that_reveal(cx: &mut TestAppC
     settle_until(cx, handle, |window| {
         support::is_inspecting(window, "refs/tags/v1") && commit_selected(window, root)
     });
+}
+
+#[gpui_kit::test]
+fn an_opened_tags_section_stays_open_after_a_restart(cx: &mut TestAppContext) {
+    let (fixture, _, _) = folder_fixture();
+    let root = state_root();
+    let handle = open_with_state(cx, &root);
+    open_folder_fixture(cx, handle, fixture.path());
+    click(cx, handle, "proofread-sidebar-section/tags");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-sidebar-ref/refs/tags/v1")
+                .is_some()
+        );
+    })
+    .expect("the tags are open");
+    cx.run_until_parked();
+
+    let mut restarted = cx.new_app();
+    let handle = open_with_state(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window.try_find("proofread-sidebar-section/tags").is_some()
+    });
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("proofread-sidebar-section/tags").expanded(),
+                Some(true)
+            );
+            assert!(
+                window
+                    .try_find("proofread-sidebar-ref/refs/tags/v1")
+                    .is_some()
+            );
+        })
+        .expect("the tags came back open");
 }
 
 #[gpui_kit::test]

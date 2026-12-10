@@ -334,7 +334,8 @@ impl SavedRepository {
         self
     }
 
-    /// The sidebar folders the reviewer closed, by ref prefix.
+    /// The sidebar folders the reviewer closed, by ref prefix, and the
+    /// `+refs/tags/` entry that says the Tags section was opened.
     pub fn closed_folders(&self) -> &BTreeSet<String> {
         &self.closed_folders
     }

@@ -134,13 +134,20 @@ pub(super) enum Group {
     Remote(String),
     /// The branches under a slash (`refs/heads/claude/`), open until closed.
     Folder(String),
+    /// The Tags section: its rows sit behind it, closed until opened.
+    Tags,
 }
+
+/// What is kept in a repository's `closed_folders` to say the Tags section was
+/// opened: it starts closed, so the saved exception is the open state.
+const TAGS_OPEN_KEY: &str = "+refs/tags/";
 
 impl Group {
     fn row_id(&self) -> String {
         match self {
             Self::Remote(remote) => format!("proofread-sidebar-remote/{remote}"),
             Self::Folder(prefix) => format!("proofread-sidebar-folder/{prefix}"),
+            Self::Tags => "proofread-sidebar-section/tags".to_owned(),
         }
     }
 }
@@ -496,10 +503,22 @@ impl Proofread {
         let mut tags: Vec<&RefTip> = catalog.tags().iter().collect();
         tags.sort_by_key(|tip| tip.name());
         if !tags.is_empty() {
-            entries.push(Entry::Heading(
-                "Tags",
-                Some(tags.len()),
-                Some(
+            // The tag holding the chosen ref is shown, so the selected row is
+            // never hidden.
+            let open = self.tags_open(repository)
+                || tags
+                    .iter()
+                    .any(|tip| inspected.as_deref() == Some(tip.name()));
+            entries.push(Entry::Row(Row {
+                id: Group::Tags.row_id(),
+                label: "Tags".to_owned(),
+                detail: Some(tags.len().to_string()),
+                selected: false,
+                indent: false,
+                parent: None,
+                expanded: Some(open),
+                second_line: None,
+                eye: Some(
                     Eye::new(
                         "tags",
                         "every tag",
@@ -508,26 +527,29 @@ impl Proofread {
                     )
                     .group("refs/tags/"),
                 ),
-            ));
-        }
-        for tip in tags {
-            entries.push(Entry::Row(Row {
-                id: format!("proofread-sidebar-ref/{}", tip.name()),
-                label: tip.display(),
-                detail: None,
-                selected: inspected.as_deref() == Some(tip.name()),
-                indent: false,
-                parent: None,
-                expanded: None,
-                second_line: None,
-                eye: Some(Eye::new(
-                    tip.name(),
-                    tip.display(),
-                    vec![tip.name().to_owned()],
-                    hidden,
-                )),
-                action: RowAction::Branch(tip.clone()),
+                action: RowAction::Group(Group::Tags),
             }));
+            if open {
+                for tip in tags {
+                    entries.push(Entry::Row(Row {
+                        id: format!("proofread-sidebar-ref/{}", tip.name()),
+                        label: tip.display(),
+                        detail: None,
+                        selected: inspected.as_deref() == Some(tip.name()),
+                        indent: true,
+                        parent: Some(Group::Tags),
+                        expanded: None,
+                        second_line: None,
+                        eye: Some(Eye::new(
+                            tip.name(),
+                            tip.display(),
+                            vec![tip.name().to_owned()],
+                            hidden,
+                        )),
+                        action: RowAction::Branch(tip.clone()),
+                    }));
+                }
+            }
         }
 
         if !catalog.worktrees().is_empty() {
@@ -934,6 +956,28 @@ impl Proofread {
                     self.sidebar.opened_remotes.remove(remote);
                 }
             }
+            Group::Tags => {
+                let Some(repository) = self
+                    .local
+                    .read(cx)
+                    .summary()
+                    .map(|summary| summary.id().as_str().to_owned())
+                else {
+                    return;
+                };
+                let kept = self.sidebar.closed_folders.entry(repository).or_default();
+                let changed = if open {
+                    kept.insert(TAGS_OPEN_KEY.to_owned())
+                } else {
+                    kept.remove(TAGS_OPEN_KEY)
+                };
+                self.sidebar
+                    .closed_folders
+                    .retain(|_, closed| !closed.is_empty());
+                if changed {
+                    self.persist_workspace(cx);
+                }
+            }
             Group::Folder(prefix) => {
                 let Some(repository) = self
                     .local
@@ -1090,10 +1134,23 @@ impl Proofread {
         }
     }
 
+    /// Whether the reviewer opened the Tags section in this repository.
+    fn tags_open(&self, repository: &str) -> bool {
+        self.sidebar
+            .closed_folders
+            .get(repository)
+            .is_some_and(|kept| kept.contains(TAGS_OPEN_KEY))
+    }
+
     /// Whether a remote or folder shows its branches now.
     fn group_open(&self, group: &Group, cx: &gpui_kit::App) -> bool {
         match group {
             Group::Remote(remote) => self.sidebar.opened_remotes.contains(remote),
+            Group::Tags => self
+                .local
+                .read(cx)
+                .summary()
+                .is_some_and(|summary| self.tags_open(summary.id().as_str())),
             Group::Folder(prefix) => self
                 .local
                 .read(cx)
