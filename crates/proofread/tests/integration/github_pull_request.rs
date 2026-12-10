@@ -4974,18 +4974,14 @@ fn the_pull_request_of_a_branch_is_found_by_its_head(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_pull_request_whose_head_is_in_another_repository_of_the_owner_is_not_the_branchs(
+fn a_pull_request_whose_head_is_in_another_repository_of_the_owner_is_not_offered(
     cx: &mut TestAppContext,
 ) {
     let mut pull = pull_request();
     pull.head_ref = "topic";
     // `head=octo:topic` matches it, but its head is in octo/elsewhere.
-    let github = GitHub::serving([pull]).with_head_repository(
-        "octo",
-        "proofread",
-        12,
-        "octo/elsewhere",
-    );
+    let github =
+        GitHub::serving([pull]).with_head_repository("octo", "proofread", 12, "octo/elsewhere");
     let environment = Environment::new(github.url());
     let (handle, view) = open(cx, &environment);
     connect_account(cx, &view, TOKEN);

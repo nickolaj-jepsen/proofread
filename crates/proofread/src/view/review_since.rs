@@ -97,7 +97,9 @@ impl SinceRead {
 
     /// Whether what landed is what is asked now.
     fn current(&self) -> bool {
-        self.landed.as_ref().is_some_and(|(key, _)| *key == self.key)
+        self.landed
+            .as_ref()
+            .is_some_and(|(key, _)| *key == self.key)
     }
 }
 

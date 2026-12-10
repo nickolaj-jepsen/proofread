@@ -2128,7 +2128,8 @@ fn the_branch_last_revealed_names_the_menu_of_a_commit_clicked_after(cx: &mut Te
     );
     let ids = menu_ids(cx, handle);
     assert!(
-        !ids.iter().any(|id| id.ends_with("/topic") || id.ends_with("/other")),
+        !ids.iter()
+            .any(|id| id.ends_with("/topic") || id.ends_with("/other")),
         "one section, for the branch revealed: {ids:?}"
     );
     choose_and_expect(

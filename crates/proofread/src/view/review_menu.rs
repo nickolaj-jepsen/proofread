@@ -202,15 +202,12 @@ pub(super) fn chosen_branches<'a>(
 pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> {
     let commit = &state.commit;
     let pin = |id: &str| PinnedRevision::new(id, id);
-    let first_parent = state
-        .first_parent
-        .clone()
-        .or_else(|| {
-            state
-                .holding
-                .as_ref()
-                .and_then(|held| held.first_parent.clone())
-        });
+    let first_parent = state.first_parent.clone().or_else(|| {
+        state
+            .holding
+            .as_ref()
+            .and_then(|held| held.first_parent.clone())
+    });
     let shown_on = |branch: Option<&str>| branch.map(str::to_owned);
     let mut entries = Vec::new();
     // A range selected in the history is what the reviewer chose last: its
@@ -232,7 +229,12 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
     let Some(holding) = &state.holding else {
         // The branches are still being read: the commit's own item is already
         // right, the rest follow when the answer is in.
-        entries.push(Entry::Item(alone(commit, &first_parent, None, "looking for its parent")));
+        entries.push(Entry::Item(alone(
+            commit,
+            &first_parent,
+            None,
+            "looking for its parent",
+        )));
         entries.push(Entry::Note("Looking for its branches…".to_owned()));
         entries.extend(looking);
         return entries;
@@ -1084,7 +1086,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_repositorys_own_pull_request_is_offered() {
+    fn only_a_pull_request_at_the_repository_address_is_offered() {
         let repository = "https://github.com/octo/proofread";
         assert!(pull_is_in(
             "https://github.com/octo/proofread/pull/12",

@@ -2421,7 +2421,9 @@ fn the_arrows_still_move_after_the_row_menu_closes_and_its_row_scrolls_away(
     .expect("close the row's menu");
     // The selected row scrolls out of view, and the arrows still move.
     scroll_history_until(cx, handle, 200., "the selected row out of view", |window| {
-        window.try_find(head.clone()).is_none_or(|row| !row.visible())
+        window
+            .try_find(head.clone())
+            .is_none_or(|row| !row.visible())
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -5062,10 +5064,7 @@ fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &m
         // Until the branch that names the review is read, the range waits
         // for it rather than being reviewed on no branch.
         window.render_frame(cx);
-        assert_eq!(
-            window.find("proofread-range-review").disabled(),
-            Some(true)
-        );
+        assert_eq!(window.find("proofread-range-review").disabled(), Some(true));
         assert_eq!(
             range_label(window, "proofread-range-reason").as_deref(),
             Some("Looking for its branch…")
