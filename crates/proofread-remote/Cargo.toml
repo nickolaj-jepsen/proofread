@@ -1,0 +1,25 @@
+[package]
+name = "proofread-remote"
+description = "Proofread's remote helper: answers the app's repository reads on another host over stdin and stdout."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "proofread-remote"
+path = "src/main.rs"
+
+[dependencies]
+proofread-git = { path = "../proofread-git" }
+proofread-remote-protocol = { path = "../proofread-remote-protocol" }
+serde = "1"
+serde_json = "1"
+
+[dev-dependencies]
+git2 = { workspace = true }
+tempfile = "3.27"
+
+[lints]
+workspace = true

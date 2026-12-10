@@ -6764,6 +6764,8 @@ version = "0.1.0"
 dependencies = [
  "git2",
  "proofread-comparison",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -6779,6 +6781,39 @@ name = "proofread-keys"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+]
+
+[[package]]
+name = "proofread-remote"
+version = "0.1.0"
+dependencies = [
+ "git2",
+ "proofread-git",
+ "proofread-remote-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "proofread-remote-client"
+version = "0.1.0"
+dependencies = [
+ "git2",
+ "proofread-git",
+ "proofread-remote",
+ "proofread-remote-protocol",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "proofread-remote-protocol"
+version = "0.1.0"
+dependencies = [
+ "proofread-git",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,121 @@
+//! A helper reached through a connector: on a thread, and over real ssh.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use proofread_git::RepositoryOpen;
+use proofread_remote_client::{Alias, Channel, Connector, RemoteHosts, SshConnector};
+
+/// A repository with `subjects` committed in order, oldest first.
+fn repository(dir: &Path, subjects: &[&str]) -> PathBuf {
+    let path = dir.join("repo");
+    let repository = git2::Repository::init(&path).expect("a new repository");
+    let author = git2::Signature::new("Ada", "ada@example.com", &git2::Time::new(1_700_000_000, 0))
+        .expect("a signature");
+    let tree = {
+        let mut index = repository.index().expect("the index");
+        let id = index.write_tree().expect("an empty tree");
+        repository.find_tree(id).expect("the tree")
+    };
+    let mut parent = None;
+    for subject in subjects {
+        let parents: Vec<_> = parent.iter().collect();
+        let id = repository
+            .commit(Some("HEAD"), &author, &author, subject, &tree, &parents)
+            .expect("commit");
+        parent = Some(repository.find_commit(id).expect("the commit"));
+    }
+    path
+}
+
+/// `proofread_remote::serve` on a thread, through two pipes.
+fn in_process() -> Arc<dyn Connector> {
+    Arc::new(|_: &Alias| {
+        let (helper_input, app_output) = std::io::pipe().map_err(problem)?;
+        let (app_input, helper_output) = std::io::pipe().map_err(problem)?;
+        std::thread::spawn(move || proofread_remote::serve(helper_input, helper_output));
+        Ok(Channel::new(app_input, app_output))
+    })
+}
+
+fn problem(error: std::io::Error) -> proofread_git::Problem {
+    proofread_git::Problem::new(error.to_string())
+}
+
+fn subjects(hosts: &RemoteHosts, alias: &Alias, path: &Path) -> Vec<String> {
+    let opened = hosts.open(alias, path);
+    assert!(matches!(opened, RepositoryOpen::Ready(_)), "{opened:?}");
+    let page = hosts
+        .read_history_at(alias, path, None, None, 50)
+        .expect("a history page");
+    page.entries()
+        .iter()
+        .map(|entry| entry.subject().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_helper_on_a_thread_opens_the_repository_and_reads_its_history() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = repository(dir.path(), &["First", "Second"]);
+    let hosts = RemoteHosts::new(in_process());
+    let alias = Alias::new("test").expect("an alias");
+    assert_eq!(subjects(&hosts, &alias, &path), ["Second", "First"]);
+    let missing = hosts.open(&alias, &dir.path().join("missing"));
+    assert!(
+        matches!(missing, RepositoryOpen::Unusable { .. }),
+        "{missing:?}"
+    );
+}
+
+/// The helper binary this checkout builds, built now so it is current.
+fn built_helper() -> PathBuf {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = std::process::Command::new(cargo)
+        .args([
+            "build",
+            "--locked",
+            "-p",
+            "proofread-remote",
+            "--bin",
+            "proofread-remote",
+        ])
+        .arg("--message-format=json")
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .expect("cargo runs");
+    assert!(output.status.success(), "the helper builds");
+    // Cargo names each built executable in its messages.
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|message| {
+            let executable = message.get("executable")?.as_str()?;
+            executable
+                .ends_with("/proofread-remote")
+                .then(|| PathBuf::from(executable))
+        })
+        .expect("cargo names the helper it built")
+}
+
+/// Over the system's `ssh` to `PROOFREAD_TEST_SSH_HOST` (only ever
+/// `localhost`, which shares this disk), with the helper run in place.
+#[test]
+fn real_ssh_opens_the_repository_and_reads_one_history_page() {
+    let Some(host) = std::env::var("PROOFREAD_TEST_SSH_HOST")
+        .ok()
+        .filter(|host| !host.is_empty())
+    else {
+        eprintln!("skipped: set PROOFREAD_TEST_SSH_HOST=localhost to run over real ssh");
+        return;
+    };
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = repository(dir.path(), &["Over ssh, first", "Over ssh, second"]);
+    let helper = built_helper();
+    let connector = SshConnector::new("ssh", helper.to_str().expect("a UTF-8 helper path"));
+    let hosts = RemoteHosts::new(Arc::new(connector));
+    let alias = Alias::new(&host).expect("an alias");
+    let read = subjects(&hosts, &alias, &path);
+    println!("history over ssh {host}: {read:?}");
+    assert_eq!(read, ["Over ssh, second", "Over ssh, first"]);
+}

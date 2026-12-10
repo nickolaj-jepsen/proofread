@@ -1,0 +1,232 @@
+//! The protocol between Proofread and its helper on another host.
+//!
+//! The helper, `proofread-remote`, runs the same `proofread-git` reads the app
+//! runs locally and sends back their results. The two talk over the helper's
+//! stdin and stdout, which ssh carries:
+//!
+//! * One JSON message per line ([`write_frame`], [`read_frame`]). A line longer
+//!   than [`MAX_FRAME_BYTES`] is refused before it is read into memory.
+//! * Each side's first message is a [`Hello`]: the protocol version and the
+//!   build. Both must match ([`Hello::check`]), or the connection ends with a
+//!   problem that names both.
+//! * Then the app sends [`RequestFrame`]s and the helper answers each with an
+//!   [`AnswerFrame`] carrying the same id. Answers may arrive in any order.
+//!
+//! Every read argument, the repository path included, travels inside a
+//! message, never on the command line that starts the helper.
+
+use std::io::{self, BufRead, Read as _, Write};
+use std::path::PathBuf;
+
+use proofread_git::{HistoryPage, Problem, RepositoryOpen};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// The version of this protocol. A change to a message's shape raises it.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The build both sides must come from: the package version and the protocol.
+pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "-p1");
+
+/// The longest line either side reads, in bytes.
+///
+/// A comparison's text side may be 512 KiB and is escaped in JSON, so the cap
+/// leaves room for several of them in one answer.
+pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+/// The first message each side sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    /// [`PROTOCOL_VERSION`] of the side that sent it.
+    pub protocol: u32,
+    /// [`BUILD_ID`] of the side that sent it.
+    pub build: String,
+}
+
+impl Hello {
+    /// This build's hello.
+    pub fn current() -> Self {
+        Self {
+            protocol: PROTOCOL_VERSION,
+            build: BUILD_ID.to_owned(),
+        }
+    }
+
+    /// Whether the peer that sent this hello speaks this build's protocol.
+    pub fn check(&self) -> Result<(), String> {
+        if self.protocol == PROTOCOL_VERSION && self.build == BUILD_ID {
+            return Ok(());
+        }
+        Err(format!(
+            "The helper is version {} (protocol {}), and Proofread is version {BUILD_ID} \
+             (protocol {PROTOCOL_VERSION}).",
+            self.build, self.protocol
+        ))
+    }
+}
+
+/// A request's id, unique among the requests in flight on one connection.
+pub type RequestId = u64;
+
+/// One read the app asks of the helper. Each names the repository by its path
+/// on the helper's host and mirrors one `proofread_git` function.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Request {
+    /// `proofread_git::open`.
+    Open {
+        /// The directory to open.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+    },
+    /// `proofread_git::read_history_at`.
+    ReadHistoryAt {
+        /// The repository's directory.
+        #[serde(with = "proofread_git::wire_path")]
+        path: PathBuf,
+        /// The full ref name to walk from, or none for every tip.
+        target: Option<String>,
+        /// The last commit of the previous page.
+        after: Option<String>,
+        /// How many commits to read.
+        limit: usize,
+    },
+}
+
+/// The helper's answer to one [`Request`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Answer {
+    /// The answer to [`Request::Open`].
+    Open(RepositoryOpen),
+    /// The answer to [`Request::ReadHistoryAt`].
+    History(Result<HistoryPage, Problem>),
+    /// The helper could not read the request, and says why.
+    Refused(String),
+}
+
+/// A request and its id, as the app sends it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestFrame {
+    /// The id its answer carries back.
+    pub id: RequestId,
+    /// What is asked.
+    pub request: Request,
+}
+
+/// An answer and the id of the request it answers, as the helper sends it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerFrame {
+    /// The id of the request this answers.
+    pub id: RequestId,
+    /// The answer.
+    pub answer: Answer,
+}
+
+/// Only the id of a frame, read from one whose body could not be: its request
+/// can still be answered, or its caller told, instead of waiting.
+#[derive(Deserialize)]
+pub struct FrameId {
+    /// The id the frame carried.
+    pub id: RequestId,
+}
+
+/// Why a frame could not be read.
+#[derive(Debug)]
+pub enum FrameError {
+    /// The stream failed.
+    Io(io::Error),
+    /// The line is longer than [`MAX_FRAME_BYTES`].
+    TooLarge,
+    /// The stream ended inside a line.
+    Truncated,
+    /// The line is not the message expected.
+    Malformed(serde_json::Error),
+}
+
+impl std::fmt::Display for FrameError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(formatter, "the connection failed: {error}"),
+            Self::TooLarge => write!(
+                formatter,
+                "a message is larger than {} MiB",
+                MAX_FRAME_BYTES / (1024 * 1024)
+            ),
+            Self::Truncated => formatter.write_str("the connection ended inside a message"),
+            Self::Malformed(error) => write!(formatter, "a message could not be read: {error}"),
+        }
+    }
+}
+
+/// Write one message as a line, and flush it.
+pub fn write_frame(writer: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
+    let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
+    line.push(b'\n');
+    writer.write_all(&line)?;
+    writer.flush()
+}
+
+/// Read one line, at most [`MAX_FRAME_BYTES`] long, without its newline.
+/// `None` when the stream ended between lines.
+pub fn read_line(reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, FrameError> {
+    let mut line = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(MAX_FRAME_BYTES as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .map_err(FrameError::Io)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if line.last() != Some(&b'\n') {
+        return Err(if line.len() > MAX_FRAME_BYTES {
+            FrameError::TooLarge
+        } else {
+            FrameError::Truncated
+        });
+    }
+    line.pop();
+    Ok(Some(line))
+}
+
+/// Read one message: [`read_line`], then decode it.
+pub fn read_frame<T: DeserializeOwned>(reader: &mut impl BufRead) -> Result<Option<T>, FrameError> {
+    match read_line(reader)? {
+        None => Ok(None),
+        Some(line) => serde_json::from_slice(&line)
+            .map(Some)
+            .map_err(FrameError::Malformed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_over_the_cap_is_refused_and_a_cut_line_is_truncated() {
+        let mut long = vec![b'x'; MAX_FRAME_BYTES + 1];
+        long.push(b'\n');
+        assert!(matches!(
+            read_line(&mut long.as_slice()),
+            Err(FrameError::TooLarge)
+        ));
+        assert!(matches!(
+            read_line(&mut &b"{\"id\":1"[..]),
+            Err(FrameError::Truncated)
+        ));
+        assert!(matches!(read_line(&mut &b""[..]), Ok(None)));
+    }
+
+    #[test]
+    fn another_build_is_named_in_the_problem() {
+        let other = Hello {
+            protocol: PROTOCOL_VERSION + 1,
+            build: "0.0.0-p9".to_owned(),
+        };
+        let problem = other.check().expect_err("another protocol is refused");
+        assert!(problem.contains("0.0.0-p9"), "{problem}");
+        assert_eq!(Hello::current().check(), Ok(()));
+    }
+}

@@ -57,6 +57,14 @@ Registered packages:
   `proofread-comparison` (the branch comparison, its commits and pinned
   revisions included) and may not link the review model (`proofread-review`),
   the extension host, the window or the account store.
+* `proofread-remote-protocol`, `proofread-remote`, `proofread-remote-client` -
+  the helper that runs the local Git adapter's reads on another host, the
+  messages it exchanges with the app, and the app's side of the connection
+  (the `REMOTE_RULE`). They link `proofread-git` and so the Git library, but
+  may not reach GPUI, the script runtime, an HTTP client, the review model
+  (`proofread-review`), the extension host, the window or the account store:
+  a read carried over ssh cannot gain a view, a script, a network request or
+  a token.
 * `proofread-theme`, `proofread-clock` - UI leaves (the `UI_RULE`). They draw
   with `gpui-kit` and its closure (which carries the HTTP client the Kit's asset
   loader uses) but may not reach the shell, the script runtime, Git, the
@@ -337,6 +345,18 @@ GIT_RULE = {
     "required": frozenset({"proofread-comparison"}),
 }
 
+# The remote helper, its protocol and the app's side of the connection carry the
+# local Git adapter's reads to another host: they reach the Git library through
+# the adapter, and nothing else heavy. No drawing, script runtime or HTTP
+# client, no review model, extension host, window or token.
+REMOTE_RULE = {
+    "forbidden": (HEAVY_PACKAGES - {"git2", "libgit2*"})
+    | TOKEN_HOLDER
+    | WINDOW_COMPOSITION
+    | {"proofread-extensions", "proofread-review"},
+    "required": frozenset({"proofread-git"}),
+}
+
 # The stand-in GitHub stands where the network is: plain HTTP and JSON, and no
 # Proofread crate at all (the app, the window, its UI crates and the account
 # store included), so a test or a session talks to it only over the wire.
@@ -438,6 +458,9 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
         | {"proofread-extensions", "proofread-git"},
     },
     "proofread-git": GIT_RULE,
+    "proofread-remote-protocol": REMOTE_RULE,
+    "proofread-remote": REMOTE_RULE,
+    "proofread-remote-client": REMOTE_RULE,
     "proofread-theme": UI_RULE,
     "proofread-clock": UI_RULE,
     "proofread-keys": KEYS_RULE,
@@ -1073,6 +1096,19 @@ def self_test() -> list[str]:
         "proofread-git: normal dependency on proofread-comparison is missing",
         {"proofread-git": GIT_RULE},
     )
+    # The remote crates reach Git through the adapter and nothing else heavy.
+    for crate in ("proofread-remote-protocol", "proofread-remote", "proofread-remote-client"):
+        real_rule(crate, RULES[crate], "git2", "none")
+        for name in (
+            "gpui-kit",
+            "quickjs-jit",
+            "reqwest",
+            "proofread",
+            "proofread-extensions",
+            "proofread-forge-transport",
+            "proofread-review",
+        ):
+            forbidden(crate, RULES[crate], name)
     forbidden("proofread-workspace-store", RULES["proofread-workspace-store"], "proofread-review")
     forbidden("proofread-review-index", RULES["proofread-review-index"], "proofread-review")
     forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-forge-protocol")
@@ -1154,6 +1190,9 @@ def self_test() -> list[str]:
         "proofread-review",
         "proofread-text-diff",
         "proofread-github-standin",
+        "proofread-remote-protocol",
+        "proofread-remote",
+        "proofread-remote-client",
     ):
         forbidden(crate, RULES[crate], "proofread-forge-transport")
     # The stand-in GitHub links no Proofread crate and nothing that draws, runs

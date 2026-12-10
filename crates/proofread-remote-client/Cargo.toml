@@ -1,0 +1,22 @@
+[package]
+name = "proofread-remote-client"
+description = "Proofread's side of a remote helper: where a repository on another host is, the connector that starts the helper, the handshake and the requests in flight."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+proofread-git = { path = "../proofread-git" }
+proofread-remote-protocol = { path = "../proofread-remote-protocol" }
+serde_json = "1"
+
+[dev-dependencies]
+git2 = { workspace = true }
+proofread-remote = { path = "../proofread-remote" }
+serde_json = "1"
+tempfile = "3.27"
+
+[lints]
+workspace = true
