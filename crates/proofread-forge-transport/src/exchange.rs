@@ -29,8 +29,11 @@
 //! - A provider chooses only the `Accept` header, from plain media-type
 //!   characters; it cannot set `Authorization` or any other header.
 //! - Requests per round and bytes per response are bounded (rounds per
-//!   request are bounded by the extension host), and redirects are followed
-//!   only a few times (and never carry the credential to another host).
+//!   request are bounded by the extension host), and a read's redirects are
+//!   followed only a few times and only within the origin (scheme, host and
+//!   port) of the request: a redirect elsewhere is not followed, and the
+//!   provider is given the redirect answer itself, so the credential never
+//!   leaves the origin it was connected for.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,6 +42,37 @@ use std::time::Duration;
 use proofread_forge_protocol::{ProviderRequest, ProviderResponse};
 
 use crate::accounts::{AccountStore, Secret};
+
+/// The most redirects a read follows.
+const MAX_REDIRECTS: usize = 3;
+
+/// What a read does with a redirect.
+#[derive(Debug, PartialEq, Eq)]
+enum Hop {
+    Follow,
+    /// Not followed: the provider is given the 3xx answer as it is.
+    Stop,
+    TooMany,
+}
+
+/// Decides one redirect of a read. `previous` holds the URLs already requested
+/// (the first is the one the token was attached for) and `next` is where the
+/// answer points. Only a hop to the first request's origin (scheme, host and
+/// port) is followed: the HTTP client drops `Authorization` when the host or
+/// port changes but not the scheme, so an `https` read could otherwise be sent,
+/// token included, over `http`.
+fn hop(previous: &[reqwest::Url], next: &reqwest::Url) -> Hop {
+    let Some(first) = previous.first() else {
+        return Hop::Stop;
+    };
+    if first.origin() != next.origin() {
+        Hop::Stop
+    } else if previous.len() > MAX_REDIRECTS {
+        Hop::TooMany
+    } else {
+        Hop::Follow
+    }
+}
 
 /// The most bytes of one response the host reads.
 pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -72,7 +106,13 @@ pub fn perform(
     let token = token.as_ref();
     let client = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
-        .redirect(reqwest::redirect::Policy::limited(3))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            match hop(attempt.previous(), attempt.url()) {
+                Hop::Follow => attempt.follow(),
+                Hop::Stop => attempt.stop(),
+                Hop::TooMany => attempt.error("too many redirects"),
+            }
+        }))
         .user_agent("Proofread")
         .build()
         .map_err(|_| Unreachable("the network client could not start".to_owned()))?;
@@ -378,26 +418,87 @@ mod tests {
         assert!(carries_token(&heads[0]) && carries_token(&heads[1]));
     }
 
-    /// "Another host" is a different host name *and* a different port, which
-    /// is what reqwest compares before it drops `Authorization`.
+    /// "Another host" is a different host name *and* a different port. The
+    /// redirect is not followed at all, so the other host never sees the token.
     #[test]
-    fn a_redirect_to_another_host_does_not_carry_the_token() {
-        let (other_port, other_seen) = fake(vec![ok()]);
+    fn a_redirect_to_another_host_is_not_followed() {
+        let (other_port, was_visited) = untouched();
         let (port, seen) = fake(vec![redirect(&format!(
             "http://localhost:{other_port}/stolen"
         ))]);
         let base = format!("http://127.0.0.1:{port}");
         let account = Connected::new(line!(), &base);
         let answers = perform(Some(&account.store), PROVIDER, &base, &[request()]).unwrap();
-        assert_eq!(answers[0].status, 200, "the redirect was followed");
+        assert_eq!(answers[0].status, 302, "the provider sees the redirect");
         assert!(carries_token(&seen.join().unwrap()[0]));
-        let heads = other_seen.join().unwrap();
-        assert!(heads[0].starts_with("get /stolen "));
-        assert!(
-            !heads[0].contains("authorization"),
-            "the token reached another host: {}",
-            heads[0]
-        );
+        assert!(!was_visited(), "the other host was contacted");
+    }
+
+    /// A listener nobody has connected to, and whether anyone has since.
+    fn untouched() -> (u16, impl FnOnce() -> bool) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (port, move || listener.accept().is_ok())
+    }
+
+    /// The same host on another port is another origin.
+    #[test]
+    fn a_redirect_to_another_port_of_the_same_host_is_not_followed() {
+        let (other_port, was_visited) = untouched();
+        let (port, seen) = fake(vec![redirect(&format!(
+            "http://127.0.0.1:{other_port}/stolen"
+        ))]);
+        let base = format!("http://127.0.0.1:{port}");
+        let account = Connected::new(line!(), &base);
+        let answers = perform(Some(&account.store), PROVIDER, &base, &[request()]).unwrap();
+        assert_eq!(answers[0].status, 302, "the provider sees the redirect");
+        assert!(carries_token(&seen.join().unwrap()[0]));
+        assert!(!was_visited(), "the other port was contacted");
+    }
+
+    #[test]
+    fn a_redirect_decision_follows_only_within_the_first_origin() {
+        let url = |text: &str| reqwest::Url::parse(text).unwrap();
+        let first = url("https://h:8443/x");
+        let one = [first.clone()];
+        assert_eq!(hop(&one, &url("https://h:8443/y")), Hop::Follow);
+        assert_eq!(hop(&one, &url("http://h:8443/y")), Hop::Stop, "scheme");
+        assert_eq!(hop(&one, &url("https://h:8444/y")), Hop::Stop, "port");
+        assert_eq!(hop(&one, &url("https://other:8443/y")), Hop::Stop, "host");
+        // A chain that left and came back is judged against the first origin.
+        let chain = [
+            first.clone(),
+            url("https://h:8443/a"),
+            url("https://h:8443/b"),
+        ];
+        assert_eq!(hop(&chain, &url("https://h:8443/c")), Hop::Follow);
+        // The first request plus three redirects were made: a fourth is too many.
+        let mut four = vec![first];
+        four.extend((0..3).map(|n| url(&format!("https://h:8443/{n}"))));
+        assert_eq!(hop(&four, &url("https://h:8443/z")), Hop::TooMany);
+        assert_eq!(hop(&four, &url("http://h:8443/z")), Hop::Stop);
+        assert_eq!(hop(&[], &url("https://h:8443/z")), Hop::Stop);
+    }
+
+    #[test]
+    fn a_read_follows_three_redirects_and_not_a_fourth() {
+        let hops = |count: usize| {
+            let mut script: Vec<String> = (0..count).map(|n| redirect(&format!("/{n}"))).collect();
+            script.push(ok());
+            let (port, seen) = fake(script);
+            let base = format!("http://127.0.0.1:{port}");
+            let account = Connected::new(line!(), &base);
+            let outcome = perform(Some(&account.store), PROVIDER, &base, &[request()]);
+            (outcome, seen)
+        };
+        let (outcome, seen) = hops(3);
+        assert_eq!(outcome.unwrap()[0].status, 200);
+        assert!(seen.join().unwrap().iter().all(|head| carries_token(head)));
+        let (outcome, seen) = hops(4);
+        assert!(outcome.is_err(), "a fourth redirect is an error");
+        // The fake was told to answer a fifth request that never came.
+        drop(seen);
     }
 
     #[test]
