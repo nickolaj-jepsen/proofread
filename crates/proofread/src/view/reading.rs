@@ -9,8 +9,10 @@
 use gpui_kit::{Rems, rems};
 use proofread_review::FileId;
 
-/// The narrowest main area that keeps both sides of a split diff readable.
-const SPLIT_MIN_WIDTH: Rems = rems(44.);
+/// The narrowest main area that keeps both sides of a split diff readable:
+/// each side has its own gutters and needs as many columns of code as a
+/// unified diff of [`DIFF_USEFUL_WIDTH`](crate::DIFF_USEFUL_WIDTH).
+const SPLIT_MIN_WIDTH: Rems = rems(2. * crate::DIFF_USEFUL_WIDTH.0);
 
 use super::*;
 

@@ -389,6 +389,8 @@ const DELETED_FILE_LINE: &str = "# Workspace layout";
 #[gpui_kit::test]
 fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext) {
     let handle = open_proofread(cx);
+    // Wide enough for the diff to draw both sides of a split readably.
+    cx.simulate_window_resize(handle, gpui_kit::size(px(1600.), px(900.)));
     let third = commit_id(2);
 
     cx.update_window(handle, |_, window, cx| {

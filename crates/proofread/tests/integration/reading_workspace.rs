@@ -1469,6 +1469,17 @@ fn review_reader_repo(cx: &mut TestAppContext, fixture: &Kinds) -> AnyWindowHand
     handle
 }
 
+/// Widen the window until the list column, and the sidebar at its initial
+/// width, leave the diff room for two readable sides.
+fn wide_for_split(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.simulate_window_resize(handle, size(px(1600.), px(900.)));
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render");
+    }
+}
+
 /// Choose a file by name from the picker, as a keyboard reviewer would.
 fn select_file_by_name(window: &mut Window, name: &str, cx: &mut gpui_kit::App) {
     window.press("ctrl-g", cx);
@@ -3685,6 +3696,7 @@ mod continuous_scroll {
                 .filter(|line| line.visible())
                 .count()
         };
+        wide_for_split(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             window.click("proofread-diff-layout-split", cx);
             window.render_frame(cx);
@@ -3696,6 +3708,26 @@ mod continuous_scroll {
             );
         })
         .expect("split");
+        // The list column keeps its place beside the diff, but each side of a
+        // split would hold too few columns of code to read.
+        cx.simulate_window_resize(handle, size(px(1000.), px(900.)));
+        settle_frames(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-narrow-overflow").is_none(),
+                "the list column is still beside the diff: no narrow bar"
+            );
+            assert_eq!(
+                lines(window),
+                1,
+                "too narrow for two readable sides: unified"
+            );
+            assert!(
+                support::is_chosen(window, "proofread-diff-layout-split"),
+                "the reviewer's choice is not changed by the window"
+            );
+        })
+        .expect("too narrow for two sides");
         // A window the list column and the diff cannot share side by side.
         cx.simulate_window_resize(handle, size(px(840.), px(800.)));
         settle_frames(cx, handle);
@@ -3707,8 +3739,7 @@ mod continuous_scroll {
             );
         })
         .expect("narrow");
-        cx.simulate_window_resize(handle, size(px(1366.), px(768.)));
-        settle_frames(cx, handle);
+        wide_for_split(cx, handle);
         cx.update_window(handle, |_, window, _| {
             assert_eq!(lines(window), 2, "wide again: split, as chosen");
         })
@@ -4533,6 +4564,7 @@ mod narrow_window {
                 .filter(|line| line.visible())
                 .count()
         };
+        wide_for_split(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             window.click("proofread-diff-layout-split", cx);
             window.render_frame(cx);
@@ -4562,8 +4594,7 @@ mod narrow_window {
             window.render_frame(cx);
         })
         .expect("v");
-        cx.simulate_window_resize(handle, size(px(1366.), px(768.)));
-        settle_frames(cx, handle);
+        wide_for_split(cx, handle);
         cx.update_window(handle, |_, window, _| {
             assert_eq!(lines(window), 2, "wide again: split, as chosen");
         })
