@@ -132,7 +132,7 @@ pub fn install(cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.light_theme = Rc::clone(&light);
         theme.dark_theme = Rc::clone(&dark);
-        theme.font_size = px(BASE_FONT_SIZE);
+        theme.font_size = px(BASE_FONT_SIZE); // house-lint: allow raw-px the theme owns the base font size
     });
     Theme::change(cx.window_appearance(), None, cx);
     restore_selection_fill(cx);
@@ -213,14 +213,14 @@ mod tests {
             gpui_kit::init(cx);
             install(cx);
             assert_eq!(Theme::global(cx).theme_name().as_ref(), LIGHT);
-            assert_eq!(Theme::global(cx).font_size, px(BASE_FONT_SIZE));
+            assert_eq!(Theme::global(cx).font_size, px(BASE_FONT_SIZE)); // house-lint: allow raw-px the theme owns the base font size
 
-            Theme::update(cx, |theme| theme.font_size = px(20.));
+            Theme::update(cx, |theme| theme.font_size = px(20.)); // house-lint: allow raw-px a test zoom size
             Theme::change(WindowAppearance::Dark, None, cx);
             let theme = Theme::global(cx);
             assert!(theme.is_dark());
             assert_eq!(theme.theme_name().as_ref(), DARK);
-            assert_eq!(theme.font_size, px(20.), "a zoom survives a theme change");
+            assert_eq!(theme.font_size, px(20.), "a zoom survives a theme change"); // house-lint: allow raw-px a test zoom size
             assert!(
                 theme.highlight_theme.appearance.is_dark(),
                 "the highlight tokens follow the mode"
@@ -230,7 +230,7 @@ mod tests {
             let theme = Theme::global(cx);
             assert_eq!(theme.theme_name().as_ref(), LIGHT);
             assert!(!theme.highlight_theme.appearance.is_dark());
-            assert_eq!(theme.font_size, px(20.));
+            assert_eq!(theme.font_size, px(20.)); // house-lint: allow raw-px a test zoom size
         });
     }
 

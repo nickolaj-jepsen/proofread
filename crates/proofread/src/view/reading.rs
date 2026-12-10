@@ -68,7 +68,7 @@ impl Proofread {
         let sidebar = if self.sidebar_shown() {
             self.effective_sidebar_width(window)
         } else {
-            gpui_kit::px(0.)
+            gpui_kit::Pixels::ZERO
         };
         let column = self
             .effective_history_width(window, Self::main_area_floor(files_navigator))
@@ -192,12 +192,14 @@ impl Proofread {
             items
                 .iter()
                 .map(|row| match row {
-                    ListRow::Directory(_) => size(px(0.), files::group_height(window)),
+                    ListRow::Directory(_) => {
+                        size(gpui_kit::Pixels::ZERO, files::group_height(window))
+                    }
                     ListRow::File(index) => {
                         let entry = &entries[*index];
                         let state = self.row_state(entry, selected == Some(*index), keyboard, cx);
                         size(
-                            px(0.),
+                            gpui_kit::Pixels::ZERO,
                             files::row_height(window, state.note(entry).is_some()),
                         )
                     }

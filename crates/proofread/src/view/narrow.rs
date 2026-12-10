@@ -22,13 +22,13 @@ impl Proofread {
         let sidebar = if self.sidebar_shown() {
             self.effective_sidebar_width(window)
         } else {
-            gpui_kit::px(0.)
+            gpui_kit::Pixels::ZERO
         };
         // A pixel of slack: widths are fractional and a window exactly at the
         // threshold is not narrower than it.
         window.viewport_size().width - sidebar
             >= HISTORY_MIN_WIDTH.to_pixels(rem) + crate::DIFF_USEFUL_WIDTH.to_pixels(rem)
-                - gpui_kit::px(1.)
+                - gpui_kit::px(1.) // house-lint: allow raw-px a pixel of slack for fractional widths
     }
 
     /// The least the main area keeps while a list column is beside it: a
@@ -138,7 +138,7 @@ impl Proofread {
             let height = (window.viewport_size().height
                 - cx.theme().sheet.margin_top
                 - SHEET_TITLE_HEIGHT.to_pixels(window.rem_size()))
-            .max(gpui_kit::px(0.));
+            .max(gpui_kit::Pixels::ZERO);
             let list = this.update(cx, |this, cx| this.render_narrow_list(window, cx));
             sheet
                 .size(width)

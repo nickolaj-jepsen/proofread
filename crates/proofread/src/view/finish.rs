@@ -644,7 +644,7 @@ impl Proofread {
         let taken = if self.sidebar_shown() {
             self.effective_sidebar_width(window)
         } else {
-            gpui_kit::px(0.)
+            gpui_kit::Pixels::ZERO
         };
         window.viewport_size().width - taken
             >= HISTORY_MIN_WIDTH.to_pixels(rem)

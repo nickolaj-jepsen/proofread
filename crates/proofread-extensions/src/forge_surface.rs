@@ -259,7 +259,7 @@ fn render_forge(
                     | Answer::Submitted(_),
                 ) => {
                     let failure = "The forge provider answered a review request with a \
-                                   discussion or a prepared write."
+                                   threads or a prepared write."
                         .to_owned();
                     bridge.borrow_mut().fail(failure.clone());
                     crate::bridge::ComparisonBridge::notify_owner(cx);

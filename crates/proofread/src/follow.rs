@@ -24,7 +24,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Role, Size, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, size,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _, size,
 };
 use proofread_git::{
     ComparisonBase, FileHistoryChangeKind, FileHistoryEntry, FileHistoryPage, FileHistoryPath,
@@ -195,7 +195,8 @@ pub(crate) fn body(
     let theme = cx.theme();
     let row_height = window.rem_size() * history::ROW_HEIGHT_REMS;
     let count = scope.entries().len();
-    let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(vec![size(px(0.), row_height); count]);
+    let sizes: Rc<Vec<Size<Pixels>>> =
+        Rc::new(vec![size(gpui_kit::Pixels::ZERO, row_height); count]);
     let summary = scope.summary();
     let bound = scope.bound();
     let notice = scope.notice().map(str::to_owned);

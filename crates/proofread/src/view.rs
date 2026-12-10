@@ -4357,7 +4357,8 @@ impl Proofread {
             .map(proofread_ui_repositories::graph::GraphRow::lanes)
             .max()
             .unwrap_or(1);
-        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(vec![size(px(0.), row_height); rows]);
+        let sizes: Rc<Vec<Size<Pixels>>> =
+            Rc::new(vec![size(gpui_kit::Pixels::ZERO, row_height); rows]);
         let scroll = self.history_scroll.clone();
         let entity = cx.entity();
         let list = v_virtual_list(
@@ -4980,7 +4981,11 @@ impl Proofread {
         // A fixed list column keeps its chosen width across compositor resizes,
         // but must still leave the main area reachable in a smaller window.
         // This is a live layout bound, never a new persisted preference.
-        let taken = if sidebar_shown { sidebar_width } else { px(0.) };
+        let taken = if sidebar_shown {
+            sidebar_width
+        } else {
+            gpui_kit::Pixels::ZERO
+        };
         let finish_open = self.finish_is_open(cx);
         // The Finish review panel is the last region while it is open. When
         // the window cannot hold it beside the list column and a diff of useful
@@ -4999,7 +5004,7 @@ impl Proofread {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .w(px(0.))
+                        .w(gpui_kit::Pixels::ZERO)
                         .overflow_hidden()
                         .child(self.render_detail_pane(window, cx)),
                 )
@@ -5009,7 +5014,7 @@ impl Proofread {
         let finish_taken = if finish_open {
             crate::FINISH_MIN_WIDTH.to_pixels(rem)
         } else {
-            px(0.)
+            gpui_kit::Pixels::ZERO
         };
         // While the Finish review panel is open it takes room from the diff's
         // comfortable width; the diff keeps its own minimum.
@@ -5065,7 +5070,7 @@ impl Proofread {
                     .on_resize(cx.listener(
                         move |this, state: &Entity<ResizableState>, window, cx| {
                             let sizes = state.read(cx).sizes().clone();
-                            let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.);
+                            let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.); // house-lint: allow raw-px one-pixel tolerance of a layout comparison
                             if this.sidebar_shown()
                                 && let Some(width) = sizes.first().copied()
                                 && !near(width, this.effective_sidebar_width(window))
@@ -5380,7 +5385,7 @@ fn render_forge_metadata(
                             .aria_label(title.clone())
                             .min_w_0()
                             .flex_1()
-                            .flex_basis(px(0.))
+                            .flex_basis(gpui_kit::Pixels::ZERO)
                             .line_clamp(2)
                             .text_base()
                             .font_medium()
@@ -6064,7 +6069,7 @@ fn place_control(
         .border_1()
         .border_color(theme.border)
         .child(go.min_w_0().flex_shrink(1.))
-        .child(div().w(px(1.)).h_full().flex_shrink_0().bg(theme.border))
+        .child(div().w(px(1.)).h_full().flex_shrink_0().bg(theme.border)) // house-lint: allow raw-px a one-pixel divider line
         .child(choose.flex_shrink_0())
         .flex_shrink(shrink)
         .into_any_element()

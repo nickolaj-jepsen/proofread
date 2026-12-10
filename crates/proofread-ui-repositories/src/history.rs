@@ -418,7 +418,7 @@ fn graph_cell(
         graph: graph.clone(),
         look: proofread_theme::look(cx),
         lane_width,
-        stroke: (rem * STROKE_REMS).max(px(1.)),
+        stroke: (rem * STROKE_REMS).max(px(1.)), // house-lint: allow raw-px a one-pixel stroke floor for the graph
         dot: rem * DOT_REMS,
         checked_out,
     };
@@ -735,7 +735,7 @@ pub fn commit_row(
                 .flex_1()
                 .flex()
                 .flex_col()
-                .gap(px(1.))
+                .gap(px(1.)) // house-lint: allow raw-px a one-pixel gap, no spacing token this small
                 .child(
                     div()
                         .id(identity::row_subject(&entry.comparison_id()))

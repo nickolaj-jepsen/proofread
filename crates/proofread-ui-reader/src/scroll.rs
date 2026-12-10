@@ -651,7 +651,7 @@ impl Sentinels {
             |_, _, _| (),
             move |bounds, (), window, _| {
                 let viewport = window.content_mask().bounds;
-                let visible = bounds.size.height > px(0.)
+                let visible = bounds.size.height > gpui_kit::Pixels::ZERO
                     && bounds.top() >= viewport.top()
                     && bounds.bottom() <= viewport.bottom();
                 let mut frame = frame.borrow_mut();
@@ -673,8 +673,8 @@ impl Sentinels {
     ) -> gpui_kit::AnyElement {
         canvas(|_, _, _| (), move |_, (), window, cx| settled(window, cx))
             .absolute()
-            .w(px(1.))
-            .h(px(1.))
+            .w(px(1.)) // house-lint: allow raw-px a one-pixel end-of-frame marker, not drawn
+            .h(px(1.)) // house-lint: allow raw-px a one-pixel end-of-frame marker, not drawn
             .into_any_element()
     }
 }

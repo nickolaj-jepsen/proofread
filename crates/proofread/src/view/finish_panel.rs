@@ -316,8 +316,10 @@ impl FinishPanel {
     /// verdict kept with the draft (`kept`) comes back when none is chosen.
     pub(super) fn reset(&mut self, destination: FinishDestination, kept: Option<Verdict>) {
         // A panel opens at its top, wherever it was scrolled to when it closed.
-        self.scroll
-            .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
+        self.scroll.set_offset(gpui_kit::point(
+            gpui_kit::Pixels::ZERO,
+            gpui_kit::Pixels::ZERO,
+        ));
         self.show_history.set(false);
         self.accepted = None;
         self.record_problem = None;
