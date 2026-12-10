@@ -2703,6 +2703,66 @@ fn a_branch_row_counts_the_commits_added_past_a_review_with_work(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn what_is_new_on_a_branch_stays_with_its_repository(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    review_topic_from_menu(cx, handle, &fixture, true);
+    let t3 = push_commit(
+        &fixture,
+        "refs/heads/topic",
+        fixture.t2,
+        "t3.txt",
+        "Topic three",
+    );
+    let (mut restarted, handle) = restart_on_repository(cx, root.path(), &t3);
+    let cx = &mut restarted;
+    settle_until(cx, handle, |window, _| {
+        label_of(window, TOPIC_ROW).as_deref() == Some("topic · 1 new")
+    });
+
+    // Another repository with a `topic` of its own, never reviewed; a commit
+    // of its own tells its list from the first one's.
+    let other = branched();
+    let own = push_commit(
+        &other,
+        "refs/heads/main",
+        other.main_tip,
+        "own.txt",
+        "Only in the other",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, other.dir.path());
+    })
+    .expect("open the other repository");
+    let own_row = commit_row(&own);
+    settle_until(cx, handle, |window, _| {
+        window.try_find(own_row.clone()).is_some() && label_of(window, TOPIC_ROW).is_some()
+    });
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(label_of(window, TOPIC_ROW).as_deref(), Some("topic"));
+    })
+    .expect("the other repository's topic row");
+    open_menu_listing(
+        cx,
+        handle,
+        &other.t2,
+        "Topic two",
+        "proofread-review-preset/branch",
+    );
+    let ids = menu_ids(cx, handle);
+    assert!(
+        !ids.iter().any(|id| id == "proofread-review-preset/since"),
+        "nothing new in a repository whose topic was never reviewed: {ids:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn a_branch_row_says_nothing_new_for_a_review_without_work(cx: &mut TestAppContext) {
     let fixture = branched();
     let root = state_root();

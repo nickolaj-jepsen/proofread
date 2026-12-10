@@ -494,7 +494,7 @@ pub struct Proofread {
     /// the selected row. See [`range`].
     range_anchor: Option<ComparisonId>,
     /// What each branch with a reviewed history gained since that review.
-    since: Vec<review_since::SinceRead>,
+    since: review_since::SinceReads,
     /// What the selected history row holds, so the keyboard can be put inside
     /// it to open its menu.
     row_menu_focus: FocusHandle,
@@ -847,7 +847,7 @@ impl Proofread {
             holding: Vec::new(),
             pull_answers: HashMap::new(),
             range_anchor: None,
-            since: Vec::new(),
+            since: review_since::SinceReads::default(),
             row_menu_focus: cx.focus_handle(),
             pill_focus: HashMap::new(),
             pending_ref_tip: None,

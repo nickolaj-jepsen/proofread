@@ -608,7 +608,7 @@ impl Proofread {
             if let Entry::Row(row) = entry
                 && let RowAction::Branch(tip) = &row.action
                 && matches!(tip.kind(), RefKind::LocalBranch | RefKind::RemoteTracking)
-                && let Some(since) = self.since_of(tip.name())
+                && let Some(since) = self.since_of(tip.name(), cx)
                 && since.count > 0
             {
                 row.new = Some(format!("{} new", since.count));

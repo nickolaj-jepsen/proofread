@@ -46,6 +46,9 @@ pub(super) struct ReviewsState {
     current: Option<ReviewKey>,
     /// Why a review could not be reopened, until it is.
     failures: BTreeMap<ReviewKey, String>,
+    /// Counts every change to the records, so what is worked out from them
+    /// is worked out again only when they change.
+    generation: u64,
 }
 
 impl ReviewsState {
@@ -69,6 +72,11 @@ impl ReviewsState {
         &self.items
     }
 
+    /// Which change of the records this is.
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(super) fn fail(&mut self, key: ReviewKey, reason: String) {
         self.failures.insert(key, reason);
     }
@@ -81,6 +89,7 @@ impl ReviewsState {
         self.items.retain(|item| item.key() != known.key());
         self.items.push(known);
         review_index::order(&mut self.items);
+        self.generation += 1;
     }
 }
 
@@ -120,7 +129,9 @@ impl ReviewEntry {
 impl Proofread {
     /// Keep the records beside the other private files of `store`.
     pub(super) fn open_review_records(&mut self, store: &StateStore) {
+        let generation = self.reviews.generation + 1;
         self.reviews = ReviewsState::beside(store);
+        self.reviews.generation = generation;
     }
 
     /// The review on screen, or the one being brought back.

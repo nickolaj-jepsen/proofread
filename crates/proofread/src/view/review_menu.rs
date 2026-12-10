@@ -758,7 +758,7 @@ impl Proofread {
             checked_out: local
                 .summary()
                 .and_then(|summary| crate::local_git::checked_out_ref(summary.head())),
-            since: self.all_since(),
+            since: self.all_since(cx),
             default: local.catalog().and_then(|catalog| {
                 let name = catalog.default_branch()?;
                 let tip = catalog.refs().iter().find(|tip| tip.name() == name)?;

@@ -30,9 +30,6 @@ pub(super) struct Since {
     pub(super) rewritten: bool,
 }
 
-/// How many branches' reads are kept.
-const SINCE_KEPT: usize = 64;
-
 /// The review the comparison starts from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LastReview {
@@ -49,42 +46,104 @@ struct SinceKey {
     last: LastReview,
 }
 
-/// The read of one branch against the head of its last review.
-pub(super) struct SinceRead {
-    key: SinceKey,
-    result: Option<Result<NewSince, String>>,
-    task: Option<Task<()>>,
-}
-
-/// Whether `saved` was a review of `branch` (its short name): a named-branch
-/// review through its feature, any other through where it was chosen.
-fn is_on(saved: &SavedBranch, branch: &str) -> bool {
-    match &saved.shape {
-        Some(shape) if shape.preset != proofread_comparison::ReviewPreset::Branch => {
-            saved.on.as_deref() == Some(branch)
-        }
-        _ => saved.feature.name() == branch,
+impl SinceKey {
+    /// Whether `other` is about the same branch of the same repository.
+    fn same_branch(&self, other: &SinceKey) -> bool {
+        self.path == other.path && self.branch == other.branch
     }
 }
 
-/// The newest review of `branch` in `repository` that holds work: a finding
-/// or a mark. A review that was only looked at is not one.
-fn last_review(records: &[KnownReview], repository: &str, branch: &str) -> Option<LastReview> {
-    records
-        .iter()
-        .filter(|known| known.work)
-        .filter_map(|known| match known.review.subject() {
-            SavedSubject::Branch(saved)
-                if saved.repository == repository && is_on(saved, branch) =>
-            {
-                Some(LastReview {
+/// What the keys were last worked out from: while none of it changes, the
+/// keys are the same and are not worked out again.
+#[derive(Debug, PartialEq, Eq)]
+struct SinceInputs {
+    path: std::path::PathBuf,
+    repository: String,
+    refs: Vec<RefTip>,
+    reviews: u64,
+}
+
+/// The reads of every branch, of the open repository, that has a review with
+/// work: one per branch, and none for a branch that has no such review.
+#[derive(Default)]
+pub(super) struct SinceReads {
+    inputs: Option<SinceInputs>,
+    reads: Vec<SinceRead>,
+}
+
+/// The read of one branch against the head of its last review.
+struct SinceRead {
+    /// What is asked now.
+    key: SinceKey,
+    task: Option<Task<()>>,
+    /// The last read that landed, and what it was read for: it stays shown
+    /// while a newer one is under way, so a count does not blink off.
+    landed: Option<(SinceKey, Result<NewSince, String>)>,
+}
+
+impl SinceRead {
+    fn since(&self) -> Option<Since> {
+        let (key, result) = self.landed.as_ref()?;
+        let found = result.as_ref().ok()?;
+        Some(Since {
+            branch: key.branch.clone(),
+            tip: key.tip.clone(),
+            head: key.last.head.clone(),
+            reviewed_on: day(key.last.touched),
+            count: found.count(),
+            rewritten: found.rewritten(),
+        })
+    }
+
+    /// Whether what landed is what is asked now.
+    fn current(&self) -> bool {
+        self.landed.as_ref().is_some_and(|(key, _)| *key == self.key)
+    }
+}
+
+/// The name a saved review counts as on: a named-branch review its feature,
+/// any other where it was chosen.
+fn on_name(saved: &SavedBranch) -> Option<&str> {
+    match &saved.shape {
+        Some(shape) if shape.preset != proofread_comparison::ReviewPreset::Branch => {
+            saved.on.as_deref()
+        }
+        _ => Some(saved.feature.name()),
+    }
+}
+
+/// The newest review of each branch (by short name) in `repository` that
+/// holds work: a finding or a mark. A review that was only looked at is not
+/// one.
+fn last_reviews<'a>(
+    records: &'a [KnownReview],
+    repository: &str,
+) -> std::collections::BTreeMap<&'a str, LastReview> {
+    let mut last = std::collections::BTreeMap::<&str, LastReview>::new();
+    for known in records.iter().filter(|known| known.work) {
+        let SavedSubject::Branch(saved) = known.review.subject() else {
+            continue;
+        };
+        if saved.repository != repository {
+            continue;
+        }
+        let Some(name) = on_name(saved) else {
+            continue;
+        };
+        if last
+            .get(name)
+            .is_none_or(|kept| kept.touched < known.touched)
+        {
+            last.insert(
+                name,
+                LastReview {
                     head: saved.feature.id().to_owned(),
                     touched: known.touched,
-                })
-            }
-            _ => None,
-        })
-        .max_by_key(|last| last.touched)
+                },
+            );
+        }
+    }
+    last
 }
 
 /// "9 Dec": the day without its year.
@@ -99,10 +158,38 @@ fn is_branch(tip: &RefTip) -> bool {
         && !tip.name().ends_with("/HEAD")
 }
 
+/// Read, on the background executor, how far `key`'s tip is past its head.
+fn read_since(key: SinceKey, cx: &mut Context<Proofread>) -> Task<()> {
+    let answered = key.clone();
+    cx.spawn(async move |this, cx| {
+        let result = cx
+            .background_spawn(async move {
+                proofread_git::read_new_since(&key.path, &key.last.head, &key.tip)
+                    .map_err(|problem| problem.message().to_owned())
+            })
+            .await;
+        this.update(cx, |this, cx| {
+            if let Some(read) = this
+                .since
+                .reads
+                .iter_mut()
+                .find(|read| read.key == answered)
+            {
+                read.landed = Some((answered, result));
+                read.task = None;
+                cx.notify();
+            }
+        })
+        .ok();
+    })
+}
+
 impl Proofread {
     /// Start reading, for every branch that has a review with work, how far it
     /// has moved since that review, unless that is known or under way. The
-    /// graph is walked on the background executor.
+    /// graph is walked on the background executor. Nothing is worked out
+    /// again while the branches, the review records and the repository stay
+    /// as they were.
     pub(super) fn prepare_since(&mut self, cx: &mut Context<Self>) {
         let local = self.local.read(cx);
         let (Some(summary), Some(catalog)) = (local.summary(), local.catalog()) else {
@@ -110,6 +197,16 @@ impl Proofread {
         };
         let repository = summary.id().as_str().to_owned();
         let path = summary.path().to_path_buf();
+        let unchanged = self.since.inputs.as_ref().is_some_and(|inputs| {
+            inputs.path == path
+                && inputs.repository == repository
+                && inputs.reviews == self.reviews.generation()
+                && inputs.refs.as_slice() == catalog.refs()
+        });
+        if unchanged {
+            return;
+        }
+        let last = last_reviews(self.reviews.known(), &repository);
         let keys: Vec<SinceKey> = catalog
             .refs()
             .iter()
@@ -119,67 +216,77 @@ impl Proofread {
                     path: path.clone(),
                     branch: tip.name().to_owned(),
                     tip: tip.oid().to_owned(),
-                    last: last_review(self.reviews.known(), &repository, &tip.display())?,
+                    last: last.get(tip.display().as_str())?.clone(),
                 })
             })
             .collect();
+        self.since.inputs = Some(SinceInputs {
+            path,
+            repository,
+            refs: catalog.refs().to_vec(),
+            reviews: self.reviews.generation(),
+        });
+        // A branch of another repository, or one whose review lost its work,
+        // has nothing to say any more.
+        self.since
+            .reads
+            .retain(|read| keys.iter().any(|key| key.same_branch(&read.key)));
         for key in keys {
-            if self.since.iter().any(|read| read.key == key) {
-                continue;
+            match self
+                .since
+                .reads
+                .iter()
+                .position(|read| read.key.same_branch(&key))
+            {
+                Some(at) if self.since.reads[at].key == key => {}
+                Some(at) => {
+                    self.since.reads[at].key = key.clone();
+                    self.since.reads[at].task = Some(read_since(key, cx));
+                }
+                None => {
+                    let task = read_since(key.clone(), cx);
+                    self.since.reads.push(SinceRead {
+                        key,
+                        task: Some(task),
+                        landed: None,
+                    });
+                }
             }
-            self.since.retain(|read| read.key.branch != key.branch);
-            while self.since.len() >= SINCE_KEPT {
-                self.since.remove(0);
-            }
-            let (asked, answered) = (key.clone(), key.clone());
-            let task = cx.spawn(async move |this, cx| {
-                let result = cx
-                    .background_spawn(async move {
-                        proofread_git::read_new_since(&asked.path, &asked.last.head, &asked.tip)
-                            .map_err(|problem| problem.message().to_owned())
-                    })
-                    .await;
-                this.update(cx, |this, cx| {
-                    if let Some(read) = this.since.iter_mut().find(|read| read.key == answered) {
-                        read.result = Some(result);
-                        read.task = None;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            });
-            self.since.push(SinceRead {
-                key,
-                result: None,
-                task: Some(task),
-            });
         }
+    }
+
+    /// The read of `branch` in the open repository.
+    fn since_read(&self, branch: &str, cx: &App) -> Option<&SinceRead> {
+        let local = self.local.read(cx);
+        let path = local.summary()?.path();
+        self.since
+            .reads
+            .iter()
+            .find(|read| read.key.path == path && read.key.branch == branch)
     }
 
     /// What `branch` (a full reference name) gained since the review of it
     /// that holds work, once [`Self::prepare_since`] has read it. `None` when
-    /// it has no such review, or the read is not in yet or failed.
+    /// it has no such review, or no read is in yet or it failed. While the
+    /// branch is read again, the last read stands.
     ///
-    /// The count is the one *New since your last review* shows, and the one a
-    /// branch row shows as "3 new".
-    pub(super) fn since_of(&self, branch: &str) -> Option<Since> {
-        let read = self.since.iter().find(|read| read.key.branch == branch)?;
-        let found = read.result.as_ref()?.as_ref().ok()?;
-        Some(Since {
-            branch: read.key.branch.clone(),
-            tip: read.key.tip.clone(),
-            head: read.key.last.head.clone(),
-            reviewed_on: day(read.key.last.touched),
-            count: found.count(),
-            rewritten: found.rewritten(),
-        })
+    /// This is the count a branch row shows as "3 new".
+    pub(super) fn since_of(&self, branch: &str, cx: &App) -> Option<Since> {
+        self.since_read(branch, cx)?.since()
     }
 
-    /// Every branch's [`Since`] that is read.
-    pub(super) fn all_since(&self) -> Vec<Since> {
+    /// Every branch's [`Since`] of the open repository that is read for its
+    /// tip and review as they are now: what the Review menu offers.
+    pub(super) fn all_since(&self, cx: &App) -> Vec<Since> {
+        let local = self.local.read(cx);
+        let Some(path) = local.summary().map(|summary| summary.path()) else {
+            return Vec::new();
+        };
         self.since
+            .reads
             .iter()
-            .filter_map(|read| self.since_of(&read.key.branch))
+            .filter(|read| read.key.path == path && read.current())
+            .filter_map(SinceRead::since)
             .collect()
     }
 }
