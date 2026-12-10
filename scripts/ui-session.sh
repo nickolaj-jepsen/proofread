@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+# A development session: this checkout's app in a private headless sway, driven
+# through the Kit's driver. Nothing appears on the desktop you are using.
+#
+#   ui-session.sh start <scenario>   build the app with the driver, start sway and the app
+#   ui-session.sh cmd <command...>   send one driver command; print its JSON reply
+#   ui-session.sh shot <file.png>    take a picture of the app's window with grim
+#   ui-session.sh stop               stop the session, also one whose processes died
+#
+# Scenarios: sample (the built-in sample review).
+#
+# One session per checkout. Its folder, under $XDG_RUNTIME_DIR/proofread-ui/, holds
+# sway's runtime folder, the app's throwaway home, state, config and data folders,
+# the driver socket, both logs and the recorded process ids. Sway and the app start
+# with an empty environment plus what this script names, so they never reach the
+# desktop's compositor, D-Bus session or credentials. Run inside the dev shell: it
+# supplies sway, grim and Mesa's software Vulkan driver.
+set -euo pipefail
+
+die() {
+  echo "ui: $*" >&2
+  exit 1
+}
+
+# Never a shared folder such as /tmp: another user could own the session folder there.
+[ -n "${XDG_RUNTIME_DIR:-}" ] || die "XDG_RUNTIME_DIR is not set; a session needs your private runtime folder"
+worktree=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+key=$(printf '%s' "$worktree" | sha256sum | cut -c1-12)
+session=$XDG_RUNTIME_DIR/proofread-ui/$key
+run=$session/run
+socket=$session/driver.sock
+
+# Each scenario has `prepare_<name>` (before launch: state on disk, extra app
+# environment in `app_env`) and `open_<name>` (through the driver once it answers).
+prepare_sample() { :; }
+open_sample() {
+  send 'click label:"Open sample review"' >/dev/null || die "the sample review did not open"
+}
+
+scenarios() { declare -F | sed -n 's/^declare -f open_//p' | tr '\n' ' ' | sed 's/ $//'; }
+
+# Prints the driver's reply line; fails when the reply is not ok.
+send() {
+  python3 - "$socket" "$1" <<'PY'
+import json, socket, sys
+path, line = sys.argv[1], sys.argv[2]
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(120)
+        s.connect(path)
+        s.sendall(line.encode() + b"\n")
+        reply = b""
+        while not reply.endswith(b"\n"):
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            reply += chunk
+except OSError as error:
+    sys.exit(f"ui: the session's app is not answering ({error})")
+reply = reply.decode().strip()
+print(reply)
+try:
+    ok = json.loads(reply).get("ok") is True
+except ValueError:
+    ok = False
+sys.exit(0 if ok else 1)
+PY
+}
+
+# A recorded process: "<pid> <start time>", so a reused pid is never taken for it.
+start_time() { sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+record() { echo "$2 $(start_time "$2")" >"$session/$1.pid"; }
+recorded() {
+  local pid when
+  [ -s "$session/$1.pid" ] || return 1
+  read -r pid when <"$session/$1.pid"
+  [ -n "$when" ] && [ "$(start_time "$pid")" = "$when" ] && echo "$pid"
+}
+# Each process was started as the leader of its own session and group: stop the group.
+stop_recorded() {
+  local pid
+  pid=$(recorded "$1") || return 0
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  for _ in $(seq 50); do
+    recorded "$1" >/dev/null || return 0
+    sleep 0.1
+  done
+  kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+}
+
+stop_session() {
+  [ -d "$session" ] || return 0
+  stop_recorded app
+  stop_recorded sway
+  rm -rf -- "$session"
+}
+
+# A start that fails shows the end of both logs, then removes everything it started.
+abandon_start() {
+  local log
+  for log in sway app; do
+    [ -s "$session/$log.log" ] || continue
+    echo "--- $log.log" >&2
+    # A panic's message, not the end of its backtrace.
+    grep -m1 -A1 'panicked' "$session/$log.log" >&2 || tail -n 5 "$session/$log.log" >&2
+  done
+  stop_session
+  echo "ui: the session is stopped" >&2
+}
+
+need_session() {
+  [ -d "$session" ] || die "no session for this checkout (start one with: just ui-start sample)"
+}
+
+start() {
+  local scenario=${1:-}
+  declare -F "open_$scenario" >/dev/null || die "unknown scenario '${scenario}' (known: $(scenarios))"
+  if [ -d "$session" ]; then
+    if pid=$(recorded app); then
+      die "a session is already running for this checkout (app pid $pid); stop it with: just ui-stop"
+    fi
+    die "a stopped session is still recorded for this checkout; clear it with: just ui-stop"
+  fi
+  for tool in sway swaymsg grim python3 cargo; do
+    command -v "$tool" >/dev/null || die "$tool is missing; run inside the dev shell (nix develop)"
+  done
+  local icd=${PROOFREAD_SOFTWARE_VULKAN_ICD:-}
+  [ -f "$icd" ] || die "no software Vulkan driver (PROOFREAD_SOFTWARE_VULKAN_ICD); run inside the dev shell"
+
+  (cd "$worktree" && cargo build --locked -p proofread-app --features driver)
+  local target bin
+  target=$(cd "$worktree" && cargo metadata --locked --offline --no-deps --format-version 1 |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+  bin=$target/debug/proofread
+  [ -x "$bin" ] || die "no app at $bin after the build"
+
+  mkdir -p "$(dirname "$session")"
+  mkdir -m 700 "$session" || die "a session is already starting for this checkout"
+  trap 'abandon_start' EXIT
+  mkdir -m 700 "$run"
+  mkdir -p "$session"/{home,state,config,data,cache}
+  echo "$scenario" >"$session/scenario"
+
+  cat >"$session/sway.conf" <<'CONF'
+output HEADLESS-1 resolution 1440x900 position 0,0
+default_border none
+xwayland disable
+for_window [app_id=".*"] floating enable, move position 0 0
+CONF
+  env -i PATH="$PATH" HOME="$session/home" XDG_RUNTIME_DIR="$run" \
+    WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+    setsid sway -c "$session/sway.conf" </dev/null >"$session/sway.log" 2>&1 &
+  record sway $!
+  local display=""
+  for _ in $(seq 100); do
+    display=$(cd "$run" && find . -maxdepth 1 -name 'wayland-[0-9]*' -type s -printf '%f\n' | head -1)
+    [ -n "$display" ] && break
+    sleep 0.1
+  done
+  [ -n "$display" ] || die "sway did not start"
+  echo "$display" >"$session/display"
+
+  app_env=()
+  "prepare_$scenario"
+  env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" FONTCONFIG_FILE="${FONTCONFIG_FILE:-}" \
+    LANG="${LANG:-C.UTF-8}" RUST_BACKTRACE=1 ${RUST_LOG:+RUST_LOG="$RUST_LOG"} \
+    HOME="$session/home" XDG_STATE_HOME="$session/state" XDG_CONFIG_HOME="$session/config" \
+    XDG_DATA_HOME="$session/data" XDG_CACHE_HOME="$session/cache" \
+    XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$display" \
+    VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
+    GPUI_KIT_DRIVER="socket:$socket" PROOFREAD_BUNDLED_PLUGINS="$worktree/plugins" \
+    "${app_env[@]}" \
+    setsid "$bin" </dev/null >"$session/app.log" 2>&1 &
+  record app $!
+  local app
+  app=$(recorded app) || die "the app exited at once"
+
+  # The app must see only the private compositor. Until `env` and `setsid` have
+  # exec'd the app, the pid's environment is this script's: wait for the app first.
+  local environ exe="" want
+  want=$(readlink -f "$bin")
+  for _ in $(seq 100); do
+    exe=$(readlink -f "/proc/$app/exe" 2>/dev/null) || exe=""
+    [ "$exe" = "$want" ] && break
+    recorded app >/dev/null || die "the app exited at once"
+    sleep 0.1
+  done
+  [ "$exe" = "$want" ] || die "the session's process did not become the app within 10 s"
+  environ=$(tr '\0' '\n' <"/proc/$app/environ")
+  if ! grep -qx "WAYLAND_DISPLAY=$display" <<<"$environ" || ! grep -qx "XDG_RUNTIME_DIR=$run" <<<"$environ" ||
+    grep -q '^DISPLAY=' <<<"$environ"; then
+    die "the app's environment is not the private session's"
+  fi
+
+  local ready=""
+  for _ in $(seq 240); do
+    recorded app >/dev/null || break
+    if [ -S "$socket" ] && send windows >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 0.5
+  done
+  [ -n "$ready" ] || die "the app's driver did not answer"
+  "open_$scenario"
+  trap - EXIT
+
+  echo "session: $scenario, app pid $app, sway pid $(recorded sway)"
+  echo "socket: $socket"
+  echo "logs: $session/app.log $session/sway.log"
+}
+
+# Arguments are joined into one command line; one that holds a space and no quote
+# is quoted, so `just ui find 'label:Open sample review'` reaches the driver whole.
+cmd() {
+  need_session
+  [ $# -gt 0 ] || die "no command (for example: just ui windows)"
+  local line="" arg
+  for arg in "$@"; do
+    if [[ $arg =~ [[:space:]] && $arg != *[\"\']* ]]; then
+      arg="\"$arg\""
+    fi
+    line+="${line:+ }$arg"
+  done
+  recorded app >/dev/null || die "the session's app has exited; clear it with: just ui-stop"
+  send "$line"
+}
+
+shot() {
+  need_session
+  local out=${1:-}
+  [ -n "$out" ] || die "no file (for example: just ui-shot palette.png)"
+  local app sway_socket geometry
+  app=$(recorded app) || die "the session's app is not running; clear it with: just ui-stop"
+  sway_socket=$(find "$run" -maxdepth 1 -name 'sway-ipc.*.sock' | head -1)
+  geometry=$(swaymsg -s "$sway_socket" -t get_tree | python3 -c '
+import json, sys
+pid = int(sys.argv[1])
+def walk(node):
+    if node.get("pid") == pid and node.get("type") in ("con", "floating_con"):
+        r = node["rect"]
+        print("%d,%d %dx%d" % (r["x"], r["y"], r["width"], r["height"]))
+        sys.exit(0)
+    for child in node.get("nodes", []) + node.get("floating_nodes", []):
+        walk(child)
+walk(json.load(sys.stdin))
+sys.exit(1)' "$app") || die "the app has no window in the session's sway"
+  env -i XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$(cat "$session/display")" \
+    "$(command -v grim)" -g "$geometry" "$out"
+  echo "$out: ${geometry#* }"
+}
+
+stop() {
+  need_session
+  local app sway
+  app=$(recorded app) || app="none (exited)"
+  sway=$(recorded sway) || sway="none (exited)"
+  stop_session
+  echo "stopped: app $app, sway $sway"
+}
+
+verb=${1:-}
+[ $# -gt 0 ] && shift
+case $verb in
+  start) start "$@" ;;
+  cmd) cmd "$@" ;;
+  shot) shot "$@" ;;
+  stop) stop ;;
+  *) die "usage: ui-session.sh start <scenario> | cmd <command...> | shot <file.png> | stop" ;;
+esac

@@ -63,3 +63,27 @@ ui-test module:
 # Clean the workspace's own crates and keep the compiled dependencies.
 prune:
     scripts/dev-recipes.py prune
+
+# Start a development session: this checkout's app, built with the Kit's driver, in a private headless sway that never reaches your desktop. `just ui-start sample` opens the built-in sample review. One session per checkout; it builds the app first.
+[no-exit-message]
+[positional-arguments]
+ui-start scenario:
+    @scripts/ui-session.sh start "$1"
+
+# Send one driver command to the session and print its JSON reply, for example `just ui find label:Commands`, `just ui click label:Commands`, `just ui type hello`, `just ui resize 900 600`, `just ui appearance dark`. An argument with spaces is quoted for the driver.
+[no-exit-message]
+[positional-arguments]
+ui +command:
+    @scripts/ui-session.sh cmd "$@"
+
+# Take a picture of the session's app window with grim: `just ui-shot palette.png` (relative to where you run it).
+[no-cd]
+[no-exit-message]
+[positional-arguments]
+ui-shot file:
+    @{{ quote(justfile_directory()) }}/scripts/ui-session.sh shot "$1"
+
+# Stop the session: the app and its sway, by the process ids it recorded. Also clears a session whose processes died.
+[no-exit-message]
+ui-stop:
+    @scripts/ui-session.sh stop
