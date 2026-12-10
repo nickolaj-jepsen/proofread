@@ -23,7 +23,7 @@ use crate::problem::Problem;
 /// Because the sides are commit identities, a read is repeatable: asking again
 /// after a branch moved compares what the reviewer chose, not where the names
 /// point now.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct BranchRequest {
     base: PinnedRevision,
     head: PinnedRevision,
@@ -88,7 +88,7 @@ pub fn pin_revision(path: impl AsRef<Path>, revision: &str) -> Result<PinnedRevi
 }
 
 /// What became of one pinned side of a branch review since it was pinned.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TipMove {
     /// The name still resolves to the pinned commit.
     Same,
@@ -106,7 +106,7 @@ pub enum TipMove {
 }
 
 /// What became of both sides of a branch review.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BranchTips {
     base: TipMove,
     head: TipMove,

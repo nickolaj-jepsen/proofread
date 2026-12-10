@@ -153,7 +153,10 @@ fn display_name(name: &str, kind: RefKind) -> String {
 
 /// One commit row: its identity, its message's first line, its author, the
 /// parents the graph draws edges to, and the refs whose tip it is.
+///
+/// Its abbreviated id is derived again from the full one when it is read.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "HistoryEntryFields")]
 pub struct HistoryEntry {
     oid: String,
     short_oid: String,
@@ -163,6 +166,33 @@ pub struct HistoryEntry {
     authored_seconds: i64,
     parents: Vec<String>,
     refs: Vec<CommitRef>,
+}
+
+/// A [`HistoryEntry`]'s fields as they are read.
+#[derive(serde::Deserialize)]
+struct HistoryEntryFields {
+    oid: String,
+    subject: String,
+    author: String,
+    authored_at: String,
+    authored_seconds: i64,
+    parents: Vec<String>,
+    refs: Vec<CommitRef>,
+}
+
+impl From<HistoryEntryFields> for HistoryEntry {
+    fn from(fields: HistoryEntryFields) -> Self {
+        Self {
+            short_oid: short(&fields.oid),
+            oid: fields.oid,
+            subject: fields.subject,
+            author: fields.author,
+            authored_at: fields.authored_at,
+            authored_seconds: fields.authored_seconds,
+            parents: fields.parents,
+            refs: fields.refs,
+        }
+    }
 }
 
 impl HistoryEntry {

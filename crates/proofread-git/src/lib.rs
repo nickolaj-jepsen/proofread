@@ -131,11 +131,12 @@ pub use remotes::{RemoteAddress, read_remotes, web_address, without_credentials}
 
 use proofread_comparison::ComparisonId;
 
-/// The largest blob side this adapter reads into a review, in bytes.
+/// The largest blob side this adapter reads into a review, in bytes: the bound
+/// a serialized text side is held to.
 ///
 /// A larger side is described instead of loaded, so opening a commit with a
 /// large binary file never stalls on its content.
-pub const MAX_TEXT_SIDE_BYTES: usize = 512 * 1024;
+pub use proofread_comparison::MAX_TEXT_SIDE_BYTES;
 
 /// The stable identity of an opened repository: the shared Git directory.
 ///

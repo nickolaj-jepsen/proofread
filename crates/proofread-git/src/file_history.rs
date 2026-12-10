@@ -104,6 +104,9 @@ pub const MAX_FILE_HISTORY_LIMIT: usize = 500;
 /// [`Self::display`] is the same lossless escaped form a
 /// [`proofread_comparison::Comparison`] shows, so a path taken from a row can be
 /// passed back here and compared with this identity.
+///
+/// Its serialized form is the display form alone, and the bytes are parsed
+/// back from it when it is read, so the two can never disagree.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileHistoryPath {
     raw: Vec<u8>,
@@ -137,6 +140,21 @@ impl FileHistoryPath {
     /// The lossless display form, identical to the comparison's path string.
     pub fn display(&self) -> &str {
         &self.display
+    }
+}
+
+impl serde::Serialize for FileHistoryPath {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.display)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FileHistoryPath {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let display = String::deserialize(deserializer)?;
+        Self::from_display(&display).ok_or_else(|| {
+            serde::de::Error::custom(format!("`{display}` is not a file path Git stores"))
+        })
     }
 }
 
@@ -184,7 +202,7 @@ fn raw_from_display(display: &str) -> Option<Vec<u8>> {
 ///
 /// The kinds mirror [`proofread_comparison::FileStatus`], so a row can say "renamed"
 /// or "deleted" in the same words the review uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum FileHistoryChangeKind {
     /// The commit introduced the file at this path.
@@ -201,7 +219,7 @@ pub enum FileHistoryChangeKind {
 }
 
 /// One path transition the followed file had in one commit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileHistoryChange {
     kind: FileHistoryChangeKind,
     previous: Option<FileHistoryPath>,
@@ -239,7 +257,11 @@ impl FileHistoryChange {
 }
 
 /// One commit that touched the followed file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// A serialized entry with no change is refused when it is read, and its
+/// abbreviated id is derived again from the full one.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "FileHistoryEntryFields")]
 pub struct FileHistoryEntry {
     oid: String,
     short_oid: String,
@@ -247,6 +269,37 @@ pub struct FileHistoryEntry {
     author: String,
     authored_at: String,
     changes: Vec<FileHistoryChange>,
+}
+
+/// A [`FileHistoryEntry`]'s fields as they are read, before they are checked.
+#[derive(serde::Deserialize)]
+struct FileHistoryEntryFields {
+    oid: String,
+    subject: String,
+    author: String,
+    authored_at: String,
+    changes: Vec<FileHistoryChange>,
+}
+
+impl TryFrom<FileHistoryEntryFields> for FileHistoryEntry {
+    type Error = String;
+
+    fn try_from(fields: FileHistoryEntryFields) -> Result<Self, Self::Error> {
+        if fields.changes.is_empty() {
+            return Err(format!(
+                "file-history entry {} names no change to the file",
+                fields.oid
+            ));
+        }
+        Ok(Self {
+            short_oid: short(&fields.oid),
+            oid: fields.oid,
+            subject: fields.subject,
+            author: fields.author,
+            authored_at: fields.authored_at,
+            changes: fields.changes,
+        })
+    }
 }
 
 impl FileHistoryEntry {
@@ -327,7 +380,7 @@ impl FileHistoryEntry {
 }
 
 /// One bounded page of a file's history, newest first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileHistoryPage {
     entries: Vec<FileHistoryEntry>,
     truncated: bool,

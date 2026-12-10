@@ -11,7 +11,7 @@ use std::path::Path;
 use crate::open::open_repository;
 
 /// One remote of a repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RemoteAddress {
     /// The remote's name, such as `origin`.
     pub name: String,

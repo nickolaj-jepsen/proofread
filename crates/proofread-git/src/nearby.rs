@@ -15,9 +15,10 @@ use crate::open::open_repository;
 pub const NEARBY_ENTRY_LIMIT: usize = 2_000;
 
 /// A repository offered in place of a folder that is not one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NearbyRepository {
     name: String,
+    #[serde(with = "crate::wire_path")]
     path: PathBuf,
 }
 
@@ -34,7 +35,7 @@ impl NearbyRepository {
 }
 
 /// The repositories near a folder that is not a repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum Nearby {
     /// The folder lies inside this repository.

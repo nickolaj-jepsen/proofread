@@ -24,7 +24,7 @@ use crate::{MAX_TEXT_SIDE_BYTES, commit_comparison_id};
 ///
 /// The fields mirror the sample review's metadata, so one detail band presents
 /// either source.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitMetadata {
     id: String,
     short_id: String,
@@ -73,12 +73,29 @@ impl CommitMetadata {
 /// cannot make two choices share an identity. Only a commit the adapter read
 /// produces one, which is why a choice cannot name a commit that is not a
 /// parent at all.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Its serialized form names the oid, position and count; the abbreviated id
+/// is derived again when it is read.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "ComparisonParentFields")]
 pub struct ComparisonParent {
     oid: String,
     short_oid: String,
     position: usize,
     count: usize,
+}
+
+/// A [`ComparisonParent`]'s fields as they are read.
+#[derive(serde::Deserialize)]
+struct ComparisonParentFields {
+    oid: String,
+    position: usize,
+    count: usize,
+}
+
+impl From<ComparisonParentFields> for ComparisonParent {
+    fn from(fields: ComparisonParentFields) -> Self {
+        Self::new(fields.oid, fields.position, fields.count)
+    }
 }
 
 impl ComparisonParent {
@@ -151,7 +168,7 @@ fn ordinal_parent(position: usize) -> String {
 ///
 /// A root commit has no parent and is compared with Git's empty tree either
 /// way; naming a parent for it is refused rather than silently ignored.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComparisonBase {
     /// The commit's own first parent: the baseline a commit review starts from.
     FirstParent,
@@ -165,7 +182,7 @@ pub enum ComparisonBase {
 /// can name the commit and offer the parents it really has even when the chosen
 /// baseline cannot be read. The parents come from the commit's own parent list,
 /// so describing a merge never requires the parent commits' objects.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitDescription {
     commit: ComparisonId,
     metadata: CommitMetadata,
@@ -205,7 +222,7 @@ impl CommitDescription {
 }
 
 /// One commit's description and its explicit original/modified comparison.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitReview {
     description: CommitDescription,
     baseline: Option<ComparisonParent>,

@@ -26,8 +26,9 @@ use crate::{HeadState, RefKind, RefTip};
 /// opens to review it. `head` is absent when the checkout exists in the
 /// repository's records but cannot be read, in which case `problem` says why —
 /// a moved or deleted linked worktree is a fact to report, not to hide.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeEntry {
+    #[serde(with = "crate::wire_path")]
     path: PathBuf,
     name: String,
     head: Option<HeadState>,
@@ -83,7 +84,7 @@ pub const BRANCH_ACTIVITY_LIMIT: usize = 50;
 
 /// When a local branch last changed, and how far it has gone past the default
 /// branch: what a list of branches to review is ordered and described by.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BranchActivity {
     tip: RefTip,
     committed_seconds: i64,
@@ -109,7 +110,7 @@ impl BranchActivity {
 }
 
 /// The read-only navigation catalog of one repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NavigationCatalog {
     worktrees: Vec<WorktreeEntry>,
     refs: Vec<RefTip>,
