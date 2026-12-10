@@ -786,6 +786,43 @@ fn read_route(inner: &Inner, request: &Received) -> (u16, &'static str, Vec<u8>)
         )
         .collect();
     match (*kind, rest) {
+        // The open pull requests of one head, `head={owner}:{branch}`, as
+        // GitHub filters them: by the head repository's owner and the branch.
+        ("pulls", []) => {
+            let query = request
+                .target
+                .split_once('?')
+                .map_or("", |(_, query)| query);
+            let value = |name: &str| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                    .map(percent_decode)
+            };
+            let head = value("head").unwrap_or_default();
+            let items: Vec<serde_json::Value> = pulls
+                .iter()
+                .filter(|pr| head.is_empty() || head == format!("{}:{}", pr.owner, pr.head_ref))
+                .map(|pr| {
+                    serde_json::json!({
+                        "number": pr.number,
+                        "title": pr.title,
+                        "state": "open",
+                        "user": {"login": inner.login},
+                        "html_url": format!(
+                            "https://github.com/{}/{}/pull/{}",
+                            pr.owner, pr.repo, pr.number
+                        ),
+                        "head": {"ref": pr.head_ref, "sha": pr.head_sha},
+                    })
+                })
+                .collect();
+            (
+                200,
+                "application/json",
+                serde_json::to_vec(&items).expect("serializes"),
+            )
+        }
         ("pulls", [number]) => {
             let Some(pr) = number
                 .parse::<u64>()

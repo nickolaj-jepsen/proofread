@@ -97,7 +97,7 @@ impl Environment {
         copy_directory(&bundled_plugins(), &bundled);
         let main = bundled.join("github/main.js");
         let source = std::fs::read_to_string(&main).expect("the plugin source");
-        let declared = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"revisions\", \"commits\", \"submit\"],";
+        let declared = "operations: [\"list\", \"open\", \"threads\", \"reply\", \"revisions\", \"commits\", \"submit\", \"pull\"],";
         assert!(
             source.contains(declared),
             "the plugin declares its operations"
@@ -4911,6 +4911,95 @@ fn a_provider_that_does_not_declare_list_adds_nothing_to_the_review_picker(
         github.received().is_empty(),
         "a provider that did not declare `list` is never asked: {:?}",
         github.received()
+    );
+}
+
+/// Ask the host for the open pull request of `branch` and settle until the
+/// look has an answer.
+fn look_for_branch_pull(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<proofread::Proofread>,
+    branch: &str,
+) -> proofread_extensions::ForgeBranchPull {
+    let started = cx.update(|cx| {
+        let host = view.read(cx).extensions().clone();
+        host.update(cx, |host, cx| {
+            host.request_forge_branch_pull(
+                "github",
+                "https://github.com/octo/proofread",
+                branch,
+                cx,
+            )
+        })
+    });
+    assert!(started, "GitHub declares `pull`, so it is asked");
+    let mut last = None;
+    let reached = settled_with(cx, handle, |_, cx| {
+        let read = view.read(cx).extensions().read(cx).forge_branch_pull();
+        last = read.map(|read| read.state().clone());
+        !matches!(
+            last,
+            None | Some(proofread_extensions::ForgeBranchPull::Loading)
+        )
+    });
+    assert!(reached, "the look did not finish: {last:?}");
+    last.expect("a look")
+}
+
+#[gpui_kit::test]
+fn the_pull_request_of_a_branch_is_found_by_its_head(cx: &mut TestAppContext) {
+    let mut pull = pull_request();
+    pull.head_ref = "topic";
+    let github = GitHub::serving([pull]);
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+
+    let found = look_for_branch_pull(cx, handle, &view, "topic");
+    let proofread_extensions::ForgeBranchPull::Loaded(found) = found else {
+        panic!("not loaded: {found:?}");
+    };
+    let pull = found.pull().expect("topic is the head of #12");
+    assert_eq!(pull.number(), 12);
+    assert_eq!(pull.url(), "https://github.com/octo/proofread/pull/12");
+    assert_eq!(pull.title(), "Add the pull request reader");
+
+    // A branch that heads nothing is the answer "none", not a failure.
+    let none = look_for_branch_pull(cx, handle, &view, "unrelated");
+    let proofread_extensions::ForgeBranchPull::Loaded(none) = none else {
+        panic!("not loaded: {none:?}");
+    };
+    assert_eq!(none.pull(), None);
+}
+
+#[gpui_kit::test]
+fn a_branch_named_like_an_attack_is_one_encoded_value_under_the_pulls_path(
+    cx: &mut TestAppContext,
+) {
+    let github = GitHub::serving([pull_request()]);
+    let environment = Environment::new(github.url());
+    let (handle, view) = open(cx, &environment);
+    connect_account(cx, &view, TOKEN);
+    github.clear_received();
+
+    let branch = "x/../../user?#@evil";
+    let answer = look_for_branch_pull(cx, handle, &view, branch);
+    assert!(
+        matches!(&answer, proofread_extensions::ForgeBranchPull::Loaded(found) if found.pull().is_none()),
+        "the host's fetch rules accept the request, and nothing has that head: {answer:?}"
+    );
+    let targets: Vec<String> = github
+        .received()
+        .into_iter()
+        .map(|request| request.target)
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            "/repos/octo/proofread/pulls?state=open&head=octo%3Ax%2F..%2F..%2Fuser%3F%23%40evil&per_page=30"
+        ],
+        "one read, under the repository's pulls, with the branch encoded as a value"
     );
 }
 

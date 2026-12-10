@@ -149,6 +149,10 @@ const REPOSITORY_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#
 const WAITING_SCHEMA = "proofread.forge-waiting/1";
 // The contract's bound on a waiting list.
 const MAX_WAITING = 50;
+const BRANCH_PULL_SCHEMA = "proofread.forge-branch-pull/1";
+// The open pull requests read to find a branch's: GitHub lists the newest
+// first, and only the ones whose head is that branch are kept.
+const MAX_BRANCH_PULLS = 30;
 
 const PULL_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
 
@@ -1119,6 +1123,57 @@ function readWaiting(generation, provider, repository, responses) {
   return answer(generation, provider, { schema: WAITING_SCHEMA, waiting });
 }
 
+// Finds the open pull request whose head is `branch` of `repository`: one read
+// of the repository's own pull requests. The branch is untrusted text: it is
+// encoded as one query value, so it can neither leave the path nor add a
+// parameter. `head={owner}:{branch}` matches pull requests whose head
+// repository belongs to `owner`, that is, the same repository's; a pull request
+// from a fork has the fork owner's login there and is not found.
+function readBranchPull(generation, provider, repository, branch, responses) {
+  const fail = (kind, message) =>
+    answer(generation, provider, { schema: FAILURE_SCHEMA, kind, message });
+  const match = typeof repository === "string" ? REPOSITORY_URL.exec(repository) : null;
+  if (!match) return fail("failed", "That address is not a GitHub repository.");
+  if (typeof branch !== "string" || branch === "") return fail("failed", "That is not a branch name.");
+  const [, owner, name] = match;
+  const found = responses.get("branch-pull");
+  if (!found) {
+    const head = encodeURIComponent(`${owner}:${branch}`);
+    return answer(generation, provider, {
+      schema: FETCH_SCHEMA,
+      requests: [
+        {
+          id: "branch-pull",
+          path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls?state=open&head=${head}&per_page=${MAX_BRANCH_PULLS}`,
+          accept: JSON_ACCEPT,
+        },
+      ],
+    });
+  }
+  const refused = refusal(generation, provider, found, "list of pull requests");
+  if (refused) return refused;
+  const items = parse(found);
+  const pull = (Array.isArray(items) ? items : []).find(
+    (item) =>
+      item &&
+      item.state === "open" &&
+      typeof item.html_url === "string" &&
+      item.head &&
+      item.head.ref === branch,
+  );
+  return answer(generation, provider, {
+    schema: BRANCH_PULL_SCHEMA,
+    pull: pull
+      ? [
+          shorten(pull.html_url, 300).replace(/\s/g, ""),
+          pull.number,
+          shorten(pull.title, 200) || `Pull request ${pull.number}`,
+          shorten(pull.user && pull.user.login, 100) || "unknown",
+        ]
+      : null,
+  });
+}
+
 function provide(generation, provider, operationText, responsesText, _cx) {
   if (provider !== PROVIDER) throw new Error(`unknown forge provider ${provider}`);
   const operation = JSON.parse(operationText);
@@ -1140,6 +1195,8 @@ function provide(generation, provider, operationText, responsesText, _cx) {
       return checkRevisions(generation, provider, operation.url, responses);
     case "list":
       return readWaiting(generation, provider, operation.repository, responses);
+    case "pull":
+      return readBranchPull(generation, provider, operation.repository, operation.branch, responses);
     case "commits":
       return readCommits(generation, provider, operation.url, operation.pinned ?? null, responses);
     default:
@@ -1156,7 +1213,7 @@ export default class GitHubProvider extends View {
     // This plugin draws nothing of its own: it only answers the host.
     declare_headless();
     this.token = register_forge_provider(PROVIDER, PROVIDER_TITLE, {
-      operations: ["list", "open", "threads", "reply", "revisions", "commits", "submit"],
+      operations: ["list", "open", "threads", "reply", "revisions", "commits", "submit", "pull"],
       // Its `list` is the pull requests waiting in a repository, not a source
       // to browse.
       source: false,
