@@ -56,6 +56,8 @@ pub struct Look {
     pub warning_text: Hsla,
     /// The commit graph's lines, one colour per lane, repeating from the left.
     pub graph_lanes: [Hsla; GRAPH_LANE_COLOURS],
+    /// The theme these colours were read from.
+    theme: &'static str,
 }
 
 /// How many colours the commit graph's lanes take turns with.
@@ -78,7 +80,7 @@ pub fn look(cx: &App) -> Look {
     *cx.global::<Look>()
 }
 
-fn read_look(name: &str) -> Look {
+fn read_look(name: &'static str) -> Look {
     let file: serde_json::Value = serde_json::from_str(THEMES).expect("theme.json is JSON");
     let theme = file["themes"]
         .as_array()
@@ -110,6 +112,7 @@ fn read_look(name: &str) -> Look {
         warning_fill: colour("warning_fill"),
         warning_text: colour("warning_text"),
         graph_lanes,
+        theme: name,
     }
 }
 
@@ -133,6 +136,9 @@ pub fn install(cx: &mut App) {
     });
     Theme::change(cx.window_appearance(), None, cx);
     restore_selection_fill(cx);
+    // Whoever changes the theme, the system or the Kit's driver, the look and
+    // the selected fill come along.
+    cx.observe_global::<Theme>(restore_selection_fill).detach();
 }
 
 /// Give the selected row back the fill the theme file names, and make the
@@ -142,29 +148,30 @@ pub fn install(cx: &mut App) {
 /// theme is applied, so a fill chosen to read on the sidebar and the list
 /// column came out at about 1.05 to 1 against them in light and barely lifted
 /// in dark. Every row Proofread draws selected reads the token, so the file's
-/// own colour is put back after each change.
+/// own colour is put back after each change. It changes only what differs: it
+/// runs on every change to the theme, its own included.
 fn restore_selection_fill(cx: &mut App) {
-    let name = if Theme::global(cx).is_dark() {
-        DARK
+    let theme = Theme::global(cx);
+    let (name, config) = if theme.is_dark() {
+        (DARK, &theme.dark_theme)
     } else {
-        LIGHT
+        (LIGHT, &theme.light_theme)
     };
-    cx.set_global(read_look(name));
-    Theme::update(cx, |theme| {
-        let config = if theme.is_dark() {
-            Rc::clone(&theme.dark_theme)
-        } else {
-            Rc::clone(&theme.light_theme)
-        };
-        if let Some(fill) = config
-            .colors
-            .list_active
-            .as_ref()
-            .and_then(|fill| try_parse_color(fill).ok())
-        {
-            theme.colors.list_active = fill;
-        }
-    });
+    let fill = config
+        .colors
+        .list_active
+        .as_ref()
+        .and_then(|fill| try_parse_color(fill).ok())
+        .filter(|fill| *fill != theme.colors.list_active);
+    if cx
+        .try_global::<Look>()
+        .is_none_or(|look| look.theme != name)
+    {
+        cx.set_global(read_look(name));
+    }
+    if let Some(fill) = fill {
+        Theme::update(cx, |theme| theme.colors.list_active = fill);
+    }
 }
 
 /// The border colour of an outline that is always reserved and shows only while
@@ -186,11 +193,9 @@ pub fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla {
 /// changes it.
 pub fn follow_system(window: &mut Window, cx: &mut App) {
     Theme::sync_system_appearance(Some(window), cx);
-    restore_selection_fill(cx);
     window
         .observe_window_appearance(|window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
-            restore_selection_fill(cx);
         })
         .detach();
 }
@@ -399,5 +404,27 @@ mod tests {
             assert!(dark.a > 0.99, "dark: the fill is not cut to a fifth");
             assert_ne!(light, dark);
         });
+    }
+
+    /// A theme change made by anyone, such as the Kit's driver switching to dark,
+    /// brings Proofread's own surfaces and the selected fill along.
+    #[gpui_kit::test]
+    fn the_look_and_the_selected_fill_follow_any_theme_change(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install(cx);
+        });
+        for (name, appearance) in [
+            (DARK, WindowAppearance::Dark),
+            (LIGHT, WindowAppearance::Light),
+            (LIGHT, WindowAppearance::Light),
+        ] {
+            cx.update(|cx| Theme::change(appearance, None, cx));
+            cx.update(|cx| {
+                assert_eq!(look(cx).panel, read_look(name).panel, "{name}: the panel");
+                let fill = Theme::global(cx).list_active;
+                assert!(fill.a > 0.99, "{name}: the selected fill is cut to a fifth");
+            });
+        }
     }
 }
