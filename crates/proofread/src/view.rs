@@ -4303,12 +4303,11 @@ impl Proofread {
             .child(actions);
         dialog
             // One frame as wide as a palette, filled edge to edge by the
-            // picker. It holds the keyboard for as long as it is open, and
-            // says so with the same outline a focused pane wears.
+            // picker, edged by the dialog's own hairline as every popover is:
+            // it holds the keyboard while open, and its caret and highlighted
+            // row show where, so it needs no frame in the brick-red primary.
             .w(rem * 46.)
             .bg(cx.theme().popover)
-            .border_2()
-            .border_color(cx.theme().primary)
             .p_0()
             // Escape or a click outside closes it, as every editor's palette.
             .close_button(false)

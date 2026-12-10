@@ -2281,7 +2281,7 @@ fn a_finding_row_that_has_the_keyboard_is_outlined_and_the_list_gives_it_back(
 }
 
 #[gpui_kit::test]
-fn a_dialog_that_has_the_keyboard_is_outlined_and_the_keyboard_goes_back_when_it_closes(
+fn a_dialog_is_edged_by_a_hairline_and_the_keyboard_goes_back_when_it_closes(
     cx: &mut TestAppContext,
 ) {
     let fixture = kinds();
@@ -2298,9 +2298,21 @@ fn a_dialog_that_has_the_keyboard_is_outlined_and_the_keyboard_goes_back_when_it
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
+        // The picker is edged by the popover hairline, not a heavy frame in
+        // the primary: its caret and highlighted row show the keyboard.
+        let outlines =
+            painted::outlines_around(window, window.find("proofread-picker").bounds(), 6.);
         assert!(
-            visible_outline_around(window, window.find("proofread-picker").bounds()),
-            "the open picker is outlined where the keyboard is"
+            outlines
+                .iter()
+                .any(|outline| outline.thickness >= 1. && outline.thickness < FOCUS_MIN_THICKNESS),
+            "the open picker has the popover hairline"
+        );
+        assert!(
+            outlines
+                .iter()
+                .all(|outline| outline.thickness < FOCUS_MIN_THICKNESS),
+            "and no heavier frame"
         );
         window.press("escape", cx);
         window.render_frame(cx);

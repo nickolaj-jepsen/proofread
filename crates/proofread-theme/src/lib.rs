@@ -186,15 +186,13 @@ fn restore_selection_fill(cx: &mut App) {
 }
 
 /// The border colour of an outline that is always reserved and shows only while
-/// `has_keyboard`: the accent, or clear, so focusing never shifts content.
+/// `has_keyboard`: the focus role, or clear, so focusing never shifts content.
 ///
-/// The accent and not the theme's `ring`: the Kit draws a control's ring at half
-/// opacity, so `ring` is kept near black (near white in dark) to stay at 3:1
-/// there, and a region drawn whole in it reads as a heavy frame. The accent at
-/// full strength keeps 3:1 on the surfaces a focused region sits on.
+/// The theme's `ring`, a neutral, and not the brick-red primary, which is kept
+/// for primary actions and danger: a red cursor reads as an error.
 pub fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla {
     if has_keyboard {
-        theme.primary
+        theme.ring
     } else {
         gpui_kit::transparent_black()
     }
