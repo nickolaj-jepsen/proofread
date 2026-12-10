@@ -232,10 +232,6 @@ const SIDEBAR_KEY_CONTEXT: &str = "ProofreadSidebar";
 /// The key context in which history navigation is bound.
 const HISTORY_KEY_CONTEXT: &str = "ProofreadHistory";
 
-/// Where the diff's single keys stand: in the diff's pane, but not while a text
-/// field inside it has the keyboard.
-const DETAIL_SINGLE_KEYS: &str = "ProofreadDetail && !Input";
-
 /// The key context of the Finish review panel, in which Esc closes it from
 /// wherever the keyboard is in it, the summary field included.
 const FINISH_KEY_CONTEXT: &str = "ProofreadFinish";
@@ -324,6 +320,10 @@ pub fn init(cx: &mut App) {
     // too. It is an application command, so it is bound everywhere.
     cx.on_action(|_: &QuitProofread, cx| close_guard::request_close_of_every_window(cx));
     cx.on_action(|_: &OpenCommandPalette, cx| view::open_palette_in_active_window(cx));
+    // Where the diff's single keys stand: in the diff's pane (its key context is
+    // the reader's), but not while a text field inside it has the keyboard.
+    let detail_single_keys = format!("{DETAIL_KEY_CONTEXT} && !Input");
+    let detail_single_keys = Some(detail_single_keys.as_str());
     cx.bind_keys([
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -352,10 +352,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("end", SelectLastCommit, Some(HISTORY_KEY_CONTEXT)),
         // The diff's single keys stand only where no text field has the keyboard:
         // a composer is inside the diff, and typed there they are letters.
-        KeyBinding::new("[", ShowPreviousFile, Some(DETAIL_SINGLE_KEYS)),
-        KeyBinding::new("]", ShowNextFile, Some(DETAIL_SINGLE_KEYS)),
-        KeyBinding::new("p", ShowPreviousChange, Some(DETAIL_SINGLE_KEYS)),
-        KeyBinding::new("n", ShowNextChange, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("[", ShowPreviousFile, detail_single_keys),
+        KeyBinding::new("]", ShowNextFile, detail_single_keys),
+        KeyBinding::new("p", ShowPreviousChange, detail_single_keys),
+        KeyBinding::new("n", ShowNextChange, detail_single_keys),
         // The changed-file list is the navigator of a branch review: arrows move
         // through the files, and the diff's own file and change keys work from
         // it too, so the reviewer never has to remember which pane has focus.
@@ -378,16 +378,16 @@ pub fn init(cx: &mut App) {
             gpui_kit::NoAction,
             Some(COLUMN_CONTROLS_KEY_CONTEXT),
         ),
-        KeyBinding::new("r", MarkReviewedAndNext, Some(DETAIL_SINGLE_KEYS)),
-        KeyBinding::new("u", UnmarkReviewed, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("r", MarkReviewedAndNext, detail_single_keys),
+        KeyBinding::new("u", UnmarkReviewed, detail_single_keys),
         KeyBinding::new("r", MarkReviewedAndNext, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("u", UnmarkReviewed, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("enter", FocusDiff, Some(FILES_KEY_CONTEXT)),
         KeyBinding::new("escape", FocusFileList, Some(DETAIL_KEY_CONTEXT)),
         // How the diff is read: `o` and `v` are single keys, so they stand only
         // where no text field has the keyboard.
-        KeyBinding::new("o", SwitchFilesView, Some(DETAIL_SINGLE_KEYS)),
-        KeyBinding::new("v", SwitchDiffLayout, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("o", SwitchFilesView, detail_single_keys),
+        KeyBinding::new("v", SwitchDiffLayout, detail_single_keys),
         KeyBinding::new("o", SwitchFilesView, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("v", SwitchDiffLayout, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("ctrl-g", GoToFile, Some(WORKSPACE_KEY_CONTEXT)),
@@ -431,21 +431,21 @@ pub fn init(cx: &mut App) {
         // field has the keyboard: typed in a composer, `c` is a letter. A finding
         // on the whole change has no key; the Finding menu and the palette reach
         // it.
-        KeyBinding::new("c", WriteLineFinding, Some(DETAIL_SINGLE_KEYS)),
-        KeyBinding::new("shift-c", WriteFileFinding, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("c", WriteLineFinding, detail_single_keys),
+        KeyBinding::new("shift-c", WriteFileFinding, detail_single_keys),
         KeyBinding::new("c", WriteLineFinding, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("shift-c", WriteFileFinding, Some(FILES_SINGLE_KEYS)),
-        KeyBinding::new("e", EditFinding, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("e", EditFinding, detail_single_keys),
         KeyBinding::new("e", EditFinding, Some(FILES_SINGLE_KEYS)),
         KeyBinding::new("c", WriteLineFinding, Some(FINISH_SINGLE_KEYS)),
         KeyBinding::new("shift-c", WriteFileFinding, Some(FINISH_SINGLE_KEYS)),
         KeyBinding::new("e", EditFinding, Some(FINISH_SINGLE_KEYS)),
         // The next finding is a single key too: it reads the draft through.
-        KeyBinding::new("f", ShowNextFinding, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("f", ShowNextFinding, detail_single_keys),
         KeyBinding::new("f", ShowNextFinding, Some(FILES_SINGLE_KEYS)),
         // `t` steps to the next forge thread, from the diff and from the list
         // column; typed in a text field it is a letter.
-        KeyBinding::new("t", ShowNextThread, Some(DETAIL_SINGLE_KEYS)),
+        KeyBinding::new("t", ShowNextThread, detail_single_keys),
         KeyBinding::new("t", ShowNextThread, Some(FILES_SINGLE_KEYS)),
         // Posting a reply is a different chord from reviewing it, so a second
         // press of the one cannot become the other.
