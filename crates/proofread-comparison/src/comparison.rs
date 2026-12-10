@@ -9,7 +9,7 @@ use crate::id::{ComparisonId, FileId, SnapshotId};
 ///
 /// The label is supplied by the source for humans; identity is the
 /// [`SnapshotId`]. Both sides of a comparison are always explicit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     id: SnapshotId,
     label: String,
@@ -41,10 +41,12 @@ impl Snapshot {
 /// approved, together with the media type and schema its owner declares. No
 /// part of the host interprets or compares them; a specialized tool receives
 /// them and parses its own format.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArtifactContent {
     media_type: Arc<str>,
     schema: Arc<str>,
+    /// Canonical base64 when serialized, refused over [`crate::MAX_ARTIFACT_SIDE_BYTES`].
+    #[serde(with = "crate::wire::artifact_bytes")]
     bytes: Arc<[u8]>,
 }
 
@@ -96,7 +98,7 @@ impl ArtifactContent {
 /// media type, schema, and size are the facts the source has; a comparison
 /// tool reports that it cannot present the content instead of inventing a
 /// change it never saw.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UnloadedContent {
     media_type: Arc<str>,
     schema: Arc<str>,
@@ -108,7 +110,7 @@ pub struct UnloadedContent {
 ///
 /// The review model never interprets it: the source that declared it is the
 /// one that knows how to follow it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReadLater {
     path: Arc<str>,
     accept: Option<Arc<str>>,
@@ -198,10 +200,11 @@ impl UnloadedContent {
 /// The set is closed: the review layer derives its content identities from
 /// every variant, so adding one is a deliberate workspace-wide change rather
 /// than an additive one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Content {
-    /// Text supplied by the source.
-    Text(Arc<str>),
+    /// Text supplied by the source. A serialized side over
+    /// [`crate::MAX_TEXT_SIDE_BYTES`] is refused when it is read.
+    Text(#[serde(deserialize_with = "crate::wire::bounded_text")] Arc<str>),
     /// Opaque structured or binary artifact bytes with a declared identity.
     Artifact(ArtifactContent),
     /// Content the source describes but has not loaded.
@@ -326,7 +329,7 @@ impl Content {
 /// presentation uses them to describe a change it cannot express as text (a
 /// rename, a mode change, a binary artifact) instead of claiming there is no
 /// change. A source that has no such facts supplies none.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SideFacts {
     identity: Option<Arc<str>>,
     mode: Option<Arc<str>>,
@@ -365,7 +368,7 @@ impl SideFacts {
 ///
 /// The path belongs to the side, so a file that moved can report the path it
 /// had on each side without a separate rename vocabulary.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileVersion {
     path: String,
     content: Content,
@@ -417,7 +420,7 @@ impl FileVersion {
 /// A missing side is explicit: an added file has no original, a deleted file
 /// has no modified side. Presentation and tools derive that from the side
 /// itself instead of guessing it from display text.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum FileSide {
     /// This side of the file does not exist in its snapshot.
@@ -470,11 +473,36 @@ pub enum FileStatus {
 }
 
 /// One changed file of a comparison, identified by a stable [`FileId`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// A serialized file missing from both sides is refused when it is read.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "ChangedFileFields")]
 pub struct ChangedFile {
     id: FileId,
     original: FileSide,
     modified: FileSide,
+}
+
+/// A [`ChangedFile`]'s fields as they are read, before they are checked.
+#[derive(serde::Deserialize)]
+struct ChangedFileFields {
+    id: FileId,
+    original: FileSide,
+    modified: FileSide,
+}
+
+impl TryFrom<ChangedFileFields> for ChangedFile {
+    type Error = String;
+
+    fn try_from(fields: ChangedFileFields) -> Result<Self, Self::Error> {
+        if fields.original.is_missing() && fields.modified.is_missing() {
+            return Err(format!(
+                "changed file {} is missing from both sides",
+                fields.id
+            ));
+        }
+        Ok(Self::new(fields.id, fields.original, fields.modified))
+    }
 }
 
 impl ChangedFile {
@@ -618,7 +646,7 @@ impl ChangedFile {
 /// groupings and forge reviews can supply their own snapshot pairs later. The
 /// two snapshots are always named, and the file list carries its own stable
 /// identities.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Comparison {
     id: ComparisonId,
     original: Snapshot,

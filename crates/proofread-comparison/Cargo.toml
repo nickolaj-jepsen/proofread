@@ -7,5 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[dependencies]
+# The serialized form of comparisons, for a helper that reads them on another
+# host. `rc` carries the shared strings and ids as their text.
+serde = { version = "1", features = ["derive", "rc"] }
+
 [lints]
 workspace = true

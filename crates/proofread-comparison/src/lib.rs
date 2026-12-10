@@ -15,6 +15,7 @@
 //! positions, so selection and navigation survive reordering and
 //! re-rendering. Review-scoped identities live with the review model instead.
 
+pub mod base64;
 mod bound;
 mod branch;
 mod comparison;
@@ -23,8 +24,9 @@ mod mode;
 mod revision;
 mod side;
 mod tool;
+mod wire;
 
-pub use bound::MAX_ARTIFACT_SIDE_BYTES;
+pub use bound::{MAX_ARTIFACT_SIDE_BYTES, MAX_TEXT_SIDE_BYTES};
 pub use branch::{BranchCommit, BranchComparison, PinnedRevision};
 pub use comparison::{
     ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,

@@ -15,7 +15,7 @@ use crate::{BranchComparisonMode, Comparison, short_revision};
 /// The name is the label a reader recognises (`main`, `origin/topic`); the id
 /// is what the side means. Later reads use the id, so a branch that moves
 /// while a reviewer is reading does not move the text in front of them.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct PinnedRevision {
     name: String,
     id: String,
@@ -47,7 +47,7 @@ impl PinnedRevision {
 }
 
 /// One commit of the feature: what a reader needs to recognise it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BranchCommit {
     id: String,
     subject: String,
@@ -91,7 +91,11 @@ impl BranchCommit {
 }
 
 /// A target and a feature revision with the comparison they produce.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Its serialized form is read through [`Self::new`], so a merge-base
+/// comparison without a merge base is refused there too.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "BranchComparisonFields")]
 pub struct BranchComparison {
     base: PinnedRevision,
     head: PinnedRevision,
@@ -100,6 +104,34 @@ pub struct BranchComparison {
     comparison: Comparison,
     commits: Vec<BranchCommit>,
     commits_truncated: bool,
+}
+
+/// A [`BranchComparison`]'s fields as they are read, before they are checked.
+#[derive(serde::Deserialize)]
+struct BranchComparisonFields {
+    base: PinnedRevision,
+    head: PinnedRevision,
+    merge_base: Option<String>,
+    mode: BranchComparisonMode,
+    comparison: Comparison,
+    commits: Vec<BranchCommit>,
+    commits_truncated: bool,
+}
+
+impl TryFrom<BranchComparisonFields> for BranchComparison {
+    type Error = &'static str;
+
+    fn try_from(fields: BranchComparisonFields) -> Result<Self, Self::Error> {
+        Self::new(
+            fields.base,
+            fields.head,
+            fields.merge_base,
+            fields.mode,
+            fields.comparison,
+        )
+        .map(|branch| branch.with_commits(fields.commits, fields.commits_truncated))
+        .ok_or("a merge-base branch comparison names no merge base")
+    }
 }
 
 impl BranchComparison {

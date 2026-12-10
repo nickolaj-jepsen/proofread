@@ -1,7 +1,7 @@
 //! How a branch comparison turns two revisions into one original/modified pair.
 
 /// How a target and a feature revision become one original/modified pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BranchComparisonMode {
     /// The feature tip against the point where it left the target.
     ///

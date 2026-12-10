@@ -13,3 +13,10 @@
 /// per-value limits then apply to the encoded text, which spends them on one
 /// string rather than one node per byte.
 pub const MAX_ARTIFACT_SIDE_BYTES: usize = 64 * 1024;
+
+/// The most bytes one text side may carry.
+///
+/// A Git source describes a larger side instead of loading it, so a commit with
+/// a large file never stalls on its content, and a serialized text side over
+/// the bound is refused when it is read.
+pub const MAX_TEXT_SIDE_BYTES: usize = 512 * 1024;
