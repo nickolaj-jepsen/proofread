@@ -2,7 +2,7 @@ default:
     @just --list
 
 # Check Rust formatting, lint all workspace targets and hold the crate boundaries.
-check: boundaries
+check: boundaries house-lints
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
@@ -10,6 +10,11 @@ check: boundaries
 boundaries:
     python3 scripts/check-crate-boundaries.py --self-test
     python3 scripts/check-crate-boundaries.py
+
+# Reject interface code that breaks a house rule (scripts/house-lints.toml), and check the script itself.
+house-lints:
+    python3 scripts/check-house-lints.py --self-test
+    python3 scripts/check-house-lints.py
 
 # Run the workspace tests through nextest, then the doctests, which nextest cannot run. Filters select nextest tests only, for example `just test navigation:: coverage::`; the doctests always run.
 [positional-arguments]
