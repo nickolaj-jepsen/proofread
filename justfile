@@ -2,7 +2,7 @@ default:
     @just --list
 
 # Check Rust formatting, lint all workspace targets and hold the crate boundaries.
-check: boundaries house-lints
+check: boundaries house-lints spelling unused-dependencies
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
@@ -15,6 +15,14 @@ boundaries:
 house-lints:
     python3 scripts/check-house-lints.py --self-test
     python3 scripts/check-house-lints.py
+
+# Reject misspellings in tracked text (typos; add exceptions in a _typos.toml if one is ever needed).
+spelling:
+    typos
+
+# Reject dependencies no crate uses (cargo-machete; exceptions live in each manifest's [package.metadata.cargo-machete]).
+unused-dependencies:
+    cargo machete
 
 # Run the workspace tests through nextest, then the doctests, which nextest cannot run. Filters select nextest tests only, for example `just test navigation:: coverage::`; the doctests always run.
 [positional-arguments]

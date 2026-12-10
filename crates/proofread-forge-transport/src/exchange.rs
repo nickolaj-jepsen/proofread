@@ -601,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn each_provider_sends_its_own_token_and_never_anothers() {
+    fn each_provider_sends_its_own_token_and_never_the_others() {
         let (port, seen) = fake(vec![ok(), ok()]);
         let base = format!("http://127.0.0.1:{port}");
         let account = two_accounts(line!(), &base);

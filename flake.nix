@@ -188,6 +188,8 @@
               (rustToolchain pkgs)
               just
               cargo-nextest
+              typos
+              cargo-machete
               pkg-config
               python3
               wayland

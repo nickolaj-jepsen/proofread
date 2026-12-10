@@ -20,5 +20,10 @@ driver = ["gpui-kit/driver"]
 gpui-kit.workspace = true
 proofread = { path = "../proofread" }
 
+# Nothing in the source names `gpui-kit`: the dependency exists so the `driver` feature can
+# turn on `gpui-kit/driver`. cargo-machete cannot see that.
+[package.metadata.cargo-machete]
+ignored = ["gpui-kit"]
+
 [lints]
 workspace = true
