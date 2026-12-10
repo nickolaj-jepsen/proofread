@@ -2144,7 +2144,8 @@ fn the_branch_last_revealed_names_the_menu_of_a_commit_clicked_after(cx: &mut Te
 #[gpui_kit::test]
 fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
     let fixture = branched();
-    let handle = open_branched(cx, &fixture);
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
     open_menu_listing(
         cx,
         handle,
@@ -2198,8 +2199,26 @@ fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
             Some(format!("Target {} · {}", short(&fixture.t1), short(&fixture.t1)).as_str()),
             "the base is a commit and stays"
         );
+        // The review is still the one started: its title and the branch it
+        // was chosen on did not follow the head.
+        assert_eq!(
+            label_of(window, "proofread-branch-title").as_deref(),
+            Some(format!("{}..tip on topic", short(&fixture.t1)).as_str()),
+            "the title keeps its base and its branch"
+        );
     })
     .expect("the base stayed");
+    cx.run_until_parked();
+
+    // What was saved is the updated review, under the same name.
+    let mut restarted = cx.new_app();
+    let handle = open_with_state(&mut restarted, root.path());
+    settle_until(&mut restarted, handle, |window, _| {
+        label_of(window, "proofread-branch-title").as_deref()
+            == Some(format!("{}..tip on topic", short(&fixture.t1)).as_str())
+            && label_of(window, "proofread-branch-feature").as_deref()
+                == Some(format!("Feature topic · {}", short(&t3)).as_str())
+    });
     let _ = (fixture.root, fixture.main_tip);
 }
 
