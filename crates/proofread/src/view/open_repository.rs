@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::host::RepositoryLocation;
 
 /// Said by the repository picker when the system's folder chooser could not
 /// be shown, as on a desktop without a file chooser portal.
@@ -23,8 +24,8 @@ const EMPTY_STATE_VISITED: usize = 5;
 
 /// A repository being checked before it replaces what the window shows.
 pub(super) struct OpeningRepository {
-    /// The folder being read.
-    path: PathBuf,
+    /// The repository being read.
+    location: RepositoryLocation,
     _task: Task<()>,
 }
 
@@ -188,7 +189,7 @@ impl Proofread {
     pub(super) fn opening_repository_label(&self) -> Option<String> {
         self.opening_repository
             .as_ref()
-            .map(|opening| format!("Opening {}…", display_name(&opening.path)))
+            .map(|opening| format!("Opening {}…", display_name(opening.location.path())))
     }
 
     /// Open the path typed into the repository picker.
@@ -225,14 +226,27 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let read = path.clone();
+        self.open_location_at(RepositoryLocation::Local(path), origin, window, cx);
+    }
+
+    /// Read `location` on the background executor, on its own host, and open
+    /// it only if it is a repository.
+    pub(super) fn open_location_at(
+        &mut self,
+        location: RepositoryLocation,
+        origin: OpenOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let read = location.path().to_path_buf();
+        let host = self.local.read(cx).host_of(&location);
         let task = cx.spawn_in(window, async move |this, cx| {
             let (opened, nearby) = cx
                 .background_spawn(async move {
-                    let opened = proofread_git::open(&read);
+                    let opened = host.open(&read);
                     // Neighbours are looked for only when they are offered.
                     let nearby = matches!(opened, proofread_git::RepositoryOpen::Unusable { .. })
-                        .then(|| proofread_git::nearby(&read))
+                        .then(|| host.nearby(&read))
                         .flatten();
                     (opened, nearby)
                 })
@@ -242,7 +256,10 @@ impl Proofread {
             })
             .ok();
         });
-        self.opening_repository = Some(OpeningRepository { path, _task: task });
+        self.opening_repository = Some(OpeningRepository {
+            location,
+            _task: task,
+        });
         cx.notify();
     }
 
@@ -274,7 +291,7 @@ impl Proofread {
             // or was just chosen), and the repositories are listed under it,
             // each with its path.
             proofread_git::RepositoryOpen::Unusable { .. } if nearby.is_some() => {
-                let folder = display_name(&opening.path);
+                let folder = display_name(opening.location.path());
                 match &nearby {
                     Some(proofread_git::Nearby::Inside(repository)) => format!(
                         "{folder} is not a repository; it is inside {}.",
@@ -290,19 +307,22 @@ impl Proofread {
                 }
             }
             proofread_git::RepositoryOpen::Unusable { problem, .. }
-                if problem.contains(&opening.path.display().to_string()) =>
+                if problem.contains(&opening.location.path().display().to_string()) =>
             {
                 problem
             }
             proofread_git::RepositoryOpen::Unusable { problem, .. } => {
-                format!("{} could not be opened: {problem}", opening.path.display())
+                format!(
+                    "{} could not be opened: {problem}",
+                    opening.location.display()
+                )
             }
             _ => {
                 if typed_picker.is_some() {
                     self.picker = None;
                     window.close_dialog(cx);
                 }
-                self.choose_repository(opening.path, cx);
+                self.choose_repository(opening.location, cx);
                 return;
             }
         };

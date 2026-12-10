@@ -6667,6 +6667,8 @@ dependencies = [
  "proofread-git",
  "proofread-github-standin",
  "proofread-keys",
+ "proofread-remote",
+ "proofread-remote-client",
  "proofread-repository-session",
  "proofread-review",
  "proofread-review-discussion",
@@ -6693,6 +6695,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "proofread",
+ "tempfile",
 ]
 
 [[package]]

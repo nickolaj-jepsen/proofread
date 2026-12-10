@@ -121,7 +121,11 @@ impl Proofread {
             let Some(summary) = self.local.read(cx).summary() else {
                 return Err("The repository is not open.".to_owned());
             };
-            let remotes = proofread_git::read_remotes(summary.path())
+            let remotes = self
+                .local
+                .read(cx)
+                .host()
+                .read_remotes(summary.path())
                 .into_iter()
                 .map(|remote| HandoffRemote {
                     name: remote.name,

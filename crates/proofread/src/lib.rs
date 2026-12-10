@@ -14,6 +14,7 @@ mod filters;
 mod findings;
 mod follow;
 mod groups;
+mod host;
 pub mod identity;
 mod local_git;
 mod publications;
@@ -43,6 +44,8 @@ use proofread_ui_findings::EditFinding;
 // The diff's file and change navigation and the key contexts its controls look
 // keys up in are declared beside the reader that names them; the window binds
 // their keys.
+pub use host::RepositoryLocation;
+pub use proofread_remote_client::{Connector, RemoteLocation};
 use proofread_ui_reader::{
     DETAIL_KEY_CONTEXT, GoToFile, ShowNextChange, ShowNextFile, ShowPreviousChange,
     ShowPreviousFile, SwitchDiffLayout, SwitchFilesView, WORKSPACE_KEY_CONTEXT,
@@ -51,6 +54,9 @@ pub use state::StateStore;
 pub use view::Proofread;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use proofread_remote_client::{RemoteHosts, SshConnector};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
@@ -536,7 +542,7 @@ pub fn open_with_state(
     state: Option<StateStore>,
     cx: &mut App,
 ) -> Opening {
-    open_window(sources, state, false, None, cx)
+    open_window(sources, state, false, None, ssh_connector(), cx)
 }
 
 /// Open the production window on the repository at `repository`, as
@@ -552,15 +558,30 @@ pub fn open_with_repository(
     repository: PathBuf,
     cx: &mut App,
 ) -> Opening {
-    open_window(sources, state, false, Some(repository), cx)
+    let repository = RepositoryLocation::Local(repository);
+    open_window(sources, state, false, Some(repository), ssh_connector(), cx)
+}
+
+/// Open the production window on the repository at `location`, reaching other
+/// hosts through `connector`, as `proofread ssh://<host>/<path>` does through
+/// the system's `ssh`.
+pub fn open_with_location(
+    sources: ExtensionSources,
+    state: Option<StateStore>,
+    location: RepositoryLocation,
+    connector: Arc<dyn Connector>,
+    cx: &mut App,
+) -> Opening {
+    open_window(sources, state, false, Some(location), connector, cx)
 }
 
 /// Launch Proofread: initialize the layers, open the window, and quit when the
 /// last window closes.
 ///
-/// `repository` is the folder named on the command line, if any: it is opened
-/// in place of the review the last run left on screen.
-pub fn launch(repository: Option<PathBuf>, cx: &mut App) {
+/// `repository` is the repository named on the command line, if any, on this
+/// machine or another host: it is opened in place of the review the last run
+/// left on screen.
+pub fn launch(repository: Option<RepositoryLocation>, cx: &mut App) {
     init(cx);
 
     cx.on_window_closed(|cx, _| {
@@ -575,8 +596,8 @@ pub fn launch(repository: Option<PathBuf>, cx: &mut App) {
     // directory, outside every repository.
     let sources = ExtensionSources::from_environment();
     let opening = match StateStore::from_environment() {
-        Some(store) => open_window(sources, Some(store), false, repository, cx),
-        None => open_window(sources, None, true, repository, cx),
+        Some(store) => open_window(sources, Some(store), false, repository, ssh_connector(), cx),
+        None => open_window(sources, None, true, repository, ssh_connector(), cx),
     };
     cx.spawn(async move |_| {
         opening.await.expect("failed to open the Proofread window");
@@ -592,7 +613,12 @@ pub fn launch(repository: Option<PathBuf>, cx: &mut App) {
 /// kept. [`launch`] uses it when [`StateStore::from_environment`] finds no
 /// location.
 pub fn open_without_state_directory(sources: ExtensionSources, cx: &mut App) -> Opening {
-    open_window(sources, None, true, None, cx)
+    open_window(sources, None, true, None, ssh_connector(), cx)
+}
+
+/// The product's way to other hosts: the system's `ssh`.
+fn ssh_connector() -> Arc<dyn Connector> {
+    Arc::new(SshConnector::from_environment())
 }
 
 /// The one place the production window is opened. A window without a state
@@ -602,15 +628,23 @@ fn open_window(
     sources: ExtensionSources,
     state: Option<StateStore>,
     state_unavailable: bool,
-    repository: Option<PathBuf>,
+    repository: Option<RepositoryLocation>,
+    connector: Arc<dyn Connector>,
     cx: &mut App,
 ) -> Opening {
     let options = window_options(cx);
+    let remote_hosts = Arc::new(RemoteHosts::new(connector));
     gpui_kit::open_window(options, cx, move |window, cx| {
         proofread_theme::follow_system(window, cx);
         cx.new(|cx| {
-            let mut view =
-                Proofread::with_sources_and_state(sources, state, repository, window, cx);
+            let mut view = Proofread::with_sources_and_state(
+                sources,
+                state,
+                repository,
+                remote_hosts,
+                window,
+                cx,
+            );
             if state_unavailable {
                 view.mark_state_unavailable(cx);
             }

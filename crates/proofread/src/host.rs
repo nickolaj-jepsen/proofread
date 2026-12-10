@@ -1,0 +1,187 @@
+//! The host layer: where a repository's reads run.
+//!
+//! A repository is on this machine or on another host reached over ssh. Each
+//! read here mirrors one `proofread_git` function: on this machine it calls
+//! that function, and on another host it asks the helper there
+//! ([`proofread_remote_client`]). Either way the call blocks, so it is made on
+//! the background executor, as local reads always have been.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use proofread_comparison::{BranchComparison, PinnedRevision};
+use proofread_git::{
+    BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
+    FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
+    RepositoryOpen,
+};
+use proofread_remote_client::{Alias, RemoteHosts, RemoteLocation};
+
+/// Said for a read that does not go to another host yet.
+pub(crate) const NOT_REMOTE_YET: &str = "This is not available for remote repositories yet.";
+
+/// Where a repository is: a folder on this machine, or on another host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepositoryLocation {
+    /// A folder on this machine.
+    Local(PathBuf),
+    /// A folder on a host reached over ssh.
+    Remote(RemoteLocation),
+}
+
+impl RepositoryLocation {
+    /// The repository's path on its own host.
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Local(path) => path,
+            Self::Remote(remote) => remote.path(),
+        }
+    }
+
+    /// How the location is written: the path, or `ssh://<alias><path>`.
+    pub fn display(&self) -> String {
+        match self {
+            Self::Local(path) => path.display().to_string(),
+            Self::Remote(remote) => remote.to_string(),
+        }
+    }
+}
+
+/// Where the open repository's reads run.
+#[derive(Clone)]
+pub(crate) enum RepositoryHost {
+    /// On this machine, through `proofread_git`.
+    Local,
+    /// Through the helper on `alias`.
+    Remote {
+        hosts: Arc<RemoteHosts>,
+        alias: Alias,
+    },
+}
+
+impl RepositoryHost {
+    /// The host `location` is on, reached through `hosts`.
+    pub(crate) fn of(location: &RepositoryLocation, hosts: &Arc<RemoteHosts>) -> Self {
+        match location {
+            RepositoryLocation::Local(_) => Self::Local,
+            RepositoryLocation::Remote(remote) => Self::Remote {
+                hosts: Arc::clone(hosts),
+                alias: remote.alias().clone(),
+            },
+        }
+    }
+
+    /// Whether the reads run on another host.
+    pub(crate) fn is_remote(&self) -> bool {
+        matches!(self, Self::Remote { .. })
+    }
+
+    pub(crate) fn open(&self, path: &Path) -> RepositoryOpen {
+        match self {
+            Self::Local => proofread_git::open(path),
+            Self::Remote { hosts, alias } => hosts.open(alias, path),
+        }
+    }
+
+    /// The repositories near a folder that is not one. Only asked on this
+    /// machine: a remote folder that cannot be opened shows its problem alone.
+    pub(crate) fn nearby(&self, path: &Path) -> Option<Nearby> {
+        match self {
+            Self::Local => proofread_git::nearby(path),
+            Self::Remote { .. } => None,
+        }
+    }
+
+    pub(crate) fn read_history_at(
+        &self,
+        path: &Path,
+        target: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<HistoryPage, Problem> {
+        match self {
+            Self::Local => proofread_git::read_history_at(path, target, after, limit),
+            Self::Remote { hosts, alias } => {
+                hosts.read_history_at(alias, path, target, after, limit)
+            }
+        }
+    }
+
+    pub(crate) fn read_navigation(&self, path: &Path) -> Result<NavigationCatalog, Problem> {
+        match self {
+            Self::Local => proofread_git::read_navigation(path),
+            Self::Remote { .. } => Err(not_remote_yet()),
+        }
+    }
+
+    pub(crate) fn describe_commit(
+        &self,
+        path: &Path,
+        oid: &str,
+    ) -> Result<CommitDescription, Problem> {
+        match self {
+            Self::Local => proofread_git::describe_commit(path, oid),
+            Self::Remote { .. } => Err(not_remote_yet()),
+        }
+    }
+
+    pub(crate) fn read_commit_based(
+        &self,
+        path: &Path,
+        oid: &str,
+        base: &ComparisonBase,
+    ) -> Result<CommitReview, Problem> {
+        match self {
+            Self::Local => proofread_git::read_commit_based(path, oid, base),
+            Self::Remote { .. } => Err(not_remote_yet()),
+        }
+    }
+
+    pub(crate) fn read_branch_comparison(
+        &self,
+        path: &Path,
+        request: &BranchRequest,
+    ) -> Result<BranchComparison, Problem> {
+        match self {
+            Self::Local => proofread_git::read_branch_comparison(path, request),
+            Self::Remote { .. } => Err(not_remote_yet()),
+        }
+    }
+
+    pub(crate) fn check_branch_tips(
+        &self,
+        path: &Path,
+        base: &PinnedRevision,
+        head: &PinnedRevision,
+    ) -> Result<BranchTips, Problem> {
+        match self {
+            Self::Local => proofread_git::check_branch_tips(path, base, head),
+            Self::Remote { .. } => Err(not_remote_yet()),
+        }
+    }
+
+    pub(crate) fn read_file_history(
+        &self,
+        path: &Path,
+        file: &FileHistoryPath,
+        limit: usize,
+    ) -> Result<FileHistoryPage, Problem> {
+        match self {
+            Self::Local => proofread_git::read_file_history(path, file, limit),
+            Self::Remote { .. } => Err(not_remote_yet()),
+        }
+    }
+
+    /// The repository's remotes. A remote repository's are not read yet, and
+    /// this is called on the UI thread, so it never waits on another host.
+    pub(crate) fn read_remotes(&self, path: &Path) -> Vec<RemoteAddress> {
+        match self {
+            Self::Local => proofread_git::read_remotes(path),
+            Self::Remote { .. } => Vec::new(),
+        }
+    }
+}
+
+fn not_remote_yet() -> Problem {
+    Problem::new(NOT_REMOTE_YET)
+}

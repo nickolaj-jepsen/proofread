@@ -45,7 +45,10 @@ use proofread_repository_session::{
 };
 use proofread_review::{ComparisonId, ComparisonTools};
 
+use proofread_remote_client::RemoteHosts;
 use proofread_ui_reader::presentation::ComparisonPresentation;
+
+use crate::host::{RepositoryHost, RepositoryLocation};
 use proofread_ui_repositories::graph::{GraphLanes, GraphRow};
 
 /// The session's decisions over the Git adapter's own identity and summary.
@@ -289,11 +292,28 @@ pub(crate) struct LocalGit {
     /// The lookup of where a branch review's names point now.
     tips_task: Option<Task<()>>,
     catalog_task: Option<Task<()>>,
+    /// Where the open repository's reads run: this machine, or another host.
+    host: RepositoryHost,
+    /// The connections to other hosts, shared by every remote repository.
+    remote_hosts: Arc<RemoteHosts>,
 }
 
 impl LocalGit {
-    /// Create the capability in its closed state.
-    pub(crate) fn new(tools: Arc<ComparisonTools>, _cx: &mut Context<Self>) -> Self {
+    /// Create the capability in its closed state, reaching other hosts over
+    /// the system's `ssh`.
+    #[cfg(test)]
+    pub(crate) fn new(tools: Arc<ComparisonTools>, cx: &mut Context<Self>) -> Self {
+        let ssh = proofread_remote_client::SshConnector::from_environment();
+        let remote_hosts = Arc::new(RemoteHosts::new(Arc::new(ssh)));
+        Self::with_remote_hosts(tools, remote_hosts, cx)
+    }
+
+    /// Create the capability, reaching other hosts through `remote_hosts`.
+    pub(crate) fn with_remote_hosts(
+        tools: Arc<ComparisonTools>,
+        remote_hosts: Arc<RemoteHosts>,
+        _cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             state: LocalRepositoryState::Closed,
             session: Session::new(),
@@ -314,7 +334,19 @@ impl LocalGit {
             branch_task: None,
             tips_task: None,
             catalog_task: None,
+            host: RepositoryHost::Local,
+            remote_hosts,
         }
+    }
+
+    /// Where the open repository's reads run.
+    pub(crate) fn host(&self) -> &RepositoryHost {
+        &self.host
+    }
+
+    /// Where `location`'s reads would run.
+    pub(crate) fn host_of(&self, location: &RepositoryLocation) -> RepositoryHost {
+        RepositoryHost::of(location, &self.remote_hosts)
     }
 
     /// The current state.
@@ -353,6 +385,14 @@ impl LocalGit {
     /// Any previous repository, its history, and its prepared comparison are
     /// replaced: an answer about another repository may not stay live.
     pub(crate) fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_location(RepositoryLocation::Local(path), cx);
+    }
+
+    /// Open the repository at `location`, on this machine or another host.
+    pub(crate) fn open_location(&mut self, location: RepositoryLocation, cx: &mut Context<Self>) {
+        let host = self.host_of(&location);
+        let path = location.path().to_path_buf();
+        self.host = host.clone();
         self.begin_navigation(cx);
         self.begin_request();
         // The catalog belongs to the repository and checkout, so a different
@@ -371,9 +411,7 @@ impl LocalGit {
         cx.emit(LocalGitEvent::RepositoryChanged);
         cx.notify();
         self.open_task = Some(cx.spawn(async move |this, cx| {
-            let opened = cx
-                .background_spawn(async move { proofread_git::open(&path) })
-                .await;
+            let opened = cx.background_spawn(async move { host.open(&path) }).await;
             this.update(cx, |this, cx| {
                 this.finish_open(generation, summary_version, opened, None, cx)
             })
@@ -416,10 +454,9 @@ impl LocalGit {
         let summary_version = self.session.summary_version();
         self.notice = None;
         cx.notify();
+        let host = self.host.clone();
         self.open_task = Some(cx.spawn(async move |this, cx| {
-            let opened = cx
-                .background_spawn(async move { proofread_git::open(&path) })
-                .await;
+            let opened = cx.background_spawn(async move { host.open(&path) }).await;
             this.update(cx, |this, cx| {
                 this.finish_open(
                     generation,
@@ -490,15 +527,11 @@ impl LocalGit {
         let requested = target.clone();
         let finished = requested.clone();
         self.page_in_flight = true;
+        let host = self.host.clone();
         self.history_task = Some(cx.spawn(async move |this, cx| {
             let page = cx
                 .background_spawn(async move {
-                    proofread_git::read_history_at(
-                        &path,
-                        requested.as_deref(),
-                        None,
-                        HISTORY_PAGE_SIZE,
-                    )
+                    host.read_history_at(&path, requested.as_deref(), None, HISTORY_PAGE_SIZE)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -521,6 +554,10 @@ impl LocalGit {
     /// outcome is reported through [`LocalGitEvent`] and the owner keeps it
     /// running even if the browsing context is replaced.
     pub(crate) fn checkout(&mut self, tip: &RefTip, cx: &mut Context<Self>) -> Result<(), String> {
+        // Repositories on another host are read-only for now.
+        if self.host.is_remote() {
+            return Err(self.refuse(crate::host::NOT_REMOTE_YET.to_owned(), cx));
+        }
         let summary = self.summary().cloned();
         let choice = summary.as_ref().map(|summary| CheckoutChoice {
             display: tip.display(),
@@ -1070,10 +1107,12 @@ impl LocalGit {
         let tools = Arc::clone(&self.tools);
         let requested = request.clone();
         self.preparing_branch = Some(request.clone());
+        let host = self.host.clone();
         self.branch_task = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_spawn(async move {
-                    let review = proofread_git::read_branch_comparison(&path, &request)
+                    let review = host
+                        .read_branch_comparison(&path, &request)
                         .map_err(|problem| problem.message().to_owned())?;
                     let presentation =
                         ComparisonPresentation::prepare(review.comparison(), &tools)?;
@@ -1105,10 +1144,11 @@ impl LocalGit {
         };
         let generation = self.session.generation();
         let (asked_base, asked_head) = (base.clone(), head.clone());
+        let host = self.host.clone();
         self.tips_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    proofread_git::check_branch_tips(&path, &base, &head)
+                    host.check_branch_tips(&path, &base, &head)
                         .map_err(|problem| problem.message().to_owned())
                 })
                 .await;
@@ -1341,9 +1381,10 @@ impl LocalGit {
             return;
         }
         self.catalog_context = Some(context.clone());
+        let host = self.host.clone();
         self.catalog_task = Some(cx.spawn(async move |this, cx| {
             let catalog = cx
-                .background_spawn(async move { proofread_git::read_navigation(&path) })
+                .background_spawn(async move { host.read_navigation(&path) })
                 .await;
             this.update(cx, |this, cx| this.finish_catalog(context, catalog, cx))
                 .ok();
@@ -1412,15 +1453,11 @@ impl LocalGit {
         };
         let generation = self.session.generation();
         self.page_in_flight = true;
+        let host = self.host.clone();
         self.history_task = Some(cx.spawn(async move |this, cx| {
             let page = cx
                 .background_spawn(async move {
-                    proofread_git::read_history_at(
-                        &path,
-                        target.as_deref(),
-                        after.as_deref(),
-                        limit,
-                    )
+                    host.read_history_at(&path, target.as_deref(), after.as_deref(), limit)
                 })
                 .await;
             this.update(cx, |this, cx| this.finish_history(generation, page, cx))
@@ -1575,22 +1612,24 @@ impl LocalGit {
         };
         let tools = Arc::clone(&self.tools);
         self.preparing = Some(requested.clone());
+        let host = self.host.clone();
         self.commit_task = Some(cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_spawn(async move {
                     // The commit's own facts are read first: they are what let
                     // the workspace name the commit and offer its real parents
                     // even when the chosen baseline cannot be read.
-                    let description = proofread_git::describe_commit(&path, &oid)
+                    let description = host
+                        .describe_commit(&path, &oid)
                         .map_err(|problem| (None, problem.message().to_owned()))?;
-                    let review = proofread_git::read_commit_based(&path, &oid, &base).map_err(
-                        |problem| {
+                    let review = host
+                        .read_commit_based(&path, &oid, &base)
+                        .map_err(|problem| {
                             (
                                 Some(Box::new(description.clone())),
                                 problem.message().to_owned(),
                             )
-                        },
-                    )?;
+                        })?;
                     let presentation = ComparisonPresentation::prepare(review.comparison(), &tools)
                         .map_err(|message| (Some(Box::new(description)), message))?;
                     Ok::<_, PreparationFailure>((review, presentation))

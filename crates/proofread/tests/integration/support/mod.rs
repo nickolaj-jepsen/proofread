@@ -40,6 +40,14 @@ pub fn open_app(cx: &mut TestAppContext, entry: Entry) -> (AnyWindowHandle, Enti
             proofread::open_with_repository(sources, state, repository, cx)
         }
     });
+    settle_opening(cx, opening)
+}
+
+/// Settle until a window `opening` started is open, and return it.
+pub fn settle_opening(
+    cx: &mut TestAppContext,
+    opening: proofread::Opening,
+) -> (AnyWindowHandle, Entity<Proofread>) {
     cx.run_until_parked();
     let mut opening = std::pin::pin!(opening);
     match opening

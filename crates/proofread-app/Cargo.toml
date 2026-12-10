@@ -20,6 +20,9 @@ driver = ["gpui-kit/driver"]
 gpui-kit.workspace = true
 proofread = { path = "../proofread" }
 
+[dev-dependencies]
+tempfile = "3.27"
+
 # Nothing in the source names `gpui-kit`: the dependency exists so the `driver` feature can
 # turn on `gpui-kit/driver`. cargo-machete cannot see that.
 [package.metadata.cargo-machete]

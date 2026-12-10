@@ -578,7 +578,10 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_sources_and_state(sources, None, None, window, cx)
+        let remote_hosts = std::sync::Arc::new(proofread_remote_client::RemoteHosts::new(
+            std::sync::Arc::new(proofread_remote_client::SshConnector::from_environment()),
+        ));
+        Self::with_sources_and_state(sources, None, None, remote_hosts, window, cx)
     }
 
     /// Create the root view with explicit extension sources and workspace state.
@@ -589,7 +592,8 @@ impl Proofread {
     pub(crate) fn with_sources_and_state(
         sources: ExtensionSources,
         state: Option<StateStore>,
-        start: Option<std::path::PathBuf>,
+        start: Option<crate::host::RepositoryLocation>,
+        remote_hosts: std::sync::Arc<proofread_remote_client::RemoteHosts>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -631,7 +635,7 @@ impl Proofread {
                 cx.notify();
             }
         });
-        let local = cx.new(|cx| LocalGit::new(tools, cx));
+        let local = cx.new(|cx| LocalGit::with_remote_hosts(tools, remote_hosts, cx));
         // Owners may have to finish something before this window goes away: a
         // checkout that has started writing a repository must not lose the window
         // it belongs to, and the workspace state this reviewer just changed must
@@ -829,7 +833,7 @@ impl Proofread {
         // and overwrite a layout the reviewer has already chosen here.
         this.resume(state, start.is_none(), cx);
         if let Some(start) = start {
-            this.open_repository_at(start, open_repository::OpenOrigin::Chosen, window, cx);
+            this.open_location_at(start, open_repository::OpenOrigin::Chosen, window, cx);
         }
         this
     }
@@ -1352,12 +1356,17 @@ impl Proofread {
     }
 
     /// Replace the workspace's repository context with `path`.
-    fn choose_repository(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+    fn choose_repository(
+        &mut self,
+        location: crate::host::RepositoryLocation,
+        cx: &mut Context<Self>,
+    ) {
         self.picker = None;
         // The reviewer chose where to read: the review of an earlier run is no
         // longer being brought back. Its draft stays saved.
         self.leave_resume(cx);
-        self.local.update(cx, |local, cx| local.open(path, cx));
+        self.local
+            .update(cx, |local, cx| local.open_location(location, cx));
     }
 
     /// Inspect a ref's own history, or return to the default history.
@@ -2159,10 +2168,11 @@ impl Proofread {
         self.follow_request = self.follow_request.wrapping_add(1);
         let request = self.follow_request;
         let requested = repository.clone();
+        let host = self.local.read(cx).host().clone();
         self.follow_task = Some(cx.spawn(async move |this, cx| {
             let page = cx
                 .background_spawn(async move {
-                    proofread_git::read_file_history(&repository, &file, FILE_HISTORY_LIMIT)
+                    host.read_file_history(&repository, &file, FILE_HISTORY_LIMIT)
                         .map_err(|problem| problem.message().to_owned())
                 })
                 .await;

@@ -27,6 +27,7 @@ mod plugin_side_by_side;
 mod plugin_view;
 mod private_findings;
 mod reading_workspace;
+mod remote_repository;
 mod restore;
 mod sample_review;
 mod submission;

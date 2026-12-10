@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 
 use proofread_extensions::{ForgeCapability, ForgeFailureKind, ForgeWaiting, WaitingReview};
-use proofread_git::{RemoteAddress, read_remotes, web_address};
+use proofread_git::{RemoteAddress, web_address};
 
 use super::*;
 
@@ -112,7 +112,7 @@ impl Proofread {
         {
             return;
         }
-        let remotes = read_remotes(&path);
+        let remotes = self.local.read(cx).host().read_remotes(&path);
         self.waiting.remotes = Some((path, remotes));
         self.sync_waiting(cx);
     }
@@ -151,7 +151,7 @@ impl Proofread {
         else {
             return;
         };
-        let remotes = read_remotes(&path);
+        let remotes = self.local.read(cx).host().read_remotes(&path);
         self.waiting.remotes = Some((path, remotes));
         if let Some(Target::Provider { id, repository, .. }) = self.waiting_target(cx) {
             self.extensions.update(cx, |host, cx| {
