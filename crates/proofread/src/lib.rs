@@ -102,6 +102,12 @@ gpui_kit::actions!(
         SelectNextCommit,
         /// Open the Review menu of the selected commit in the history.
         OpenReviewMenu,
+        /// Extend the history's range of commits to the previous row.
+        ExtendRangeUp,
+        /// Extend the history's range of commits to the next row.
+        ExtendRangeDown,
+        /// Leave the history's range of commits for its last row alone.
+        ClearRange,
         /// Move the history selection to the first comparison.
         SelectFirstCommit,
         /// Move the history selection to the last comparison.
@@ -366,6 +372,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNextCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("home", SelectFirstCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("end", SelectLastCommit, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("shift-up", ExtendRangeUp, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("shift-down", ExtendRangeDown, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("escape", ClearRange, Some(HISTORY_KEY_CONTEXT)),
         // The keyboard's way to a context menu is the menu key and Shift+F10;
         // Enter on a row opens the same menu, since a plain click only shows.
         KeyBinding::new("enter", OpenReviewMenu, Some(HISTORY_KEY_CONTEXT)),

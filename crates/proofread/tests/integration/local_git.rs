@@ -4950,3 +4950,197 @@ mod stacked {
         .expect("the last file alone");
     }
 }
+
+// ---------------------------------------------------------------------------
+// A range of commits
+// ---------------------------------------------------------------------------
+
+/// Five commits on `main`, each adding one file of its own, so a review of a
+/// range lists exactly the files its commits added.
+fn range_fixture() -> (Fixture, [git2::Oid; 5]) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit("Open the workspace", &[("base.txt", "base\n")]);
+    let one = fixture.commit("Add one", &[("one.txt", "one\n")]);
+    let two = fixture.commit("Add two", &[("two.txt", "two\n")]);
+    let three = fixture.commit("Add three", &[("three.txt", "three\n")]);
+    let four = fixture.commit("Add four", &[("four.txt", "four\n")]);
+    (fixture, [root, one, two, three, four])
+}
+
+fn range_row(oid: &git2::Oid) -> gpui_kit::ElementId {
+    history_identity::commit_row(&proofread_git_comparison(oid))
+}
+
+/// The commits whose rows read as selected, among `oids`.
+fn selected_among(window: &Window, oids: &[git2::Oid]) -> Vec<git2::Oid> {
+    oids.iter()
+        .copied()
+        .filter(|oid| {
+            window
+                .try_find(range_row(oid))
+                .is_some_and(|row| row.selected() == Some(true))
+        })
+        .collect()
+}
+
+fn range_label(window: &Window, id: &'static str) -> Option<String> {
+    window
+        .try_find(id)
+        .and_then(|element| element.label().map(str::to_owned))
+}
+
+#[gpui_kit::test]
+fn shift_click_selects_a_range_whose_footer_reviews_exactly_those_commits(cx: &mut TestAppContext) {
+    let (fixture, commits) = range_fixture();
+    let [_, one, two, three, _] = commits;
+    let handle = open_and_settle(cx, &fixture, 1);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click(range_row(&three), cx);
+        window.click_with_modifiers(range_row(&one), gpui_kit::Modifiers::shift(), cx);
+    })
+    .expect("select a range with the pointer");
+    settle_until(cx, handle, |window, _| {
+        selected_among(window, &commits) == [one, two, three]
+    });
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find("proofread-range-review")
+            .is_some_and(|button| button.disabled() != Some(true))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(
+            range_label(window, "proofread-range-review").as_deref(),
+            Some(format!("Review these 3 commits {}..{}", short(&one), short(&three)).as_str())
+        );
+        // The preview stays on the row the selection ends on.
+        assert_eq!(
+            window.find("proofread-commit-subject").label(),
+            Some("Add one")
+        );
+        // The commit's Review menu leads with the same item.
+        window.click("proofread-review-menu", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find("proofread-review-preset/range")
+                .label()
+                .map(str::to_owned),
+            Some(format!(
+                "Review these 3 commits {}..{}",
+                short(&one),
+                short(&three)
+            ))
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click("proofread-range-review", cx);
+    })
+    .expect("review the range from the footer");
+
+    let title = format!("{}..{} on main", short(&one), short(&three));
+    settle_until(cx, handle, |window, _| {
+        range_label(window, "proofread-branch-title").as_deref() == Some(title.as_str())
+            && range_label(window, "proofread-file-indicator").as_deref() == Some("File 1 of 3")
+    });
+    cx.update_window(handle, |_, window, _| {
+        let detail = range_label(window, "proofread-review-detail").expect("the detail line");
+        assert!(detail.starts_with("3 commits by Ada Lovelace"), "{detail}");
+        let names = |path: &str| {
+            window
+                .find_all_by_role(Role::ListItem)
+                .iter()
+                .any(|row| row.label().is_some_and(|label| label.ends_with(path)))
+        };
+        for path in ["one.txt", "two.txt", "three.txt"] {
+            assert!(names(path), "{path} is one of the range's changes");
+        }
+        for path in ["base.txt", "four.txt"] {
+            assert!(!names(path), "{path} is outside the range");
+        }
+    })
+    .expect("the range's review");
+}
+
+#[gpui_kit::test]
+fn shift_arrows_extend_the_range_and_esc_or_a_plain_click_clears_it(cx: &mut TestAppContext) {
+    let (fixture, commits) = range_fixture();
+    let [_, one, two, three, four] = commits;
+    let handle = open_and_settle(cx, &fixture, 1);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click(range_row(&three), cx);
+        window.press("shift-down", cx);
+        window.press("shift-down", cx);
+    })
+    .expect("extend the selection by keyboard");
+    settle_until(cx, handle, |window, _| {
+        selected_among(window, &commits) == [one, two, three]
+            && window.try_find("proofread-range-review").is_some()
+    });
+
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+        .expect("clear the range");
+    settle_until(cx, handle, |window, _| {
+        selected_among(window, &commits) == [one]
+            && window.try_find("proofread-range-review").is_none()
+    });
+
+    // Shift+Up from there extends upwards; a plain click then clears it.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("shift-up", cx);
+    })
+    .expect("extend upwards");
+    settle_until(cx, handle, |window, _| {
+        selected_among(window, &commits) == [one, two]
+    });
+    cx.update_window(handle, |_, window, cx| window.click(range_row(&four), cx))
+        .expect("a plain click");
+    settle_until(cx, handle, |window, _| {
+        selected_among(window, &commits) == [four]
+            && window.try_find("proofread-range-review").is_none()
+    });
+}
+
+#[gpui_kit::test]
+fn a_range_across_a_merges_second_parent_cannot_be_reviewed_and_says_why(cx: &mut TestAppContext) {
+    let (fixture, merged) = merge_fixture();
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() == 5
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click(range_row(&merged.merge), cx);
+        window.click_with_modifiers(
+            range_row(&merged.side_side),
+            gpui_kit::Modifiers::shift(),
+            cx,
+        );
+    })
+    .expect("select across the merge");
+    settle_until(cx, handle, |window, _| {
+        window.try_find("proofread-range-review").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-range-review").disabled(),
+            Some(true),
+            "the side branch is not on the merge's line of first parents"
+        );
+        let reason = range_label(window, "proofread-range-reason").expect("the reason");
+        assert_eq!(
+            reason,
+            format!(
+                "{} is not on {}'s line of first parents",
+                short(&merged.side_side),
+                short(&merged.merge)
+            )
+        );
+    })
+    .expect("the unavailable range");
+}

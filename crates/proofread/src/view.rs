@@ -89,6 +89,7 @@ mod open_repository;
 mod open_review;
 mod plugin_runs;
 mod pull_request;
+mod range;
 mod reader_plugins;
 mod reading;
 mod remote_sides;
@@ -101,11 +102,12 @@ mod sidebar;
 mod switcher;
 mod waiting;
 use crate::{
-    APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE, DETAIL_MIN_WIDTH,
-    FILES_KEY_CONTEXT, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH,
-    OpenReviewMenu, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
-    SelectNextCommit, SelectNextGroup, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
-    SelectPreviousRefTip, ShowNextGroupMember, ShowPreviousGroupMember, ToggleReviewContext,
+    APP_NAME, ClearRange, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE, DETAIL_MIN_WIDTH,
+    ExtendRangeDown, ExtendRangeUp, FILES_KEY_CONTEXT, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT,
+    HISTORY_MIN_WIDTH, OpenReviewMenu, SelectFirstCommit, SelectFirstGroup, SelectLastCommit,
+    SelectLastGroup, SelectNextCommit, SelectNextGroup, SelectNextRefTip, SelectPreviousCommit,
+    SelectPreviousGroup, SelectPreviousRefTip, ShowNextGroupMember, ShowPreviousGroupMember,
+    ToggleReviewContext,
 };
 use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
 use column::{ColumnTab, NameFilter};
@@ -484,6 +486,9 @@ pub struct Proofread {
     inspected_ref: Option<RefTip>,
     /// Which branches hold the commit the Review menu is for.
     holding: Vec<review_menu::HoldingRead>,
+    /// Where a range of commits selected in the history starts; it ends at
+    /// the selected row. See [`range`].
+    range_anchor: Option<ComparisonId>,
     /// What the selected history row holds, so the keyboard can be put inside
     /// it to open its menu.
     row_menu_focus: FocusHandle,
@@ -834,6 +839,7 @@ impl Proofread {
             files_revealed: std::cell::Cell::new(None),
             inspected_ref: None,
             holding: Vec::new(),
+            range_anchor: None,
             row_menu_focus: cx.focus_handle(),
             pill_focus: HashMap::new(),
             pending_ref_tip: None,
@@ -2016,6 +2022,9 @@ impl Proofread {
         }
         self.pending_ref_tip = None;
         self.history_notice = None;
+        // One row chosen is the selection alone: a range that ended elsewhere
+        // is left. Extending a range keeps its anchor across this call.
+        self.range_anchor = None;
         if self.active == Some(ActiveSource::Local) {
             // A commit chosen in the history is a different subject from a
             // branch comparison: the branch review is left, not stacked.
@@ -4885,6 +4894,11 @@ impl Proofread {
                     Rc::new(cx.listener(|this, id: &ComparisonId, _, cx| {
                         this.select_comparison(id.clone(), cx)
                     }));
+                let on_extend: history::SelectHandler =
+                    Rc::new(cx.listener(|this, id: &ComparisonId, _, cx| {
+                        this.extend_range_to(id.clone(), cx)
+                    }));
+                let chosen_range = this.range_choice(cx);
                 this.keep_pill_focus(range.clone(), cx);
                 let local = this.local.read(cx);
                 let entries = local.history_entries();
@@ -4909,9 +4923,15 @@ impl Proofread {
                         graph_row,
                         gutter_lanes,
                         checked_out.as_deref(),
-                        selected.as_ref() == Some(&entry.comparison_id()),
+                        history::RowSelection {
+                            selected: selected.as_ref() == Some(&entry.comparison_id()),
+                            in_range: chosen_range
+                                .as_ref()
+                                .is_some_and(|chosen| chosen.holds(entry.oid(), entries)),
+                            on_select: on_select.clone(),
+                            on_extend: on_extend.clone(),
+                        },
                         now,
-                        on_select.clone(),
                         &review_menu::row_menus(
                             &view,
                             entry.oid(),
@@ -5016,6 +5036,7 @@ impl Proofread {
                     .child(list)
                     .vertical_scrollbar(&self.history_scroll),
             )
+            .children(self.range_footer(cx))
             .children(trailing)
             .into_any_element()
     }
@@ -5157,6 +5178,9 @@ impl Proofread {
         .on_action(
             cx.listener(|this, _: &OpenReviewMenu, window, cx| this.open_review_menu(window, cx)),
         )
+        .on_action(cx.listener(|this, _: &ExtendRangeUp, _, cx| this.extend_range(false, cx)))
+        .on_action(cx.listener(|this, _: &ExtendRangeDown, _, cx| this.extend_range(true, cx)))
+        .on_action(cx.listener(|this, _: &ClearRange, _, cx| this.clear_range(cx)))
         .on_action(cx.listener(|this, _: &SelectFirstCommit, _, cx| this.select_first_commit(cx)))
         .on_action(cx.listener(|this, _: &SelectLastCommit, _, cx| this.select_last_commit(cx)))
         .on_action(

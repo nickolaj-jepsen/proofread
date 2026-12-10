@@ -20,7 +20,9 @@
 //! 2. [`review_items`] turns the snapshot into entries. It is pure, and each
 //!    item says what it does: start a review, or why it cannot. Later items
 //!    add entries (the review index's "new since", a pull request) by adding
-//!    to the snapshot and to this function.
+//!    to the snapshot and to this function. A range of commits selected in
+//!    the history is one of them: its item comes first in the menu of any
+//!    commit the range holds.
 //!
 //! [`review_menu_button`] draws the header's button over those entries; the
 //! other ways of opening the menu call the same two steps.
@@ -73,6 +75,9 @@ pub(super) struct MenuState {
     pub(super) checked_out: Option<String>,
     /// The default branch: what the whole-branch review goes into.
     pub(super) default: Option<Branch>,
+    /// The item that reviews the range of commits selected in the history,
+    /// when the range holds this commit.
+    pub(super) range: Option<MenuItem>,
 }
 
 /// What an item does when it is chosen.
@@ -106,6 +111,16 @@ pub(super) enum Entry {
 }
 
 impl MenuItem {
+    /// An item that belongs to no branch's section.
+    pub(super) fn new(kind: ReviewPreset, label: String, action: Result<Action, String>) -> Self {
+        Self {
+            kind,
+            section: None,
+            label,
+            action,
+        }
+    }
+
     /// The item's identity: `proofread-review-preset/<kind>`, with
     /// `/<branch>` when the menu has a section per branch.
     pub(super) fn id(&self) -> String {
@@ -157,6 +172,12 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
         .or_else(|| state.holding.as_ref().map(|held| held.first_parent.clone()));
     let shown_on = |branch: Option<&str>| branch.map(str::to_owned);
     let mut entries = Vec::new();
+    // A range selected in the history is what the reviewer chose last: its
+    // item leads the commit's own menu.
+    if let (None, Some(range)) = (only, &state.range) {
+        entries.push(Entry::Item(range.clone()));
+        entries.push(Entry::Separator);
+    }
 
     let Some(holding) = &state.holding else {
         // The branches are still being read: the commit's own item is already
@@ -438,6 +459,18 @@ impl Proofread {
     /// before the commit has been described. Call
     /// [`Self::prepare_review_menu`] first so the branches are being read.
     pub(super) fn review_menu_state(&self, commit: &str, cx: &App) -> MenuState {
+        let range = self
+            .range_menu_item(cx)
+            .filter(|(choice, _)| choice.holds(commit, self.local.read(cx).history_entries()))
+            .map(|(_, item)| item);
+        MenuState {
+            range,
+            ..self.review_menu_state_without_range(commit, cx)
+        }
+    }
+
+    /// What the menu for `commit` depends on, leaving out the range.
+    fn review_menu_state_without_range(&self, commit: &str, cx: &App) -> MenuState {
         let local = self.local.read(cx);
         let described = self
             .local_description
@@ -485,6 +518,7 @@ impl Proofread {
         MenuState {
             commit: commit.to_owned(),
             first_parent: described,
+            range: None,
             holding,
             inspected: self.inspected_ref().map(|tip| tip.name().to_owned()),
             checked_out: local
@@ -496,6 +530,20 @@ impl Proofread {
                 Some(branch(tip, None))
             }),
         }
+    }
+
+    /// The branch a review of commits up to `newest` is named on, by the
+    /// rule the commit's own items follow: one branch, or none while they are
+    /// read or when several hold it.
+    pub(super) fn range_on(&self, newest: &str, cx: &App) -> Option<String> {
+        let state = self.review_menu_state_without_range(newest, cx);
+        let holding = state.holding?;
+        let chosen = chosen_branches(
+            &holding.branches,
+            state.inspected.as_deref(),
+            state.checked_out.as_deref(),
+        );
+        (chosen.len() == 1).then(|| chosen[0].display.clone())
     }
 
     /// The entries of the menu for `commit`, after making sure its branches
@@ -593,6 +641,7 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         self.picker = None;
+        self.range_anchor = None;
         self.leave_resume(cx);
         match action {
             Action::Start(request) => self.show_branch(request, cx),

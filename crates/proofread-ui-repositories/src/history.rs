@@ -91,6 +91,21 @@ pub struct RowMenus {
 /// A request from a row to select one comparison.
 pub type SelectHandler = Rc<dyn Fn(&ComparisonId, &mut Window, &mut App)>;
 
+/// Where one commit row stands in the history's selection, and what a click
+/// on it asks for: a plain click selects the row alone, a Shift-click extends
+/// a range of commits to it.
+#[derive(Clone)]
+pub struct RowSelection {
+    /// The row is the selection: the commit on screen, and a range's end.
+    pub selected: bool,
+    /// The row is inside a range of commits, its end included.
+    pub in_range: bool,
+    /// A plain click on the row.
+    pub on_select: SelectHandler,
+    /// A Shift-click on the row.
+    pub on_extend: SelectHandler,
+}
+
 /// One review's identity and context, as its header states them.
 pub struct ReviewHeader {
     id: String,
@@ -713,6 +728,9 @@ fn ref_pill(
     }
 }
 
+/// How much of the selection's fill a range's other rows take.
+const RANGE_FILL: f32 = 0.5;
+
 /// The narrowest a pill that is not the checkout's shrinks to: its symbol and
 /// a few letters of its name.
 const PILL_MIN_REMS: f32 = 3.5;
@@ -771,9 +789,8 @@ pub fn commit_row(
     graph: &GraphRow,
     gutter_lanes: usize,
     checked_out: Option<&str>,
-    selected: bool,
+    selection: RowSelection,
     now: i64,
-    on_select: SelectHandler,
     menus: &RowMenus,
     window: &Window,
     cx: &App,
@@ -781,6 +798,12 @@ pub fn commit_row(
     let theme = cx.theme();
     let rem = window.rem_size();
     let row_height = rem * ROW_HEIGHT_REMS;
+    let RowSelection {
+        selected,
+        in_range,
+        on_select,
+        on_extend,
+    } = selection;
     let lane = proofread_theme::look(cx).lane(graph.node_lane());
     let here = entry
         .refs()
@@ -810,7 +833,7 @@ pub fn commit_row(
             entry.author(),
             full_date.to_lowercase()
         ))
-        .aria_selected(selected)
+        .aria_selected(selected || in_range)
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(hover_text.clone()).build(window, cx)
         })
@@ -827,7 +850,13 @@ pub fn commit_row(
         .when(selected, |this| {
             this.bg(theme.list_active).text_color(theme.foreground)
         })
-        .when(!selected, |this| {
+        // The range's other rows share the selection's fill, lighter, so its
+        // end, the commit on screen, still reads as the active row.
+        .when(in_range && !selected, |this| {
+            this.bg(theme.list_active.opacity(RANGE_FILL))
+                .text_color(theme.foreground)
+        })
+        .when(!selected && !in_range, |this| {
             this.hover(|style| style.bg(theme.list_hover))
                 .text_color(theme.foreground)
         })
@@ -883,9 +912,15 @@ pub fn commit_row(
                         }),
                 ),
         )
-        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            on_select(&id, window, cx);
-        })
+        .on_click(
+            move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                if event.modifiers().shift {
+                    on_extend(&id, window, cx);
+                } else {
+                    on_select(&id, window, cx);
+                }
+            },
+        )
         .on_hover({
             let hover = menus.hover.clone();
             move |hovered: &bool, _: &mut Window, cx: &mut App| {
