@@ -2536,22 +2536,35 @@ fn open_with_state(cx: &mut TestAppContext, root: &TempDir) -> AnyWindowHandle {
 #[gpui_kit::test]
 fn eyes_survive_a_restart_and_a_ref_that_is_gone_is_forgotten(cx: &mut TestAppContext) {
     let (fixture, own) = eye_fixture();
+    // A branch hidden by its own name, and deleted before the next start.
+    let first = fixture
+        .repository
+        .revparse_single("refs/heads/topic~2")
+        .expect("the first commit")
+        .id();
+    fixture
+        .repository
+        .reference("refs/heads/gone", first, false, "a branch to delete")
+        .expect("a branch");
     let root = state_root();
     let handle = open_with_state(cx, &root);
     open_eye_fixture(cx, handle, fixture.path());
     click(cx, handle, "proofread-sidebar-eye/refs/heads/topic");
     settle_until(cx, handle, |window| row_count(window) == 3);
-    click(cx, handle, "proofread-sidebar-eye/remotes");
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/gone");
     settle_until(cx, handle, |window| {
-        eye_label(window, "remotes").as_deref() == Some("Show every remote")
+        eye_label(window, "refs/heads/gone").as_deref() == Some("Show gone")
     });
     cx.run_until_parked();
+    let saved = std::fs::read_to_string(root.path().join("state/workspace.json"))
+        .expect("the workspace file");
+    assert!(saved.contains("refs/heads/gone"), "it was saved: {saved}");
     fixture
         .repository
-        .find_reference("refs/remotes/origin/release")
-        .expect("the cached ref")
+        .find_reference("refs/heads/gone")
+        .expect("the branch")
         .delete()
-        .expect("the cached ref is deleted");
+        .expect("the branch is deleted");
 
     let mut restarted = cx.new_app();
     let handle = open_with_state(&mut restarted, &root);
@@ -2575,7 +2588,7 @@ fn eyes_survive_a_restart_and_a_ref_that_is_gone_is_forgotten(cx: &mut TestAppCo
         .expect("the workspace file");
     assert!(saved.contains("refs/heads/topic"), "{saved}");
     assert!(
-        !saved.contains("refs/remotes/origin/release"),
+        !saved.contains("refs/heads/gone"),
         "a hidden ref that no longer exists is dropped when the repository opens: {saved}"
     );
 }

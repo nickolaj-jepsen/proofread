@@ -1062,6 +1062,11 @@ impl LocalGit {
             cx.notify();
             return;
         }
+        // The read-back read every ref too: a hidden one that is gone is
+        // forgotten here as on any page.
+        if let Some(Ok(page)) = &page {
+            self.forget_missing_hidden_refs(page.ref_tips());
+        }
         let (history, graph, lanes, ref_tips, has_more, total, problem) = match page {
             Some(Ok(page)) => {
                 let mut history = Vec::new();
