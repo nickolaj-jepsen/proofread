@@ -2718,3 +2718,225 @@ fn an_eye_toggled_while_a_reveal_is_paging_keeps_the_reveal_on_the_new_graph(
     })
     .expect("the reveal landed on the new graph");
 }
+
+/// `main` with three commits, `topic`, and two branches under `claude/`, each
+/// with a commit of its own, and a tag on the root.
+fn folder_fixture() -> (Fixture, git2::Oid, git2::Oid) {
+    let (fixture, [root, second, _]) = history_fixture();
+    let one = commit_on(
+        &fixture,
+        "refs/heads/claude/one",
+        second,
+        "Only on claude one",
+        1_709_543_400,
+    );
+    let two = commit_on(
+        &fixture,
+        "refs/heads/claude/two",
+        second,
+        "Only on claude two",
+        1_709_543_500,
+    );
+    fixture
+        .repository
+        .branch(
+            "topic",
+            &fixture.repository.find_commit(root).expect("the root"),
+            false,
+        )
+        .expect("a plain branch");
+    fixture
+        .repository
+        .reference("refs/tags/v1", root, false, "a tag")
+        .expect("a tag");
+    (fixture, one, two)
+}
+
+fn open_folder_fixture(cx: &mut TestAppContext, handle: AnyWindowHandle, path: &Path) {
+    cx.update_window(handle, |_, window, cx| open_repository(window, cx, path))
+        .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-sidebar-folder/refs/heads/claude/")
+            .is_some()
+            && row_count(window) > 0
+    });
+}
+
+#[gpui_kit::test]
+fn tags_are_a_section_with_a_count_an_eye_and_rows_that_reveal(cx: &mut TestAppContext) {
+    let (fixture, _, _) = folder_fixture();
+    let root = ref_oid(&fixture, "refs/tags/v1");
+    let handle = open_proofread(cx);
+    open_folder_fixture(cx, handle, fixture.path());
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-sidebar-section/tags").label(),
+            Some("Tags · 1")
+        );
+        assert_eq!(
+            window.find("proofread-sidebar-ref/refs/tags/v1").label(),
+            Some("v1")
+        );
+        assert_eq!(eye_label(window, "tags").as_deref(), Some("Hide every tag"));
+        assert_eq!(
+            window.find("proofread-sidebar-section/branches").label(),
+            Some("Branches · 4")
+        );
+    })
+    .expect("the sections");
+    click(cx, handle, "proofread-sidebar-ref/refs/tags/v1");
+    settle_until(cx, handle, |window| {
+        support::is_inspecting(window, "refs/tags/v1") && commit_selected(window, root)
+    });
+}
+
+#[gpui_kit::test]
+fn slash_prefixed_branches_fold_into_folders_that_open_and_close(cx: &mut TestAppContext) {
+    let (fixture, _, _) = folder_fixture();
+    let handle = open_proofread(cx);
+    open_folder_fixture(cx, handle, fixture.path());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let folder = window.find("proofread-sidebar-folder/refs/heads/claude/");
+        assert_eq!(folder.label(), Some("claude/ · 2"));
+        assert_eq!(folder.expanded(), Some(true), "folders start open");
+        assert_eq!(
+            window
+                .find("proofread-sidebar-ref/refs/heads/claude/one")
+                .label(),
+            Some("one"),
+            "a branch in a folder is named without it"
+        );
+        window.click("proofread-sidebar-folder/refs/heads/claude/", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-sidebar-ref/refs/heads/claude/one")
+                .is_none(),
+            "closing the folder hides its branches"
+        );
+        assert_eq!(
+            window
+                .find("proofread-sidebar-folder/refs/heads/claude/")
+                .expanded(),
+            Some(false)
+        );
+    })
+    .expect("fold and unfold");
+}
+
+#[gpui_kit::test]
+fn a_folders_eye_hides_the_commits_only_its_branches_reach(cx: &mut TestAppContext) {
+    let (fixture, one, two) = folder_fixture();
+    let handle = open_proofread(cx);
+    open_folder_fixture(cx, handle, fixture.path());
+    settle_until(cx, handle, |window| {
+        commit_listed(window, one) && commit_listed(window, two)
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            eye_label(window, "refs/heads/claude/").as_deref(),
+            Some("Hide claude/")
+        );
+    })
+    .expect("the folder's eye");
+    click(cx, handle, "proofread-sidebar-eye/refs/heads/claude/");
+    settle_until(cx, handle, |window| {
+        !commit_listed(window, one) && !commit_listed(window, two)
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            eye_label(window, "refs/heads/claude/").as_deref(),
+            Some("Show claude/")
+        );
+        assert_eq!(
+            eye_label(window, "refs/heads/claude/one").as_deref(),
+            Some("Show claude/one"),
+            "each branch's own eye follows"
+        );
+    })
+    .expect("the folder is hidden");
+}
+
+#[gpui_kit::test]
+fn left_and_right_close_and_open_a_folder_as_they_do_a_remote(cx: &mut TestAppContext) {
+    let (fixture, _, _) = folder_fixture();
+    let handle = open_proofread(cx);
+    open_folder_fixture(cx, handle, fixture.path());
+    let child = "proofread-sidebar-ref/refs/heads/claude/one";
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        // main, topic, then the claude/ folder.
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("left", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(child).is_none(), "Left closes the folder");
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(child).is_some(), "Right opens it");
+        // On a branch in the folder, Left closes the folder and lands on it.
+        window.press("down", cx);
+        window.press("left", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(child).is_none());
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find(child).is_some(),
+            "the cursor went back to the folder, so Right opens it again"
+        );
+    })
+    .expect("fold a folder by keyboard");
+}
+
+#[gpui_kit::test]
+fn a_closed_folder_stays_closed_after_a_restart(cx: &mut TestAppContext) {
+    let (fixture, _, _) = folder_fixture();
+    let root = state_root();
+    let handle = open_with_state(cx, &root);
+    open_folder_fixture(cx, handle, fixture.path());
+    click(cx, handle, "proofread-sidebar-folder/refs/heads/claude/");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("proofread-sidebar-ref/refs/heads/claude/one")
+                .is_none()
+        );
+    })
+    .expect("the folder is closed");
+    cx.run_until_parked();
+
+    let mut restarted = cx.new_app();
+    let handle = open_with_state(&mut restarted, &root);
+    settle_until(&mut restarted, handle, |window| {
+        window
+            .try_find("proofread-sidebar-folder/refs/heads/claude/")
+            .is_some()
+    });
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("proofread-sidebar-folder/refs/heads/claude/")
+                    .expanded(),
+                Some(false)
+            );
+            assert!(
+                window
+                    .try_find("proofread-sidebar-ref/refs/heads/claude/one")
+                    .is_none()
+            );
+        })
+        .expect("the folder came back closed");
+    restarted.run_until_parked();
+    let saved = std::fs::read_to_string(root.path().join("state/workspace.json"))
+        .expect("the workspace file");
+    assert!(saved.contains("closed_folders"), "{saved}");
+    assert!(saved.contains("refs/heads/claude/"), "{saved}");
+}

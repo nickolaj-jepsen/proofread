@@ -9,12 +9,18 @@
 //! refs alone reach leave the graph. Revealing a hidden ref shows it again.
 //! Reviews are found and started from the title bar's review picker, not here.
 //!
+//! The sections are Branches, Remotes (each opening to its branches), Tags and
+//! Worktrees, each headed by its count. A branch named `claude/one` is listed
+//! in a folder `claude/`, open until the reviewer closes it; closed folders are
+//! saved with the repository, by prefix.
+//!
 //! An eye is named by its key: a full ref name, a section (`branches`,
-//! `remotes`) or a group prefix (`refs/remotes/origin/`). Only refs are hidden
+//! `remotes`, `tags`) or a group prefix (`refs/remotes/origin/`,
+//! `refs/heads/claude/`). Only refs are hidden
 //! and saved, by full name; a group's eye is open while any ref in it is shown,
 //! and toggling it hides or shows every ref in it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
@@ -56,6 +62,9 @@ pub(super) struct SidebarState {
     cursor: Option<String>,
     /// The remotes the reviewer opened to list their branches.
     opened_remotes: BTreeSet<String>,
+    /// The folders the reviewer closed, by ref prefix, per repository identity.
+    /// Folders start open, so what is kept is the exception.
+    pub(super) closed_folders: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl SidebarState {
@@ -68,6 +77,7 @@ impl SidebarState {
             focus,
             cursor: None,
             opened_remotes: BTreeSet::new(),
+            closed_folders: BTreeMap::new(),
         }
     }
 }
@@ -117,6 +127,37 @@ impl Eye {
     }
 }
 
+/// A row that holds other rows.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Group {
+    /// A remote, closed until opened.
+    Remote(String),
+    /// The branches under a slash (`refs/heads/claude/`), open until closed.
+    Folder(String),
+}
+
+impl Group {
+    fn row_id(&self) -> String {
+        match self {
+            Self::Remote(remote) => format!("proofread-sidebar-remote/{remote}"),
+            Self::Folder(prefix) => format!("proofread-sidebar-folder/{prefix}"),
+        }
+    }
+}
+
+/// The folder a local branch is listed in, as the ref prefix that names it
+/// (`refs/heads/claude/`), with the branch's name inside it. None for a branch
+/// with no slash in its name, and for every other kind of ref.
+fn folder_of(ref_name: &str) -> Option<(&str, &str)> {
+    let short = ref_name.strip_prefix("refs/heads/")?;
+    let (folder, rest) = short.split_once('/')?;
+    if folder.is_empty() || rest.is_empty() {
+        return None;
+    }
+    let end = "refs/heads/".len() + folder.len() + 1;
+    Some((&ref_name[..end], rest))
+}
+
 /// What choosing a row does.
 #[derive(Clone)]
 pub(super) enum RowAction {
@@ -124,8 +165,8 @@ pub(super) enum RowAction {
     Branch(RefTip),
     /// One of the repository's existing checkouts.
     Worktree { path: PathBuf, name: String },
-    /// Open or close a remote's list of branches.
-    Remote(String),
+    /// Open or close a remote's list of branches, or a folder's.
+    Group(Group),
 }
 
 #[derive(Clone)]
@@ -135,6 +176,8 @@ pub(super) struct Row {
     pub(super) detail: Option<String>,
     pub(super) selected: bool,
     pub(super) indent: bool,
+    /// The remote or folder this row is listed under.
+    pub(super) parent: Option<Group>,
     pub(super) expanded: Option<bool>,
     pub(super) action: RowAction,
     /// A second line, for a row that says more than a name.
@@ -144,7 +187,8 @@ pub(super) struct Row {
 }
 
 pub(super) enum Entry {
-    Heading(&'static str, Option<Eye>),
+    /// A section: its name, how many it holds and its eye.
+    Heading(&'static str, Option<usize>, Option<Eye>),
     Row(Row),
     Note(&'static str, String),
     /// Something being read: the words with the indicator beside them.
@@ -232,7 +276,7 @@ impl Proofread {
                 _ => Ok("Open a repository to see its history, branches and worktrees.".to_owned()),
             };
             return vec![
-                Entry::Heading("Repository", None),
+                Entry::Heading("Repository", None, None),
                 match note {
                     Ok(note) => Entry::Note("proofread-sidebar-note", note),
                     Err(busy) => Entry::Busy("proofread-sidebar-note", busy),
@@ -248,7 +292,7 @@ impl Proofread {
             _ => None,
         };
         let hidden = local.hidden_refs();
-        let mut entries = vec![Entry::Heading("Repository", None)];
+        let mut entries = vec![Entry::Heading("Repository", None, None)];
         let Some(catalog) = local.catalog() else {
             entries.push(match local.catalog_problem() {
                 Some(problem) => Entry::Note("proofread-sidebar-note", problem.to_owned()),
@@ -266,6 +310,7 @@ impl Proofread {
         if !branches.is_empty() {
             entries.push(Entry::Heading(
                 "Branches",
+                Some(branches.len()),
                 Some(
                     Eye::new(
                         "branches",
@@ -277,7 +322,14 @@ impl Proofread {
                 ),
             ));
         }
+        let repository = summary.id().as_str();
+        let closed = self.sidebar.closed_folders.get(repository);
+        let mut folders: BTreeMap<&str, Vec<&RefTip>> = BTreeMap::new();
         for tip in branches {
+            if let Some((folder, _)) = folder_of(tip.name()) {
+                folders.entry(folder).or_default().push(tip);
+                continue;
+            }
             entries.push(Entry::Row(Row {
                 id: format!("proofread-sidebar-ref/{}", tip.name()),
                 label: tip.display(),
@@ -285,6 +337,7 @@ impl Proofread {
                     .then(|| "checked out".to_owned()),
                 selected: inspected.as_deref() == Some(tip.name()),
                 indent: false,
+                parent: None,
                 expanded: None,
                 second_line: None,
                 eye: Some(Eye::new(
@@ -295,6 +348,55 @@ impl Proofread {
                 )),
                 action: RowAction::Branch(tip.clone()),
             }));
+        }
+        for (prefix, tips) in folders {
+            let open = !closed.is_some_and(|closed| closed.contains(prefix));
+            let name = prefix.strip_prefix("refs/heads/").unwrap_or(prefix);
+            let group = Group::Folder(prefix.to_owned());
+            entries.push(Entry::Row(Row {
+                id: group.row_id(),
+                label: name.to_owned(),
+                detail: Some(tips.len().to_string()),
+                selected: false,
+                indent: false,
+                parent: None,
+                expanded: Some(open),
+                second_line: None,
+                eye: Some(
+                    Eye::new(
+                        prefix,
+                        name,
+                        tips.iter().map(|tip| tip.name().to_owned()).collect(),
+                        hidden,
+                    )
+                    .group(prefix),
+                ),
+                action: RowAction::Group(group.clone()),
+            }));
+            if !open {
+                continue;
+            }
+            for tip in tips {
+                entries.push(Entry::Row(Row {
+                    id: format!("proofread-sidebar-ref/{}", tip.name()),
+                    label: folder_of(tip.name())
+                        .map_or_else(|| tip.display(), |(_, rest)| rest.to_owned()),
+                    detail: (Some(tip.name()) == checked_out.as_deref())
+                        .then(|| "checked out".to_owned()),
+                    selected: inspected.as_deref() == Some(tip.name()),
+                    indent: true,
+                    parent: Some(group.clone()),
+                    expanded: None,
+                    second_line: None,
+                    eye: Some(Eye::new(
+                        tip.name(),
+                        tip.display(),
+                        vec![tip.name().to_owned()],
+                        hidden,
+                    )),
+                    action: RowAction::Branch(tip.clone()),
+                }));
+            }
         }
 
         let mut remotes: std::collections::BTreeMap<String, Vec<&RefTip>> = Default::default();
@@ -318,6 +420,7 @@ impl Proofread {
         if !remotes.is_empty() {
             entries.push(Entry::Heading(
                 "Remotes",
+                Some(remotes.len()),
                 Some(
                     Eye::new(
                         "remotes",
@@ -341,7 +444,7 @@ impl Proofread {
                 .any(|tip| inspected.as_deref() == Some(tip.name()));
             let open = holds_choice || self.sidebar.opened_remotes.contains(&remote);
             entries.push(Entry::Row(Row {
-                id: format!("proofread-sidebar-remote/{remote}"),
+                id: Group::Remote(remote.clone()).row_id(),
                 label: remote.clone(),
                 detail: Some(match tips.len() {
                     1 => "1 branch".to_owned(),
@@ -349,6 +452,7 @@ impl Proofread {
                 }),
                 selected: false,
                 indent: false,
+                parent: None,
                 expanded: Some(open),
                 second_line: None,
                 eye: Some(
@@ -360,7 +464,7 @@ impl Proofread {
                     )
                     .group(format!("refs/remotes/{remote}/")),
                 ),
-                action: RowAction::Remote(remote.clone()),
+                action: RowAction::Group(Group::Remote(remote.clone())),
             }));
             if open {
                 for tip in tips {
@@ -374,6 +478,7 @@ impl Proofread {
                         detail: None,
                         selected: inspected.as_deref() == Some(tip.name()),
                         indent: true,
+                        parent: Some(Group::Remote(remote.clone())),
                         expanded: None,
                         second_line: None,
                         eye: Some(Eye::new(
@@ -388,10 +493,51 @@ impl Proofread {
             }
         }
 
+        let mut tags: Vec<&RefTip> = catalog.tags().iter().collect();
+        tags.sort_by_key(|tip| tip.name());
+        if !tags.is_empty() {
+            entries.push(Entry::Heading(
+                "Tags",
+                Some(tags.len()),
+                Some(
+                    Eye::new(
+                        "tags",
+                        "every tag",
+                        tags.iter().map(|tip| tip.name().to_owned()).collect(),
+                        hidden,
+                    )
+                    .group("refs/tags/"),
+                ),
+            ));
+        }
+        for tip in tags {
+            entries.push(Entry::Row(Row {
+                id: format!("proofread-sidebar-ref/{}", tip.name()),
+                label: tip.display(),
+                detail: None,
+                selected: inspected.as_deref() == Some(tip.name()),
+                indent: false,
+                parent: None,
+                expanded: None,
+                second_line: None,
+                eye: Some(Eye::new(
+                    tip.name(),
+                    tip.display(),
+                    vec![tip.name().to_owned()],
+                    hidden,
+                )),
+                action: RowAction::Branch(tip.clone()),
+            }));
+        }
+
         if !catalog.worktrees().is_empty() {
             // A worktree's HEAD is its branch, whose own eye is under
             // Branches, or a detached HEAD, which is always walked.
-            entries.push(Entry::Heading("Worktrees", None));
+            entries.push(Entry::Heading(
+                "Worktrees",
+                Some(catalog.worktrees().len()),
+                None,
+            ));
         }
         for entry in catalog.worktrees() {
             let current = entry.path() == summary.path();
@@ -410,6 +556,7 @@ impl Proofread {
                 detail: Some(detail),
                 selected: current,
                 indent: false,
+                parent: None,
                 expanded: None,
                 second_line: None,
                 eye: None,
@@ -456,11 +603,20 @@ impl Proofread {
             .py_1();
         for entry in entries {
             list = match entry {
-                Entry::Heading(title, eye) => {
+                Entry::Heading(title, count, eye) => {
                     let is_repository = title == "Repository";
                     let eye = eye.map(|eye| self.render_eye(eye, cx));
                     list.child(
                         div()
+                            .id(format!(
+                                "proofread-sidebar-section/{}",
+                                title.to_lowercase()
+                            ))
+                            .test_support()
+                            .aria_label(match count {
+                                Some(count) => format!("{title} · {count}"),
+                                None => title.to_owned(),
+                            })
                             .flex()
                             .items_center()
                             .gap_2()
@@ -471,6 +627,9 @@ impl Proofread {
                             .font_medium()
                             .text_color(theme.muted_foreground)
                             .child(div().child(title))
+                            .when_some(count, |this, count| {
+                                this.child(div().font_normal().child(count.to_string()))
+                            })
                             .when(is_repository, |this| {
                                 this.when_some(head.clone(), |this, head| {
                                     this.child(
@@ -739,36 +898,65 @@ impl Proofread {
         }
     }
 
-    /// Right opens the remote under the cursor and left closes it (or, on one of
-    /// its branches, closes the remote that holds it).
+    /// Right opens the remote or folder under the cursor and left closes it
+    /// (or, on one of its branches, closes the one that holds it).
     fn open_sidebar_remote(&mut self, open: bool, cx: &mut Context<Self>) {
         let rows = self.sidebar_rows(cx);
         let entries = self.sidebar_entries(cx);
         let Some(id) = self.sidebar_cursor_id(&entries, cx) else {
             return;
         };
-        let Some(position) = rows.iter().position(|row| row.id == id) else {
+        let Some(row) = rows.iter().find(|row| row.id == id) else {
             return;
         };
-        let remote = match &rows[position].action {
-            RowAction::Remote(remote) => Some(remote.clone()),
-            RowAction::Branch(tip) if rows[position].indent && !open => tip
-                .name()
-                .strip_prefix("refs/remotes/")
-                .and_then(|rest| rest.split_once('/'))
-                .map(|(remote, _)| remote.to_owned()),
+        let group = match &row.action {
+            RowAction::Group(group) => Some(group.clone()),
+            RowAction::Branch(_) if row.indent && !open => row.parent.clone(),
             _ => None,
         };
-        let Some(remote) = remote else {
+        let Some(group) = group else {
             return;
         };
-        if open {
-            self.sidebar.opened_remotes.insert(remote);
-        } else {
-            self.sidebar.opened_remotes.remove(&remote);
-            self.sidebar.cursor = Some(format!("proofread-sidebar-remote/{remote}"));
+        self.set_group_open(&group, open, cx);
+        if !open {
+            self.sidebar.cursor = Some(group.row_id());
         }
         cx.notify();
+    }
+
+    /// Open or close a remote or a folder. A folder's state is saved.
+    fn set_group_open(&mut self, group: &Group, open: bool, cx: &mut Context<Self>) {
+        match group {
+            Group::Remote(remote) => {
+                if open {
+                    self.sidebar.opened_remotes.insert(remote.clone());
+                } else {
+                    self.sidebar.opened_remotes.remove(remote);
+                }
+            }
+            Group::Folder(prefix) => {
+                let Some(repository) = self
+                    .local
+                    .read(cx)
+                    .summary()
+                    .map(|summary| summary.id().as_str().to_owned())
+                else {
+                    return;
+                };
+                let closed = self.sidebar.closed_folders.entry(repository).or_default();
+                let changed = if open {
+                    closed.remove(prefix)
+                } else {
+                    closed.insert(prefix.clone())
+                };
+                self.sidebar
+                    .closed_folders
+                    .retain(|_, closed| !closed.is_empty());
+                if changed {
+                    self.persist_workspace(cx);
+                }
+            }
+        }
     }
 
     /// Reveal a tip in the whole graph. Returning to the commits ends a branch
@@ -902,6 +1090,19 @@ impl Proofread {
         }
     }
 
+    /// Whether a remote or folder shows its branches now.
+    fn group_open(&self, group: &Group, cx: &gpui_kit::App) -> bool {
+        match group {
+            Group::Remote(remote) => self.sidebar.opened_remotes.contains(remote),
+            Group::Folder(prefix) => self
+                .local
+                .read(cx)
+                .summary()
+                .and_then(|summary| self.sidebar.closed_folders.get(summary.id().as_str()))
+                .is_none_or(|closed| !closed.contains(prefix)),
+        }
+    }
+
     fn apply_sidebar_action(&mut self, action: &RowAction, cx: &mut Context<Self>) {
         match action {
             RowAction::Branch(tip) => {
@@ -924,12 +1125,34 @@ impl Proofread {
                     self.pending_head_reveal = true;
                 }
             }
-            RowAction::Remote(remote) => {
-                if !self.sidebar.opened_remotes.remove(remote) {
-                    self.sidebar.opened_remotes.insert(remote.clone());
-                }
+            RowAction::Group(group) => {
+                let open = self.group_open(group, cx);
+                self.set_group_open(group, !open, cx);
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder_of;
+
+    #[test]
+    fn only_a_local_branch_with_a_slash_is_listed_in_a_folder() {
+        assert_eq!(folder_of("refs/heads/main"), None);
+        assert_eq!(
+            folder_of("refs/heads/claude/one"),
+            Some(("refs/heads/claude/", "one"))
+        );
+        assert_eq!(
+            folder_of("refs/heads/a/b/c"),
+            Some(("refs/heads/a/", "b/c")),
+            "a deeper name folds at its first slash"
+        );
+        assert_eq!(folder_of("refs/heads//x"), None);
+        assert_eq!(folder_of("refs/heads/x/"), None);
+        assert_eq!(folder_of("refs/remotes/origin/a/b"), None);
+        assert_eq!(folder_of("refs/tags/v1/rc"), None);
     }
 }

@@ -941,6 +941,17 @@ impl Proofread {
                 )
             })
             .collect();
+        self.sidebar.closed_folders = saved
+            .recents()
+            .iter()
+            .filter(|entry| !entry.closed_folders().is_empty())
+            .map(|entry| {
+                (
+                    entry.repository().to_owned(),
+                    entry.closed_folders().clone(),
+                )
+            })
+            .collect();
         self.local.update(cx, |local, _| {
             local.seed_repositories(recents);
             local.seed_eyes(eyes);
@@ -1142,6 +1153,14 @@ impl Proofread {
                         .hidden_in(entry.repository())
                         .prefixes()
                         .iter()
+                        .cloned(),
+                )
+                .with_closed_folders(
+                    self.sidebar
+                        .closed_folders
+                        .get(entry.repository())
+                        .into_iter()
+                        .flatten()
                         .cloned(),
                 );
                 match entry.host() {
