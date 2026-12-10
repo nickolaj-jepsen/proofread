@@ -11,8 +11,8 @@
 //! that comparison and the review it belongs to regardless of display order.
 
 use crate::Comparison;
-use crate::branch::PinnedRevision;
 use crate::id::{ComparisonId, ReviewId};
+use proofread_comparison::PinnedRevision;
 use proofread_review_id::ReviewSource;
 
 /// The identity and short context of one review.

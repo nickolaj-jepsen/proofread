@@ -49,6 +49,11 @@ Registered packages:
   adapter's types as parameters. It may not reach GPUI, a Git library or the
   local Git adapter itself, the extension host or the window: the session
   decides, and the window's capability does the reads and the write.
+* `proofread-git` - the local Git adapter: it owns the Git library, so that is
+  allowed, but it reads and writes the shared comparison values of
+  `proofread-comparison` (the branch comparison, its commits and pinned
+  revisions included) and may not link the review model (`proofread-review`),
+  the extension host, the window or the account store.
 * `proofread-theme`, `proofread-clock` - UI leaves (the `UI_RULE`). They draw
   with `gpui-kit` and its closure (which carries the HTTP client the Kit's asset
   loader uses) but may not reach the shell, the script runtime, Git, the
@@ -303,14 +308,23 @@ TRANSPORT_RULE = {
     "required": frozenset({"proofread-forge-protocol"}),
 }
 
+# The local Git adapter owns the Git library, so `HEAVY_PACKAGES` does not apply
+# to it, but it speaks the comparison foundation's values and never the review
+# model's: a repository read cannot gain drafts, findings or a forge.
+GIT_RULE = {
+    "forbidden": TOKEN_HOLDER
+    | WINDOW_COMPOSITION
+    | {"proofread-extensions", "proofread-review"},
+    "required": frozenset({"proofread-comparison"}),
+}
+
 # Workspace members deliberately without a rule: the window composition, the
-# app, and the adapters that own the heavy dependencies.
+# app, and the extension host and sample that may reach anything.
 UNGUARDED = frozenset(
     {
         "proofread",
         "proofread-app",
         "proofread-extensions",
-        "proofread-git",
         "proofread-sample",
     }
 )
@@ -382,6 +396,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
         | WINDOW_COMPOSITION
         | {"proofread-extensions", "proofread-git"},
     },
+    "proofread-git": GIT_RULE,
     "proofread-theme": UI_RULE,
     "proofread-clock": UI_RULE,
     "proofread-keys": KEYS_RULE,
@@ -973,6 +988,23 @@ def self_test() -> list[str]:
     real_rule("proofread-ui-repositories", UI_GIT_RULE, "git2", "none")
     real_rule("proofread-ui-repositories", UI_GIT_RULE, "libgit2-sys", "none")
     forbidden("proofread-keys", KEYS_RULE, "proofread-review")
+    # The Git adapter reads comparison values, never the review model; the names
+    # are literal so that dropping one from `GIT_RULE` fails. It must still link
+    # the comparison foundation.
+    real_rule("proofread-git", GIT_RULE, None, "none")
+    for name in (
+        "proofread-review",
+        "proofread-extensions",
+        "proofread-forge-transport",
+        "proofread",
+    ):
+        forbidden("proofread-git", GIT_RULE, name)
+    expect(
+        "proofread-git without proofread-comparison",
+        metadata_for({"proofread-git": [("git2", None)], "git2": [], "proofread-comparison": []}),
+        "proofread-git: normal dependency on proofread-comparison is missing",
+        {"proofread-git": GIT_RULE},
+    )
     forbidden("proofread-workspace-store", RULES["proofread-workspace-store"], "proofread-review")
     forbidden("proofread-review-index", RULES["proofread-review-index"], "proofread-review")
     forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-forge-protocol")

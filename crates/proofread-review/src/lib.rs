@@ -19,7 +19,6 @@
 //! survive reordering and re-rendering.
 
 mod artifact;
-mod branch;
 mod carry;
 mod draft;
 mod group;
@@ -30,7 +29,6 @@ mod run;
 mod submission;
 
 pub use artifact::{ARTIFACT_CONTRACT_VERSION, ArtifactInput, ArtifactProblem, ArtifactSide};
-pub use branch::{BranchCommit, BranchComparison, PinnedRevision};
 pub use carry::{Carried, CarriedPlace, CarryReport, Shown, UnmatchedReason, carry};
 pub use draft::{
     ComparisonContext, ComposerPlace, Delivered, Delivery, Destination, DraftError, FileContext,

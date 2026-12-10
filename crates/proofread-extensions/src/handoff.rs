@@ -722,9 +722,10 @@ pub(crate) const CONTRACT: u32 = HANDOFF_CONTRACT_VERSION;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proofread_comparison::PinnedRevision;
     use proofread_review::{
-        Destination, FindingTarget, HandoffComparison, HandoffRevisions, PinnedRevision,
-        ReviewDraft, ReviewId, ReviewSourceId,
+        Destination, FindingTarget, HandoffComparison, HandoffRevisions, ReviewDraft, ReviewId,
+        ReviewSourceId,
     };
 
     const BASE: &str = "b0a1c2d3e4f5061728394a5b6c7d8e9f00112233";

@@ -623,10 +623,9 @@ pub(crate) fn register_action(
 
 #[cfg(test)]
 mod tests {
+    use proofread_comparison::PinnedRevision;
     use proofread_comparison::Side;
-    use proofread_review::{
-        HandoffComparison, HandoffPlace, HandoffSnippet, HandoffStanding, PinnedRevision,
-    };
+    use proofread_review::{HandoffComparison, HandoffPlace, HandoffSnippet, HandoffStanding};
 
     use super::*;
 

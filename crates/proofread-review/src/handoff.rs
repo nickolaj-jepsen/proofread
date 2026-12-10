@@ -13,9 +13,9 @@
 //! finding was written on, and says plainly that the line was not found in the
 //! current revisions.
 
-use crate::branch::PinnedRevision;
 use crate::carry::{CarriedPlace, Shown};
 use crate::draft::{Delivered, Destination, Finding, FindingTarget, LineContext, ReviewDraft};
+use proofread_comparison::PinnedRevision;
 use proofread_comparison::Side;
 
 /// The version of the handoff request and document contract.

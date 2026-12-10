@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use gpui_kit::SharedString;
 
+use proofread_comparison::{BranchComparison, PinnedRevision};
 use proofread_extensions::{ForgeUpdate, RevisionCheck};
 use proofread_git::{BranchRequest, TipMove};
-use proofread_review::{BranchComparison, ComparisonContext, PinnedRevision};
+use proofread_review::ComparisonContext;
 
 use super::*;
 use crate::local_git::LocalGitEvent;

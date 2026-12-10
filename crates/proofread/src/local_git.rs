@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
+use proofread_comparison::{BranchComparison, PinnedRevision};
 use proofread_git::{
     BranchRequest, CheckoutOutcome, CheckoutRequest, CommitDescription, CommitReview,
     ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog, RefKind, RefTip,
@@ -42,7 +43,7 @@ use proofread_repository_session::{
     CheckoutChoice, CheckoutOperation, Close, HandedOff, KnownRepository, Reopened,
     RepositorySession, WriteFinished,
 };
-use proofread_review::{BranchComparison, ComparisonId, ComparisonTools, PinnedRevision};
+use proofread_review::{ComparisonId, ComparisonTools};
 
 use proofread_ui_reader::presentation::ComparisonPresentation;
 use proofread_ui_repositories::graph::{GraphLanes, GraphRow};

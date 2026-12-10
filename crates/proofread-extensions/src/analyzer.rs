@@ -1018,7 +1018,8 @@ pub(crate) fn register_analyzer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proofread_review::{ComparisonId, HandoffComparison, PinnedRevision, Snapshot, SnapshotId};
+    use proofread_comparison::PinnedRevision;
+    use proofread_review::{ComparisonId, HandoffComparison, Snapshot, SnapshotId};
 
     const BEFORE: &str = "one\ntwo\nthree\n";
     const AFTER: &str = "one\nTWO\nthree\nfour\n";

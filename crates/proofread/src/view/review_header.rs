@@ -193,7 +193,7 @@ fn forge_review_number(review: &ReviewMetadata) -> Option<String> {
 fn pinned<'a>(
     review: &'a ReviewMetadata,
     role: &str,
-) -> Option<&'a proofread_review::PinnedRevision> {
+) -> Option<&'a proofread_comparison::PinnedRevision> {
     review
         .revisions()
         .iter()

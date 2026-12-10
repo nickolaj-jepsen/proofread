@@ -12,7 +12,6 @@ license.workspace = true
 # compiled in, so the adapter cannot fetch even by accident.
 git2 = { workspace = true }
 proofread-comparison = { path = "../proofread-comparison" }
-proofread-review = { path = "../proofread-review" }
 
 [dev-dependencies]
 tempfile = "3.27"

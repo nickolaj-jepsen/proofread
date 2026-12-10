@@ -32,6 +32,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, px, rems, size,
 };
 use proofread_comparison::BranchComparisonMode;
+use proofread_comparison::PinnedRevision;
 use proofread_extensions::{ExtensionHost, ExtensionSources, GroupingState, PluginSlot};
 use proofread_git::{
     BranchRequest, CommitDescription, ComparisonBase, ComparisonParent, HeadState, RefKind, RefTip,
@@ -39,8 +40,7 @@ use proofread_git::{
 };
 use proofread_git::{FILE_HISTORY_LIMIT, FileHistoryEntry, FileHistoryPage, FileHistoryPath};
 use proofread_review::{
-    Comparison, ComparisonId, FileId, GroupId, PinnedRevision, ReviewGroup, ReviewMetadata,
-    ReviewSet,
+    Comparison, ComparisonId, FileId, GroupId, ReviewGroup, ReviewMetadata, ReviewSet,
 };
 use proofread_review_id::{ReviewSource, SourceProvenance};
 use proofread_sample::{SampleCommit, SampleReview};

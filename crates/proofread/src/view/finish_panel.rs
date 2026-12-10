@@ -18,7 +18,7 @@
 //! holds arrives in [`FinishInputs::handoff`].
 
 use crate::words::plural;
-use proofread_review_discussion::short_revision;
+use proofread_comparison::short_revision;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;

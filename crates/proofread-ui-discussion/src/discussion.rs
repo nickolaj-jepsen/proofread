@@ -11,7 +11,7 @@
 //!
 //! Text is shown exactly as it was written. Nothing here interprets markup.
 
-use proofread_review_discussion::short_revision;
+use proofread_comparison::short_revision;
 use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;

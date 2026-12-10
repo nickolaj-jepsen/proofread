@@ -15,7 +15,7 @@
 //! and the draft stays reachable. Resuming never reads a verdict into the
 //! draft and never changes or deletes it.
 
-use proofread_review_discussion::short_revision;
+use proofread_comparison::short_revision;
 use std::path::PathBuf;
 
 use proofread_extensions::ForgeFailureKind;

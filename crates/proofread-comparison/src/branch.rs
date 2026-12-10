@@ -7,8 +7,7 @@
 //! forge's pull request, or a plugin can supply the same shape and the
 //! workspace presents it through the same reader.
 
-use proofread_comparison::{BranchComparisonMode, Comparison};
-use proofread_review_discussion::short_revision;
+use crate::{BranchComparisonMode, Comparison, short_revision};
 
 /// One side of a branch comparison, pinned to the revision it named when it
 /// was chosen.
@@ -187,7 +186,7 @@ impl BranchComparison {
 
     /// The abbreviated form of [`Self::effective_base`].
     pub fn effective_base_short(&self) -> String {
-        self.effective_base().chars().take(7).collect()
+        short_revision(self.effective_base())
     }
 
     /// The comparison the reviewer reads.

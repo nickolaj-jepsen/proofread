@@ -18,9 +18,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
     prelude::FluentBuilder as _,
 };
+use proofread_comparison::BranchComparison;
 use proofread_comparison::BranchComparisonMode;
 use proofread_git::BranchRequest;
-use proofread_review::BranchComparison;
 
 use crate::view::Proofread;
 

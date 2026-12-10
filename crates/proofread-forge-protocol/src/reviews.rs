@@ -16,10 +16,10 @@
 //! (`forge/<provider>/review/<id>`), bounded and never duplicated, so the
 //! review core sees no forge-specific objects.
 
+use proofread_comparison::PinnedRevision;
 use proofread_review::{
-    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
-    ReviewId, ReviewMetadata, ReviewRevision, ReviewSet, ReviewSourceId, SideFacts, Snapshot,
-    SnapshotId,
+    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, Review, ReviewId,
+    ReviewMetadata, ReviewRevision, ReviewSet, ReviewSourceId, SideFacts, Snapshot, SnapshotId,
 };
 use proofread_review_id::{ReviewSource, SourceProvenance};
 

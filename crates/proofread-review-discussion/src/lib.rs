@@ -6,10 +6,7 @@
 //! `proofread-review-id`, so a card that draws a thread need not link the
 //! review model.
 
-mod revision;
 mod thread;
-
-pub use revision::short_revision;
 
 pub use thread::{
     ConversationItem, ConversationKind, LineAnchor, MAX_CONVERSATION, MAX_THREAD_COMMENTS,

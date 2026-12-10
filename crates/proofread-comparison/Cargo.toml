@@ -1,6 +1,6 @@
 [package]
 name = "proofread-comparison"
-description = "Proofread's comparison contracts: explicit sides, changed files, and comparison tools."
+description = "Proofread's comparison contracts: explicit sides, changed files, branch comparisons, and comparison tools."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

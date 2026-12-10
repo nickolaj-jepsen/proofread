@@ -1,5 +1,6 @@
 //! Proofread's comparison contracts: explicit comparison sides, the changed
-//! files inside them, and the tool that prepares a presentation.
+//! files inside them, a branch comparison of two pinned revisions, and the tool
+//! that prepares a presentation.
 //!
 //! This crate is the foundation the built-in text diff compiles against. It
 //! depends on neither GPUI nor a Git library: content is either text or opaque
@@ -15,19 +16,23 @@
 //! re-rendering. Review-scoped identities live with the review model instead.
 
 mod bound;
+mod branch;
 mod comparison;
 mod id;
 mod mode;
+mod revision;
 mod side;
 mod tool;
 
 pub use bound::MAX_ARTIFACT_SIDE_BYTES;
+pub use branch::{BranchCommit, BranchComparison, PinnedRevision};
 pub use comparison::{
     ArtifactContent, ChangedFile, Comparison, Content, FileSide, FileStatus, FileVersion,
     ReadLater, SideFacts, Snapshot, UnloadedContent,
 };
 pub use id::{ComparisonId, FileId, SnapshotId};
 pub use mode::BranchComparisonMode;
+pub use revision::short_revision;
 pub use side::Side;
 pub use tool::{
     ChangedLines, ComparisonTool, ComparisonTools, LineSpan, PreparedComparison, PreparedFile,
