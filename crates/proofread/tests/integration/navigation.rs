@@ -2910,6 +2910,55 @@ fn an_opened_tags_section_stays_open_after_a_restart(cx: &mut TestAppContext) {
         .expect("the tags came back open");
 }
 
+/// While a tag is inspected its section is held open, so Left on its row
+/// cannot close it; it must not forget that the reviewer opened it either.
+#[gpui_kit::test]
+fn left_on_an_inspected_tag_keeps_the_tags_section_as_it_was(cx: &mut TestAppContext) {
+    let (fixture, _, _) = folder_fixture();
+    let root = ref_oid(&fixture, "refs/tags/v1");
+    let handle = open_proofread(cx);
+    open_folder_fixture(cx, handle, fixture.path());
+    click(cx, handle, "proofread-sidebar-section/tags");
+    click(cx, handle, "proofread-sidebar-ref/refs/tags/v1");
+    settle_until(cx, handle, |window| {
+        support::is_inspecting(window, "refs/tags/v1") && commit_selected(window, root)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Tab through the panes to the sidebar; its cursor is on the tag.
+        for _ in 0..6 {
+            if window.find("proofread-sidebar").focused() == Some(true) {
+                break;
+            }
+            window.press("shift-tab", cx);
+            window.render_frame(cx);
+        }
+        assert_eq!(window.find("proofread-sidebar").focused(), Some(true));
+        window.press("left", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-sidebar-section/tags").expanded(),
+            Some(true),
+            "the inspected tag's section stays open"
+        );
+    })
+    .expect("Left on the inspected tag");
+    // Another ref is revealed: the section is as the reviewer left it, open.
+    click(cx, handle, "proofread-sidebar-ref/refs/heads/claude/one");
+    settle_until(cx, handle, |window| {
+        support::is_inspecting(window, "refs/heads/claude/one")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("proofread-sidebar-section/tags").expanded(),
+            Some(true),
+            "the reviewer opened Tags and did not close it"
+        );
+    })
+    .expect("the tags are still open");
+}
+
 #[gpui_kit::test]
 fn slash_prefixed_branches_fold_into_folders_that_open_and_close(cx: &mut TestAppContext) {
     let (fixture, _, _) = folder_fixture();

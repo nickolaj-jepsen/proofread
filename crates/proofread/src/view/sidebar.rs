@@ -1030,11 +1030,25 @@ impl Proofread {
         let Some(group) = group else {
             return;
         };
-        self.set_group_open(&group, open, cx);
+        // An inspected tag holds the Tags section open: Left cannot close it,
+        // and does not forget that the reviewer opened it. It only goes up to
+        // the heading.
+        let held_open = !open && group == Group::Tags && self.tag_inspected(cx);
+        if !held_open {
+            self.set_group_open(&group, open, cx);
+        }
         if !open {
             self.sidebar.cursor = Some(group.row_id());
         }
         cx.notify();
+    }
+
+    /// Whether the ref inspected is a tag, which holds the Tags section open.
+    fn tag_inspected(&self, cx: &gpui_kit::App) -> bool {
+        self.inspected_ref()
+            .map(|tip| tip.name().to_owned())
+            .or_else(|| self.local.read(cx).target().map(str::to_owned))
+            .is_some_and(|name| name.starts_with("refs/tags/"))
     }
 
     /// Open or close a remote or a folder. A folder's state is saved.
