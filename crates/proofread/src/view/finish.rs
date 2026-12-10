@@ -37,7 +37,7 @@
 //! file.
 
 use crate::words::plural;
-use proofread_review::short_revision;
+use proofread_review_discussion::short_revision;
 use proofread_ui_findings::words as finding_words;
 use std::cell::Cell;
 use std::time::Duration;

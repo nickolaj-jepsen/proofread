@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 proofread-comparison = { path = "../proofread-comparison" }
 proofread-review-id = { path = "../proofread-review-id" }
+proofread-review-discussion = { path = "../proofread-review-discussion" }
 
 [lints]
 workspace = true

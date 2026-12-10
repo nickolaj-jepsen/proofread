@@ -21,7 +21,7 @@
 //! conversation item is `comment` or `summary` (with its `state`).
 
 use proofread_comparison::Side;
-use proofread_review::{
+use proofread_review_discussion::{
     ConversationItem, ConversationKind, LineAnchor, MAX_CONVERSATION, MAX_THREAD_COMMENTS,
     MAX_THREADS, SharedThread, ThreadId, ThreadLocation, ThreadSet, Truncation,
 };

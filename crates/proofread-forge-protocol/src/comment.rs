@@ -10,7 +10,7 @@
 //! the comment is shaped like every comment of a discussion: `{id, author,
 //! created_at, body, url?}`, text exactly as written, never interpreted.
 
-use proofread_review::ThreadComment;
+use proofread_review_discussion::ThreadComment;
 
 use crate::fields::{body_text, optional, short_text};
 use crate::value::{Request, Value, as_object, as_string, echo, field, only};

@@ -1314,7 +1314,7 @@ impl ExtensionHost {
     /// reply is posted as an account, so without one this is refused.
     pub fn prepare_forge_reply(
         &mut self,
-        thread: &proofread_review::ThreadId,
+        thread: &proofread_review_discussion::ThreadId,
         root: &str,
         text: &str,
         cx: &mut Context<Self>,

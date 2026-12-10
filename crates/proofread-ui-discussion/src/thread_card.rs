@@ -25,7 +25,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use proofread_keys::key_text;
-use proofread_review::ThreadId;
+use proofread_review_discussion::ThreadId;
 
 use crate::discussion::{
     ReplyOutcome, ReplySettle, SettleHandler, ShownThread, ThreadHandler, comment_line,

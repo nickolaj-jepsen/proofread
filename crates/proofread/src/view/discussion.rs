@@ -36,7 +36,7 @@ use gpui_kit::{
 use proofread_extensions::{
     ForgeCapability, ForgeFailureKind, ForgeThreads, ForgeWrite, ReplyRefusal,
 };
-use proofread_review::{
+use proofread_review_discussion::{
     ConversationKind, Placement, SharedThread, ThreadId, ThreadLocation, ThreadSet,
 };
 

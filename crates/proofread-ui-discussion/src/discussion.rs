@@ -11,7 +11,7 @@
 //!
 //! Text is shown exactly as it was written. Nothing here interprets markup.
 
-use proofread_review::short_revision;
+use proofread_review_discussion::short_revision;
 use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
@@ -21,7 +21,7 @@ use gpui_kit::{
     Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 use proofread_comparison::Side;
-use proofread_review::{
+use proofread_review_discussion::{
     ConversationItem, ConversationKind, Placement, SharedThread, ThreadComment, ThreadId,
     ThreadLocation,
 };

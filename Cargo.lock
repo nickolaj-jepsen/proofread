@@ -6599,6 +6599,7 @@ dependencies = [
  "proofread-keys",
  "proofread-repository-session",
  "proofread-review",
+ "proofread-review-discussion",
  "proofread-review-files",
  "proofread-review-id",
  "proofread-review-index",
@@ -6661,6 +6662,7 @@ dependencies = [
  "proofread-comparison",
  "proofread-forge-protocol",
  "proofread-review",
+ "proofread-review-discussion",
  "serde_json",
 ]
 
@@ -6670,6 +6672,7 @@ version = "0.1.0"
 dependencies = [
  "proofread-comparison",
  "proofread-review",
+ "proofread-review-discussion",
  "serde_json",
  "url",
 ]
@@ -6702,6 +6705,15 @@ dependencies = [
 
 [[package]]
 name = "proofread-review"
+version = "0.1.0"
+dependencies = [
+ "proofread-comparison",
+ "proofread-review-discussion",
+ "proofread-review-id",
+]
+
+[[package]]
+name = "proofread-review-discussion"
 version = "0.1.0"
 dependencies = [
  "proofread-comparison",
@@ -6778,7 +6790,7 @@ dependencies = [
  "proofread-clock",
  "proofread-comparison",
  "proofread-keys",
- "proofread-review",
+ "proofread-review-discussion",
  "proofread-theme",
 ]
 

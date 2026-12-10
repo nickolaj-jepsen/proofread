@@ -18,6 +18,12 @@ Registered packages:
 * `proofread-review-id` - review identity alone: no GPUI, script runtime, Git
   library or HTTP client, so the layers keyed by a review stay cheap and the
   identity has exactly one owner.
+* `proofread-review-discussion` - the shared threads a forge holds on a review,
+  where each sits on a comparison, and the conversation around them: no GPUI,
+  script runtime, Git library or HTTP client, and not the review model
+  (`proofread-review`). It reads comparisons from `proofread-comparison` and
+  the review's identity from `proofread-review-id`, so a card or a provider's
+  answer can hold a thread without linking drafts.
 * `proofread-review-files` - the names of a review's files in a directory, from
   `proofread-review-id` alone: a per-review store can name its files without
   linking drafts or the review model.
@@ -55,9 +61,10 @@ Registered packages:
   with the window, and a key cap needs no review data.
 * `proofread-ui-discussion` - a forge thread's card, its conversation and the
   reply field under it (the `DISCUSSION_RULE`): the UI rule, and not the forge
-  protocol either. It draws threads the review model already holds and
+  protocol either. It draws threads `proofread-review-discussion` holds and
   reports intents; reading a provider's answers, the reply records and posting
-  stay with the window and the host. It must draw with `proofread-review`'s
+  stay with the window and the host. It may not link the review model
+  (`proofread-review`) and must draw with `proofread-review-discussion`'s
   threads, `proofread-keys`' key caps and `proofread-theme`.
 * `proofread-ui-findings` - a finding's card in the diff, the words a finding
   is told in and where it stands (the `FINDINGS_RULE`): the UI rule, and not
@@ -181,12 +188,15 @@ UI_GIT_RULE = {
 # and no other Proofread crate, so the reading never learns review data.
 KEYS_RULE = {"forbidden": UI_RULE["forbidden"] | {"proofread-*"}}
 
-# A thread card draws the review model's threads and reports intents: the UI
-# rule, and not the forge protocol (reading a provider's answers is the host's
-# job), so a card can never parse or hold what a provider sent.
+# A thread card draws the shared threads of `proofread-review-discussion` and
+# reports intents: the UI rule, and not the forge protocol (reading a provider's
+# answers is the host's job) nor the review model, so a card can never parse or
+# hold what a provider sent.
 DISCUSSION_RULE = {
-    "forbidden": UI_RULE["forbidden"] | {"proofread-forge-protocol"},
-    "required": frozenset({"proofread-keys", "proofread-review", "proofread-theme"}),
+    "forbidden": UI_RULE["forbidden"] | {"proofread-forge-protocol", "proofread-review"},
+    "required": frozenset(
+        {"proofread-keys", "proofread-review-discussion", "proofread-theme"}
+    ),
 }
 
 # The diff reader prepares the comparison it is handed through the tools it is
@@ -231,6 +241,10 @@ UNGUARDED = frozenset(
 RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-comparison": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION},
     "proofread-review-id": {"forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION},
+    "proofread-review-discussion": {
+        "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-review"},
+        "required": frozenset({"proofread-comparison", "proofread-review-id"}),
+    },
     "proofread-review-files": {
         "forbidden": HEAVY_PACKAGES
         | WINDOW_COMPOSITION
@@ -807,6 +821,8 @@ def self_test() -> list[str]:
     forbidden("proofread-workspace-store", RULES["proofread-workspace-store"], "proofread-review")
     forbidden("proofread-review-index", RULES["proofread-review-index"], "proofread-review")
     forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-forge-protocol")
+    forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-review")
+    forbidden("proofread-review-discussion", RULES["proofread-review-discussion"], "proofread-review")
     for name in (
         "proofread-forge-protocol",
         "proofread-git",

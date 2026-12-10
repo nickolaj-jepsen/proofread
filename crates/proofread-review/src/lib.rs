@@ -29,10 +29,9 @@ mod review;
 mod run;
 mod source;
 mod submission;
-mod thread;
 
 pub use artifact::{ARTIFACT_CONTRACT_VERSION, ArtifactInput, ArtifactProblem, ArtifactSide};
-pub use branch::{BranchCommit, BranchComparison, PinnedRevision, short_revision};
+pub use branch::{BranchCommit, BranchComparison, PinnedRevision};
 pub use carry::{Carried, CarriedPlace, CarryReport, Shown, UnmatchedReason, carry};
 pub use draft::{
     ComparisonContext, ComposerPlace, Delivered, Delivery, Destination, DraftError, FileContext,
@@ -67,9 +66,4 @@ pub use source::{ReviewSource, SourceProvenance};
 pub use submission::{
     MAX_SUBMISSION_FINDINGS, MAX_SUBMISSION_TEXT_BYTES, Submission, SubmissionProblem,
     SubmittedFinding, SubmittedPlace, Verdict,
-};
-pub use thread::{
-    ConversationItem, ConversationKind, LineAnchor, MAX_CONVERSATION, MAX_THREAD_COMMENTS,
-    MAX_THREADS, Placement, SharedThread, ThreadComment, ThreadId, ThreadLocation, ThreadSet,
-    Truncation,
 };

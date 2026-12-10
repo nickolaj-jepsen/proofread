@@ -7,7 +7,7 @@
 //! request and touches no repository; checking and updating are the workspace's
 //! commands, and this is only their record.
 
-use proofread_review::short_revision;
+use proofread_review_discussion::short_revision;
 use std::collections::BTreeSet;
 
 use proofread_coverage::ChangeIdentity;

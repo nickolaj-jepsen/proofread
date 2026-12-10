@@ -18,10 +18,8 @@
 
 use std::sync::Arc;
 
-use proofread_comparison::Side;
-
-use crate::Comparison;
-use crate::id::ReviewId;
+use proofread_comparison::{Comparison, Side};
+use proofread_review_id::ReviewId;
 
 /// The most threads one fetched discussion may hold.
 pub const MAX_THREADS: usize = 600;
@@ -386,8 +384,9 @@ impl ThreadSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::id::{ComparisonId, FileId, SnapshotId};
-    use crate::{ChangedFile, Content, FileSide, Snapshot};
+    use proofread_comparison::{
+        ChangedFile, ComparisonId, Content, FileId, FileSide, Snapshot, SnapshotId,
+    };
 
     const HEAD: &str = "9f8e7d6c";
     const OLD_HEAD: &str = "1111aaaa";

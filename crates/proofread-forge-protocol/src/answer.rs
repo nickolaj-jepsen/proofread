@@ -4,7 +4,8 @@
 //! hands it here with the request it must answer; the answer's `schema` says
 //! which family reads it, and each family checks the rest.
 
-use proofread_review::{ReviewSet, ThreadComment, ThreadSet};
+use proofread_review::ReviewSet;
+use proofread_review_discussion::{ThreadComment, ThreadSet};
 
 use crate::comment::{COMMENT_SCHEMA, translate_comment};
 use crate::commits::{COMMITS_SCHEMA, CommitList, translate_commits};

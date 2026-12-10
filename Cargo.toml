@@ -13,6 +13,7 @@ members = [
     "crates/proofread-repository-session",
     "crates/proofread-review",
     "crates/proofread-review-id",
+    "crates/proofread-review-discussion",
     "crates/proofread-review-files",
     "crates/proofread-review-index",
     "crates/proofread-review-store",

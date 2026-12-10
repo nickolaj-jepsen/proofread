@@ -18,6 +18,7 @@ proofread-git = { path = "../proofread-git" }
 proofread-keys = { path = "../proofread-keys" }
 proofread-repository-session = { path = "../proofread-repository-session" }
 proofread-review = { path = "../proofread-review" }
+proofread-review-discussion = { path = "../proofread-review-discussion" }
 proofread-review-files = { path = "../proofread-review-files" }
 proofread-review-id = { path = "../proofread-review-id" }
 proofread-review-index = { path = "../proofread-review-index" }

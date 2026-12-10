@@ -27,8 +27,9 @@ use proofread_comparison::Side;
 use proofread_coverage::{ChangeIdentity, CoverageMode};
 use proofread_review::{
     Comparison, ComparisonId, ComparisonTools, ComposerPlace, FileId, Finding, FindingId,
-    Placement, ReviewKey, Shown, ThreadId,
+    ReviewKey, Shown,
 };
+use proofread_review_discussion::{Placement, ThreadId};
 
 mod cards;
 mod narrow;

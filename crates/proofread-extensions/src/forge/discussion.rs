@@ -30,7 +30,7 @@
 //! the operation. See the `submission` module for its wire shapes, validation
 //! and bounds.
 
-use proofread_review::{ThreadComment, ThreadId, ThreadSet};
+use proofread_review_discussion::{ThreadComment, ThreadId, ThreadSet};
 
 use super::commits::ForgeCommits;
 use super::*;
