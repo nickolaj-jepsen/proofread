@@ -196,12 +196,21 @@ fn needs_a_branch_review(this: &Proofread, _: &App) -> Option<String> {
 }
 
 fn check_out(this: &Proofread, cx: &App) -> Option<String> {
-    needs_repository(this, cx).or_else(|| {
-        this.local
-            .read(cx)
-            .checkout_in_flight()
-            .then(|| "A check out is already running.".to_owned())
-    })
+    needs_repository(this, cx)
+        .or_else(|| {
+            // A repository on another host is read-only for now.
+            this.local
+                .read(cx)
+                .host()
+                .is_remote()
+                .then(|| crate::host::CHECKOUT_NOT_REMOTE.to_owned())
+        })
+        .or_else(|| {
+            this.local
+                .read(cx)
+                .checkout_in_flight()
+                .then(|| "A check out is already running.".to_owned())
+        })
 }
 
 fn sample_is_open(this: &Proofread, _: &App) -> Option<String> {
@@ -341,7 +350,12 @@ commands! {
         |this, window, cx| this.begin_branch_choice(window, cx);
     "check-out-branch", "Check out branch…", [CheckoutBranch], check_out,
         |this, window, cx| {
-            if this.local.read(cx).summary().is_some() {
+            if this.local.read(cx).host().is_remote() {
+                // Its key says why, where the checkout is shown.
+                this.local.update(cx, |local, cx| {
+                    local.refuse_remote_checkout(cx);
+                });
+            } else if this.local.read(cx).summary().is_some() {
                 this.open_picker(PickerKind::Checkout, window, cx);
             }
         };

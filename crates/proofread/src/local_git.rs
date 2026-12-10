@@ -556,7 +556,7 @@ impl LocalGit {
     pub(crate) fn checkout(&mut self, tip: &RefTip, cx: &mut Context<Self>) -> Result<(), String> {
         // Repositories on another host are read-only for now.
         if self.host.is_remote() {
-            return Err(self.refuse(crate::host::NOT_REMOTE_YET.to_owned(), cx));
+            return Err(self.refuse_remote_checkout(cx));
         }
         let summary = self.summary().cloned();
         let choice = summary.as_ref().map(|summary| CheckoutChoice {
@@ -600,6 +600,12 @@ impl LocalGit {
     }
 
     /// Record why a checkout could not even be started, and return the reason.
+    /// Say, beside the checkout on screen, that a repository on another host
+    /// cannot be checked out yet, and return the reason.
+    pub(crate) fn refuse_remote_checkout(&mut self, cx: &mut Context<Self>) -> String {
+        self.refuse(crate::host::CHECKOUT_NOT_REMOTE.to_owned(), cx)
+    }
+
     fn refuse(&mut self, reason: String, cx: &mut Context<Self>) -> String {
         self.session.record_refusal(&reason, shown(&self.state));
         cx.emit(LocalGitEvent::CheckoutStatusChanged);

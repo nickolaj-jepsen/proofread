@@ -6794,6 +6794,7 @@ name = "proofread-remote"
 version = "0.1.0"
 dependencies = [
  "git2",
+ "proofread-comparison",
  "proofread-git",
  "proofread-remote-protocol",
  "serde",
@@ -6806,6 +6807,7 @@ name = "proofread-remote-client"
 version = "0.1.0"
 dependencies = [
  "git2",
+ "proofread-comparison",
  "proofread-git",
  "proofread-remote",
  "proofread-remote-protocol",

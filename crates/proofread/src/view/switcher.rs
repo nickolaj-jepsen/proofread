@@ -213,7 +213,10 @@ impl Proofread {
     /// Called wherever that may have moved: the reader's place, a finding, a
     /// mark. Nothing is written when nothing changed.
     pub(super) fn keep_review_record(&mut self, cx: &mut Context<Self>) {
-        if self.review.resume.is_some() || self.shown_scope(cx).is_none() {
+        if self.review.resume.is_some()
+            || self.shown_scope(cx).is_none()
+            || self.unsaved_remote_review(cx)
+        {
             return;
         }
         let Some(saved) = self.current_saved_review(cx) else {

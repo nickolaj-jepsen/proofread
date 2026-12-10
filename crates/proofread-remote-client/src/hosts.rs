@@ -4,7 +4,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use proofread_git::{HistoryPage, Problem, RepositoryOpen};
+use proofread_comparison::{BranchComparison, PinnedRevision};
+use proofread_git::{
+    BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, FileHistoryPage,
+    FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem, RemoteAddress,
+    RepositoryOpen,
+};
 use proofread_remote_protocol::{Answer, Request};
 
 use crate::{Alias, Connection, Connector};
@@ -84,6 +89,158 @@ impl RemoteHosts {
         match self.call(alias, request)? {
             Answer::History(page) => page.map(|page| page.with_total_at_most(MAX_HISTORY_TOTAL)),
             other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// `proofread_git::nearby` of `path` on `alias`; none when the host
+    /// cannot be asked.
+    pub fn nearby(&self, alias: &Alias, path: &Path) -> Option<Nearby> {
+        let request = Request::Nearby {
+            path: path.to_path_buf(),
+        };
+        match self.call(alias, request) {
+            Ok(Answer::Nearby(nearby)) => nearby,
+            _ => None,
+        }
+    }
+
+    /// `proofread_git::read_navigation` on `alias`.
+    pub fn read_navigation(
+        &self,
+        alias: &Alias,
+        path: &Path,
+    ) -> Result<NavigationCatalog, Problem> {
+        let request = Request::ReadNavigation {
+            path: path.to_path_buf(),
+        };
+        match self.call(alias, request)? {
+            Answer::Navigation(catalog) => catalog,
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// `proofread_git::describe_commit` on `alias`.
+    pub fn describe_commit(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        oid: &str,
+    ) -> Result<CommitDescription, Problem> {
+        let request = Request::DescribeCommit {
+            path: path.to_path_buf(),
+            oid: oid.to_owned(),
+        };
+        match self.call(alias, request)? {
+            Answer::Commit(description) => description,
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// `proofread_git::read_commit_based` on `alias`. Content past the
+    /// helper's budget arrives unloaded.
+    pub fn read_commit_based(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        oid: &str,
+        base: &ComparisonBase,
+    ) -> Result<CommitReview, Problem> {
+        let request = Request::ReadCommitBased {
+            path: path.to_path_buf(),
+            oid: oid.to_owned(),
+            base: base.clone(),
+        };
+        match self.call(alias, request)? {
+            Answer::CommitReview(review) => review,
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// `proofread_git::read_file_history_after` on `alias` (`after: None` is
+    /// `read_file_history`).
+    pub fn read_file_history(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        file: &FileHistoryPath,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<FileHistoryPage, Problem> {
+        let request = Request::ReadFileHistory {
+            path: path.to_path_buf(),
+            file: file.clone(),
+            after: after.map(str::to_owned),
+            limit,
+        };
+        match self.call(alias, request)? {
+            Answer::FileHistory(page) => page,
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// `proofread_git::pin_revision` on `alias`.
+    pub fn pin_revision(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        revision: &str,
+    ) -> Result<PinnedRevision, Problem> {
+        let request = Request::PinRevision {
+            path: path.to_path_buf(),
+            revision: revision.to_owned(),
+        };
+        match self.call(alias, request)? {
+            Answer::Pinned(pinned) => pinned,
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// `proofread_git::check_branch_tips` on `alias`.
+    pub fn check_branch_tips(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        base: &PinnedRevision,
+        head: &PinnedRevision,
+    ) -> Result<BranchTips, Problem> {
+        let request = Request::CheckBranchTips {
+            path: path.to_path_buf(),
+            base: base.clone(),
+            head: head.clone(),
+        };
+        match self.call(alias, request)? {
+            Answer::Tips(tips) => tips,
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// `proofread_git::read_branch_comparison` on `alias`. Content past the
+    /// helper's budget arrives unloaded.
+    pub fn read_branch_comparison(
+        &self,
+        alias: &Alias,
+        path: &Path,
+        request: &BranchRequest,
+    ) -> Result<BranchComparison, Problem> {
+        let request = Request::ReadBranchComparison {
+            path: path.to_path_buf(),
+            request: request.clone(),
+        };
+        match self.call(alias, request)? {
+            Answer::Branch(branch) => branch,
+            other => Err(unexpected(alias, other)),
+        }
+    }
+
+    /// `proofread_git::read_remotes` on `alias`; none when the host cannot be
+    /// asked, as a local repository with no readable remotes has none.
+    pub fn read_remotes(&self, alias: &Alias, path: &Path) -> Vec<RemoteAddress> {
+        let request = Request::ReadRemotes {
+            path: path.to_path_buf(),
+        };
+        match self.call(alias, request) {
+            Ok(Answer::Remotes(remotes)) => remotes,
+            _ => Vec::new(),
         }
     }
 

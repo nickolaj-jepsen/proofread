@@ -266,6 +266,14 @@ impl CommitReview {
         &self.comparison
     }
 
+    /// The same review reading `comparison` instead, as when a carrier leaves
+    /// some of its content unloaded.
+    #[must_use]
+    pub fn with_comparison(mut self, comparison: Comparison) -> Self {
+        self.comparison = comparison;
+        self
+    }
+
     /// The commit's own facts: metadata and the parents it has.
     pub fn description(&self) -> &CommitDescription {
         &self.description

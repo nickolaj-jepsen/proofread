@@ -17,8 +17,10 @@ use proofread_git::{
 };
 use proofread_remote_client::{Alias, RemoteHosts, RemoteLocation};
 
-/// Said for a read that does not go to another host yet.
-pub(crate) const NOT_REMOTE_YET: &str = "This is not available for remote repositories yet.";
+/// Why Check out is not offered for a repository on another host: those are
+/// read-only for now.
+pub(crate) const CHECKOUT_NOT_REMOTE: &str =
+    "Check out isn't available for remote repositories yet.";
 
 /// Where a repository is: a folder on this machine, or on another host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +112,7 @@ impl RepositoryHost {
     pub(crate) fn read_navigation(&self, path: &Path) -> Result<NavigationCatalog, Problem> {
         match self {
             Self::Local => proofread_git::read_navigation(path),
-            Self::Remote { .. } => Err(not_remote_yet()),
+            Self::Remote { hosts, alias } => hosts.read_navigation(alias, path),
         }
     }
 
@@ -121,7 +123,7 @@ impl RepositoryHost {
     ) -> Result<CommitDescription, Problem> {
         match self {
             Self::Local => proofread_git::describe_commit(path, oid),
-            Self::Remote { .. } => Err(not_remote_yet()),
+            Self::Remote { hosts, alias } => hosts.describe_commit(alias, path, oid),
         }
     }
 
@@ -133,7 +135,7 @@ impl RepositoryHost {
     ) -> Result<CommitReview, Problem> {
         match self {
             Self::Local => proofread_git::read_commit_based(path, oid, base),
-            Self::Remote { .. } => Err(not_remote_yet()),
+            Self::Remote { hosts, alias } => hosts.read_commit_based(alias, path, oid, base),
         }
     }
 
@@ -144,7 +146,7 @@ impl RepositoryHost {
     ) -> Result<BranchComparison, Problem> {
         match self {
             Self::Local => proofread_git::read_branch_comparison(path, request),
-            Self::Remote { .. } => Err(not_remote_yet()),
+            Self::Remote { hosts, alias } => hosts.read_branch_comparison(alias, path, request),
         }
     }
 
@@ -156,7 +158,7 @@ impl RepositoryHost {
     ) -> Result<BranchTips, Problem> {
         match self {
             Self::Local => proofread_git::check_branch_tips(path, base, head),
-            Self::Remote { .. } => Err(not_remote_yet()),
+            Self::Remote { hosts, alias } => hosts.check_branch_tips(alias, path, base, head),
         }
     }
 
@@ -168,7 +170,9 @@ impl RepositoryHost {
     ) -> Result<FileHistoryPage, Problem> {
         match self {
             Self::Local => proofread_git::read_file_history(path, file, limit),
-            Self::Remote { .. } => Err(not_remote_yet()),
+            Self::Remote { hosts, alias } => {
+                hosts.read_file_history(alias, path, file, None, limit)
+            }
         }
     }
 
@@ -180,8 +184,4 @@ impl RepositoryHost {
             Self::Remote { .. } => Vec::new(),
         }
     }
-}
-
-fn not_remote_yet() -> Problem {
-    Problem::new(NOT_REMOTE_YET)
 }

@@ -249,6 +249,13 @@ impl Proofread {
             .unwrap_or_default()
     }
 
+    /// Whether the review on screen is a branch review of a repository on
+    /// another host. It is not saved or recorded yet: it has no identity of its
+    /// own, and its bare path would reopen as a local repository.
+    pub(super) fn unsaved_remote_review(&self, cx: &App) -> bool {
+        self.review.branch.is_some() && self.local.read(cx).host().is_remote()
+    }
+
     /// Write the review on screen when it is not what the file already says.
     ///
     /// Called wherever the review, its mode, the file or the change may have
@@ -257,6 +264,7 @@ impl Proofread {
     pub(super) fn note_review(&mut self, cx: &mut Context<Self>) {
         let current = self.current_saved_review(cx);
         self.follow_review_with_sidebar(current.is_some(), cx);
+        let current = current.filter(|_| !self.unsaved_remote_review(cx));
         if current == self.review.committed_review {
             return;
         }

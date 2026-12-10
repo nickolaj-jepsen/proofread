@@ -12,6 +12,7 @@ name = "proofread-remote"
 path = "src/main.rs"
 
 [dependencies]
+proofread-comparison = { path = "../proofread-comparison" }
 proofread-git = { path = "../proofread-git" }
 proofread-remote-protocol = { path = "../proofread-remote-protocol" }
 serde = "1"
