@@ -69,7 +69,7 @@ mod tests {
     /// file that key names, for a fixed commondir. A remote repository's key is
     /// added beside this one; this one must never change.
     #[test]
-    fn a_local_repositorys_draft_key_and_file_name_are_pinned() {
+    fn a_local_draft_key_and_file_name_are_pinned() {
         let key = branch_draft_key("/work/project/.git", "main", "topic");
         assert_eq!(key.source().as_str(), "git//work/project/.git");
         assert_eq!(key.review().as_str(), "git/branch/main..topic");
