@@ -458,8 +458,17 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
         | {"proofread-extensions", "proofread-git"},
     },
     "proofread-git": GIT_RULE,
-    "proofread-remote-protocol": REMOTE_RULE,
-    "proofread-remote": REMOTE_RULE,
+    # The protocol is a leaf among the remote crates; the helper never links
+    # the client that talks to it.
+    "proofread-remote-protocol": {
+        **REMOTE_RULE,
+        "forbidden": REMOTE_RULE["forbidden"]
+        | {"proofread-remote", "proofread-remote-client"},
+    },
+    "proofread-remote": {
+        **REMOTE_RULE,
+        "forbidden": REMOTE_RULE["forbidden"] | {"proofread-remote-client"},
+    },
     "proofread-remote-client": REMOTE_RULE,
     "proofread-theme": UI_RULE,
     "proofread-clock": UI_RULE,
@@ -1096,6 +1105,11 @@ def self_test() -> list[str]:
         "proofread-git: normal dependency on proofread-comparison is missing",
         {"proofread-git": GIT_RULE},
     )
+    forbidden("proofread-remote-protocol", RULES["proofread-remote-protocol"], "proofread-remote")
+    forbidden(
+        "proofread-remote-protocol", RULES["proofread-remote-protocol"], "proofread-remote-client"
+    )
+    forbidden("proofread-remote", RULES["proofread-remote"], "proofread-remote-client")
     # The remote crates reach Git through the adapter and nothing else heavy.
     for crate in ("proofread-remote-protocol", "proofread-remote", "proofread-remote-client"):
         real_rule(crate, RULES[crate], "git2", "none")
