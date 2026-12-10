@@ -10,7 +10,10 @@
 # Scenarios: sample (the built-in sample review); branch (a generated repository
 # restored straight into its branch review, `review-keyed-store` into `main`); pr
 # (pull request 12 of octo/proofread, served with a thread by the stand-in GitHub,
-# crate `proofread-github-standin`, on 127.0.0.1 with its made-up token).
+# crate `proofread-github-standin`, on 127.0.0.1 with its made-up token); remote
+# (a generated repository opened as `ssh://localhost/<path>`, read through this
+# checkout's helper `proofread-remote`, started by scripts/ssh-loopback.sh in
+# place of ssh).
 #
 # One session per checkout. Its folder, under $XDG_RUNTIME_DIR/proofread-ui/, holds
 # sway's runtime folder, the app's throwaway home, state, config and data folders,
@@ -34,7 +37,8 @@ run=$session/run
 socket=$session/driver.sock
 
 # Each scenario has `prepare_<name>` (before launch: state on disk, extra app
-# environment in `app_env`) and `open_<name>` (through the driver once it answers).
+# environment in `app_env`, the app's arguments in `app_args`) and `open_<name>`
+# (through the driver once it answers).
 prepare_sample() { :; }
 open_sample() {
   send 'click label:"Open sample review"' >/dev/null || die "the sample review did not open"
@@ -63,6 +67,29 @@ open_branch() {
     sleep 0.5
   done
   die "the app did not restore into the branch review"
+}
+
+# A generated repository named on the command line as `ssh://localhost/<path>`. The
+# session has no ssh keys or agent, so the loopback stand-in plays ssh and runs the
+# helper this checkout builds, in place.
+prepare_remote() {
+  local repo=$session/repo target helper
+  "$worktree/scripts/make-repo.sh" "$repo" >/dev/null || die "the repository could not be generated"
+  (cd "$worktree" && cargo build --locked -p proofread-remote) || die "the helper did not build"
+  target=$(target_directory)
+  helper=$target/debug/proofread-remote
+  [ -x "$helper" ] || die "no helper at $helper after the build"
+  app_env=(PROOFREAD_SSH="$worktree/scripts/ssh-loopback.sh" PROOFREAD_REMOTE_HELPER="$helper")
+  app_args=("ssh://localhost$repo")
+}
+# The app opens the address by itself; wait for the newest commit's row.
+open_remote() {
+  for _ in $(seq 60); do
+    send 'find "label:Keep one review-keyed file store for drafts, coverage and publications"' 2>/dev/null |
+      grep -q '"count":[1-9]' && return 0
+    sleep 0.5
+  done
+  die "the remote repository's history did not show ($session/app.log)"
 }
 
 # The stand-in GitHub on a free port of 127.0.0.1, its made-up token kept as the
@@ -256,6 +283,7 @@ CONF
   echo "$display" >"$session/display"
 
   app_env=()
+  app_args=()
   "prepare_$scenario"
   env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" FONTCONFIG_FILE="${FONTCONFIG_FILE:-}" \
     LANG="${LANG:-C.UTF-8}" RUST_BACKTRACE=1 ${RUST_LOG:+RUST_LOG="$RUST_LOG"} \
@@ -265,7 +293,7 @@ CONF
     VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" \
     GPUI_KIT_DRIVER="socket:$socket" PROOFREAD_BUNDLED_PLUGINS="$worktree/plugins" \
     "${app_env[@]}" \
-    setsid "$bin" </dev/null >"$session/app.log" 2>&1 &
+    setsid "$bin" "${app_args[@]}" </dev/null >"$session/app.log" 2>&1 &
   record app $!
   local app
   app=$(recorded app) || die "the app exited at once"
