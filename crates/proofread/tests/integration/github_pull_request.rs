@@ -297,15 +297,16 @@ fn a_public_pull_request_opens_by_url_without_an_account(cx: &mut TestAppContext
         // Read one file at a time, the diff shows the selected file alone.
         support::choose_reading(window, cx, "proofread-files-view-single");
         window.render_frame(cx);
+        assert!(visible_label(window, "Collapse docs/notes.md"));
+        assert!(visible_label(window, "# Reader notes"));
+        assert!(!visible_label(window, "Collapse src/lib.rs"));
+        assert!(!visible_label(window, "fn two_reader() {}"));
+        window.press("]", cx);
+        window.render_frame(cx);
         assert!(visible_label(window, "Collapse src/lib.rs"));
         assert!(visible_label(window, "fn two_reader() {}"));
         assert!(!visible_label(window, "Collapse docs/notes.md"));
         assert!(!visible_label(window, "# Reader notes"));
-        window.press("]", cx);
-        window.render_frame(cx);
-        assert!(visible_label(window, "Collapse docs/notes.md"));
-        assert!(visible_label(window, "# Reader notes"));
-        assert!(!visible_label(window, "Collapse src/lib.rs"));
     })
     .unwrap();
 
@@ -1145,8 +1146,7 @@ fn file_threads_outdated_threads_and_the_conversation_are_shown_where_they_belon
             "the draft is unchanged"
         );
 
-        // The file-level thread is at its file's header.
-        window.press("]", cx);
+        // The file-level thread is at its file's header, the first file.
         window.render_frame(cx);
         let label = window
             .find("proofread-thread/github/1003")
@@ -2132,7 +2132,9 @@ fn a_reply_needs_an_account_and_connecting_one_returns_to_the_reply_with_its_tex
 fn a_finding_written_on_a_threads_line_is_not_a_reply_and_sends_nothing(cx: &mut TestAppContext) {
     let (github, _environment, handle, _view) = reviewer_with_account(cx);
     let requests = github.received().len();
-    // The first changed line of src/lib.rs is line 2, where thread 1001 is.
+    // The first changed line of src/lib.rs, the second file, is line 2, where
+    // thread 1001 is.
+    press(cx, handle, "]");
     press(cx, handle, "c");
     type_text(cx, handle, "My own note on this line.");
     press(cx, handle, "ctrl-enter");
@@ -3617,8 +3619,9 @@ fn sorted(mut targets: Vec<String>) -> Vec<String> {
     targets
 }
 
-/// The last of 250 files.
-const LAST: &str = "src/d09/file249.rs";
+/// The last of 250 files in the file tree's order: the highest number in the
+/// last of the 30 directories.
+const LAST: &str = "src/d29/file239.rs";
 
 #[gpui_kit::test]
 fn a_pull_request_of_250_files_and_120_commits_lists_every_file_from_the_first_page_of_its_comparison(
@@ -3697,7 +3700,7 @@ fn a_pull_request_of_250_files_and_120_commits_lists_every_file_from_the_first_p
     github.clear_received();
     press(cx, handle, "end");
     settle_until(cx, handle, |window| {
-        visible_label(window, "fn new_249() {}")
+        visible_label(window, "fn new_239() {}")
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -3846,7 +3849,7 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
     cx: &mut TestAppContext,
 ) {
     let github = GitHub::serving([big_pull_request(250)])
-        .with_patch(LAST, "@@ -1 +1,2 @@\n fn old_249() {}\n+fn new_249() {}");
+        .with_patch(LAST, "@@ -1 +1,2 @@\n fn old_239() {}\n+fn new_239() {}");
     let environment = Environment::new(github.url());
     let (handle, view) = open(cx, &environment);
     connect_account(cx, &view, TOKEN);
@@ -3859,7 +3862,7 @@ fn a_finding_on_a_line_of_a_file_late_in_a_large_pull_request_is_accepted_and_se
     });
     press(cx, handle, "end");
     settle_until(cx, handle, |window| {
-        visible_label(window, "fn new_249() {}")
+        visible_label(window, "fn new_239() {}")
     });
 
     // A finding on the first changed line of that file, in the GitHub selection.
@@ -4061,7 +4064,7 @@ fn a_file_whose_content_cannot_be_read_stays_listed_and_says_why(cx: &mut TestAp
 
 /// The path of file `n` of `many_files`.
 fn many_files_path(n: usize) -> String {
-    format!("src/d{:02}/file{n:03}.rs", n % 20)
+    format!("src/d{:02}/file{n:03}.rs", n % 30)
 }
 
 /// Opens `pull`, then starts slow reads by moving on through its files, and
@@ -4137,8 +4140,13 @@ fn a_file_read_that_fails_replaces_the_reading_header_with_its_problem(cx: &mut 
         file.new = None; // GitHub has no content at the head for these paths.
     }
     let (_github, handle, said) = headers_while_files_are_read(cx, pull);
-    assert!(!said.is_empty(), "a file being read says so: {said:?}");
-    let path = many_files_path(said[0].0);
+    // The files being read are not those of the list's first rows: pick one of
+    // the files that have no content.
+    let (failing, _) = said
+        .iter()
+        .find(|(number, _)| *number >= 6)
+        .unwrap_or_else(|| panic!("a file with no content is being read: {said:?}"));
+    let path = many_files_path(*failing);
     let header = format!("proofread-file-reading/{path}");
     settle_until(cx, handle, |window| {
         label_of(window, &header).is_some_and(|said| said != "Reading this file\u{2026}")
@@ -5522,10 +5530,10 @@ mod threads_in_place {
             window.try_find("proofread-thread/github/1001").is_some()
                 && window.try_find("proofread-file-name-filter").is_some()
         });
-        // Mark the first file Reviewed: it collapses to its header.
+        // Mark the library, the second and last file, Reviewed: it collapses to
+        // its header.
+        press(cx, handle, "]");
         press(cx, handle, "r");
-        // The next file is at the top now; go back to see the collapsed header.
-        press(cx, handle, "[");
         settle_until(cx, handle, |window| {
             window
                 .try_find("proofread-file-threads/src/lib.rs")

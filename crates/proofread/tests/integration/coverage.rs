@@ -114,7 +114,7 @@ fn fixture() -> Fixture {
         &repository,
         &[
             ("src/lib.rs", LIB_AFTER.as_bytes()),
-            ("moved.txt", b"same words\n"),
+            ("docs/moved.txt", b"same words\n"),
             ("assets/logo.bin", &[0, 1, 2, 3, 4, 255]),
         ],
     );
@@ -385,7 +385,7 @@ fn open_file(cx: &mut TestAppContext, handle: AnyWindowHandle, row: &str) {
 }
 
 const BINARY: &str = "Modified, binary file, no text diff: assets/logo.bin";
-const RENAMED: &str = "Renamed from moved-from.txt, no content change: moved.txt";
+const RENAMED: &str = "Renamed from moved-from.txt, no content change: docs/moved.txt";
 const LIB: &str = "Modified: src/lib.rs";
 
 fn reviewed(row: &str) -> String {
@@ -486,7 +486,7 @@ fn marking_a_file_collapses_it_in_the_scroll_and_brings_the_next_unreviewed_file
 
     cx.update_window(handle, |_, window, _| {
         assert!(is_open(window, "src/lib.rs"), "the others are still open");
-        let top = header_top(window, "moved.txt").expect("the next file's header");
+        let top = header_top(window, "docs/moved.txt").expect("the next file's header");
         assert!(
             (top - scroll_top(window)).abs() < gpui_kit::px(16.),
             "the next file that is not reviewed is at the top: {top:?} in {:?}",
@@ -1018,7 +1018,7 @@ fn off_shows_no_mark_total_control_or_collapse_offers_no_keys_and_erases_nothing
         assert!(!sees(window, &reviewed(BINARY)), "no row marks");
         assert!(!sees_part(window, "Not reviewed"));
         assert!(
-            is_open(window, "src/lib.rs") && is_open(window, "moved.txt"),
+            is_open(window, "src/lib.rs") && is_open(window, "docs/moved.txt"),
             "nothing is collapsed"
         );
         assert!(window.try_find("proofread-coverage-strip").is_none());
@@ -1110,7 +1110,7 @@ fn marks_are_there_after_a_restart_collapsed_and_the_mode_is_the_documents(
     restarted
         .update_window(reopened, |_, window, _| {
             assert!(is_collapsed(window, "assets/logo.bin"));
-            assert!(is_open(window, "moved.txt"), "and what is not is open");
+            assert!(is_open(window, "docs/moved.txt"), "and what is not is open");
         })
         .expect("the marks are restored");
     // Off, written in the document, applies to a different review of the same
@@ -1287,7 +1287,7 @@ fn advance_topic(fixture: &Fixture, message: &str, lib: &str) {
         &repository,
         &[
             ("src/lib.rs", lib.as_bytes()),
-            ("moved.txt", b"same words\n"),
+            ("docs/moved.txt", b"same words\n"),
             ("assets/logo.bin", &[0, 1, 2, 3, 4, 255]),
         ],
     );
@@ -2807,7 +2807,7 @@ fn main_files(lib: &str) -> Files<'_> {
 fn topic_files(lib: &str) -> Files<'_> {
     vec![
         ("src/lib.rs", lib.as_bytes(), PLAIN),
-        ("moved.txt", SAME_WORDS, PLAIN),
+        ("docs/moved.txt", SAME_WORDS, PLAIN),
         ("assets/logo.bin", LOGO_AFTER, PLAIN),
     ]
 }
@@ -3057,17 +3057,15 @@ fn an_unrelated_push_flags_only_the_covered_file_it_touched(cx: &mut TestAppCont
     open_file(cx, handle, &reviewed(BINARY));
     press(cx, handle, "r");
     cx.update_window(handle, |_, window, _| {
-        assert_eq!(selected_row(window).as_deref(), Some("Added: extra.txt"));
-    })
-    .expect("the unreviewed new file comes first");
-    press(cx, handle, "r");
-    cx.update_window(handle, |_, window, _| {
         assert_eq!(
             selected_row(window).as_deref(),
             Some(format!("{LIB}, {flagged}").as_str())
         );
     })
     .expect("r stops at the file that needs another look");
+    // The new file is the last in the list: it is marked where it stands.
+    mark_row(cx, handle, "Added: extra.txt");
+    open_file(cx, handle, &format!("{LIB}, {flagged}"));
 
     // `u` removes the earlier mark; marking again replaces it.
     press(cx, handle, "u");

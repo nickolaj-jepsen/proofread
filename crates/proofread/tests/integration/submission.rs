@@ -575,8 +575,10 @@ fn only_the_ticked_findings_are_sent_at_the_pinned_head_with_the_verdict(cx: &mu
         .unwrap();
 
     // Two distinguishable findings, on two files.
-    write_line(cx, handle, FIRST);
+    // The library is the second file: the notes sort before it in the tree.
     press(cx, handle, "]");
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "[");
     write_line(cx, handle, SECOND);
 
     // Both are ticked without any action, each in full.
@@ -996,6 +998,8 @@ fn findings_on_the_comparison_and_on_a_file_are_sent_in_the_summary_as_the_previ
         ..
     } = reviewer(cx, github, None);
     write_with(cx, handle, "whole change", "GENERAL: split this up.");
+    // The library is the second file: the notes sort before it in the tree.
+    press(cx, handle, "]");
     write_with(cx, handle, "shift-c", "FILE: this file needs a header.");
     show_draft(cx, handle);
 
@@ -1721,6 +1725,8 @@ fn a_pull_request_that_moved_pauses_the_submission_and_an_update_resumes_it_at_t
         environment: _environment,
         ..
     } = reviewer(cx, github, None);
+    // The library is the second file: the notes sort before it in the tree.
+    press(cx, handle, "]");
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
 
@@ -1842,6 +1848,8 @@ fn a_finding_whose_line_was_not_found_after_an_update_cannot_be_submitted(cx: &m
         environment: _environment,
         ..
     } = reviewer(cx, github, None);
+    // The library is the second file: the notes sort before it in the tree.
+    press(cx, handle, "]");
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
     github.advance(rewritten_pull_request());
@@ -1912,6 +1920,8 @@ fn a_line_outside_githubs_diff_is_named_and_blocked_never_moved_elsewhere(cx: &m
         environment: _environment,
         ..
     } = reviewer(cx, github, None);
+    // The library is the second file: the notes sort before it in the tree.
+    press(cx, handle, "]");
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
     prepare(cx, handle, "comment", Some("Have a look."));
@@ -2323,6 +2333,8 @@ fn a_review_is_selected_chosen_and_confirmed_from_the_keyboard_alone(cx: &mut Te
         environment: _environment,
         ..
     } = reviewer(cx, github, None);
+    // The library is the second file: the notes sort before it in the tree.
+    press(cx, handle, "]");
     write_line(cx, handle, FIRST);
 
     // Open Finish review with its key and choose the verdict with its key.
@@ -2625,8 +2637,10 @@ fn a_history_with_no_attempts_says_nothing_was_sent_yet(cx: &mut TestAppContext)
 fn first_of_two_sent(cx: &mut TestAppContext, github: GitHub) -> Reviewer {
     let reviewer = reviewer(cx, github, None);
     let handle = reviewer.handle;
-    write_line(cx, handle, FIRST);
+    // The library is the second file: the notes sort before it in the tree.
     press(cx, handle, "]");
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "[");
     write_line(cx, handle, SECOND);
     show_draft(cx, handle);
     leave_out(cx, handle, "finding-2");
@@ -2971,6 +2985,8 @@ fn dropped_and_restarted(
         environment,
         handle,
     } = reviewer(cx, github, None);
+    // The library is the second file: the notes sort before it in the tree.
+    press(cx, handle, "]");
     write_line(cx, handle, FIRST);
     submit_comment(cx, handle, "Please look.");
     assert_eq!(records(&environment)[0]["state"], "not-confirmed");
@@ -3440,10 +3456,13 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
         ..
     } = reviewer(cx, github, None);
 
-    // Read: the first file is marked reviewed by hand, which moves on to the
-    // second file, where the reviewer goes on to its second change.
+    // Read: the library, the second file, is marked reviewed by hand after the
+    // first finding; the reviewer goes back to the notes, the first file, and
+    // on to its second change.
+    press(cx, handle, "]");
     write_line(cx, handle, FIRST);
     press(cx, handle, "r");
+    press(cx, handle, "[");
     press(cx, handle, "n");
     write_line(cx, handle, SECOND);
     let (coverage, position) = cx
@@ -3455,7 +3474,7 @@ fn the_whole_journey_survives_a_restart_with_both_originals_the_history_coverage
         })
         .unwrap();
     assert!(coverage.contains("1 by you"), "{coverage}");
-    assert_eq!(position.0.as_deref(), Some("File 2 of 2"), "{position:?}");
+    assert_eq!(position.0.as_deref(), Some("File 1 of 2"), "{position:?}");
     let second_change = position.1.clone().expect("a change position");
     assert!(second_change.contains('2'), "{second_change}");
 
@@ -3590,7 +3609,7 @@ fn three_line_pull_request() -> PullRequest {
 fn a_line_selected_in_one_file_is_not_carried_to_another(cx: &mut TestAppContext) {
     let reviewer = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
     let handle = reviewer.handle();
-    // Choose a line of the first file by clicking its line number.
+    // Choose a line of the first file, the notes, by clicking its line number.
     cx.update_window(handle, |_, window, cx| {
         let number = window
             .find_all_by_label("Select Modified line 2")
@@ -3616,12 +3635,12 @@ fn a_line_selected_in_one_file_is_not_carried_to_another(cx: &mut TestAppContext
         );
         assert_eq!(
             label_of(window, "proofread-composer-scope-line").as_deref(),
-            Some("Line 1"),
-            "on the first line of the file now on screen"
+            Some("Line 2"),
+            "on the first changed line of the file now on screen"
         );
         assert_eq!(
             label_of(window, "proofread-selected-line").as_deref(),
-            Some("Selected: line 1 of docs/notes.md (modified side)"),
+            Some("Selected: line 2 of src/lib.rs (modified side)"),
             "not about the file that was left"
         );
     })
@@ -3632,7 +3651,6 @@ fn a_line_selected_in_one_file_is_not_carried_to_another(cx: &mut TestAppContext
 fn the_selected_line_says_which_lines_are_selected_now(cx: &mut TestAppContext) {
     let reviewer = reviewer(cx, GitHub::serving([three_line_pull_request()]), None);
     let handle = reviewer.handle();
-    press(cx, handle, "]");
     press(cx, handle, "enter");
     press(cx, handle, "down");
     press(cx, handle, "shift-down");
@@ -3666,6 +3684,8 @@ fn an_update_that_takes_a_finding_out_of_the_selection_says_so_where_the_reviewe
         environment: _environment,
         ..
     } = reviewer(cx, github, None);
+    // The library is the second file: the notes sort before it in the tree.
+    press(cx, handle, "]");
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
     github.advance(rewritten_pull_request());
@@ -3844,7 +3864,8 @@ mod panel {
     fn long_pull_request() -> PullRequest {
         let mut pull = pull_request();
         let lines: String = (0..160).map(|n| format!("fn line_{n}() {{}}\n")).collect();
-        pull.files[0].new = Some(Box::leak(lines.into_boxed_str()));
+        // The long file is the notes, which the file tree lists first.
+        pull.files[1].new = Some(Box::leak(lines.into_boxed_str()));
         pull
     }
 
@@ -4059,7 +4080,7 @@ mod panel {
         cx.update_window(handle, |_, window, cx| {
             window.press("ctrl-g", cx);
             window.render_frame(cx);
-            window.input("lib.rs", cx);
+            window.input("notes.md", cx);
             window.render_frame(cx);
             window.press("enter", cx);
             window.render_frame(cx);
@@ -5017,10 +5038,11 @@ mod decisive_journey {
         })
         .unwrap();
 
-        // Mark the first file Reviewed with one key: it collapses to its header
-        // and the scroll goes on to the file that is left.
+        // Mark the library, the last file, Reviewed with one key: it collapses to
+        // its header, which is at the top of the scroll.
+        press(cx, handle, "]");
         press(cx, handle, "r");
-        // The next file is at the top; the wheel looks back at the one marked.
+        // The wheel looks back at the notes above it.
         cx.update_window(handle, |_, window, cx| {
             window.scroll(
                 "diff-body",
@@ -5045,20 +5067,8 @@ mod decisive_journey {
             assert!(total.contains("1 by you"), "{total}");
         })
         .unwrap();
-        // And back down to where the reading goes on.
-        cx.update_window(handle, |_, window, cx| {
-            window.scroll(
-                "diff-body",
-                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-                    gpui_kit::px(0.),
-                    gpui_kit::px(-400.),
-                )),
-                cx,
-            );
-            window.render_frame(cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
+        // And back to the notes, where the reading goes on.
+        press(cx, handle, "[");
 
         // A line finding, a file finding and a whole-change finding, each written
         // where it belongs with the diff still on screen.

@@ -406,6 +406,35 @@ impl FileEntry {
     }
 }
 
+/// The order a file tree lists two paths in: folder by folder, a folder's
+/// subfolders before its own files, names compared as text.
+///
+/// Sorting by the whole path as text would put `src/forge.rs` between
+/// `src/forge/a.rs` and `src/forge_surface.rs`, splitting `src` in two.
+pub fn tree_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut left = a.split('/').peekable();
+    let mut right = b.split('/').peekable();
+    loop {
+        match (left.next(), right.next()) {
+            (Some(l), Some(r)) => {
+                // A component followed by more is a folder; the last is a file.
+                let l_folder = left.peek().is_some();
+                let r_folder = right.peek().is_some();
+                if l_folder != r_folder {
+                    return r_folder.cmp(&l_folder);
+                }
+                match l.cmp(r) {
+                    std::cmp::Ordering::Equal => {}
+                    other => return other,
+                }
+            }
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+        }
+    }
+}
+
 /// What a row says besides its file's change.
 pub struct RowState<'a> {
     /// How many private findings are about the file, sent or not.
@@ -1020,6 +1049,34 @@ mod tests {
         );
         assert_eq!(change.kind(), "Modified, binary file");
         assert_eq!(change.reason(), None);
+    }
+
+    #[test]
+    fn the_tree_order_keeps_a_folder_together_and_lists_subfolders_first() {
+        let mut paths = vec![
+            "README.md",
+            "crates/x/src/forge_surface.rs",
+            "crates/x/src/forge.rs",
+            "crates/x/src/forge/branch_pull.rs",
+            "Cargo.toml",
+            "crates/x/src/forge/discussion.rs",
+            "crates/x/Cargo.toml",
+            "crates/a/src/lib.rs",
+        ];
+        paths.sort_by(|a, b| tree_order(a, b));
+        assert_eq!(
+            paths,
+            [
+                "crates/a/src/lib.rs",
+                "crates/x/src/forge/branch_pull.rs",
+                "crates/x/src/forge/discussion.rs",
+                "crates/x/src/forge.rs",
+                "crates/x/src/forge_surface.rs",
+                "crates/x/Cargo.toml",
+                "Cargo.toml",
+                "README.md",
+            ]
+        );
     }
 
     #[test]

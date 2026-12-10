@@ -48,8 +48,12 @@ impl ComparisonPresentation {
             return Err("No comparison tool can present these changes.".to_owned());
         };
         let prepared = tool.prepare(comparison);
-        let mut files = Vec::with_capacity(prepared.files().len());
-        for file in prepared.files() {
+        // The files are read in the order the file tree lists them, so the
+        // list beside the diff is a map of the scroll.
+        let mut order: Vec<_> = prepared.files().iter().collect();
+        order.sort_by(|a, b| crate::files::tree_order(a.path(), b.path()));
+        let mut files = Vec::with_capacity(order.len());
+        for file in &order {
             if let Some(summary) = file.unsupported_summary() {
                 // A file with no text keeps its place in a continuous scroll:
                 // it is held as a header and a sentence, not as a diff.
@@ -61,9 +65,8 @@ impl ComparisonPresentation {
             }
             files.push(parse_for_display(file.path(), file.patch())?);
         }
-        let shown = prepared
-            .files()
-            .iter()
+        let shown = order
+            .into_iter()
             .map(|file| ShownFile {
                 file: file.file().clone(),
                 path: file.path().to_owned(),
@@ -77,13 +80,14 @@ impl ComparisonPresentation {
         Ok(Self { files, shown })
     }
 
-    /// The diff documents, one for each file of the comparison and in its
-    /// order. A file with no text is a header-only document.
+    /// The diff documents, one for each file of the comparison, in tree order
+    /// (see [`crate::files::tree_order`]). A file with no text is a
+    /// header-only document.
     pub fn files(&self) -> Vec<DiffFile> {
         self.files.clone()
     }
 
-    /// The navigation rows, in comparison order.
+    /// The navigation rows, in the same order as [`Self::files`].
     pub(crate) fn shown(&self) -> Vec<ShownFile> {
         self.shown.clone()
     }

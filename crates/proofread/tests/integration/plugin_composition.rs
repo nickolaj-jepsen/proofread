@@ -26,10 +26,17 @@ const FINDING: &str = "COMPOSED: why is there a second reader?";
 /// (one line before, two after, one line gained).
 const VIEWER_SUMMARY: &str = "src/lib.rs: line statistics · 1 lines → 2 lines (+1 -0)";
 
-/// Open the pull request, choose the viewer's result for the first file, write
+/// Move to the library, which the file tree lists after the notes: the viewer's
+/// summary and the findings below are about it.
+fn on_the_library(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
+    press(cx, handle, "]");
+}
+
+/// Open the pull request, choose the viewer's result for the library, write
 /// one finding and select it for the handoff.
 fn compose(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     open_pull_request(cx, handle);
+    on_the_library(cx, handle);
     click(
         cx,
         handle,
@@ -42,7 +49,7 @@ fn compose(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     show_draft(cx, handle);
 }
 
-/// The viewer's result for the first file is on screen.
+/// The viewer's result for the library is on screen.
 fn assert_viewer_shows(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -310,6 +317,7 @@ fn disabling_the_forge_provider_closes_the_review_view_but_not_the_draft_or_the_
     // review back with its finding, and the other two packages work on it.
     load_in_sheet(cx, handle, GITHUB_ID);
     open_pull_request(cx, handle);
+    on_the_library(cx, handle);
     click(
         cx,
         handle,
@@ -342,6 +350,7 @@ fn a_viewer_that_throws_fails_alone(cx: &mut TestAppContext) {
     let (handle, _view) = open(cx, &environment);
     load_in_sheet(cx, handle, VIEWER_ID);
     open_pull_request(cx, handle);
+    on_the_library(cx, handle);
     write_line(cx, handle, FINDING);
     show_draft(cx, handle);
     let before = environment.review_files();
@@ -546,6 +555,7 @@ fn a_provider_that_only_opens_is_never_asked_for_the_rest_and_says_so_in_words(
     let (handle, view) = open(cx, &environment);
     connect_account(cx, &view, "github");
     open_pull_request(cx, handle);
+    on_the_library(cx, handle);
 
     settle_until(cx, handle, |window| {
         window

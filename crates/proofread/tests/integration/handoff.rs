@@ -446,9 +446,11 @@ fn the_second_finding_is_exported_and_the_first_is_submitted_and_neither_leaks_i
         view: _view,
     } = reviewer(cx, github, None);
 
-    // Two distinguishable findings, on two files.
-    write_line(cx, handle, FIRST);
+    // Two distinguishable findings, on two files: the first on the library, the
+    // second on the notes, which the file tree lists first.
     press(cx, handle, "]");
+    write_line(cx, handle, FIRST);
+    press(cx, handle, "[");
     write_line(cx, handle, SECOND);
 
     // In the panel, the first is ticked for GitHub only and the second for the
@@ -1260,10 +1262,13 @@ fn every_scope_a_rename_fences_markdown_and_non_ascii_text_keep_the_document_int
         gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(1400.)),
     );
     write_with(cx, handle, "whole change", COMPARISON_WORDS);
+    // The file tree lists the guide first, then the library, then the rename.
+    press(cx, handle, "]");
     write_line(cx, handle, "On the modified side.");
     write_on_original(cx, handle, 2, "On the original side.");
-    press(cx, handle, "]");
+    press(cx, handle, "[");
     write_line(cx, handle, "About the fences.\n\n```\nnot closed");
+    press(cx, handle, "]");
     press(cx, handle, "]");
     write_with(cx, handle, "shift-c", "About the rename.");
     show_draft(cx, handle);
@@ -1642,6 +1647,8 @@ fn a_newer_revision_is_mentioned_and_an_unmatched_line_is_handed_off_with_both_s
         environment: _environment,
         view: _view,
     } = reviewer(cx, github, None);
+    // The library is the second file, after the notes.
+    press(cx, handle, "]");
     write_line(cx, handle, FIRST);
     show_draft(cx, handle);
 

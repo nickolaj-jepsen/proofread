@@ -268,12 +268,7 @@ fn the_grouping_provider_supplies_ordered_groups_that_navigate_the_review(cx: &m
                 .iter()
                 .find(|commit| commit.comparison().id() == group.comparison.id())
                 .expect("the referenced comparison is part of the review");
-            let index = commit
-                .comparison()
-                .files()
-                .iter()
-                .position(|file| Some(file.id()) == group.file.as_ref())
-                .expect("the referenced file is part of the comparison");
+            let index = tree_position(commit.comparison(), |id| Some(id) == group.file.as_ref());
             let expected_file = format!(
                 "File {} of {}",
                 index + 1,
@@ -643,12 +638,7 @@ fn reordering_the_providers_groups_does_not_redirect_their_references(cx: &mut T
                 .iter()
                 .find(|commit| commit.comparison().id() == group.comparison.id())
                 .expect("the referenced comparison is part of the review");
-            let index = commit
-                .comparison()
-                .files()
-                .iter()
-                .position(|file| Some(file.id()) == group.file.as_ref())
-                .expect("the referenced file is part of the comparison");
+            let index = tree_position(commit.comparison(), |id| Some(id) == group.file.as_ref());
             let expected_file = format!(
                 "File {} of {}",
                 index + 1,
@@ -945,13 +935,20 @@ fn showing_another_comparison_clears_the_outlines_selection(cx: &mut TestAppCont
     .unwrap();
 }
 
+/// Where the file chosen by `is` stands among the comparison's files, which
+/// the detail lists in the order of a file tree, not the order the source gave.
+fn tree_position(comparison: &Comparison, is: impl Fn(&FileId) -> bool) -> usize {
+    let mut files: Vec<_> = comparison.files().iter().collect();
+    files.sort_by(|a, b| proofread_ui_reader::files::tree_order(a.path(), b.path()));
+    files
+        .iter()
+        .position(|file| is(file.id()))
+        .expect("the file is part of the comparison")
+}
+
 /// The file indicator the detail shows for one selected file.
 fn file_indicator(comparison: &Comparison, file: &FileId) -> String {
-    let index = comparison
-        .files()
-        .iter()
-        .position(|held| held.id() == file)
-        .expect("the file is part of the comparison");
+    let index = tree_position(comparison, |held| held == file);
     format!("File {} of {}", index + 1, comparison.files().len())
 }
 

@@ -3732,7 +3732,7 @@ fn positioned_fixture() -> (Fixture, Positioned) {
     let root = fixture.commit(
         "Open the workspace",
         &[
-            ("notes.txt", "alpha\nbeta\n"),
+            ("docs/notes.txt", "alpha\nbeta\n"),
             ("src/lib.rs", lines.as_str()),
         ],
     );
@@ -3748,7 +3748,7 @@ fn positioned_fixture() -> (Fixture, Positioned) {
     let head = fixture.commit(
         "Revise the note and the library",
         &[
-            ("notes.txt", "alpha\nBETA\n"),
+            ("docs/notes.txt", "alpha\nBETA\n"),
             ("src/lib.rs", revised.as_str()),
             ("src/new.rs", "pub fn added() {}\n"),
         ],
@@ -4574,7 +4574,7 @@ mod stacked {
                     && support::is_chosen(window, "proofread-diff-layout-unified"),
                 "a commit starts in one scroll, unified, as a review does"
             );
-            for path in ["notes.txt", "src/lib.rs", "src/new.rs"] {
+            for path in ["docs/notes.txt", "src/lib.rs", "src/new.rs"] {
                 assert!(header_shown(window, path), "{path} is in the one scroll");
             }
         })
@@ -4587,7 +4587,7 @@ mod stacked {
         settle_frames(cx, handle);
         cx.update_window(handle, |_, window, _| {
             assert!(support::is_chosen(window, "proofread-files-view-single"));
-            assert!(header_shown(window, "notes.txt"), "the selected file");
+            assert!(header_shown(window, "docs/notes.txt"), "the selected file");
             assert!(
                 !header_shown(window, "src/lib.rs") && !header_shown(window, "src/new.rs"),
                 "no other file is on screen"
@@ -4605,7 +4605,7 @@ mod stacked {
         cx.update_window(handle, |_, window, _| {
             assert_eq!(file_and_change(window).0.as_deref(), Some("File 2 of 3"));
             assert!(header_shown(window, "src/lib.rs"));
-            assert!(!header_shown(window, "notes.txt"));
+            assert!(!header_shown(window, "docs/notes.txt"));
         })
         .expect("the second file alone");
     }
@@ -4687,7 +4687,10 @@ mod stacked {
             .expect("choose the older commit");
             settle_frames(cx, handle);
             cx.update_window(handle, |_, window, _| {
-                assert!(header_shown(window, "notes.txt"), "its file is readable");
+                assert!(
+                    header_shown(window, "docs/notes.txt"),
+                    "its file is readable"
+                );
                 assert!(!header_shown(window, "src/new.rs"), "and only its files");
                 let body = window.find("diff-body").bounds();
                 assert!(
@@ -4916,7 +4919,7 @@ mod stacked {
         cx.simulate_window_resize(handle, gpui_kit::size(px(1366.), px(1400.)));
         settle_frames(cx, handle);
         cx.update_window(handle, |_, window, cx| {
-            for path in ["notes.txt", "src/lib.rs", "src/new.rs"] {
+            for path in ["docs/notes.txt", "src/lib.rs", "src/new.rs"] {
                 assert!(header_shown(window, path));
                 assert!(
                     window

@@ -170,6 +170,9 @@ fn history_fixture() -> (Fixture, History) {
         "[workspace]\nmembers = [\"crates/proofread\"]\n",
     );
     write(&fixture, "notes.txt", "alpha\n");
+    // Listed before the followed file, so the file the reviewer lands on in this
+    // commit is not the first.
+    write(&fixture, "docs/guide.md", "guide\n");
     write(&fixture, "src/old.rs", &view);
     let added = fixture.commit("Add the workspace");
 
@@ -350,14 +353,14 @@ fn following_the_displayed_file_lists_only_its_commits_and_names_its_rename(
     let (fixture, history) = history_fixture();
     let handle = opened_at(cx, &fixture, 4);
 
-    // The head commit changes three files; the followed one is the last of them.
+    // The head commit changes three files; the followed one is the second
+    // in the file tree's order.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
-        window.press("]", cx);
         assert_eq!(
             window.find("proofread-file-indicator").label(),
-            Some("File 3 of 3"),
+            Some("File 2 of 3"),
             "the detail region is showing the followed file"
         );
         assert_eq!(
@@ -435,10 +438,9 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
     let (fixture, history) = history_fixture();
     let handle = opened_at(cx, &fixture, 4);
 
-    // Read position: the third file of the head commit, at its second change.
+    // Read position: the second file of the head commit, at its second change.
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
-        window.press("]", cx);
         window.press("]", cx);
         window.press("n", cx);
     })
@@ -458,7 +460,7 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
             )
         })
         .expect("the reading position");
-    assert_eq!(file_before.as_deref(), Some("File 3 of 3"));
+    assert_eq!(file_before.as_deref(), Some("File 2 of 3"));
     assert_eq!(
         change_before.as_deref(),
         Some("Change 2 of 2"),
@@ -505,7 +507,7 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
         // names is selected there, not the first file of that comparison.
         assert_eq!(
             window.find("proofread-file-indicator").label(),
-            Some("File 3 of 3"),
+            Some("File 2 of 4"),
             "the followed file is what the reviewer lands on in the older commit"
         );
         assert!(
@@ -584,9 +586,8 @@ fn the_review_menu_keys_leave_a_followed_files_list_with_the_keyboard(cx: &mut T
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
-        window.press("]", cx);
     })
-    .expect("go to the third file");
+    .expect("go to the second file");
     cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-f", cx))
         .expect("follow the displayed file");
     settle_until(cx, handle, |window| {
@@ -634,7 +635,6 @@ fn the_keyboard_returns_to_the_review_as_well(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
         window.press("]", cx);
-        window.press("]", cx);
         window.press("ctrl-shift-f", cx);
     })
     .expect("follow the displayed file");
@@ -656,7 +656,7 @@ fn the_keyboard_returns_to_the_review_as_well(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
             window.find("proofread-file-indicator").label(),
-            Some("File 3 of 3"),
+            Some("File 2 of 3"),
             "the keyboard return restores the file too"
         );
     })
@@ -784,11 +784,10 @@ fn the_scope_stays_usable_at_the_minimum_window_and_zoom(cx: &mut TestAppContext
         // one first; file navigation itself must still work at this size.
         window.click("proofread-main-area", cx);
         window.press("]", cx);
-        window.press("]", cx);
         assert_eq!(
             window.find("proofread-file-indicator").label(),
-            Some("File 3 of 3"),
-            "file navigation still reaches the last file at the minimum window"
+            Some("File 2 of 3"),
+            "file navigation still reaches the followed file at the minimum window"
         );
         window.press("ctrl-shift-f", cx);
     })
@@ -840,7 +839,6 @@ fn a_file_whose_commits_left_the_reachable_history_states_no_matches(cx: &mut Te
     let handle = opened_at(cx, &fixture, 4);
     cx.update_window(handle, |_, window, cx| {
         window.click("proofread-main-area", cx);
-        window.press("]", cx);
         window.press("]", cx);
         window.press("ctrl-shift-f", cx);
     })

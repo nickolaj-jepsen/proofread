@@ -3445,6 +3445,9 @@ mod cards {
             window.try_find("proofread-finding/finding-2").is_some()
         });
         press(cx, handle, "r");
+        // The rename, which has no text, follows the file in the tree and is at
+        // the top now; go back to the collapsed header.
+        press(cx, handle, "[");
         settle_until(cx, handle, |window, _| {
             name_of(window, "proofread-file-findings/src/more.rs").is_some()
         });
