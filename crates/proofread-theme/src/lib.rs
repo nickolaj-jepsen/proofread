@@ -1,7 +1,7 @@
 //! Proofread's look: the layout of the E boards of the layout canvas
 //! (`mockups/proofread.css`, variant E) in the Flexoki palette
 //! (<https://stephango.com/flexoki>): warm ink and paper greys, one
-//! red-orange accent, Inter and JetBrains Mono, light and dark following the
+//! blue accent, Inter and JetBrains Mono, light and dark following the
 //! system. The dark theme takes its colours and syntax roles from the
 //! maintainer's Flexoki desktop theme; the light theme puts the same roles on
 //! Flexoki's paper, in its darker steps. A colour is nudged lighter (dark) or
@@ -18,11 +18,10 @@
 //! Kit's `syntect` feature is on); a test keeps each token readable on every
 //! line fill.
 //!
-//! The accent is Flexoki's red-orange. The red of removed lines and of danger
-//! is Flexoki's red, a step cooler, and the two are never used for each other's
-//! meaning: the accent marks the one default action, links and the keyboard's
-//! focus, and every state that uses red or green also carries a word or
-//! symbol.
+//! Each colour has one job. Green and red are the diff's (and success and
+//! danger); blue, the accent, marks the one default action, links and what is
+//! selected; purple marks the reviewer's own findings. The keyboard's focus is
+//! neutral, and every state that uses a colour also carries a word or symbol.
 
 use std::rc::Rc;
 
@@ -63,9 +62,9 @@ pub struct Look {
     /// A warning chip's fill and its text.
     pub warning_fill: Hsla,
     pub warning_text: Hsla,
-    /// The fill of a range's rows other than the selected one: a pale warm
-    /// cream (a deep warm brown in dark), set apart from hover's grey and from
-    /// the selection's tint by hue and by a lightness step in both themes.
+    /// The fill of a range's rows other than the selected one: a pale step of
+    /// the selection's blue (a deep one in dark), set apart from hover's grey
+    /// and from the selection by hue and lightness in both themes.
     pub range_fill: Hsla,
     /// The commit graph's lines, one colour per lane, repeating from the left.
     pub graph_lanes: [Hsla; GRAPH_LANE_COLOURS],
@@ -192,8 +191,8 @@ fn restore_selection_fill(cx: &mut App) {
 /// The border colour of an outline that is always reserved and shows only while
 /// `has_keyboard`: the focus role, or clear, so focusing never shifts content.
 ///
-/// The theme's `ring`, a neutral, and not the brick-red primary, which is kept
-/// for primary actions and danger: a red cursor reads as an error.
+/// The theme's `ring`, a neutral, and not the accent, which marks the default
+/// action and what is selected: focus is neither.
 pub fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla {
     if has_keyboard {
         theme.ring

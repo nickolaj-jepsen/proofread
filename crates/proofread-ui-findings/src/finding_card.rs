@@ -195,11 +195,15 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
         // A finding is tinted, as the boards draw it. In the diff it fills the
         // diff's frame around it (the Kit pads an annotation by three quarters
         // of a rem); pinned above the diff it carries its own rule.
+        // Its leading edge is in the findings' own colour, so a finding never
+        // reads as part of the code around it.
         .when(frame == Frame::InDiff, |this| {
             this.mx(gpui_kit::rems(-0.75))
                 .my(gpui_kit::rems(-0.75))
                 .px_3()
                 .py_2()
+                .border_l_4()
+                .border_color(proofread_theme::look(cx).finding)
                 .bg(proofread_theme::look(cx).note)
         })
         .when(frame == Frame::Pinned, |this| {
@@ -224,11 +228,12 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
                         .flex_1()
                         .min_w_0()
                         .font_medium()
+                        .text_color(proofread_theme::look(cx).finding)
                         .child(title(finding)),
                 )
                 .child(
                     Button::new(key("edit"))
-                        .xsmall()
+                        .small()
                         .outline()
                         .label("Edit")
                         .accessibility_label("Edit this finding")
@@ -244,7 +249,7 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
                 )
                 .child(
                     Button::new(key("more"))
-                        .xsmall()
+                        .small()
                         .ghost()
                         .icon(Icon::new(IconName::Ellipsis))
                         .accessibility_label("More about this finding")
@@ -318,7 +323,7 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
                 .children(stand.link.as_ref().map(|link| {
                     let address = link.clone();
                     Button::new(key("link"))
-                        .xsmall()
+                        .small()
                         .ghost()
                         .label(format!(
                             "View on {}",
@@ -332,7 +337,7 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
                     let (handler, id) = (handlers.place.clone(), id.clone());
                     this.child(
                         Button::new(key("place"))
-                            .xsmall()
+                            .small()
                             .outline()
                             .label("Place on selected line")
                             .accessibility_label(
@@ -345,7 +350,7 @@ pub fn render(finding: &Finding, frame: Frame, handlers: &CardHandlers, cx: &App
                     let (handler, id) = (handlers.keep.clone(), id.clone());
                     this.child(
                         Button::new(key("keep"))
-                            .xsmall()
+                            .small()
                             .outline()
                             .label("Keep as it is")
                             .accessibility_label(

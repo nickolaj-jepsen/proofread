@@ -20,6 +20,14 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
         "icons/git-branch.svg",
         include_bytes!("../assets/icons/git-branch.svg"),
     ),
+    (
+        "icons/message-circle.svg",
+        include_bytes!("../assets/icons/message-circle.svg"),
+    ),
+    (
+        "icons/message-square.svg",
+        include_bytes!("../assets/icons/message-square.svg"),
+    ),
     ("icons/tag.svg", include_bytes!("../assets/icons/tag.svg")),
 ];
 
@@ -51,10 +59,17 @@ mod tests {
     use super::*;
     use gpui_kit::assets::IconName;
 
-    /// Every icon a commit row draws loads, whether the Kit bundles it or not.
+    /// Every icon a commit row or a file row draws loads, whether the Kit
+    /// bundles it or not.
     #[test]
     fn the_icons_the_rows_draw_all_load() {
-        for icon in [IconName::GitBranch, IconName::Tag, IconName::Cloud] {
+        for icon in [
+            IconName::GitBranch,
+            IconName::Tag,
+            IconName::Cloud,
+            IconName::MessageSquare,
+            IconName::MessageCircle,
+        ] {
             let path = icon.path();
             let bytes = Assets.load(&path).ok().flatten();
             assert!(

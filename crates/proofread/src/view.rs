@@ -4619,7 +4619,7 @@ impl Proofread {
             // One frame as wide as a palette, filled edge to edge by the
             // picker, edged by the dialog's own hairline as every popover is:
             // it holds the keyboard while open, and its caret and highlighted
-            // row show where, so it needs no frame in the brick-red primary.
+            // row show where, so it needs no frame in the accent.
             .w(rem * 46.)
             .bg(cx.theme().popover)
             .p_0()

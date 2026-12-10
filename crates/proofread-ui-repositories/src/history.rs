@@ -1019,7 +1019,7 @@ pub fn commit_row(
         .pl(rems(4. / 12.))
         .pr(rems(10. / 12.))
         // Four states, each its own fill in both themes: hover is the faint
-        // grey, the selection a warm tint, and a range's other rows the same
+        // grey, the selection a blue tint, and a range's other rows the same
         // tint at about half strength, so the range's end, the commit on
         // screen, still reads as the active row.
         .text_color(theme.foreground)
