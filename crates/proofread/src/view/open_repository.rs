@@ -18,6 +18,9 @@ const FOLDER_CHOOSER_UNAVAILABLE: &str =
 /// The picker's row that asks the system for a folder.
 const BROWSE_ACTION: &str = "Browse for a folder…";
 
+/// How many visited repositories the window with nothing open lists.
+const EMPTY_STATE_VISITED: usize = 5;
+
 /// A repository being checked before it replaces what the window shows.
 pub(super) struct OpeningRepository {
     /// The folder being read.
@@ -111,6 +114,54 @@ impl Proofread {
             choice: PickerChoice::Browse,
         });
         rows
+    }
+
+    /// The repositories visited most recently, each opened with one click, for
+    /// the window with nothing open. `None` when none was visited.
+    pub(super) fn render_visited_repositories(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let visited: Vec<(String, PathBuf)> = self
+            .local
+            .read(cx)
+            .repositories()
+            .iter()
+            .take(EMPTY_STATE_VISITED)
+            .map(|entry| (entry.name().to_owned(), entry.path().to_path_buf()))
+            .collect();
+        if visited.is_empty() {
+            return None;
+        }
+        let rows = visited.into_iter().map(|(name, path)| {
+            let shown = path.display().to_string();
+            Button::new(gpui_kit::ElementId::Name(
+                format!("proofread-empty-visited/{shown}").into(),
+            ))
+            .ghost()
+            .small()
+            // As the buttons above: the panes keep their Tab order, and
+            // Ctrl+Shift+O reaches the same repositories from the keyboard.
+            .tab_stop(false)
+            .label(name.clone())
+            .accessibility_label(format!("Open {name} · {shown}"))
+            .tooltip(shown)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_repository_at(path.clone(), OpenOrigin::Chosen, window, cx);
+            }))
+        });
+        Some(
+            gpui_kit::base::v_flex()
+                .id("proofread-empty-visited")
+                .test_support()
+                .items_center()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Visited"),
+                )
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     /// The chevron that opens the repository picker.

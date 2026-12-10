@@ -70,6 +70,33 @@ fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     handle
 }
 
+/// Open the window as a restart does, after a run that visited `visited` and
+/// left nothing open. The state, plugins and data live in `state`.
+fn open_after_visiting(
+    cx: &mut TestAppContext,
+    state: &TempDir,
+    visited: &[&Path],
+) -> AnyWindowHandle {
+    use proofread_workspace_store::{SavedRepository, SavedWorkspace, WorkspaceStore};
+    let file = state.path().join("state/workspace.json");
+    let recents = visited
+        .iter()
+        .map(|path| {
+            let name = path.file_name().expect("a folder name").to_string_lossy();
+            SavedRepository::new(path.join(".git").display().to_string(), name, *path)
+        })
+        .collect();
+    WorkspaceStore::at(&file)
+        .save(&SavedWorkspace::new(recents, None, None))
+        .expect("write the workspace state");
+    cx.update(proofread::init);
+    let sources =
+        proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
+    let store = proofread::StateStore::at(file);
+    let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(store)));
+    handle
+}
+
 /// Run queued work until `done` holds, rendering a frame each time.
 fn settle_until(
     cx: &mut TestAppContext,
@@ -351,5 +378,43 @@ fn a_typed_folder_of_repositories_lists_them_under_the_path(cx: &mut TestAppCont
     .expect("choose the second repository");
     settle_until(cx, handle, |window| {
         titlebar_repository(window).as_deref() == Some("beta")
+    });
+}
+
+#[gpui_kit::test]
+fn with_nothing_open_the_window_lists_the_repositories_visited(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let names = ["one", "two", "three", "four", "five", "six"];
+    let visited: Vec<PathBuf> = names.iter().map(|name| folder.repository(name)).collect();
+    let state = TempDir::new().expect("a temporary state directory");
+    let paths: Vec<&Path> = visited.iter().map(PathBuf::as_path).collect();
+    let handle = open_after_visiting(cx, &state, &paths);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Five are listed, most recent first, each named with where it is.
+        let listed: Vec<String> = window
+            .within("proofread-empty-visited")
+            .find_all_by_role(Role::Button)
+            .iter()
+            .filter_map(|row| row.label().map(str::to_owned))
+            .collect();
+        let expected: Vec<String> = visited
+            .iter()
+            .zip(names)
+            .take(5)
+            .map(|(path, name)| format!("Open {name} · {}", path.display()))
+            .collect();
+        assert_eq!(listed, expected);
+        // The title bar reaches the same repositories beside "No repository".
+        assert_eq!(titlebar_context(window).as_deref(), Some("No repository"));
+        assert!(window.try_find("proofread-repository-switch").is_some());
+        window.click(
+            format!("proofread-empty-visited/{}", visited[1].display()),
+            cx,
+        );
+    })
+    .expect("choose a visited repository");
+    settle_until(cx, handle, |window| {
+        titlebar_repository(window).as_deref() == Some("two")
     });
 }

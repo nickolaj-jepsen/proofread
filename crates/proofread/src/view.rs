@@ -4245,6 +4245,7 @@ impl Proofread {
                                     this.browse_for_repository(window, cx);
                                 })),
                         )
+                        .children(self.render_visited_repositories(cx))
                         .child(
                             Button::new("proofread-empty-open-sample")
                                 .ghost()
