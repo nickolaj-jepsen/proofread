@@ -91,12 +91,30 @@ pub(crate) const MAX_TEXT_BYTES: usize = 768 * 1024;
 /// The longest provider identity this contract carries.
 const MAX_PROVIDER_ID: usize = 64;
 
+/// Whether `id` is the name of a Windows device, or starts with it and a dot
+/// (`con`, `prn`, `aux`, `nul`, `com1`-`com9`, `lpt1`-`lpt9`). Windows opens the
+/// device for such a file name whatever its extension (`con.token`), whatever
+/// its case.
+fn is_windows_device_name(id: &str) -> bool {
+    let stem = id
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+}
+
 /// Whether `id` can name a forge provider. The id also names the provider's
 /// account file, which keeps only these characters as they are, and only in
 /// lowercase: on a case-insensitive file system `GitHub` and `github` would
-/// otherwise share one account.
+/// otherwise share one account. Windows device names are refused too: the
+/// account file `con.token` would be the device, not a file.
 fn is_provider_id(id: &str) -> bool {
-    id.len() <= MAX_PROVIDER_ID
+    !is_windows_device_name(id)
+        && id.len() <= MAX_PROVIDER_ID
         && id
             .chars()
             .next()
@@ -560,7 +578,8 @@ impl ForgeState {
         if !is_provider_id(id) {
             return Err(format!(
                 "a forge provider id must be at most {MAX_PROVIDER_ID} lowercase letters, \
-                 digits, `.`, `-` or `_`, starting with a letter or digit; got {id:?}"
+                 digits, `.`, `-` or `_`, starting with a letter or digit, and not be a \
+                 Windows device name such as `con` or `com1`; got {id:?}"
             ));
         }
         let title = title.trim();
@@ -1596,14 +1615,34 @@ mod tests {
         let mut state = ForgeState::default();
         state.begin_load("dev.example.forge");
         for id in [
-            "git:hub", "git@hub", "octo/hub", "git#hub", "git+hub", "_github", "GitHub", "gitHub",
+            "git:hub",
+            "git@hub",
+            "octo/hub",
+            "git#hub",
+            "git+hub",
+            "_github",
+            "GitHub",
+            "gitHub",
             "9Hub",
+            "con",
+            "CON",
+            "nul",
+            "prn",
+            "aux",
+            "com1",
+            "com9",
+            "lpt1",
+            "lpt9",
+            "con.x",
+            "aux.token",
+            "Com1",
         ] {
             assert_eq!(
                 state.register_provider(id, "Forge", ProviderOptions::default()),
                 Err(format!(
                     "a forge provider id must be at most 64 lowercase letters, digits, `.`, \
-                     `-` or `_`, starting with a letter or digit; got {id:?}"
+                     `-` or `_`, starting with a letter or digit, and not be a Windows \
+                     device name such as `con` or `com1`; got {id:?}"
                 )),
             );
         }
@@ -1611,6 +1650,14 @@ mod tests {
             state
                 .register_provider(id, "Forge", ProviderOptions::default())
                 .expect("an id that names its own account file");
+        }
+        // A plugin declares at most two providers: each of these is its own plugin.
+        for id in ["console", "com10", "com0", "lpt", "x.con", "a-nul"] {
+            let mut state = ForgeState::default();
+            state.begin_load("dev.example.other");
+            state
+                .register_provider(id, "Forge", ProviderOptions::default())
+                .expect("an id that is not a device name");
         }
     }
 

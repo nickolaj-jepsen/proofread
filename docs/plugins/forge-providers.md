@@ -18,7 +18,7 @@ this.token = register_forge_provider("my-forge", "My forge", {
 new ForgeReviews("my-forge", this.token, this.provide);
 ```
 
-`register_forge_provider(id, title, options?)` returns the load token the element needs. `id` is the provider's identity (at most 64 lowercase letters, digits, `.`, `-` or `_`, starting with a letter or digit: it also names the provider's account, and two ids that differ only in case would share an account file on some systems, so an id with any other character, an uppercase letter included, is refused), `title` is what the reviewer reads (at most 64 printable characters). A plugin may declare at most two providers; a provider id another plugin already declared is refused. The options object accepts only these keys; any other is refused:
+`register_forge_provider(id, title, options?)` returns the load token the element needs. `id` is the provider's identity (at most 64 lowercase letters, digits, `.`, `-` or `_`, starting with a letter or digit: it also names the provider's account, and two ids that differ only in case would share an account file on some systems, so an id with any other character, an uppercase letter included, is refused; so is a Windows device name, `con`, `prn`, `aux`, `nul`, `com1` to `com9` or `lpt1` to `lpt9`, alone or followed by a `.`, because a file of that name is the device), `title` is what the reviewer reads (at most 64 printable characters). A plugin may declare at most two providers; a provider id another plugin already declared is refused. The options object accepts only these keys; any other is refused:
 
 | Option | Type | Meaning |
 | --- | --- | --- |

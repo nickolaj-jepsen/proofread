@@ -19,7 +19,8 @@
 //! # Where the token lives
 //!
 //! One file per provider under `<data home>/accounts/`, named after the
-//! provider id (`<id>.token`), which may hold only lowercase letters, digits, `.`, `-` and `_`
+//! provider id (`<id>.token`), which may hold only lowercase letters, digits, `.`, `-` and `_` and is not a Windows
+//! device name (`con`, `com1`, even as `con.x`)
 //! (characters a file name keeps as they are, whatever its case rules), so two providers never share a file. The file is two lines:
 //! the origin the token is bound to, then the token. A file from before the
 //! origin was recorded holds only the token; it is not sent anywhere, and the
@@ -102,11 +103,28 @@ pub fn token_origin(base: &str) -> Option<String> {
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
+/// Whether `name` is the name of a Windows device, or starts with it and a dot
+/// (`con`, `prn`, `aux`, `nul`, `com1`-`com9`, `lpt1`-`lpt9`). Windows opens the
+/// device for such a file name whatever its extension (`con.token`), whatever
+/// its case.
+fn is_windows_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+}
+
 /// Whether `provider` names its own account file: the name is kept exactly as
 /// it is, and only in lowercase, so two ids can never share a file, not even
-/// on a file system that ignores case.
+/// on a file system that ignores case. A Windows device name is no file name.
 fn names_a_file(provider: &str) -> bool {
-    provider.len() <= MAX_PROVIDER_LEN
+    !is_windows_device_name(provider)
+        && provider.len() <= MAX_PROVIDER_LEN
         && provider
             .chars()
             .next()
@@ -454,11 +472,26 @@ mod tests {
             "",
             "GitHub",
             "gitHub",
+            "con",
+            "CON",
+            "nul",
+            "prn",
+            "aux",
+            "com1",
+            "com9",
+            "lpt1",
+            "lpt9",
+            "con.x",
+            "aux.token",
+            "Com1",
         ] {
             assert!(store.connect(id, BASE, "ghp_example").is_err(), "{id}");
             assert!(!store.is_connected(id, BASE), "{id}");
         }
         assert!(!directory.exists(), "nothing was kept for them");
+        for id in ["console", "com10", "com0", "lpt", "x.con", "a-nul"] {
+            assert!(store.file(id).is_some(), "{id} names its own file");
+        }
     }
 
     #[test]
