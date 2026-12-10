@@ -50,6 +50,8 @@ use proofread_ui_reader::{
 pub use state::StateStore;
 pub use view::Proofread;
 
+use std::path::PathBuf;
+
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Application, Bounds, Entity, KeyBinding, Pixels,
@@ -534,12 +536,31 @@ pub fn open_with_state(
     state: Option<StateStore>,
     cx: &mut App,
 ) -> Opening {
-    open_window(sources, state, false, cx)
+    open_window(sources, state, false, None, cx)
+}
+
+/// Open the production window on the repository at `repository`, as
+/// `proofread <path>` does.
+///
+/// The folder is opened in place of the review the last run left on screen;
+/// the rest of `state` (drafts, recent repositories, widths) is read as
+/// [`open_with_state`] reads it. A folder that is not a repository opens the
+/// repository picker, which says why.
+pub fn open_with_repository(
+    sources: ExtensionSources,
+    state: Option<StateStore>,
+    repository: PathBuf,
+    cx: &mut App,
+) -> Opening {
+    open_window(sources, state, false, Some(repository), cx)
 }
 
 /// Launch Proofread: initialize the layers, open the window, and quit when the
 /// last window closes.
-pub fn launch(cx: &mut App) {
+///
+/// `repository` is the folder named on the command line, if any: it is opened
+/// in place of the review the last run left on screen.
+pub fn launch(repository: Option<PathBuf>, cx: &mut App) {
     init(cx);
 
     cx.on_window_closed(|cx, _| {
@@ -554,8 +575,8 @@ pub fn launch(cx: &mut App) {
     // directory, outside every repository.
     let sources = ExtensionSources::from_environment();
     let opening = match StateStore::from_environment() {
-        Some(store) => open_with_state(sources, Some(store), cx),
-        None => open_without_state_directory(sources, cx),
+        Some(store) => open_window(sources, Some(store), false, repository, cx),
+        None => open_window(sources, None, true, repository, cx),
     };
     cx.spawn(async move |_| {
         opening.await.expect("failed to open the Proofread window");
@@ -571,7 +592,7 @@ pub fn launch(cx: &mut App) {
 /// kept. [`launch`] uses it when [`StateStore::from_environment`] finds no
 /// location.
 pub fn open_without_state_directory(sources: ExtensionSources, cx: &mut App) -> Opening {
-    open_window(sources, None, true, cx)
+    open_window(sources, None, true, None, cx)
 }
 
 /// The one place the production window is opened. A window without a state
@@ -581,13 +602,15 @@ fn open_window(
     sources: ExtensionSources,
     state: Option<StateStore>,
     state_unavailable: bool,
+    repository: Option<PathBuf>,
     cx: &mut App,
 ) -> Opening {
     let options = window_options(cx);
     gpui_kit::open_window(options, cx, move |window, cx| {
         proofread_theme::follow_system(window, cx);
         cx.new(|cx| {
-            let mut view = Proofread::with_sources_and_state(sources, state, window, cx);
+            let mut view =
+                Proofread::with_sources_and_state(sources, state, repository, window, cx);
             if state_unavailable {
                 view.mark_state_unavailable(cx);
             }

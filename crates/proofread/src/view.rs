@@ -578,15 +578,18 @@ impl Proofread {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_sources_and_state(sources, None, window, cx)
+        Self::with_sources_and_state(sources, None, None, window, cx)
     }
 
     /// Create the root view with explicit extension sources and workspace state.
     ///
-    /// This is the composition seam [`crate::open_with_state`] uses.
+    /// This is the composition seam [`crate::open_with_state`] uses. With a
+    /// `start` repository, as named on the command line, that folder is opened
+    /// in place of the review the last run left on screen.
     pub(crate) fn with_sources_and_state(
         sources: ExtensionSources,
         state: Option<StateStore>,
+        start: Option<std::path::PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -824,7 +827,10 @@ impl Proofread {
         };
         // Applied before the first frame, so a saved width can never arrive late
         // and overwrite a layout the reviewer has already chosen here.
-        this.resume(state, cx);
+        this.resume(state, start.is_none(), cx);
+        if let Some(start) = start {
+            this.open_repository_at(start, open_repository::OpenOrigin::Chosen, window, cx);
+        }
         this
     }
 
@@ -840,8 +846,10 @@ impl Proofread {
     /// Visited repositories only seed the picker; the saved checkout is reopened
     /// through the ordinary `open` path, so its actual branch, worktree, and
     /// history are read again and any later choice by the reviewer supersedes it
-    /// exactly as it would supersede an interactive open.
-    fn resume(&mut self, state: Option<StateStore>, cx: &mut Context<Self>) {
+    /// exactly as it would supersede an interactive open. Without `reopen`,
+    /// the saved review and checkout are left closed: a repository named on
+    /// the command line takes their place.
+    fn resume(&mut self, state: Option<StateStore>, reopen: bool, cx: &mut Context<Self>) {
         let Some(store) = state else {
             return;
         };
@@ -887,6 +895,9 @@ impl Proofread {
                 cx,
             )
         });
+        if !reopen {
+            return;
+        }
         self.sidebar.review_open = saved.review().is_some();
         if let Some(review) = saved.review().cloned() {
             self.begin_resume(

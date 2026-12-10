@@ -22,6 +22,9 @@ pub enum Entry {
     /// `proofread::open_without_state_directory`: a host that names no state
     /// directory.
     NoStateDirectory(ExtensionSources),
+    /// `proofread::open_with_repository`: these sources and this state, with
+    /// this repository named on the command line.
+    Repository(ExtensionSources, Option<StateStore>, std::path::PathBuf),
 }
 
 /// Open the production window through `entry`, as the application does, and
@@ -33,6 +36,9 @@ pub fn open_app(cx: &mut TestAppContext, entry: Entry) -> (AnyWindowHandle, Enti
         Entry::Sources(sources) => proofread::open_with(sources, cx),
         Entry::State(sources, state) => proofread::open_with_state(sources, state, cx),
         Entry::NoStateDirectory(sources) => proofread::open_without_state_directory(sources, cx),
+        Entry::Repository(sources, state, repository) => {
+            proofread::open_with_repository(sources, state, repository, cx)
+        }
     });
     cx.run_until_parked();
     let mut opening = std::pin::pin!(opening);

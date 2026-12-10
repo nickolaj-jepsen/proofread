@@ -71,29 +71,40 @@ fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
 }
 
 /// Open the window as a restart does, after a run that visited `visited` and
-/// left nothing open. The state, plugins and data live in `state`.
-fn open_after_visiting(
+/// left `active` open (or nothing), with `start` named on the command line.
+/// The state, plugins and data live in `state`.
+fn restart(
     cx: &mut TestAppContext,
     state: &TempDir,
     visited: &[&Path],
+    active: Option<&Path>,
+    start: Option<&Path>,
 ) -> AnyWindowHandle {
-    use proofread_workspace_store::{SavedRepository, SavedWorkspace, WorkspaceStore};
+    use proofread_workspace_store::{
+        SavedRepository, SavedWorkspace, SavedWorktree, WorkspaceStore,
+    };
+    let identity = |path: &Path| path.join(".git").display().to_string();
     let file = state.path().join("state/workspace.json");
     let recents = visited
         .iter()
         .map(|path| {
             let name = path.file_name().expect("a folder name").to_string_lossy();
-            SavedRepository::new(path.join(".git").display().to_string(), name, *path)
+            SavedRepository::new(identity(path), name, *path)
         })
         .collect();
+    let active = active.map(|path| SavedWorktree::new(identity(path), path));
     WorkspaceStore::at(&file)
-        .save(&SavedWorkspace::new(recents, None, None))
+        .save(&SavedWorkspace::new(recents, active, None))
         .expect("write the workspace state");
     cx.update(proofread::init);
     let sources =
         proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
-    let store = proofread::StateStore::at(file);
-    let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(store)));
+    let store = Some(proofread::StateStore::at(file));
+    let entry = match start {
+        Some(start) => support::Entry::Repository(sources, store, start.to_path_buf()),
+        None => support::Entry::State(sources, store),
+    };
+    let (handle, _view) = support::open_app(cx, entry);
     handle
 }
 
@@ -388,7 +399,7 @@ fn with_nothing_open_the_window_lists_the_repositories_visited(cx: &mut TestAppC
     let visited: Vec<PathBuf> = names.iter().map(|name| folder.repository(name)).collect();
     let state = TempDir::new().expect("a temporary state directory");
     let paths: Vec<&Path> = visited.iter().map(PathBuf::as_path).collect();
-    let handle = open_after_visiting(cx, &state, &paths);
+    let handle = restart(cx, &state, &paths, None, None);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         // Five are listed, most recent first, each named with where it is.
@@ -417,4 +428,58 @@ fn with_nothing_open_the_window_lists_the_repositories_visited(cx: &mut TestAppC
     settle_until(cx, handle, |window| {
         titlebar_repository(window).as_deref() == Some("two")
     });
+}
+
+#[gpui_kit::test]
+fn a_repository_named_on_the_command_line_opens_in_place_of_the_last_one(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let alpha = folder.repository("alpha");
+    let beta = folder.repository("beta");
+    let state = TempDir::new().expect("a temporary state directory");
+    let handle = restart(cx, &state, &[&alpha], Some(&alpha), Some(&beta));
+    settle_until(cx, handle, |window| {
+        titlebar_repository(window).as_deref() == Some("beta")
+    });
+    // The last run's repository was never opened in its place, and the one
+    // named is visited like any other.
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-shift-o", cx);
+        window.render_frame(cx);
+        for repository in [&alpha, &beta] {
+            let row = format!("proofread-repository/{}", repository.display());
+            assert!(
+                window.try_find(row).is_some(),
+                "{} is listed",
+                repository.display()
+            );
+        }
+    })
+    .expect("open the repository picker");
+}
+
+#[gpui_kit::test]
+fn a_folder_named_on_the_command_line_that_is_not_a_repository_says_why(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let alpha = folder.repository("alpha");
+    let notes = folder.plain("notes");
+    let state = TempDir::new().expect("a temporary state directory");
+    let handle = restart(cx, &state, &[&alpha], Some(&alpha), Some(&notes));
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-repository-problem").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        let label = window
+            .find("proofread-repository-problem")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            label.contains(&notes.display().to_string()),
+            "the picker names the folder: {label}"
+        );
+        // Nothing is open behind the picker: not the last run's repository.
+        assert_eq!(titlebar_context(window).as_deref(), Some("No repository"));
+        assert!(titlebar_repository(window).is_none());
+    })
+    .expect("render the Proofread window");
 }
