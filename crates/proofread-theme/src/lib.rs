@@ -1,7 +1,12 @@
-//! Proofread's look, taken from the E boards of the layout canvas
-//! (`mockups/proofread.css`, variant E): compact, neutral greys with a faint
-//! green cast, one teal accent, Inter and JetBrains Mono, light and dark
-//! following the system.
+//! Proofread's look: the layout of the E boards of the layout canvas
+//! (`mockups/proofread.css`, variant E) in the Flexoki palette
+//! (<https://stephango.com/flexoki>): warm ink and paper greys, one
+//! red-orange accent, Inter and JetBrains Mono, light and dark following the
+//! system. The dark theme takes its colours and syntax roles from the
+//! maintainer's Flexoki desktop theme; the light theme puts the same roles on
+//! Flexoki's paper, in its darker steps. A colour is nudged lighter (dark) or
+//! darker (light) within its hue only where it would miss the contrast the
+//! tests below hold it to.
 //!
 //! The colours live in `theme.json`, two themes in the Kit's own theme-file
 //! format, so no screen sets a colour of its own: every surface, border, text
@@ -13,10 +18,11 @@
 //! Kit's `syntect` feature is on); a test keeps each token readable on every
 //! line fill.
 //!
-//! The accent is the boards' teal. The green of Reviewed and of added lines
-//! (`success`) is a true green, and the two are never used for each other's
+//! The accent is Flexoki's red-orange. The red of removed lines and of danger
+//! is Flexoki's red, a step cooler, and the two are never used for each other's
 //! meaning: the accent marks the one default action, links and the keyboard's
-//! focus, and every state that uses green also carries a word or symbol.
+//! focus, and every state that uses red or green also carries a word or
+//! symbol.
 
 use std::rc::Rc;
 
@@ -180,7 +186,7 @@ fn restore_selection_fill(cx: &mut App) {
 /// The accent and not the theme's `ring`: the Kit draws a control's ring at half
 /// opacity, so `ring` is kept near black (near white in dark) to stay at 3:1
 /// there, and a region drawn whole in it reads as a heavy frame. The accent at
-/// full strength keeps 3:1 on every surface and is the boards' teal.
+/// full strength keeps 3:1 on the surfaces a focused region sits on.
 pub fn focus_outline(has_keyboard: bool, theme: &Theme) -> gpui_kit::Hsla {
     if has_keyboard {
         theme.primary
