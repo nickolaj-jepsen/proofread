@@ -5,7 +5,9 @@
 
 mod support;
 
-use proofread_git::{RefKind, read_history_at, read_navigation};
+use std::collections::BTreeSet;
+
+use proofread_git::{HistoryScope, RefKind, read_history_at, read_navigation};
 use support::{Change, Fixture};
 
 /// A repository with three commits on `main`.
@@ -188,7 +190,7 @@ fn inspecting_a_ref_reads_only_that_ref_and_changes_nothing() {
     let catalog = read_navigation(fixture.path()).expect("a readable catalog");
     let page = read_history_at(
         fixture.path(),
-        Some("refs/remotes/origin/topic"),
+        HistoryScope::Ref("refs/remotes/origin/topic"),
         None,
         proofread_git::HISTORY_PAGE_SIZE,
     )
@@ -202,8 +204,13 @@ fn inspecting_a_ref_reads_only_that_ref_and_changes_nothing() {
         "only commits reachable from the inspected ref are read"
     );
 
-    let problem = read_history_at(fixture.path(), Some("refs/heads/absent"), None, 10)
-        .expect_err("a ref that is not on disk is an error, not an empty page");
+    let problem = read_history_at(
+        fixture.path(),
+        HistoryScope::Ref("refs/heads/absent"),
+        None,
+        10,
+    )
+    .expect_err("a ref that is not on disk is an error, not an empty page");
     assert!(
         problem.message().contains("refs/heads/absent"),
         "the failure names the ref: {}",
@@ -653,5 +660,72 @@ fn branch_activity_lists_the_other_local_branches_newest_first_with_how_far_ahea
     assert_eq!(
         catalog.branch_activity()[0].committed_seconds(),
         head.time().seconds() + 600
+    );
+}
+
+#[test]
+fn hiding_a_branch_drops_only_the_commits_no_visible_tip_reaches() {
+    let fixture = linear();
+    let base = fixture.head_oid().expect("main's tip");
+    fixture
+        .repository()
+        .branch(
+            "topic",
+            &fixture.repository().find_commit(base).unwrap(),
+            false,
+        )
+        .expect("a second branch");
+    fixture.commit_on(
+        "refs/heads/topic",
+        "Only on topic",
+        &[Change::Text("topic.txt", "topic\n")],
+    );
+    fixture.commit_on(
+        "refs/heads/main",
+        "Only on main",
+        &[Change::Text("main.txt", "main\n")],
+    );
+    let subjects = |hidden: &[&str]| -> Vec<String> {
+        let hidden: BTreeSet<String> = hidden.iter().map(|name| (*name).to_owned()).collect();
+        let mut subjects: Vec<String> = read_history_at(
+            fixture.path(),
+            HistoryScope::Visible { hidden: &hidden },
+            None,
+            proofread_git::HISTORY_PAGE_SIZE,
+        )
+        .expect("the visible history")
+        .entries()
+        .iter()
+        .map(|entry| entry.subject().to_owned())
+        .collect();
+        subjects.sort();
+        subjects
+    };
+    let shared = [
+        "Explain the sample",
+        "Open the workspace",
+        "Split the workspace",
+    ];
+    let with = |own: &str| {
+        let mut expected: Vec<String> =
+            shared.iter().map(|subject| (*subject).to_owned()).collect();
+        expected.push(own.to_owned());
+        expected.sort();
+        expected
+    };
+
+    assert_eq!(
+        subjects(&["refs/heads/topic"]),
+        with("Only on main"),
+        "hiding topic drops its own commit and keeps the commits main shares with it"
+    );
+    assert_eq!(
+        subjects(&["refs/heads/main"]),
+        with("Only on topic"),
+        "the shared commits stay when the other branch is hidden"
+    );
+    assert!(
+        subjects(&["refs/heads/main", "refs/heads/topic"]).is_empty(),
+        "with every tip hidden there is nothing to walk"
     );
 }

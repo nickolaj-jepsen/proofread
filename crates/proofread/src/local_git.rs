@@ -29,6 +29,7 @@
 //! request generation that cancels reads, and only the operation's own
 //! completion clears it.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,8 +37,8 @@ use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use proofread_comparison::{BranchComparison, PinnedRevision};
 use proofread_git::{
     BranchRequest, CheckoutOutcome, CheckoutRequest, CommitDescription, CommitReview,
-    ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, NavigationCatalog, RefKind, RefTip,
-    RepositoryId, RepositoryOpen, RepositorySummary,
+    ComparisonBase, HISTORY_PAGE_SIZE, HeadState, HistoryEntry, HistoryScope, NavigationCatalog,
+    RefKind, RefTip, RepositoryId, RepositoryOpen, RepositorySummary,
 };
 use proofread_repository_session::{
     CheckoutChoice, CheckoutOperation, Close, HandedOff, KnownRepository, Reopened,
@@ -589,7 +590,13 @@ impl LocalGit {
         self.history_task = Some(cx.spawn(async move |this, cx| {
             let page = cx
                 .background_spawn(async move {
-                    host.read_history_at(&path, requested.as_deref(), None, HISTORY_PAGE_SIZE)
+                    read_page(
+                        &path,
+                        requested.as_deref(),
+                        &BTreeSet::new(),
+                        None,
+                        HISTORY_PAGE_SIZE,
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -845,14 +852,13 @@ impl LocalGit {
                     // A checkout whose `HEAD` cannot be read has nothing to list;
                     // the caller reports why instead of inventing rows.
                     let page = match &opened {
-                        RepositoryOpen::Ready(_) | RepositoryOpen::Unborn(_) => {
-                            Some(proofread_git::read_history_at(
-                                &path,
-                                scope.as_deref(),
-                                None,
-                                HISTORY_PAGE_SIZE,
-                            ))
-                        }
+                        RepositoryOpen::Ready(_) | RepositoryOpen::Unborn(_) => Some(read_page(
+                            &path,
+                            scope.as_deref(),
+                            &BTreeSet::new(),
+                            None,
+                            HISTORY_PAGE_SIZE,
+                        )),
                         _ => None,
                     };
                     (opened, page)
@@ -1530,7 +1536,13 @@ impl LocalGit {
         self.history_task = Some(cx.spawn(async move |this, cx| {
             let page = cx
                 .background_spawn(async move {
-                    host.read_history_at(&path, target.as_deref(), after.as_deref(), limit)
+                    read_page(
+                        &path,
+                        target.as_deref(),
+                        &BTreeSet::new(),
+                        after.as_deref(),
+                        limit,
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| this.finish_history(generation, page, cx))
@@ -1808,6 +1820,22 @@ impl LocalGit {
 }
 
 impl EventEmitter<LocalGitEvent> for LocalGit {}
+
+/// Read one page of the inspected ref's history, or of the graph the tips that
+/// are not hidden reach.
+fn read_page(
+    path: &Path,
+    target: Option<&str>,
+    hidden: &BTreeSet<String>,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<proofread_git::HistoryPage, proofread_git::Problem> {
+    let scope = match target {
+        Some(name) => HistoryScope::Ref(name),
+        None => HistoryScope::Visible { hidden },
+    };
+    proofread_git::read_history_at(path, scope, after, limit)
+}
 
 /// The lane model for a history's first page: the default history holds its
 /// leftmost lane for the commit the checkout stands on, so that line runs down

@@ -14,8 +14,10 @@
 //! parents — instead of whatever is reachable from the checked-out branch
 //! alone. Nothing is fetched, and no ref is read into existence: a
 //! remote-tracking ref that is not in the local ref store simply does not
-//! appear.
+//! appear. Refs the reviewer hid are left out of the starting tips, so the
+//! commits only they reach drop out and every shared commit stays.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use proofread_comparison::ComparisonId;
@@ -402,15 +404,40 @@ pub fn read_history(
     after: Option<&str>,
     limit: usize,
 ) -> Result<HistoryPage, Problem> {
-    read_history_at(path, None, after, limit)
+    read_history_at(
+        path,
+        HistoryScope::Visible {
+            hidden: &BTreeSet::new(),
+        },
+        after,
+        limit,
+    )
 }
 
-/// Read one page of a history chosen by an explicit target.
+/// Which commits a history read walks.
+#[derive(Clone, Copy, Debug)]
+pub enum HistoryScope<'a> {
+    /// One ref's own commits, by its full name (`refs/heads/main`): an explicit
+    /// inspection, never every other tip on disk.
+    Ref(&'a str),
+    /// The workspace's graph: every tip on disk except the refs the reviewer
+    /// hid, by full name. A commit that a visible tip also reaches stays; only
+    /// what hidden refs alone reach drops out. `HEAD` is hidden only by name
+    /// when it is detached.
+    Visible {
+        /// Full ref names the reviewer hid. Names that no longer exist are
+        /// ignored.
+        hidden: &'a BTreeSet<String>,
+    },
+}
+
+/// Read one page of the history `scope` names.
 ///
-/// `target` is a full ref name (`refs/heads/main`, `refs/remotes/origin/topic`)
-/// or `None` for the workspace's default history. Naming a ref inspects that
-/// ref's own commits — it never checks the ref out, creates a branch, fetches,
-/// or moves `HEAD`; only the walk's starting tip changes.
+/// Inspecting a ref ([`HistoryScope::Ref`]) reads that ref's own commits — it
+/// never checks the ref out, creates a branch, fetches, or moves `HEAD`; only
+/// the walk's starting tips change. The visible graph
+/// ([`HistoryScope::Visible`]) walks from the tips that are not hidden, so a
+/// hidden ref never removes a commit another tip still reaches.
 ///
 /// `after` is the last commit of the previous page: the walk resumes below it,
 /// so paging never repeats or skips a row while the history is unchanged. A
@@ -418,7 +445,7 @@ pub fn read_history(
 /// rather than silently restarting at the first page.
 pub fn read_history_at(
     path: impl AsRef<Path>,
-    target: Option<&str>,
+    scope: HistoryScope<'_>,
     after: Option<&str>,
     limit: usize,
 ) -> Result<HistoryPage, Problem> {
@@ -432,10 +459,10 @@ pub fn read_history_at(
     // never lands inside one commit's own chain out of order.
     walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
         .map_err(|error| Problem::new(format!("The history could not be sorted: {error}")))?;
-    match target {
+    match scope {
         // An explicitly inspected ref is a scope of its own: exactly that ref's
         // commits, never every other tip on disk.
-        Some(name) => {
+        HistoryScope::Ref(name) => {
             walk.push_ref(name)
                 .map_err(|error| Problem::new(format!("`{name}` could not be read: {error}")))?;
         }
@@ -451,9 +478,11 @@ pub fn read_history_at(
         // a repository with no tip at all has nothing to read. A `HEAD` that
         // exists but cannot be read or resolved is still a failure, reported as
         // one by `head_state`.
-        None => {
+        HistoryScope::Visible { hidden } => {
             let mut pushed: Vec<git2::Oid> = Vec::new();
-            for tip in &ref_tips {
+            // A hidden ref is only not walked *from*: its commits stay when
+            // another tip reaches them, which `Revwalk::hide` would not keep.
+            for tip in ref_tips.iter().filter(|tip| !hidden.contains(tip.name())) {
                 let oid = git2::Oid::from_str(tip.oid()).map_err(|error| {
                     Problem::new(format!("{} names no commit: {error}", tip.name()))
                 })?;
@@ -463,7 +492,8 @@ pub fn read_history_at(
             }
             if pushed.is_empty() {
                 // No reference names a commit: an unborn checkout with nothing
-                // else in it. That is an empty history, not a failure.
+                // else in it, or every tip hidden. That is an empty history, not
+                // a failure.
                 return Ok(HistoryPage {
                     entries: Vec::new(),
                     has_more: false,
