@@ -22,8 +22,15 @@ use proofread_atomic_file::{read_bounded, replace_atomically};
 use proofread_comparison::BranchComparisonMode;
 use serde::{Deserialize, Serialize};
 
-/// The document version this build writes.
-const STATE_VERSION: u32 = 2;
+/// The newest document version this build reads.
+///
+/// Version 3 is the same document with a host on the repositories that are on
+/// another machine. A document that names none is written as version 2, so a
+/// workspace that never left this machine is the file earlier builds wrote.
+const STATE_VERSION: u32 = 3;
+
+/// The version a document with no repository on another host is written as.
+const LOCAL_STATE_VERSION: u32 = 2;
 
 /// The oldest document version this build still reads. Version 1 is the same
 /// document without a review.
@@ -242,6 +249,11 @@ impl SavedWorkspace {
         self.active.as_ref().map(|active| active.worktree())
     }
 
+    /// The host the active checkout is on, when it is not this machine.
+    pub fn active_host(&self) -> Option<&str> {
+        self.active.as_ref().and_then(SavedWorktree::host)
+    }
+
     /// The repository identity the active checkout belonged to.
     pub fn active_repository(&self) -> Option<&str> {
         self.active.as_ref().map(SavedWorktree::repository)
@@ -260,6 +272,7 @@ pub struct SavedRepository {
     repository: String,
     name: String,
     worktree: PathBuf,
+    host: Option<String>,
 }
 
 impl SavedRepository {
@@ -272,7 +285,21 @@ impl SavedRepository {
             repository: repository.into(),
             name: name.into(),
             worktree: absolute_checkout(worktree.into()),
+            host: None,
         }
+    }
+
+    /// The same repository as it is on the host `alias`: the checkout is a path
+    /// there, never one to open on this machine.
+    #[must_use]
+    pub fn on_host(mut self, alias: impl Into<String>) -> Self {
+        self.host = Some(alias.into());
+        self
+    }
+
+    /// The host the checkout is on, when it is not this machine.
+    pub fn host(&self) -> Option<&str> {
+        self.host.as_deref()
     }
 
     /// The canonical shared-repository identity.
@@ -296,6 +323,7 @@ impl SavedRepository {
 pub struct SavedWorktree {
     repository: String,
     worktree: PathBuf,
+    host: Option<String>,
 }
 
 impl SavedWorktree {
@@ -303,7 +331,20 @@ impl SavedWorktree {
         Self {
             repository: repository.into(),
             worktree: absolute_checkout(worktree.into()),
+            host: None,
         }
+    }
+
+    /// The same checkout as it is on the host `alias`.
+    #[must_use]
+    pub fn on_host(mut self, alias: impl Into<String>) -> Self {
+        self.host = Some(alias.into());
+        self
+    }
+
+    /// The host the checkout is on, when it is not this machine.
+    pub fn host(&self) -> Option<&str> {
+        self.host.as_deref()
     }
 
     /// The canonical shared-repository identity the checkout belongs to.
@@ -619,6 +660,8 @@ struct RepositoryField {
     repository: String,
     name: String,
     worktree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -626,6 +669,8 @@ struct RepositoryField {
 struct WorktreeField {
     repository: String,
     worktree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -648,8 +693,14 @@ struct LayoutField {
 
 impl Document {
     fn from_saved(saved: &SavedWorkspace) -> Self {
+        let remote = saved.recents.iter().any(|entry| entry.host.is_some())
+            || saved.active.as_ref().is_some_and(|active| active.host.is_some());
         Self {
-            version: STATE_VERSION,
+            version: if remote {
+                STATE_VERSION
+            } else {
+                LOCAL_STATE_VERSION
+            },
             recent_repositories: saved
                 .recents
                 .iter()
@@ -657,11 +708,13 @@ impl Document {
                     repository: entry.repository.clone(),
                     name: entry.name.clone(),
                     worktree: entry.worktree.to_string_lossy().into_owned(),
+                    host: entry.host.clone(),
                 })
                 .collect(),
             active: saved.active.as_ref().map(|active| WorktreeField {
                 repository: active.repository.clone(),
                 worktree: active.worktree.to_string_lossy().into_owned(),
+                host: active.host.clone(),
             }),
             layout: (saved.history_width_rem.is_some()
                 || saved.sidebar_width_rem.is_some()
@@ -686,17 +739,35 @@ impl Document {
             .recent_repositories
             .into_iter()
             .filter(|entry| {
-                bounded(&entry.repository) && bounded(&entry.name) && usable_path(&entry.worktree)
+                bounded(&entry.repository)
+                    && bounded(&entry.name)
+                    && usable_path(&entry.worktree)
+                    && entry.host.as_deref().is_none_or(bounded)
             })
             .map(|entry| {
-                SavedRepository::new(entry.repository, entry.name, PathBuf::from(entry.worktree))
+                let saved =
+                    SavedRepository::new(entry.repository, entry.name, PathBuf::from(entry.worktree));
+                match entry.host {
+                    Some(host) => saved.on_host(host),
+                    None => saved,
+                }
             })
             .take(MAX_RECENT_REPOSITORIES)
             .collect();
         let active = self
             .active
-            .filter(|entry| bounded(&entry.repository) && usable_path(&entry.worktree))
-            .map(|entry| SavedWorktree::new(entry.repository, PathBuf::from(entry.worktree)));
+            .filter(|entry| {
+                bounded(&entry.repository)
+                    && usable_path(&entry.worktree)
+                    && entry.host.as_deref().is_none_or(bounded)
+            })
+            .map(|entry| {
+                let saved = SavedWorktree::new(entry.repository, PathBuf::from(entry.worktree));
+                match entry.host {
+                    Some(host) => saved.on_host(host),
+                    None => saved,
+                }
+            });
         let (history_width_rem, sidebar_width_rem, sidebar_collapsed, single_file, split) = self
             .layout
             .map_or((None, None, false, false, false), |layout| {
@@ -921,7 +992,7 @@ mod tests {
         assert_eq!(WorkspaceStore::at(&path).load(), SavedWorkspace::default());
         std::fs::write(
             &path,
-            "{\"version\":3,\"layout\":{\"history_width_rem\":22}}",
+            "{\"version\":4,\"layout\":{\"history_width_rem\":22}}",
         )
         .expect("a newer file");
         assert_eq!(WorkspaceStore::at(&path).load(), SavedWorkspace::default());
@@ -1210,5 +1281,33 @@ mod tests {
         };
         let kept = SavedReview::new(branch_review().subject, place).expect("the review fits");
         assert_eq!(kept.place(), &SavedPlace::default());
+    }
+
+    /// A repository on another host is saved with its host, as version 3; a
+    /// workspace that never left this machine is still the version 2 file.
+    #[test]
+    fn a_repository_on_another_host_is_saved_with_its_host_as_version_three() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let store = WorkspaceStore::at(directory.path().join("workspace.json"));
+        let remote = SavedWorkspace::new(
+            vec![
+                SavedRepository::new("ssh://dev/srv/app/.git", "app", "/srv/app").on_host("dev"),
+                SavedRepository::new("/work/project/.git", "project", "/work/project"),
+            ],
+            Some(SavedWorktree::new("ssh://dev/srv/app/.git", "/srv/app").on_host("dev")),
+            None,
+        );
+        store.save(&remote).expect("save");
+        let text = std::fs::read_to_string(store.path()).expect("the file");
+        assert!(text.contains("\"version\": 3"), "{text}");
+        let loaded = store.load();
+        assert_eq!(loaded, remote);
+        assert_eq!(loaded.active_host(), Some("dev"));
+        assert_eq!(loaded.recents()[1].host(), None, "the local entry has none");
+
+        store.save(&saved()).expect("save");
+        let text = std::fs::read_to_string(store.path()).expect("the file");
+        assert!(text.contains("\"version\": 2"), "{text}");
+        assert!(!text.contains("host"), "a local document is unchanged: {text}");
     }
 }

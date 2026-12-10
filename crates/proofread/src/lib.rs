@@ -562,6 +562,18 @@ pub fn open_with_repository(
     open_window(sources, state, false, Some(repository), ssh_connector(), cx)
 }
 
+/// Open the production window as [`open_with_state`] does, reaching other
+/// hosts through `connector`: a restart brings back a review on another host
+/// through it.
+pub fn open_with_connector(
+    sources: ExtensionSources,
+    state: Option<StateStore>,
+    connector: Arc<dyn Connector>,
+    cx: &mut App,
+) -> Opening {
+    open_window(sources, state, false, None, connector, cx)
+}
+
 /// Open the production window on the repository at `location`, reaching other
 /// hosts through `connector`, as `proofread ssh://<host>/<path>` does through
 /// the system's `ssh`.

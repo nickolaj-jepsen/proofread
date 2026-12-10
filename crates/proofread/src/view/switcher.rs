@@ -213,17 +213,23 @@ impl Proofread {
     /// Called wherever that may have moved: the reader's place, a finding, a
     /// mark. Nothing is written when nothing changed.
     pub(super) fn keep_review_record(&mut self, cx: &mut Context<Self>) {
-        if self.review.resume.is_some()
-            || self.shown_scope(cx).is_none()
-            || self.unsaved_remote_review(cx)
-        {
+        if self.review.resume.is_some() || self.shown_scope(cx).is_none() {
             return;
         }
         let Some(saved) = self.current_saved_review(cx) else {
             return;
         };
-        let worktree = self.local.read(cx).summary().map(|summary| {
-            std::path::absolute(summary.path()).unwrap_or_else(|_| summary.path().to_path_buf())
+        let local = self.local.read(cx);
+        // A path on another host is kept as it is: it is not a path here, and
+        // making it absolute here would mean the working directory of this
+        // machine.
+        let host = local.host().alias().map(|alias| alias.as_str().to_owned());
+        let worktree = local.summary().map(|summary| {
+            if host.is_some() {
+                summary.path().to_path_buf()
+            } else {
+                std::path::absolute(summary.path()).unwrap_or_else(|_| summary.path().to_path_buf())
+            }
         });
         let work = self
             .review
@@ -257,6 +263,7 @@ impl Proofread {
         let mut known = KnownReview {
             review: saved,
             worktree,
+            host,
             touched: 0,
             work,
             unsent,
@@ -315,7 +322,8 @@ impl Proofread {
         cx: &mut Context<Self>,
     ) {
         if known.unopenable.is_some()
-            || matches!(known.review.subject(), SavedSubject::Branch(_)) && known.worktree.is_none()
+            || matches!(known.review.subject(), SavedSubject::Branch(_))
+                && known_location(&known).is_none()
         {
             return;
         }
@@ -342,11 +350,13 @@ impl Proofread {
             detail.clear(cx)
         });
         self.observed_repository = None;
-        self.begin_resume(known.review.clone(), known.worktree.clone(), cx);
+        let location = known_location(&known);
+        self.begin_resume(known.review.clone(), location.clone(), cx);
         // A restart reopens this review from now on, not the one that was left.
         self.persist_workspace(cx);
-        if let Some(worktree) = known.worktree {
-            self.local.update(cx, |local, cx| local.open(worktree, cx));
+        if let Some(location) = location {
+            self.local
+                .update(cx, |local, cx| local.open_location(location, cx));
         }
         self.history_focus.focus(window, cx);
         cx.notify();
@@ -696,4 +706,17 @@ impl Proofread {
             cx,
         ))
     }
+}
+
+/// Where a known review's checkout is: on this machine, or on the host its
+/// record names. A record whose host and repository disagree has none, so its
+/// path is never opened on the wrong machine.
+fn known_location(known: &KnownReview) -> Option<RepositoryLocation> {
+    let worktree = known.worktree.as_deref()?;
+    let repository = match known.review.subject() {
+        SavedSubject::Branch(branch) => branch.repository.as_str(),
+        // A pull request's checkout is a local one, found by its address.
+        SavedSubject::PullRequest(_) => "",
+    };
+    RepositoryLocation::saved(repository, known.host.as_deref(), worktree)
 }

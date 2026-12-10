@@ -79,7 +79,9 @@ impl Proofread {
     /// to the system's folder dialog.
     pub(super) fn repository_rows(&self, cx: &App) -> Vec<PickerRow> {
         let local = self.local.read(cx);
-        let current = local.summary().map(|summary| summary.path().to_path_buf());
+        let current = local
+            .summary()
+            .map(|summary| (summary.path().to_path_buf(), local.host().alias().cloned()));
         let nearby = self
             .picker
             .as_ref()
@@ -96,14 +98,19 @@ impl Proofread {
         };
         // Headings say which list is which only when there are two.
         let visited = (!rows.is_empty()).then_some("Visited");
-        rows.extend(local.repositories().iter().map(|entry| PickerRow {
-            id: format!("proofread-repository/{}", entry.path().display()),
-            label: entry.name().to_owned(),
-            selected: current.as_deref() == Some(entry.path()),
-            hint: None,
-            group: visited,
-            badge: None,
-            choice: PickerChoice::Repository(entry.path().to_path_buf()),
+        rows.extend(local.repositories().iter().filter_map(|entry| {
+            let location = known_location(entry)?;
+            Some(PickerRow {
+                id: format!("proofread-repository/{}", location.display()),
+                label: entry.name().to_owned(),
+                selected: current.as_ref().is_some_and(|(path, alias)| {
+                    path == entry.path() && alias.as_ref().map(|a| a.as_str()) == entry.host()
+                }),
+                hint: None,
+                group: visited,
+                badge: None,
+                choice: PickerChoice::Repository(location),
+            })
         }));
         // A dialog the system just failed to show is not offered again.
         let chooser_failed = self
@@ -127,19 +134,19 @@ impl Proofread {
     /// The repositories visited most recently, each opened with one click, for
     /// the window with nothing open. `None` when none was visited.
     pub(super) fn render_visited_repositories(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let visited: Vec<(String, PathBuf)> = self
+        let visited: Vec<(String, RepositoryLocation)> = self
             .local
             .read(cx)
             .repositories()
             .iter()
+            .filter_map(|entry| Some((entry.name().to_owned(), known_location(entry)?)))
             .take(EMPTY_STATE_VISITED)
-            .map(|entry| (entry.name().to_owned(), entry.path().to_path_buf()))
             .collect();
         if visited.is_empty() {
             return None;
         }
-        let rows = visited.into_iter().map(|(name, path)| {
-            let shown = path.display().to_string();
+        let rows = visited.into_iter().map(|(name, location)| {
+            let shown = location.display();
             Button::new(gpui_kit::ElementId::Name(
                 format!("proofread-empty-visited/{shown}").into(),
             ))
@@ -152,7 +159,7 @@ impl Proofread {
             .accessibility_label(format!("Open {name} · {shown}"))
             .tooltip(shown)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_repository_at(path.clone(), OpenOrigin::Chosen, window, cx);
+                this.open_location_at(location.clone(), OpenOrigin::Chosen, window, cx);
             }))
         });
         Some(
@@ -416,4 +423,12 @@ mod tests {
         assert_eq!(expand_home("~ada/repo").to_str(), Some("~ada/repo"));
         assert_eq!(expand_home("a/~/b").to_str(), Some("a/~/b"));
     }
+}
+
+/// Where a visited repository is, on this machine or the host it was visited
+/// on. An entry whose identity and host disagree is not offered.
+fn known_location(
+    entry: &proofread_repository_session::KnownRepository,
+) -> Option<RepositoryLocation> {
+    RepositoryLocation::saved(entry.repository(), entry.host(), entry.path())
 }

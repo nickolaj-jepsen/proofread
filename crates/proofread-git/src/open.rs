@@ -173,7 +173,42 @@ pub enum RepositoryOpen {
     },
 }
 
+impl RepositorySummary {
+    /// This summary as the repository on `host` is known here: its identity
+    /// carries the host, so it never equals a local repository's. The path stays
+    /// the one on that host.
+    fn on_host(self, host: &str) -> Self {
+        Self {
+            id: self.id.on_host(host),
+            ..self
+        }
+    }
+}
+
 impl RepositoryOpen {
+    /// What a helper on `host` reported, named as this machine knows it.
+    ///
+    /// The client makes the identity itself and does not take the peer's word
+    /// for it: the peer's Git directory is prefixed with the host, and one that
+    /// is not an absolute path (one meant to look like another host, or like
+    /// nothing) is not a repository.
+    #[must_use]
+    pub fn on_host(self, host: &str) -> Self {
+        match self {
+            Self::Ready(summary) | Self::Unborn(summary)
+                if !summary.id.as_str().starts_with('/') =>
+            {
+                Self::Unusable {
+                    path: summary.path,
+                    problem: format!("{host} reported a repository that has no usable identity"),
+                }
+            }
+            Self::Ready(summary) => Self::Ready(summary.on_host(host)),
+            Self::Unborn(summary) => Self::Unborn(summary.on_host(host)),
+            unusable @ Self::Unusable { .. } => unusable,
+        }
+    }
+
     /// The summary, for a repository that opened either way.
     pub fn summary(&self) -> Option<&RepositorySummary> {
         match self {

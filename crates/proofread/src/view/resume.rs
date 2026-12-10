@@ -16,7 +16,6 @@
 //! draft and never changes or deletes it.
 
 use proofread_comparison::short_revision;
-use std::path::PathBuf;
 
 use proofread_extensions::ForgeFailureKind;
 use proofread_review::{ReviewId, ReviewKey, ReviewSourceId};
@@ -35,8 +34,8 @@ use proofread_workspace_store::{
 /// A review being brought back, and where that stands.
 pub(super) struct Resume {
     review: SavedReview,
-    /// The checkout a local review is read in.
-    worktree: Option<PathBuf>,
+    /// The checkout a local review is read in, on this machine or another host.
+    worktree: Option<RepositoryLocation>,
     phase: Phase,
 }
 
@@ -68,7 +67,7 @@ impl Proofread {
     pub(super) fn begin_resume(
         &mut self,
         review: SavedReview,
-        worktree: Option<PathBuf>,
+        worktree: Option<RepositoryLocation>,
         cx: &mut Context<Self>,
     ) {
         if matches!(review.subject(), SavedSubject::Branch(_)) && worktree.is_none() {
@@ -249,13 +248,6 @@ impl Proofread {
             .unwrap_or_default()
     }
 
-    /// Whether the review on screen is a branch review of a repository on
-    /// another host. It is not saved or recorded yet: it has no identity of its
-    /// own, and its bare path would reopen as a local repository.
-    pub(super) fn unsaved_remote_review(&self, cx: &App) -> bool {
-        self.review.branch.is_some() && self.local.read(cx).host().is_remote()
-    }
-
     /// Write the review on screen when it is not what the file already says.
     ///
     /// Called wherever the review, its mode, the file or the change may have
@@ -264,7 +256,6 @@ impl Proofread {
     pub(super) fn note_review(&mut self, cx: &mut Context<Self>) {
         let current = self.current_saved_review(cx);
         self.follow_review_with_sidebar(current.is_some(), cx);
-        let current = current.filter(|_| !self.unsaved_remote_review(cx));
         if current == self.review.committed_review {
             return;
         }
@@ -539,7 +530,8 @@ impl Proofread {
         match resume.review.subject().clone() {
             SavedSubject::Branch(_) => {
                 if let Some(worktree) = resume.worktree.clone() {
-                    self.local.update(cx, |local, cx| local.open(worktree, cx));
+                    self.local
+                        .update(cx, |local, cx| local.open_location(worktree, cx));
                 }
             }
             SavedSubject::PullRequest(_) => {
@@ -567,7 +559,7 @@ impl Proofread {
                 let place = resume
                     .worktree
                     .as_ref()
-                    .map(|path| format!(" in {}", path.display()))
+                    .map(|location| format!(" in {}", location.display()))
                     .unwrap_or_default();
                 format!(
                     "{}..{} ({} → {}, {}){place}",

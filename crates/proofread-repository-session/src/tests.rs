@@ -545,3 +545,16 @@ fn visited_repositories_are_remembered_most_recent_first_and_bounded() {
     }
     assert_eq!(session.repositories().len(), MAX_KNOWN_REPOSITORIES);
 }
+
+/// One path on two machines is two checkouts: neither replaces the other.
+#[test]
+fn a_checkout_on_another_host_is_not_the_local_one_at_the_same_path() {
+    let mut session = RepositorySession::<String, ()>::new();
+    session.remember_repository(KnownRepository::new("/srv/app/.git", "app", "/srv/app"));
+    session.remember_repository(
+        KnownRepository::new("ssh://dev/srv/app/.git", "app", "/srv/app").on_host("dev"),
+    );
+    session.seed_repositories([KnownRepository::new("/srv/app/.git", "app", "/srv/app")]);
+    let hosts: Vec<_> = session.repositories().iter().map(|r| r.host()).collect();
+    assert_eq!(hosts, [Some("dev"), None]);
+}

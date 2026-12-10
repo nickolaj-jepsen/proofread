@@ -1923,3 +1923,40 @@ fn a_folder_with_no_repository_near_it_offers_nothing() {
         "a path that names no folder has no neighbours"
     );
 }
+
+#[test]
+fn a_repository_on_another_host_is_named_by_the_host_and_never_equals_a_local_one() {
+    let fixture = linear();
+    let local = open(fixture.path());
+    let remote = open(fixture.path()).on_host("dev");
+    let (Some(local), Some(remote)) = (local.summary(), remote.summary()) else {
+        panic!("both open");
+    };
+    assert_eq!(
+        remote.id().as_str(),
+        format!("ssh://dev{}", local.id().as_str()),
+        "the host, then the shared Git directory there"
+    );
+    assert_ne!(remote.id(), local.id());
+    assert_eq!(remote.id().host(), Some("dev"));
+    assert_eq!(local.id().host(), None);
+    assert_eq!(remote.path(), local.path(), "the path stays the one there");
+}
+
+#[test]
+fn an_identity_that_is_not_an_absolute_path_is_not_taken_from_a_peer() {
+    let fixture = linear();
+    let RepositoryOpen::Ready(summary) = open(fixture.path()) else {
+        panic!("a repository");
+    };
+    // What a hostile peer would send: an identity that already names a host.
+    let mut json = serde_json::to_value(&summary).expect("a summary");
+    json["id"] = serde_json::json!("ssh://other/work/.git");
+    let hostile: proofread_git::RepositorySummary =
+        serde_json::from_value(json).expect("it decodes");
+    let opened = RepositoryOpen::Ready(hostile).on_host("dev");
+    assert!(
+        matches!(opened, RepositoryOpen::Unusable { .. }),
+        "refused: {opened:?}"
+    );
+}

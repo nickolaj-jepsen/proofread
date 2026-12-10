@@ -159,6 +159,27 @@ impl RepositoryId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The same repository as another host names it: `ssh://<host>` followed by
+    /// the shared Git directory there. A local identity is that directory's
+    /// absolute path alone, so the two can never be equal.
+    pub(crate) fn on_host(&self, host: &str) -> Self {
+        Self(format!("ssh://{host}{}", self.0))
+    }
+
+    /// The host this identity names, for a repository on another host.
+    ///
+    /// A local identity is an absolute path and names none.
+    pub fn host(&self) -> Option<&str> {
+        Self::host_named(&self.0)
+    }
+
+    /// The host a saved identity names, when it is one on another host.
+    pub fn host_named(identity: &str) -> Option<&str> {
+        let rest = identity.strip_prefix("ssh://")?;
+        let end = rest.find('/')?;
+        (end > 0).then(|| &rest[..end])
+    }
 }
 
 impl std::fmt::Display for RepositoryId {

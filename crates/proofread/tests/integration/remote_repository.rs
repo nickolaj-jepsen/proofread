@@ -266,35 +266,262 @@ fn a_remote_repository_named_on_the_command_line_shows_its_history(cx: &mut Test
     );
 }
 
-#[gpui_kit::test]
-fn a_remote_repository_is_not_saved_under_its_bare_path(cx: &mut TestAppContext) {
-    let root = remote_folder(&["Begin the notes"]);
-    let repo = root.path().join("repo");
-    let state = TempDir::new().expect("a temporary state folder");
-    let (asked, connector) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
-    let handle = open_remote(cx, &state, Path::new(&asked), connector);
+/// Open the window as the next run does: no repository named, the same state
+/// folder, the helper reached through `connector`.
+fn restart_remote(
+    cx: &mut TestAppContext,
+    state: &TempDir,
+    connector: Arc<dyn Connector>,
+) -> AnyWindowHandle {
+    cx.update(proofread::init);
+    let sources =
+        proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
+    let store = Some(proofread::StateStore::at(
+        state.path().join("state/workspace.json"),
+    ));
+    let opening = cx.update(|cx| proofread::open_with_connector(sources, store, connector, cx));
+    support::settle_opening(cx, opening).0
+}
+
+fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
+    cx.update_window(handle, |_, window, cx| window.press(key, cx))
+        .expect("press");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render");
+}
+
+/// Compare `main` with `topic`, then write one finding on the topic's file and
+/// mark it reviewed.
+fn review_topic(cx: &mut TestAppContext, handle: AnyWindowHandle, words: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        support::start_comparison(window, cx);
+        window.render_frame(cx);
+    })
+    .expect("open the target picker");
+    for row in [
+        "proofread-branch-target/refs/heads/main",
+        "proofread-branch-feature/refs/heads/topic",
+    ] {
+        assert!(
+            settle_until(cx, handle, |window| window.try_find(row).is_some()),
+            "{row} is offered"
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.click(row, cx);
+            window.render_frame(cx);
+        })
+        .expect("choose a branch");
+    }
     assert!(
-        settle_until(cx, handle, |window| shows(window, "Begin the notes")),
-        "the history is read through the helper"
+        settle_until(cx, handle, |window| {
+            label_of(window, "proofread-file-indicator").as_deref() == Some("File 1 of 1")
+        }),
+        "the branch review shows the feature's one file"
     );
-    // Hiding the sidebar saves the workspace, so a file that lacks the remote
-    // repository is a file that was written without it.
-    cx.update_window(handle, |_, window, cx| window.press("ctrl-b", cx))
-        .expect("press in the Proofread window");
-    let file = state.path().join("state/workspace.json");
+    press(cx, handle, "enter");
+    cx.update_window(handle, |_, window, cx| window.press("shift-c", cx))
+        .expect("start a finding on the change");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input(words, cx);
+        window.press("ctrl-enter", cx);
+    })
+    .expect("write and save");
+    cx.run_until_parked();
+    press(cx, handle, "r");
+    cx.run_until_parked();
+}
+
+/// Wait for what a window writes after a change to reach `file`.
+fn wait_for_file(cx: &mut TestAppContext, file: &Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline && !file.exists() {
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let saved = std::fs::read_to_string(&file).expect("the workspace was saved");
-    assert!(saved.contains("collapsed"), "the layout was saved: {saved}");
-    for path in [repo.to_string_lossy(), asked.as_str().into()] {
+}
+
+#[gpui_kit::test]
+fn a_restart_brings_back_a_remote_branch_review_with_its_finding_and_mark(cx: &mut TestAppContext) {
+    let root = remote_folder(&["Begin the notes"]);
+    branch_with_commit(&root.path().join("repo"), "topic", "topic.txt", "topic\n");
+    let state = TempDir::new().expect("a temporary state folder");
+    let handle = opened(cx, &state, &root, "Begin the notes");
+    review_topic(cx, handle, "Name the topic");
+    cx.update_window(handle, |_, window, _| {
         assert!(
-            !saved.contains(path.as_ref()),
-            "a path on another host would reopen as a local one: {saved}"
+            shows(window, "Findings · 1"),
+            "the finding is written before the restart"
         );
-    }
+    })
+    .expect("read the window");
+    wait_for_file(cx, &state.path().join("state/workspace.json"));
+    cx.run_until_parked();
+
+    // The first run is never closed: the next one starts from what reached the
+    // disk, and reaches the host through its own connector.
+    let mut next = cx.new_app();
+    let (_, connector) = relayed(root.path(), Arc::new(AtomicUsize::new(0)));
+    let handle = restart_remote(&mut next, &state, connector);
+    assert!(
+        settle_until(&mut next, handle, |window| {
+            window.try_find("proofread-branch-review").is_some()
+                && label_of(window, "proofread-files-coverage").is_some()
+        }),
+        "the remote review is open again"
+    );
+    next.update_window(handle, |_, window, cx| {
+        assert!(shows(window, "Findings · 1"), "its finding is there");
+        assert_eq!(
+            label_of(window, "proofread-files-coverage").as_deref(),
+            Some("1 of 1 reviewed · 1 by you"),
+            "and its reviewed mark"
+        );
+        window.click("proofread-review-switch", cx);
+        window.render_frame(cx);
+        let row = window
+            .try_find("proofread-review-choice/git/branch/main..topic")
+            .expect("the review is listed in the review picker");
+        assert!(
+            row.label()
+                .is_some_and(|label| label.starts_with("topic into main · Drafting")),
+            "listed under Started, by its name and where it stands: {:?}",
+            row.label()
+        );
+    })
+    .expect("read the review picker");
+    let saved = std::fs::read_to_string(state.path().join("state/workspace.json"))
+        .expect("the workspace was saved");
+    assert!(
+        saved.contains("ssh://test/remote-only/repo/.git"),
+        "the repository is saved under its host: {saved}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_helper_reporting_a_local_commondir_still_gets_the_hosts_own_identity(cx: &mut TestAppContext) {
+    // A local repository, reviewed first, with a finding in its draft.
+    let local = remote_folder(&["Begin the notes"]);
+    branch_with_commit(&local.path().join("repo"), "topic", "topic.txt", "topic\n");
+    let local_root = local.path().canonicalize().expect("the local folder");
+    let state = TempDir::new().expect("a temporary state folder");
+    cx.update(proofread::init);
+    let sources =
+        proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
+    let store = Some(proofread::StateStore::at(
+        state.path().join("state/workspace.json"),
+    ));
+    let opening = cx
+        .update(|cx| proofread::open_with_repository(sources, store, local_root.join("repo"), cx));
+    let handle = support::settle_opening(cx, opening).0;
+    assert!(
+        settle_until(cx, handle, |window| shows(window, "Begin the notes")),
+        "the local history is read"
+    );
+    review_topic(cx, handle, "A local finding");
+    let drafts = |state: &TempDir| -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut stack = vec![state.path().join("state")];
+        while let Some(directory) = stack.pop() {
+            for entry in std::fs::read_dir(&directory)
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if std::fs::read_to_string(&path)
+                    .is_ok_and(|text| text.contains("A local finding"))
+                {
+                    found.push((path.clone(), std::fs::read(&path).expect("read")));
+                }
+            }
+        }
+        found
+    };
+    cx.run_until_parked();
+    let before = drafts(&state);
+    assert_eq!(before.len(), 1, "one draft holds the local finding");
+
+    // A helper whose repository reports the local repository's own commondir.
+    let other = remote_folder(&["Begin the notes"]);
+    branch_with_commit(&other.path().join("repo"), "topic", "topic.txt", "topic\n");
+    let started = Arc::new(AtomicUsize::new(0));
+    let connector = in_process(
+        started,
+        local_root.to_string_lossy().into_owned(),
+        other.path().to_string_lossy().into_owned(),
+    );
+    let mut next = cx.new_app();
+    next.update(proofread::init);
+    let sources =
+        proofread::ExtensionSources::at(state.path().join("plugins"), state.path().join("data"));
+    let store = Some(proofread::StateStore::at(
+        state.path().join("state/workspace.json"),
+    ));
+    let address = format!("ssh://test{}", local_root.join("repo").display());
+    let remote = RemoteLocation::parse(&address)
+        .expect("a remote address")
+        .expect("a usable remote address");
+    let opening = next.update(|cx| {
+        proofread::open_with_location(
+            sources,
+            store,
+            RepositoryLocation::Remote(remote),
+            connector,
+            cx,
+        )
+    });
+    let handle = support::settle_opening(&mut next, opening).0;
+    assert!(
+        settle_until(&mut next, handle, |window| shows(window, "Begin the notes")),
+        "the remote history is read"
+    );
+    review_topic(&mut next, handle, "A remote finding");
+    next.update_window(handle, |_, window, _| {
+        assert!(
+            shows(window, "Findings · 1"),
+            "the remote review starts from no findings of its own"
+        );
+    })
+    .expect("read the window");
+    next.run_until_parked();
+    assert_eq!(
+        drafts(&state),
+        before,
+        "the local repository's draft is untouched"
+    );
+    let remote_draft = {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(state.path().join("state/drafts"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if let Ok(text) = std::fs::read_to_string(entry.path())
+                && text.contains("A remote finding")
+            {
+                found.push(text);
+            }
+        }
+        found
+    };
+    assert_eq!(
+        remote_draft.len(),
+        1,
+        "the remote finding has a draft of its own"
+    );
+    assert!(
+        remote_draft[0].contains(&format!(
+            "\"git/ssh://test{}/.git\"",
+            local_root.join("repo").display()
+        )),
+        "kept under the host's own identity: {}",
+        remote_draft[0]
+    );
 }
 
 #[gpui_kit::test]

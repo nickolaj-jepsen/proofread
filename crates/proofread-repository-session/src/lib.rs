@@ -50,6 +50,7 @@ pub struct KnownRepository {
     repository: String,
     path: PathBuf,
     name: String,
+    host: Option<String>,
 }
 
 impl KnownRepository {
@@ -63,7 +64,21 @@ impl KnownRepository {
             repository: repository.into(),
             name: name.into(),
             path: path.into(),
+            host: None,
         }
+    }
+
+    /// The same repository as it is on the host `alias`: its path is a path
+    /// there, never one to open on this machine.
+    #[must_use]
+    pub fn on_host(mut self, alias: impl Into<String>) -> Self {
+        self.host = Some(alias.into());
+        self
+    }
+
+    /// The host the checkout is on, when it is not this machine.
+    pub fn host(&self) -> Option<&str> {
+        self.host.as_deref()
     }
 
     /// The canonical shared-repository identity, which outlives a checkout.
@@ -803,7 +818,7 @@ impl<R: Clone + PartialEq, S: Clone> RepositorySession<R, S> {
             if self
                 .repositories
                 .iter()
-                .any(|known| known.path == entry.path)
+                .any(|known| known.path == entry.path && known.host == entry.host)
             {
                 continue;
             }
@@ -814,7 +829,8 @@ impl<R: Clone + PartialEq, S: Clone> RepositorySession<R, S> {
 
     /// Record the repository a user can return to, most recent first.
     pub fn remember_repository(&mut self, entry: KnownRepository) {
-        self.repositories.retain(|known| known.path != entry.path);
+        self.repositories
+            .retain(|known| known.path != entry.path || known.host != entry.host);
         self.repositories.insert(0, entry);
         self.repositories.truncate(MAX_KNOWN_REPOSITORIES);
     }

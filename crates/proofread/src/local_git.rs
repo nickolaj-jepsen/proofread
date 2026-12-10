@@ -384,6 +384,7 @@ impl LocalGit {
     ///
     /// Any previous repository, its history, and its prepared comparison are
     /// replaced: an answer about another repository may not stay live.
+    #[cfg(test)]
     pub(crate) fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.open_location(RepositoryLocation::Local(path), cx);
     }
@@ -1323,14 +1324,8 @@ impl LocalGit {
         self.load_catalog(cx);
     }
 
-    /// Record the repository a user can return to.
-    ///
-    /// A repository on another host is not recorded: its path alone would
-    /// reopen as a local one, and it has no identity of its own yet.
+    /// Record the repository a user can return to, on whichever host it is.
     fn remember_repository(&mut self) {
-        if self.host.is_remote() {
-            return;
-        }
         let Some(summary) = self.summary() else {
             return;
         };
@@ -1339,6 +1334,10 @@ impl LocalGit {
             summary.repository_name(),
             summary.path().to_path_buf(),
         );
+        let entry = match self.host.alias() {
+            Some(alias) => entry.on_host(alias.as_str()),
+            None => entry,
+        };
         self.session.remember_repository(entry);
     }
 

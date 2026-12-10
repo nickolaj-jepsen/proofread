@@ -40,6 +40,31 @@ impl RepositoryLocation {
         }
     }
 
+    /// The alias of the host the repository is on, when it is not this machine.
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            Self::Local(_) => None,
+            Self::Remote(remote) => Some(remote.alias().as_str()),
+        }
+    }
+
+    /// Where a saved checkout is: `path` on `host`, or on this machine without
+    /// one. `repository` is the identity saved beside it, which must name the
+    /// same host: a path is only ever opened on the machine its identity says,
+    /// so a document that disagrees with itself, or a remote identity with no
+    /// host, opens nothing.
+    pub(crate) fn saved(repository: &str, host: Option<&str>, path: &Path) -> Option<Self> {
+        let named = proofread_git::RepositoryId::host_named(repository);
+        match host {
+            None if named.is_none() => Some(Self::Local(path.to_path_buf())),
+            Some(host) if named == Some(host) => {
+                let alias = Alias::new(host).ok()?;
+                Some(Self::Remote(RemoteLocation::new(alias, path).ok()?))
+            }
+            _ => None,
+        }
+    }
+
     /// How the location is written: the path, or `ssh://<alias><path>`.
     pub fn display(&self) -> String {
         match self {
@@ -89,7 +114,7 @@ impl RepositoryHost {
     pub(crate) fn open(&self, path: &Path) -> RepositoryOpen {
         match self {
             Self::Local => proofread_git::open(path),
-            Self::Remote { hosts, alias } => hosts.open(alias, path),
+            Self::Remote { hosts, alias } => hosts.open(alias, path).on_host(alias.as_str()),
         }
     }
 

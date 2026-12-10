@@ -53,6 +53,9 @@ pub struct KnownReview {
     pub review: SavedReview,
     /// The checkout it was read in. A pull request read without a clone has none.
     pub worktree: Option<PathBuf>,
+    /// The host the checkout is on, when it is not this machine: then
+    /// `worktree` is a path there, and is never opened here.
+    pub host: Option<String>,
     /// When the review last changed, in seconds since the Unix epoch.
     pub touched: i64,
     /// Whether it has a finding or a mark: what makes it a review in progress.
@@ -128,6 +131,7 @@ impl ReviewIndex {
                 .worktree
                 .as_ref()
                 .and_then(|path| path.to_str().map(str::to_owned)),
+            host: known.host.clone(),
             touched: known.touched,
             work: known.work,
             unsent: known.unsent,
@@ -271,6 +275,19 @@ fn derive(source: &str, review: &str, found: Found) -> Option<KnownReview> {
         Some((repository, target, feature))
     });
     let (subject, worktree, unopenable) = match branch {
+        // A repository on another host is opened again from its record, which
+        // names the host; a path found in its draft is a path there, and is
+        // never looked for on this machine.
+        Some((repository, target, feature)) if repository.starts_with("ssh://") => (
+            SavedSubject::Branch(SavedBranch {
+                repository: repository.to_owned(),
+                target: SavedRevision::new(target, base),
+                feature: SavedRevision::new(feature, head),
+                mode: BranchComparisonMode::MergeBase,
+            }),
+            None,
+            Some("the host it was read on is not recorded".to_owned()),
+        ),
         Some((repository, target, feature)) => {
             // The repository is the shared git directory, and a checkout is
             // the directory that holds it.
@@ -327,6 +344,7 @@ fn derive(source: &str, review: &str, found: Found) -> Option<KnownReview> {
     Some(KnownReview {
         review: SavedReview::new(subject, SavedPlace::default())?,
         worktree,
+        host: None,
         touched: found.touched,
         work: true,
         unsent: 0,
@@ -357,6 +375,7 @@ fn read(path: &std::path::Path) -> Option<KnownReview> {
             .worktree
             .map(PathBuf::from)
             .filter(|path| path.is_absolute()),
+        host: document.host.filter(|host| !host.is_empty() && host.len() <= 255),
         touched: document.touched,
         work: document.work,
         unsent: document.unsent,
@@ -374,6 +393,11 @@ struct Document {
     review: ReviewField,
     #[serde(default)]
     worktree: Option<String>,
+    /// Present only for a checkout on another host. A record without it is the
+    /// record earlier builds wrote, byte for byte; a build that does not know
+    /// the field skips the record rather than open a remote path as a local one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
     touched: i64,
     #[serde(default)]
     work: bool,
@@ -419,6 +443,7 @@ mod tests {
         KnownReview {
             review: branch(feature),
             worktree: Some(PathBuf::from("/work/project")),
+            host: None,
             touched,
             work: true,
             unsent: 1,
@@ -547,6 +572,7 @@ mod tests {
             )
             .expect("a review"),
             worktree: None,
+            host: None,
             touched: 1_765_000_100,
             work: false,
             unsent: 0,
@@ -638,5 +664,50 @@ mod tests {
         expected.unopenable =
             Some("its checkout, /work/project, is not on this device any more".to_owned());
         assert_eq!(index(&directory).all(), vec![expected]);
+    }
+
+    /// A review on another host keeps the host beside its path, and a record
+    /// of a local one has no new field.
+    #[test]
+    fn a_review_on_another_host_keeps_its_host_and_a_local_record_does_not() {
+        let directory = TempDir::new().expect("a directory");
+        let index = index(&directory);
+        let mut remote = known("topic", 10);
+        remote.review = SavedReview::new(
+            SavedSubject::Branch(SavedBranch {
+                repository: "ssh://dev/srv/app/.git".to_owned(),
+                target: SavedRevision::new("main", "1111111111111111111111111111111111111111"),
+                feature: SavedRevision::new("topic", "2222222222222222222222222222222222222222"),
+                mode: BranchComparisonMode::MergeBase,
+            }),
+            SavedPlace::default(),
+        )
+        .expect("a review");
+        remote.worktree = Some(PathBuf::from("/srv/app"));
+        remote.host = Some("dev".to_owned());
+        index.save(&remote).expect("save");
+        index.save(&known("local", 5)).expect("save");
+        assert_eq!(index.all(), vec![remote, known("local", 5)]);
+        for entry in std::fs::read_dir(directory.path().join("reviews")).expect("records") {
+            let text = std::fs::read_to_string(entry.expect("a record").path()).expect("text");
+            assert_eq!(text.contains("\"host\""), text.contains("ssh://"), "{text}");
+        }
+    }
+
+    /// A draft of a repository on another host never has its path looked for
+    /// on this machine, whatever that path is here.
+    #[test]
+    fn a_draft_on_another_host_is_never_probed_as_a_local_checkout() {
+        let found = Found {
+            touched: 1,
+            work: true,
+            revisions: Some(("a".to_owned(), "b".to_owned())),
+        };
+        let review = derive("git/ssh://dev/tmp/.git", "git/branch/main..topic", found)
+            .expect("the review is still listed");
+        assert_eq!(review.worktree, None);
+        assert_eq!(review.host, None);
+        let reason = review.unopenable.expect("it cannot be opened from a draft");
+        assert!(!reason.contains("on this device"), "no local probe: {reason}");
     }
 }

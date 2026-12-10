@@ -52,6 +52,7 @@ use crate::coverage::{Coverage, CoverageStore};
 use crate::findings::Findings;
 use crate::follow::{self, FollowOrigin, FollowScope};
 use crate::groups::{self, GroupMemberSpec, GroupsSpec};
+use crate::host::RepositoryLocation;
 use crate::identity;
 use crate::local_git::{self, LocalGit, LocalGitEvent, LocalRepositoryState};
 use crate::review_source::{self, ActiveSource};
@@ -298,7 +299,7 @@ struct Badge {
 #[derive(Clone)]
 enum PickerChoice {
     /// Open this repository (its last active checkout in this session).
-    Repository(std::path::PathBuf),
+    Repository(RepositoryLocation),
     /// Choose a folder in the system's dialog and open it.
     Browse,
     /// Open a repository offered for a folder that did not open; `typed` is
@@ -868,15 +869,25 @@ impl Proofread {
         self.review.coverage = Coverage::with_store(Some(CoverageStore::beside(&store)));
         self.open_review_records(&store);
         self.state_store = Some(store);
+        // An entry whose host and identity disagree is not offered: its path
+        // would be opened on the wrong machine.
         let recents: Vec<KnownRepository> = saved
             .recents()
             .iter()
+            .filter(|entry| {
+                RepositoryLocation::saved(entry.repository(), entry.host(), entry.worktree())
+                    .is_some()
+            })
             .map(|entry| {
-                KnownRepository::new(
+                let known = KnownRepository::new(
                     entry.repository().to_owned(),
                     entry.name().to_owned(),
                     entry.worktree().to_path_buf(),
-                )
+                );
+                match entry.host() {
+                    Some(host) => known.on_host(host),
+                    None => known,
+                }
             })
             .collect();
         self.local
@@ -903,20 +914,26 @@ impl Proofread {
             return;
         }
         self.sidebar.review_open = saved.review().is_some();
+        // Where the saved checkout is, read from the saved identity and host
+        // together: a path on another host is never opened here.
+        let active = saved.active_worktree().and_then(|worktree| {
+            RepositoryLocation::saved(
+                saved.active_repository().unwrap_or_default(),
+                saved.active_host(),
+                worktree,
+            )
+        });
         if let Some(review) = saved.review().cloned() {
-            self.begin_resume(
-                review,
-                saved.active_worktree().map(std::path::Path::to_path_buf),
-                cx,
-            );
+            self.begin_resume(review, active.clone(), cx);
         }
-        if let Some(worktree) = saved.active_worktree().map(std::path::Path::to_path_buf) {
+        if let Some(location) = active {
             // Reopening the context the file already records is not a new
             // visit: only a context that differs from the saved one is written.
             self.committed_context = saved
                 .active_repository()
-                .map(|repository| format!("{repository}|{}", worktree.display()));
-            self.local.update(cx, |local, cx| local.open(worktree, cx));
+                .map(|repository| format!("{repository}|{}", location.path().display()));
+            self.local
+                .update(cx, |local, cx| local.open_location(location, cx));
         }
     }
 
@@ -972,11 +989,6 @@ impl Proofread {
     /// from the open repository, so a refused path, an abandoned open, or a
     /// rejected worktree never reaches the store.
     fn note_committed_context(&mut self, cx: &mut Context<Self>) {
-        // A remote repository has no saved identity yet: its bare path would
-        // reopen as a local one.
-        if self.local.read(cx).host().is_remote() {
-            return;
-        }
         let Some(summary) = self.local.read(cx).summary() else {
             return;
         };
@@ -1011,22 +1023,27 @@ impl Proofread {
             .repositories()
             .iter()
             .map(|entry| {
-                SavedRepository::new(
+                let saved = SavedRepository::new(
                     entry.repository().to_owned(),
                     entry.name().to_owned(),
                     entry.path().to_path_buf(),
-                )
+                );
+                match entry.host() {
+                    Some(host) => saved.on_host(host),
+                    None => saved,
+                }
             })
             .collect();
-        let active = local
-            .summary()
-            .filter(|_| !local.host().is_remote())
-            .map(|summary| {
-                SavedWorktree::new(
-                    summary.id().as_str().to_owned(),
-                    summary.path().to_path_buf(),
-                )
-            });
+        let active = local.summary().map(|summary| {
+            let saved = SavedWorktree::new(
+                summary.id().as_str().to_owned(),
+                summary.path().to_path_buf(),
+            );
+            match local.host().alias() {
+                Some(alias) => saved.on_host(alias.as_str()),
+                None => saved,
+            }
+        });
         SavedWorkspace::new(recents, active, self.saved_history_width_rem)
             .with_sidebar(self.sidebar.saved_width_rem, self.sidebar.collapsed)
             .with_reading(
@@ -3416,8 +3433,8 @@ impl Proofread {
         match choice {
             PickerChoice::BranchTarget(tip) => self.choose_branch_target(tip, window, cx),
             PickerChoice::BranchFeature(tip) => self.choose_branch_feature(tip, cx),
-            PickerChoice::Repository(path) => {
-                self.open_repository_at(path, open_repository::OpenOrigin::Chosen, window, cx)
+            PickerChoice::Repository(location) => {
+                self.open_location_at(location, open_repository::OpenOrigin::Chosen, window, cx)
             }
             PickerChoice::Browse => self.browse_for_repository(window, cx),
             PickerChoice::Nearby { path, .. } => {
@@ -3545,9 +3562,8 @@ impl Proofread {
                     _ => None,
                 };
                 let keywords = match &row.choice {
-                    PickerChoice::Repository(path) | PickerChoice::Worktree { path, .. } => {
-                        path.display().to_string()
-                    }
+                    PickerChoice::Repository(location) => location.display(),
+                    PickerChoice::Worktree { path, .. } => path.display().to_string(),
                     PickerChoice::Nearby { path, typed } => {
                         format!("{} {typed}", path.display())
                     }

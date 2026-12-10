@@ -95,6 +95,7 @@ mod tests {
             .save(&KnownReview {
                 review,
                 worktree: None,
+                host: None,
                 touched: 10,
                 work: true,
                 unsent: 0,
@@ -249,6 +250,7 @@ mod tests {
         let known = KnownReview {
             review,
             worktree: None,
+            host: None,
             touched: 0,
             work: false,
             unsent: 0,

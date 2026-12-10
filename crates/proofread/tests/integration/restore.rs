@@ -884,7 +884,7 @@ fn unusable_documents() -> Vec<(&'static str, Vec<u8>)> {
         ("malformed", b"{ this is not a document".to_vec()),
         (
             "incompatible version",
-            br#"{"version":3,"recent_repositories":[],"active":null,"layout":{"history_width_rem":30}}"#
+            br#"{"version":4,"recent_repositories":[],"active":null,"layout":{"history_width_rem":30}}"#
                 .to_vec(),
         ),
         (
