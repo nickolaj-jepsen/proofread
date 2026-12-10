@@ -119,9 +119,10 @@ fn open(
     cx.update(proofread::init);
     let store =
         proofread::StateStore::at(environment.directory.path().join("state/workspace.json"));
-    let (handle, view) = cx
-        .update(|cx| proofread::open_with_state(environment.sources(), Some(store), cx))
-        .expect("open the production Proofread window");
+    let (handle, view) = support::open_app(
+        cx,
+        support::Entry::State(environment.sources(), Some(store)),
+    );
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     cx.run_until_parked();
@@ -1421,9 +1422,7 @@ fn open_local_review(cx: &mut TestAppContext, state: &Path, local: &Local) -> An
     let store = proofread::StateStore::at(state.join("state/workspace.json"));
     let sources = ExtensionSources::at(state.join("plugins"), state.join("data"))
         .with_bundled_dir(bundled_plugins());
-    let (handle, _view) = cx
-        .update(|cx| proofread::open_with_state(sources, Some(store), cx))
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(store)));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         support::run_command(window, cx, "open repository");

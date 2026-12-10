@@ -245,9 +245,7 @@ fn unrelated_repository_at(path: &Path, branch: &str, subject: &str, file: &str)
 
 fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(proofread::init);
-    let (handle, _view) = cx
-        .update(proofread::open)
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(cx, support::Entry::Default);
     handle
 }
 
@@ -311,8 +309,7 @@ fn settle_until(
 }
 
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
-    window
-        .find_all_by_label(label)
+    support::find_all_by_name(window, label)
         .iter()
         .any(|element| element.visible())
 }

@@ -341,9 +341,10 @@ impl Root {
 /// Open the production window with this root's isolated state.
 fn open_app(cx: &mut TestAppContext, root: &Root) -> AnyWindowHandle {
     cx.update(proofread::init);
-    let (handle, _view) = cx
-        .update(|cx| proofread::open_with_state(root.sources(), Some(root.store()), cx))
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(
+        cx,
+        support::Entry::State(root.sources(), Some(root.store())),
+    );
     handle
 }
 
@@ -543,9 +544,7 @@ fn a_workspace_file_saved_before_the_store_moved_is_restored_and_updated_in_plac
         xdg_state_home.path().join("data"),
     );
     let store = StateStore::at(&file);
-    let (handle, _view) = cx
-        .update(|cx| proofread::open_with_state(sources, Some(store), cx))
-        .expect("open the window");
+    let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(store)));
     settle_until(cx, handle, |window| row_count(window) == 3);
     cx.update_window(handle, |_, window, _| {
         assert_eq!(
@@ -870,9 +869,10 @@ fn the_restored_width_follows_the_interface_scale(cx: &mut TestAppContext) {
     let mut zoomed = cx.new_app();
     zoomed.update(proofread::init);
     zoomed.update(|cx| gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(20.)));
-    let (handle, _view) = zoomed
-        .update(|cx| proofread::open_with_state(root.sources(), Some(root.store()), cx))
-        .expect("open the zoomed Proofread window");
+    let (handle, _view) = support::open_app(
+        &mut zoomed,
+        support::Entry::State(root.sources(), Some(root.store())),
+    );
     settle_until(&mut zoomed, handle, |window| {
         (pane_width(window, "proofread-list-column").as_f32() - width_rem * 20.).abs() <= 1.
     });
@@ -1453,9 +1453,7 @@ fn a_normal_close_is_not_held_forever_when_the_state_cannot_be_written(cx: &mut 
     std::fs::write(&blocker, b"a file, not a directory").expect("a blocking file");
     let store = StateStore::at(blocker.join("workspace.json"));
     cx.update(proofread::init);
-    let (handle, _view) = cx
-        .update(|cx| proofread::open_with_state(root.sources(), Some(store), cx))
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(cx, support::Entry::State(root.sources(), Some(store)));
 
     let mut visual = VisualTestContext::from_window(handle, cx);
     visual.update(|window, cx| {
@@ -2446,8 +2444,7 @@ fn short(oid: &git2::Oid) -> String {
 
 /// Whether some visible element is named exactly `label`.
 fn sees(window: &gpui_kit::Window, label: &str) -> bool {
-    window
-        .find_all_by_label(label)
+    support::find_all_by_name(window, label)
         .iter()
         .any(|element| element.visible())
 }
@@ -2463,7 +2460,9 @@ fn sees_part(window: &gpui_kit::Window, part: &str) -> bool {
     ]
     .into_iter()
     .flat_map(|role| window.find_all_by_role(role))
-    .any(|element| element.visible() && element.label().is_some_and(|label| label.contains(part)))
+    .any(|element| {
+        element.visible() && support::name(&element).is_some_and(|label| label.contains(part))
+    })
 }
 
 fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
@@ -3332,9 +3331,7 @@ fn open_app_with(
     sources: ExtensionSources,
 ) -> AnyWindowHandle {
     cx.update(proofread::init);
-    let (handle, _view) = cx
-        .update(|cx| proofread::open_with_state(sources, Some(root.store()), cx))
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(root.store())));
     handle
 }
 

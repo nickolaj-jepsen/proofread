@@ -53,7 +53,7 @@ pub use view::Proofread;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Application, Bounds, Entity, KeyBinding, Pixels,
-    QuitMode, Rems, Result, Size, TitlebarOptions, WindowBounds, WindowOptions, rems, size,
+    QuitMode, Rems, Result, Size, Task, TitlebarOptions, WindowBounds, WindowOptions, rems, size,
 };
 use proofread_ui_discussion::REPLY_CONFIRM_KEY_CONTEXT;
 
@@ -484,12 +484,19 @@ pub fn application() -> Application {
         .with_quit_mode(QuitMode::Explicit)
 }
 
-/// Open the production window and return its handle and the application view.
+/// The production window being opened: it resolves to the window's handle and
+/// the application view once the window is open.
+///
+/// The window opens on a later turn of the loop, and dropping the task cancels
+/// the request, so a caller that needs neither value detaches it.
+pub type Opening = Task<Result<(AnyWindowHandle, Entity<Proofread>)>>;
+
+/// Open the production window.
 ///
 /// This composition keeps no workspace state between runs; the packaged
 /// application's [`launch`] supplies the standard per-user store, and
 /// [`open_with_state`] supplies any other.
-pub fn open(cx: &mut App) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
+pub fn open(cx: &mut App) -> Opening {
     open_with(ExtensionSources::from_environment(), cx)
 }
 
@@ -499,10 +506,7 @@ pub fn open(cx: &mut App) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
 /// where plugins are discovered from and where their data lives is supplied by
 /// the caller. A test and a packaged launch use the same composition, so the
 /// approval flow exercised is the one Proofread ships.
-pub fn open_with(
-    sources: ExtensionSources,
-    cx: &mut App,
-) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
+pub fn open_with(sources: ExtensionSources, cx: &mut App) -> Opening {
     open_with_state(sources, None, cx)
 }
 
@@ -518,12 +522,8 @@ pub fn open_with_state(
     sources: ExtensionSources,
     state: Option<StateStore>,
     cx: &mut App,
-) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
-    let options = window_options(cx);
-    gpui_kit::open_window(options, cx, |window, cx| {
-        proofread_theme::follow_system(window, cx);
-        cx.new(|cx| Proofread::with_sources_and_state(sources, state, window, cx))
-    })
+) -> Opening {
+    open_window(sources, state, false, cx)
 }
 
 /// Launch Proofread: initialize the layers, open the window, and quit when the
@@ -542,11 +542,14 @@ pub fn launch(cx: &mut App) {
     // last active worktree, and history width in the standard per-user state
     // directory, outside every repository.
     let sources = ExtensionSources::from_environment();
-    match StateStore::from_environment() {
+    let opening = match StateStore::from_environment() {
         Some(store) => open_with_state(sources, Some(store), cx),
         None => open_without_state_directory(sources, cx),
-    }
-    .expect("failed to open the Proofread window");
+    };
+    cx.spawn(async move |_| {
+        opening.await.expect("failed to open the Proofread window");
+    })
+    .detach();
 }
 
 /// Open the production window on a host that names no per-user state
@@ -556,13 +559,30 @@ pub fn launch(cx: &mut App) {
 /// reviewer is never left believing drafts, coverage or replies are being
 /// kept. [`launch`] uses it when [`StateStore::from_environment`] finds no
 /// location.
-pub fn open_without_state_directory(
+pub fn open_without_state_directory(sources: ExtensionSources, cx: &mut App) -> Opening {
+    open_window(sources, None, true, cx)
+}
+
+/// The one place the production window is opened. A window without a state
+/// directory is marked before it first draws, so its title band says so from
+/// the first frame.
+fn open_window(
     sources: ExtensionSources,
+    state: Option<StateStore>,
+    state_unavailable: bool,
     cx: &mut App,
-) -> Result<(AnyWindowHandle, Entity<Proofread>)> {
-    let (handle, view) = open_with_state(sources, None, cx)?;
-    view.update(cx, |view, cx| view.mark_state_unavailable(cx));
-    Ok((handle, view))
+) -> Opening {
+    let options = window_options(cx);
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        proofread_theme::follow_system(window, cx);
+        cx.new(|cx| {
+            let mut view = Proofread::with_sources_and_state(sources, state, window, cx);
+            if state_unavailable {
+                view.mark_state_unavailable(cx);
+            }
+            view
+        })
+    })
 }
 
 /// The production window: identity, initial size, minimum size, and title.

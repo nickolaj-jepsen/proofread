@@ -208,9 +208,7 @@ impl Data {
         cx.update(proofread::init);
         let root = self.dir.path();
         let store = StateStore::at(root.join("state").join("workspace.json"));
-        let (handle, _view) = cx
-            .update(|cx| proofread::open_with_state(sources, Some(store), cx))
-            .expect("open the production Proofread window");
+        let (handle, _view) = support::open_app(cx, support::Entry::State(sources, Some(store)));
         handle
     }
 
@@ -276,8 +274,7 @@ fn label_of(window: &Window, id: &'static str) -> Option<String> {
 
 /// Whether some visible element is named exactly `label`.
 fn sees(window: &Window, label: &str) -> bool {
-    window
-        .find_all_by_label(label)
+    support::find_all_by_name(window, label)
         .iter()
         .any(|element| element.visible())
 }
@@ -300,7 +297,7 @@ fn visible_labels(window: &Window) -> Vec<String> {
     ] {
         for element in window.find_all_by_role(role) {
             if element.visible()
-                && let Some(label) = element.label()
+                && let Some(label) = support::name(&element)
             {
                 labels.push(label.to_owned());
             }

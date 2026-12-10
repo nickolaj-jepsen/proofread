@@ -111,8 +111,7 @@ fn open(
     fixtures: &Fixtures,
 ) -> (AnyWindowHandle, Entity<proofread::Proofread>) {
     cx.update(proofread::init);
-    cx.update(|cx| proofread::open_with(fixtures.sources(), cx))
-        .expect("open the production Proofread window")
+    support::open_app(cx, support::Entry::Sources(fixtures.sources()))
 }
 
 fn render(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {

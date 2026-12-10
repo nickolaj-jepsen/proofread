@@ -245,9 +245,8 @@ pub fn open(
 ) -> (AnyWindowHandle, Entity<proofread::Proofread>) {
     cx.update(proofread::init);
     let store = proofread::StateStore::at(environment.state_dir().join("workspace.json"));
-    let (handle, view) = cx
-        .update(|cx| proofread::open_with_state(environment.sources(), Some(store), cx))
-        .expect("open the production Proofread window");
+    let (handle, view) =
+        super::open_app(cx, super::Entry::State(environment.sources(), Some(store)));
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     cx.run_until_parked();
@@ -318,8 +317,7 @@ pub fn label_of(window: &gpui_kit::Window, id: &str) -> Option<String> {
 
 /// Whether an element with exactly this label is on screen.
 pub fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
-    window
-        .find_all_by_label(label)
+    super::find_all_by_name(window, label)
         .iter()
         .any(|element| element.visible())
 }
@@ -335,7 +333,7 @@ pub fn labels_of(window: &gpui_kit::Window, role: Role) -> Vec<String> {
         .find_all_by_role(role)
         .into_iter()
         .filter(|element| element.visible())
-        .filter_map(|element| element.label().map(str::to_owned))
+        .filter_map(|element| super::name(&element).map(str::to_owned))
         .collect()
 }
 

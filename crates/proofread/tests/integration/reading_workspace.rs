@@ -212,9 +212,7 @@ impl Kinds {
 
 fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(proofread::init);
-    let (handle, _view) = cx
-        .update(proofread::open)
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(cx, support::Entry::Default);
     handle
 }
 
@@ -1098,9 +1096,7 @@ mod pull_request_reading {
             .with_bundled_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"))
             .with_forge_api_base("github", github.url());
         cx.update(proofread::init);
-        let (handle, _view) = cx
-            .update(|cx| proofread::open_with(sources, cx))
-            .expect("open the production Proofread window");
+        let (handle, _view) = support::open_app(cx, support::Entry::Sources(sources));
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.press("ctrl-shift-p", cx);
@@ -1487,12 +1483,14 @@ fn select_file_by_name(window: &mut Window, name: &str, cx: &mut gpui_kit::App) 
 /// viewport: a line scrolled out of it is not on screen.
 fn on_screen_line(window: &Window, text: &str) -> Option<ElementSnapshot> {
     let body = window.find("proofread-comparison-region").bounds();
-    window.find_all_by_label(text).into_iter().find(|line| {
-        let bounds = line.bounds();
-        line.role() == Some(Role::Label)
-            && bounds.top() >= body.top()
-            && bounds.bottom() <= body.bottom()
-    })
+    support::find_all_by_name(window, text)
+        .into_iter()
+        .find(|line| {
+            let bounds = line.bounds();
+            line.role() == Some(Role::Label)
+                && bounds.top() >= body.top()
+                && bounds.bottom() <= body.bottom()
+        })
 }
 
 /// Choose a file by name from the picker, letting its search settle between
@@ -1592,7 +1590,7 @@ fn a_line_wider_than_its_half_of_the_diff_wraps_so_all_of_it_is_on_screen(cx: &m
             window.render_frame(cx);
         }
         let viewport = window.viewport_size();
-        let lines = window.find_all_by_label(LONG_LINE);
+        let lines = support::find_all_by_name(window, LONG_LINE);
         assert!(!lines.is_empty(), "the long line is drawn");
         let modified = lines
             .iter()
@@ -3027,9 +3025,11 @@ mod one_file_at_a_time {
     /// exactly this label, drawn or not.
     fn in_diff_pane(window: &Window, label: &str) -> bool {
         let pane = window.find("proofread-main-area").bounds();
-        window.find_all_by_label(label).iter().any(|element| {
-            element.role() != Some(Role::ListItem) && element.bounds().left() >= pane.left()
-        })
+        support::find_all_by_name(window, label)
+            .iter()
+            .any(|element| {
+                element.role() != Some(Role::ListItem) && element.bounds().left() >= pane.left()
+            })
     }
 
     /// Nothing of any other file is in the diff pane: not its header, not its
@@ -3680,8 +3680,7 @@ mod continuous_scroll {
         let fixture = reader_repo();
         let handle = review_reader_repo(cx, &fixture);
         let lines = |window: &Window| {
-            window
-                .find_all_by_label("line 1")
+            support::find_all_by_name(window, "line 1")
                 .iter()
                 .filter(|line| line.visible())
                 .count()
@@ -4529,8 +4528,7 @@ mod narrow_window {
         let fixture = reader_repo();
         let handle = review_reader_repo(cx, &fixture);
         let lines = |window: &Window| {
-            window
-                .find_all_by_label("line 1")
+            support::find_all_by_name(window, "line 1")
                 .iter()
                 .filter(|line| line.visible())
                 .count()

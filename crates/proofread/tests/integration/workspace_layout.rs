@@ -5,12 +5,12 @@ use gpui_kit::component::Theme;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Pixels, TestAppContext, Window, point, px, size};
 
+use crate::support;
+
 /// Open the production window through the same entry point the application uses.
 fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(proofread::init);
-    let (handle, _view) = cx
-        .update(proofread::open)
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(cx, support::Entry::Default);
     handle
 }
 

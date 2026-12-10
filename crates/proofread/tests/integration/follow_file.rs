@@ -226,9 +226,7 @@ fn numbered_source(first: &str) -> String {
 
 fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(proofread::init);
-    let (handle, _view) = cx
-        .update(proofread::open)
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(cx, support::Entry::Default);
     handle
 }
 
@@ -552,8 +550,7 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
         // so the change the reviewer was on is at the top again, not merely
         // counted as the current one.
         let body = window.find("diff-body").bounds();
-        let line = window
-            .find_all_by_label("    scroll();")
+        let line = support::find_all_by_name(window, "    scroll();")
             .iter()
             .find(|line| line.visible())
             .map(|line| line.bounds().top());

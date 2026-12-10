@@ -7,7 +7,7 @@
 use crate::support;
 use proofread_ui_repositories::identity as history_identity;
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 use proofread_review::ComparisonId;
 use proofread_sample::SampleReview;
@@ -17,8 +17,7 @@ use proofread_sample::SampleReview;
 /// Split mode renders an unchanged line once per side, so a source line can
 /// have more than one registration.
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
-    window
-        .find_all_by_label(label)
+    support::find_all_by_name(window, label)
         .iter()
         .any(|element| element.visible())
 }
@@ -26,9 +25,7 @@ fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
 /// Open the production window through the same entry point the application uses.
 fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(proofread::init);
-    let (handle, _view) = cx
-        .update(proofread::open)
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(cx, support::Entry::Default);
     handle
 }
 
@@ -244,10 +241,13 @@ fn clicking_a_commit_selects_it_and_shows_its_metadata_and_changes(cx: &mut Test
 
         // The detail shows the second commit's changes, not the first commit's.
         window.render_frame(cx);
-        assert!(
-            window.find_by_label(CHANGED_LINE).visible(),
-            "the selected commit's added line is rendered"
-        );
+        match support::find_all_by_name(window, CHANGED_LINE).as_slice() {
+            [line] => assert!(
+                line.visible(),
+                "the selected commit's added line is rendered"
+            ),
+            lines => panic!("one line reads {CHANGED_LINE:?}, not {}", lines.len()),
+        }
 
         // The file navigation starts on the comparison's first file, and the
         // first change of it.
@@ -411,8 +411,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
 
         // Unified is the default: an unchanged source line is drawn once.
         assert_eq!(
-            window
-                .find_all_by_label("//! Proofread's application composition boundary.")
+            support::find_all_by_name(window, "//! Proofread's application composition boundary.")
                 .len(),
             1,
             "unified mode draws an unchanged line once"
@@ -423,7 +422,7 @@ fn file_and_change_navigation_reach_the_intended_source(cx: &mut TestAppContext)
         window.render_frame(cx);
         window.render_frame(cx);
         let context_line =
-            window.find_all_by_label("//! Proofread's application composition boundary.");
+            support::find_all_by_name(window, "//! Proofread's application composition boundary.");
         assert_eq!(
             context_line.len(),
             2,

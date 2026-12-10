@@ -168,9 +168,10 @@ fn open_persistent(
     cx.update(proofread::init);
     let store =
         proofread::StateStore::at(environment.directory.path().join("state/workspace.json"));
-    let (handle, view) = cx
-        .update(|cx| proofread::open_with_state(environment.sources(), Some(store), cx))
-        .expect("open the production Proofread window");
+    let (handle, view) = support::open_app(
+        cx,
+        support::Entry::State(environment.sources(), Some(store)),
+    );
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     cx.run_until_parked();
@@ -182,9 +183,7 @@ fn open(
     environment: &Environment,
 ) -> (AnyWindowHandle, Entity<proofread::Proofread>) {
     cx.update(proofread::init);
-    let (handle, view) = cx
-        .update(|cx| proofread::open_with(environment.sources(), cx))
-        .expect("open the production Proofread window");
+    let (handle, view) = support::open_app(cx, support::Entry::Sources(environment.sources()));
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     cx.run_until_parked();
@@ -218,8 +217,7 @@ fn settle_until(
 }
 
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
-    window
-        .find_all_by_label(label)
+    support::find_all_by_name(window, label)
         .iter()
         .any(|element| element.visible())
 }
@@ -396,7 +394,7 @@ fn a_private_pull_request_asks_for_an_account_and_opens_once_one_is_connected(
         );
         assert!(visible_label(window, "fn two_reader() {}"));
         assert!(
-            window.find_all_by_label(TOKEN).is_empty(),
+            support::find_all_by_name(window, TOKEN).is_empty(),
             "the token is not shown anywhere"
         );
     })
@@ -968,7 +966,7 @@ fn labels_of(window: &gpui_kit::Window, role: Role) -> Vec<String> {
         .find_all_by_role(role)
         .into_iter()
         .filter(|element| element.visible())
-        .filter_map(|element| element.label().map(str::to_owned))
+        .filter_map(|element| support::name(&element).map(str::to_owned))
         .collect()
 }
 

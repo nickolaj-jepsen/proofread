@@ -356,9 +356,8 @@ impl World {
     ) -> (AnyWindowHandle, gpui_kit::Entity<proofread::Proofread>) {
         cx.update(proofread::init);
         let store = StateStore::at(self.dir.path().join("state/workspace.json"));
-        let (handle, view) = cx
-            .update(|cx| proofread::open_with_state(self.sources(), Some(store), cx))
-            .expect("open the production Proofread window");
+        let (handle, view) =
+            support::open_app(cx, support::Entry::State(self.sources(), Some(store)));
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
         cx.run_until_parked();
@@ -445,7 +444,7 @@ fn visible_labels(window: &Window) -> Vec<String> {
     ] {
         for element in window.find_all_by_role(role) {
             if element.visible()
-                && let Some(label) = element.label()
+                && let Some(label) = support::name(&element)
             {
                 labels.push(label.to_owned());
             }

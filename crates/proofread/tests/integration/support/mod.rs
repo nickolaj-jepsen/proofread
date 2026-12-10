@@ -2,8 +2,70 @@
 pub mod github;
 pub mod plugins;
 
+use std::future::Future as _;
+
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, MouseButton, Role, TestAppContext, Window};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Entity, MouseButton, Role, TestAppContext, Window,
+};
+use proofread::{ExtensionSources, Proofread, StateStore};
+
+/// Which of `proofread`'s entry points a test opens the production window
+/// through.
+#[allow(dead_code)]
+pub enum Entry {
+    /// `proofread::open`: plugins from the environment, no workspace state.
+    Default,
+    /// `proofread::open_with`: these extension sources, no workspace state.
+    Sources(ExtensionSources),
+    /// `proofread::open_with_state`: these sources and this workspace state.
+    State(ExtensionSources, Option<StateStore>),
+    /// `proofread::open_without_state_directory`: a host that names no state
+    /// directory.
+    NoStateDirectory(ExtensionSources),
+}
+
+/// Open the production window through `entry`, as the application does, and
+/// settle until it is open: the window opens on a later turn of the loop, so
+/// the queued work runs before the handle and the view are returned.
+pub fn open_app(cx: &mut TestAppContext, entry: Entry) -> (AnyWindowHandle, Entity<Proofread>) {
+    let opening = cx.update(|cx| match entry {
+        Entry::Default => proofread::open(cx),
+        Entry::Sources(sources) => proofread::open_with(sources, cx),
+        Entry::State(sources, state) => proofread::open_with_state(sources, state, cx),
+        Entry::NoStateDirectory(sources) => proofread::open_without_state_directory(sources, cx),
+    });
+    cx.run_until_parked();
+    let mut opening = std::pin::pin!(opening);
+    match opening
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(opened) => opened.expect("open the production Proofread window"),
+        std::task::Poll::Pending => panic!("the production Proofread window did not open"),
+    }
+}
+
+/// An element's accessible name: its label or, for a `Label` node without
+/// one, its value. The Kit names a diff's source line by its value, so a
+/// line's text is its name as a control's label is.
+pub fn name(element: &ElementSnapshot) -> Option<&str> {
+    element.label().or_else(|| {
+        (element.role() == Some(Role::Label))
+            .then(|| element.value())
+            .flatten()
+    })
+}
+
+/// Every element whose accessible name is exactly `name`, drawn or not, in the
+/// order of `elements`: a control by its label, a diff line by its text.
+pub fn find_all_by_name(window: &Window, name: &str) -> Vec<ElementSnapshot> {
+    window
+        .elements()
+        .into_iter()
+        .filter(|element| self::name(element) == Some(name))
+        .collect()
+}
 
 /// Run a command from the palette as a reviewer does: open the palette with the
 /// Commands control, type a few words of the command's name, press Enter. The

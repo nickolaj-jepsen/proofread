@@ -97,8 +97,7 @@ fn open(
     fixtures: &Fixtures,
 ) -> (AnyWindowHandle, Entity<proofread::Proofread>) {
     cx.update(proofread::init);
-    cx.update(|cx| proofread::open_with(fixtures.sources(), cx))
-        .expect("open the production Proofread window")
+    support::open_app(cx, support::Entry::Sources(fixtures.sources()))
 }
 
 fn sample() -> SampleReview {
@@ -1793,8 +1792,7 @@ fn a_repository_artifact_reaches_the_selected_tool_and_the_result_comes_from_the
 }
 
 fn visible_text(window: &gpui_kit::Window, text: &str) -> bool {
-    window
-        .find_all_by_label(text)
+    support::find_all_by_name(window, text)
         .iter()
         .any(|element| element.visible())
 }

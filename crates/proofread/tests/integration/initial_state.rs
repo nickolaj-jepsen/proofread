@@ -9,9 +9,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, px};
 /// Open the production window through the same entry point the application uses.
 fn open_proofread(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(proofread::init);
-    let (handle, _view) = cx
-        .update(proofread::open)
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(cx, support::Entry::Default);
     handle
 }
 
@@ -150,14 +148,10 @@ fn offers_only_real_commands_and_hides_the_sample_action_once_opened(cx: &mut Te
 #[gpui_kit::test]
 fn a_host_with_no_state_directory_says_the_work_will_not_be_kept(cx: &mut TestAppContext) {
     cx.update(proofread::init);
-    let (handle, _view) = cx
-        .update(|cx| {
-            proofread::open_without_state_directory(
-                proofread::ExtensionSources::in_data_directory(None),
-                cx,
-            )
-        })
-        .expect("open the production Proofread window");
+    let (handle, _view) = support::open_app(
+        cx,
+        support::Entry::NoStateDirectory(proofread::ExtensionSources::in_data_directory(None)),
+    );
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

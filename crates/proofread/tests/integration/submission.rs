@@ -169,9 +169,10 @@ fn open(
     cx.update(proofread::init);
     let store =
         proofread::StateStore::at(environment.directory.path().join("state/workspace.json"));
-    let (handle, view) = cx
-        .update(|cx| proofread::open_with_state(environment.sources(), Some(store), cx))
-        .expect("open the production Proofread window");
+    let (handle, view) = support::open_app(
+        cx,
+        support::Entry::State(environment.sources(), Some(store)),
+    );
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     cx.run_until_parked();
@@ -1953,7 +1954,7 @@ fn all_labels(window: &gpui_kit::Window) -> Vec<String> {
     window
         .elements()
         .into_iter()
-        .filter_map(|element| element.label().map(str::to_owned))
+        .filter_map(|element| support::name(&element).map(str::to_owned))
         .collect()
 }
 
@@ -3054,7 +3055,7 @@ fn closing_the_window_with_a_finding_still_being_typed_keeps_the_words_and_does_
         let waiting = [Role::Label, Role::Status]
             .into_iter()
             .flat_map(|role| window.find_all_by_role(role))
-            .filter_map(|element| element.label().map(str::to_owned))
+            .filter_map(|element| support::name(&element).map(str::to_owned))
             .any(|label| label.contains("A draft finding is waiting"));
         assert!(waiting, "the place says that a draft is waiting");
     })
@@ -4200,8 +4201,7 @@ mod decisive_journey {
     }
 
     fn sees(window: &gpui_kit::Window, label: &str) -> bool {
-        window
-            .find_all_by_label(label)
+        support::find_all_by_name(window, label)
             .iter()
             .any(|element| element.visible())
     }

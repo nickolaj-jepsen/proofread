@@ -82,8 +82,7 @@ fn open(
     fixtures: &Fixtures,
 ) -> (AnyWindowHandle, Entity<proofread::Proofread>) {
     cx.update(proofread::init);
-    cx.update(|cx| proofread::open_with(fixtures.sources(), cx))
-        .expect("open the production Proofread window")
+    support::open_app(cx, support::Entry::Sources(fixtures.sources()))
 }
 
 /// Find one plugin-sheet element by its prefix and plugin id.
@@ -433,8 +432,7 @@ fn requested_authority_is_shown_in_full_before_any_execution(cx: &mut TestAppCon
 /// Split mode renders a line once per side, so a source line can have more
 /// than one registration.
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
-    window
-        .find_all_by_label(label)
+    support::find_all_by_name(window, label)
         .iter()
         .any(|element| element.visible())
 }
@@ -498,8 +496,7 @@ fn a_sample_review_and_an_approved_plugin_share_the_workspace(cx: &mut TestAppCo
             window.find("proofread-commit-metadata").bounds(),
             window.find("proofread-comparison-region").bounds(),
             window.find("proofread-file-indicator").bounds(),
-            window
-                .find_all_by_label(CHANGED_LINE)
+            support::find_all_by_name(window, CHANGED_LINE)
                 .iter()
                 .map(|element| (element.bounds(), element.visible()))
                 .collect::<Vec<_>>()

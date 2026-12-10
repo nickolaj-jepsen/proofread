@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, process};
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use proofread_extensions::ExtensionSources;
 use proofread_review::{ComparisonId, ReviewId};
@@ -45,8 +45,7 @@ const SUPPLIED_LINE: &str = "- The plugin computed this review data.";
 /// Split mode renders an unchanged line once per side, so a source line can
 /// have more than one registration.
 fn visible_label(window: &gpui_kit::Window, label: &str) -> bool {
-    window
-        .find_all_by_label(label)
+    support::find_all_by_name(window, label)
         .iter()
         .any(|element| element.visible())
 }
@@ -129,8 +128,7 @@ fn open(
     fixtures: &Fixtures,
 ) -> (AnyWindowHandle, Entity<proofread::Proofread>) {
     cx.update(proofread::init);
-    cx.update(|cx| proofread::open_with(fixtures.sources(), cx))
-        .expect("open the production Proofread window")
+    support::open_app(cx, support::Entry::Sources(fixtures.sources()))
 }
 
 fn row(id: &str) -> gpui_kit::ElementId {

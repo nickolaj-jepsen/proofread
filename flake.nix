@@ -81,7 +81,10 @@
               ];
             };
             # Keep the existing nixpkgs vendor cache as well as Crane's compiled cache.
-            cargoVendorDir = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+            cargoVendorDir = pkgs.rustPlatform.importCargoLock {
+              lockFile = ./Cargo.lock;
+              outputHashes."gpui-base-0.13.0" = "sha256-ipNM6nzZuZyM7771rKH322iIAp8eD5JLA4t281jAGt8=";
+            };
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = nativeLibraries pkgs ++ [ pkgs.wayland-protocols ];
           };
