@@ -114,6 +114,7 @@ impl BranchActivity {
 pub struct NavigationCatalog {
     worktrees: Vec<WorktreeEntry>,
     refs: Vec<RefTip>,
+    tags: Vec<RefTip>,
     default_branch: Option<String>,
     branch_activity: Vec<BranchActivity>,
     problem: Option<String>,
@@ -128,6 +129,13 @@ impl NavigationCatalog {
     /// Every inspectable ref: local branches, then cached remote-tracking refs.
     pub fn refs(&self) -> &[RefTip] {
         &self.refs
+    }
+
+    /// Every tag, by full name, peeled to the commit it labels. They are kept
+    /// apart from [`Self::refs`]: a tag is revealed in the history, but it is
+    /// not a branch to check out or review.
+    pub fn tags(&self) -> &[RefTip] {
+        &self.tags
     }
 
     /// The full name of the branch a reviewer most plausibly means by "the
@@ -228,9 +236,15 @@ pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Prob
     // has one enumeration of full ref names and their tips. A detached `HEAD`
     // is a tip of its own there; it is not a picker destination (the picker's
     // own "HEAD" row returns to the default history), so it is left out here.
-    // Tags label commits in the history; they are not branches to inspect,
-    // check out or review, so they are left out too.
-    let refs: Vec<RefTip> = read_ref_tips(&repository)?
+    // Tags label commits in the history; they are not branches to check out or
+    // review, so they are listed apart from `refs`.
+    let all_tips = read_ref_tips(&repository)?;
+    let tags: Vec<RefTip> = all_tips
+        .iter()
+        .filter(|tip| tip.kind() == RefKind::Tag)
+        .cloned()
+        .collect();
+    let refs: Vec<RefTip> = all_tips
         .into_iter()
         .filter(|tip| !matches!(tip.kind(), RefKind::Head | RefKind::Tag))
         .collect();
@@ -239,6 +253,7 @@ pub fn read_navigation(path: impl AsRef<Path>) -> Result<NavigationCatalog, Prob
     Ok(NavigationCatalog {
         worktrees,
         refs,
+        tags,
         default_branch,
         branch_activity,
         problem,

@@ -64,6 +64,9 @@ const MAX_HIDDEN_REFS: usize = 256;
 /// How many hidden prefixes (a whole group of refs each) one repository keeps.
 const MAX_HIDDEN_PREFIXES: usize = 64;
 
+/// How many closed sidebar folders one repository keeps.
+const MAX_CLOSED_FOLDERS: usize = 64;
+
 /// The narrowest saved width, in rems, worth restoring.
 const MIN_SANE_HISTORY_WIDTH_REM: f32 = 1.;
 
@@ -287,6 +290,7 @@ pub struct SavedRepository {
     host: Option<String>,
     hidden_refs: BTreeSet<String>,
     hidden_prefixes: BTreeSet<String>,
+    closed_folders: BTreeSet<String>,
 }
 
 impl SavedRepository {
@@ -302,6 +306,7 @@ impl SavedRepository {
             host: None,
             hidden_refs: BTreeSet::new(),
             hidden_prefixes: BTreeSet::new(),
+            closed_folders: BTreeSet::new(),
         }
     }
 
@@ -316,6 +321,22 @@ impl SavedRepository {
     /// The host the checkout is on, when it is not this machine.
     pub fn host(&self) -> Option<&str> {
         self.host.as_deref()
+    }
+
+    /// The same repository with these sidebar folders (`refs/heads/claude/`)
+    /// closed. Folders past the bound are not remembered.
+    pub fn with_closed_folders(mut self, folders: impl IntoIterator<Item = String>) -> Self {
+        self.closed_folders = folders
+            .into_iter()
+            .filter(|prefix| bounded(prefix))
+            .take(MAX_CLOSED_FOLDERS)
+            .collect();
+        self
+    }
+
+    /// The sidebar folders the reviewer closed, by ref prefix.
+    pub fn closed_folders(&self) -> &BTreeSet<String> {
+        &self.closed_folders
     }
 
     /// The same repository with these refs, by full name, hidden from its
@@ -771,6 +792,9 @@ struct RepositoryField {
     /// Ref prefixes whose every ref is hidden. Absent means none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hidden_prefixes: Vec<String>,
+    /// Sidebar folders (ref prefixes) the reviewer closed. Absent means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    closed_folders: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -823,6 +847,7 @@ impl Document {
                     host: entry.host.clone(),
                     hidden_refs: entry.hidden_refs.iter().cloned().collect(),
                     hidden_prefixes: entry.hidden_prefixes.iter().cloned().collect(),
+                    closed_folders: entry.closed_folders.iter().cloned().collect(),
                 })
                 .collect(),
             active: saved.active.as_ref().map(|active| WorktreeField {
@@ -861,7 +886,8 @@ impl Document {
             .map(|entry| {
                 let saved = SavedRepository::new(entry.repository, entry.name, PathBuf::from(entry.worktree))
                     .with_hidden_refs(entry.hidden_refs)
-                    .with_hidden_prefixes(entry.hidden_prefixes);
+                    .with_hidden_prefixes(entry.hidden_prefixes)
+                    .with_closed_folders(entry.closed_folders);
                 match entry.host {
                     Some(host) => saved.on_host(host),
                     None => saved,
@@ -1300,7 +1326,8 @@ mod tests {
             vec![
                 SavedRepository::new("/work/project/.git", "project", "/work/project")
                     .with_hidden_refs(hidden.clone())
-                    .with_hidden_prefixes(["refs/remotes/".to_owned()]),
+                    .with_hidden_prefixes(["refs/remotes/".to_owned()])
+                    .with_closed_folders(["refs/heads/claude/".to_owned()]),
                 SavedRepository::new("/work/other/.git", "other", "/work/other"),
             ],
             None,
@@ -1315,6 +1342,12 @@ mod tests {
                 .hidden_prefixes()
                 .contains("refs/remotes/")
         );
+        assert!(
+            loaded.recents()[0]
+                .closed_folders()
+                .contains("refs/heads/claude/")
+        );
+        assert!(loaded.recents()[1].closed_folders().is_empty());
         assert!(loaded.recents()[1].hidden_prefixes().is_empty());
         assert!(loaded.recents()[1].hidden_refs().is_empty());
 
@@ -1322,6 +1355,7 @@ mod tests {
         let text = std::fs::read_to_string(store.path()).expect("the file");
         assert!(!text.contains("hidden_refs"), "{text}");
         assert!(!text.contains("hidden_prefixes"), "{text}");
+        assert!(!text.contains("closed_folders"), "{text}");
         std::fs::write(
             store.path(),
             "{\"version\":1,\"recent_repositories\":[{\"repository\":\"/r/.git\",\"name\":\"r\",\"worktree\":\"/r\"}]}",

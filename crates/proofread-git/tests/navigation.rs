@@ -149,6 +149,15 @@ fn the_catalog_lists_local_branches_and_locally_cached_remote_refs() {
         refs.iter().all(|entry| entry.kind() != RefKind::Tag),
         "a tag labels history; it is not a branch to choose: {refs:?}"
     );
+    assert_eq!(
+        catalog
+            .tags()
+            .iter()
+            .map(|tag| (tag.name(), tag.oid()))
+            .collect::<Vec<_>>(),
+        vec![("refs/tags/v1.0", root.as_str())],
+        "tags are listed on their own, by full name"
+    );
     assert!(
         !local_branch_exists(fixture.path(), "topic"),
         "listing a cached remote ref creates no local branch"
