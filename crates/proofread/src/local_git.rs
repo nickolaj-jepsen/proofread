@@ -1378,6 +1378,11 @@ impl LocalGit {
         if matches!(self.state, LocalRepositoryState::Open { .. }) {
             self.load_more(cx);
         }
+        // A catalog read still running was started for the checkout this one
+        // replaced (a write that finished first starts one): it would be
+        // dropped on arrival, and while it stood no read for this checkout
+        // could start, leaving the sidebar at "Reading branches".
+        self.cancel_catalog();
         self.load_catalog(cx);
     }
 
