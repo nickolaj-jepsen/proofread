@@ -19,6 +19,7 @@ proofread-comparison = { path = "../proofread-comparison" }
 proofread-forge-protocol = { path = "../proofread-forge-protocol" }
 proofread-review = { path = "../proofread-review" }
 proofread-review-discussion = { path = "../proofread-review-discussion" }
+proofread-review-id = { path = "../proofread-review-id" }
 serde_json = "1"
 
 [dev-dependencies]

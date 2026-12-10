@@ -13,7 +13,7 @@
 use crate::Comparison;
 use crate::branch::PinnedRevision;
 use crate::id::{ComparisonId, ReviewId};
-use crate::source::ReviewSource;
+use proofread_review_id::ReviewSource;
 
 /// The identity and short context of one review.
 ///
@@ -250,8 +250,8 @@ impl ReviewSet {
 mod tests {
     use super::*;
     use crate::id::{FileId, ReviewSourceId, SnapshotId};
-    use crate::source::SourceProvenance;
     use crate::{ChangedFile, Content, FileSide, Snapshot};
+    use proofread_review_id::SourceProvenance;
 
     fn comparison(id: &str) -> Comparison {
         Comparison::new(

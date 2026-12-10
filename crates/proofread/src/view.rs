@@ -40,8 +40,9 @@ use proofread_git::{
 use proofread_git::{FILE_HISTORY_LIMIT, FileHistoryEntry, FileHistoryPage, FileHistoryPath};
 use proofread_review::{
     Comparison, ComparisonId, FileId, GroupId, PinnedRevision, ReviewGroup, ReviewMetadata,
-    ReviewSet, SourceProvenance,
+    ReviewSet,
 };
+use proofread_review_id::{ReviewSource, SourceProvenance};
 use proofread_sample::{SampleCommit, SampleReview};
 
 use crate::branch::{self, BranchReview};
@@ -337,10 +338,7 @@ struct ResolvedGroupMember {
 
 /// A fingerprint of one review, so the grouping provider is asked again only
 /// when the source or its comparisons actually change.
-fn groups_fingerprint(
-    source: &proofread_review::ReviewSource,
-    comparisons: &[Comparison],
-) -> String {
+fn groups_fingerprint(source: &ReviewSource, comparisons: &[Comparison]) -> String {
     let mut fingerprint = source.id().as_str().to_owned();
     for comparison in comparisons {
         fingerprint.push('|');
@@ -1658,7 +1656,7 @@ impl Proofread {
     fn active_review_for_groups(
         &self,
         cx: &App,
-    ) -> Option<(proofread_review::ReviewSource, Vec<Comparison>, String)> {
+    ) -> Option<(ReviewSource, Vec<Comparison>, String)> {
         match &self.active {
             None => None,
             Some(ActiveSource::Sample) => {

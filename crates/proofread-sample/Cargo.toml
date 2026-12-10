@@ -8,7 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-proofread-review = { path = "../proofread-review" }
+proofread-comparison = { path = "../proofread-comparison" }
+proofread-review-id = { path = "../proofread-review-id" }
 
 [lints]
 workspace = true

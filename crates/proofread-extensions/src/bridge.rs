@@ -1323,8 +1323,9 @@ mod tests {
     use super::*;
     use proofread_review::{
         ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, ReviewGroups,
-        ReviewSource, ReviewSourceId, Snapshot, SnapshotId, SourceProvenance,
+        ReviewSourceId, Snapshot, SnapshotId,
     };
+    use proofread_review_id::{ReviewSource, SourceProvenance};
 
     const VIEWER: &str = "viewer";
     const GROUPER: &str = "grouper";

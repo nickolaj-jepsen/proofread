@@ -18,9 +18,10 @@
 
 use proofread_review::{
     ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, PinnedRevision, Review,
-    ReviewId, ReviewMetadata, ReviewRevision, ReviewSet, ReviewSource, ReviewSourceId, SideFacts,
-    Snapshot, SnapshotId, SourceProvenance,
+    ReviewId, ReviewMetadata, ReviewRevision, ReviewSet, ReviewSourceId, SideFacts, Snapshot,
+    SnapshotId,
 };
+use proofread_review_id::{ReviewSource, SourceProvenance};
 
 use crate::fetch::{BodyUse, ProviderResponse};
 use crate::fields::{

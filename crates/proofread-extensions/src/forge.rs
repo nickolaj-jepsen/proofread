@@ -1125,7 +1125,8 @@ impl ForgeBridge {
 mod tests {
     use super::*;
     use proofread_forge_protocol::{MAX_FILES, REVIEWS_SCHEMA};
-    use proofread_review::{ReviewSource, ReviewSourceId, SourceProvenance};
+    use proofread_review::ReviewSourceId;
+    use proofread_review_id::{ReviewSource, SourceProvenance};
 
     #[test]
     fn a_request_is_mapped_to_the_operation_the_protocol_checks_an_answer_against() {

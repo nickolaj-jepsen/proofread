@@ -33,8 +33,9 @@ use std::rc::Rc;
 use gpui_shell::{ComponentDataValue, HostArguments, HostError, HostResult, HostValue};
 use proofread_review::{
     Comparison, ComparisonId, FileId, GroupId, GroupReference, REVIEW_GROUP_CONTRACT_VERSION,
-    ReviewGroup, ReviewGroups, ReviewSource, SnapshotId,
+    ReviewGroup, ReviewGroups, SnapshotId,
 };
+use proofread_review_id::ReviewSource;
 
 use crate::bridge::BridgeState;
 

@@ -1,6 +1,6 @@
 //! Who supplied a review, stated honestly.
 
-use crate::id::ReviewSourceId;
+use crate::ReviewSourceId;
 
 /// What kind of data a review source holds.
 ///

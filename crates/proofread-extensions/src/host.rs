@@ -716,7 +716,7 @@ impl ExtensionHost {
     /// than truncated.
     pub fn observe_review<'a>(
         &mut self,
-        source: &proofread_review::ReviewSource,
+        source: &proofread_review_id::ReviewSource,
         comparisons: impl IntoIterator<Item = &'a Comparison>,
         cx: &mut Context<Self>,
     ) {

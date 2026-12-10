@@ -6663,6 +6663,7 @@ dependencies = [
  "proofread-forge-protocol",
  "proofread-review",
  "proofread-review-discussion",
+ "proofread-review-id",
  "serde_json",
 ]
 
@@ -6673,6 +6674,7 @@ dependencies = [
  "proofread-comparison",
  "proofread-review",
  "proofread-review-discussion",
+ "proofread-review-id",
  "serde_json",
  "url",
 ]
@@ -6763,7 +6765,8 @@ dependencies = [
 name = "proofread-sample"
 version = "0.1.0"
 dependencies = [
- "proofread-review",
+ "proofread-comparison",
+ "proofread-review-id",
 ]
 
 [[package]]

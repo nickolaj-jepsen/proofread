@@ -8,10 +8,10 @@
 //! The data is immutable and deterministic: the same catalog every run, no
 //! filesystem, Git, or clock input.
 
-use proofread_review::{
-    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, ReviewSource, ReviewSourceId,
-    Snapshot, SnapshotId, SourceProvenance,
+use proofread_comparison::{
+    ChangedFile, Comparison, ComparisonId, Content, FileId, FileSide, Snapshot, SnapshotId,
 };
+use proofread_review_id::{ReviewSource, ReviewSourceId, SourceProvenance};
 
 /// The sample source's stable identity.
 pub const SAMPLE_SOURCE_ID: &str = "sample/review";

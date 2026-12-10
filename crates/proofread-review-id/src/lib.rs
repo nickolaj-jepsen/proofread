@@ -10,9 +10,17 @@
 //! passed where a review is expected. They are cheap to clone and hash, and
 //! they are what navigation and storage key on instead of row indexes.
 //!
+//! A [`ReviewSource`] pairs a source's identity with its title and its
+//! [`SourceProvenance`], the honest statement of whether its data is sample,
+//! extension-supplied or read from a repository.
+//!
 //! Comparison-scoped identities (`ComparisonId` and friends) are owned by
 //! `proofread-comparison`; group, draft and finding identities stay with the
 //! review model that scopes them.
+
+mod source;
+
+pub use source::{ReviewSource, SourceProvenance};
 
 use std::{fmt, sync::Arc};
 
