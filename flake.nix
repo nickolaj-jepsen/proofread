@@ -62,7 +62,8 @@
           wayland
         ];
 
-      # The workspace's sources and their vendored crates.
+      # The workspace's sources and their vendored crates, shared by the app and
+      # the remote helper.
       workspaceSource = pkgs: {
         version = "0.1.0";
         src = pkgs.lib.fileset.toSource {
@@ -105,6 +106,49 @@
           '';
       };
 
+      # The helper the app runs on a remote host over ssh: one static
+      # x86_64-linux (musl) executable, so it runs on any Linux x86_64 host
+      # whatever its libraries. libgit2 and zlib are compiled from the sources
+      # libgit2-sys and libz-sys vendor (there is no pkg-config here, so
+      # libgit2-sys falls back to its own copy) with the static musl compiler,
+      # and linked into it.
+      remoteHelperTarget = "x86_64-unknown-linux-musl";
+      proofreadRemote =
+        pkgs:
+        let
+          toolchain =
+            p:
+            (rust-overlay.lib.mkRustBin { } p).stable."1.100.1".minimal.override {
+              targets = [ remoteHelperTarget ];
+            };
+          craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
+          muslCc = pkgs.pkgsStatic.stdenv.cc;
+          common = workspaceSource pkgs // {
+            pname = "proofread-remote";
+            strictDeps = true;
+            cargoExtraArgs = "--locked -p proofread-remote";
+            CARGO_BUILD_TARGET = remoteHelperTarget;
+            CARGO_BUILD_RUSTFLAGS = "-C target-feature=+crt-static";
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = "${muslCc}/bin/${muslCc.targetPrefix}cc";
+            CC_x86_64_unknown_linux_musl = "${muslCc}/bin/${muslCc.targetPrefix}cc";
+            AR_x86_64_unknown_linux_musl = "${muslCc}/bin/${muslCc.targetPrefix}ar";
+            # libz-sys builds its bundled zlib rather than probing for one.
+            LIBZ_SYS_STATIC = "1";
+          };
+        in
+        craneLib.buildPackage (
+          common
+          // {
+            cargoArtifacts = craneLib.buildDepsOnly common;
+            meta = {
+              description = "Proofread's helper, run on a remote host over ssh";
+              license = pkgs.lib.licenses.asl20;
+              mainProgram = "proofread-remote";
+              platforms = [ "x86_64-linux" ];
+            };
+          }
+        );
+
       proofread =
         pkgs:
         let
@@ -130,6 +174,10 @@
             postInstall =
               let
                 bundledFonts = proofreadFonts pkgs;
+                # The helper the app runs on a remote host (x86_64-linux only).
+                remoteHelper = pkgs.lib.optionalString (
+                  pkgs.stdenv.hostPlatform.system == "x86_64-linux"
+                ) "--set-default PROOFREAD_REMOTE_HELPER ${proofreadRemote pkgs}/bin/proofread-remote";
               in
               ''
                 mkdir -p $out/etc/fonts
@@ -167,7 +215,8 @@
                   --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (nativeLibraries pkgs)} \
                   --prefix XDG_DATA_DIRS : ${bundledFonts}/share \
                   --set-default PROOFREAD_BUNDLED_PLUGINS "$out/share/proofread/plugins" \
-                  --set-default FONTCONFIG_FILE "$out/etc/fonts/fonts.conf"
+                  --set-default FONTCONFIG_FILE "$out/etc/fonts/fonts.conf" \
+                  ${remoteHelper}
               '';
 
             meta = {
@@ -181,10 +230,17 @@
         );
     in
     {
-      packages = eachSystem (pkgs: {
-        default = proofread pkgs;
-        proofread = proofread pkgs;
-      });
+      packages = eachSystem (
+        pkgs:
+        {
+          default = proofread pkgs;
+          proofread = proofread pkgs;
+        }
+        # The helper is built for Linux x86_64 hosts only, for now.
+        // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          proofread-remote = proofreadRemote pkgs;
+        }
+      );
 
       apps = eachSystem (pkgs: {
         dev = {
