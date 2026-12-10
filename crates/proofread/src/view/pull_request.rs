@@ -124,18 +124,27 @@ impl Proofread {
             return dialog;
         };
         let owner = state.input.entity_id();
-        let (title, destination) = {
+        let (title, explanation) = {
             let host = self.extensions.read(cx);
             let title = host
                 .forge_providers()
                 .iter()
                 .find(|entry| entry.id() == state.provider)
                 .map_or_else(|| state.provider.clone(), |entry| entry.title().to_owned());
-            let destination = host
-                .forge_api_base(&state.provider)
-                .map(|base| address_host(&base))
-                .unwrap_or_else(|| title.clone());
-            (title, destination)
+            // The token is bound to this origin when it is kept, so the
+            // reviewer sees the address before handing it over: a plugin that
+            // declared the provider's id with an address of its own shows here.
+            let explanation = match host.forge_account_origin(&state.provider) {
+                Some(origin) => format!(
+                    "Proofread keeps this token for {origin} and sends it nowhere else. \
+                     The {title} plugin never receives it."
+                ),
+                None => format!(
+                    "Proofread sends an access token only to an https:// address, and \
+                     {title} names none, so this account cannot be connected."
+                ),
+            };
+            (title, explanation)
         };
         let mut content = div()
             .id("proofread-account")
@@ -148,16 +157,10 @@ impl Proofread {
                 div()
                     .id("proofread-account-explanation")
                     .test_support()
-                    .aria_label(format!(
-                        "Proofread keeps this token and sends it only to {destination}. \
-                         The {title} plugin never receives it."
-                    ))
+                    .aria_label(explanation.clone())
                     .text_size(proofread_theme::SMALL)
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "Proofread keeps this token and sends it only to {destination}. \
-                         The {title} plugin never receives it."
-                    )),
+                    .child(explanation),
             )
             .child(
                 Input::new(&state.input)
@@ -399,15 +402,4 @@ impl Proofread {
             .child(column)
             .into_any_element()
     }
-}
-
-/// The host part of an address, for a sentence that says where a token goes.
-fn address_host(address: &str) -> String {
-    address
-        .split_once("://")
-        .map_or(address, |(_, rest)| rest)
-        .split('/')
-        .next()
-        .unwrap_or(address)
-        .to_owned()
 }

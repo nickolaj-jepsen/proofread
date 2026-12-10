@@ -410,6 +410,56 @@ fn a_private_pull_request_asks_for_an_account_and_opens_once_one_is_connected(
     );
 }
 
+/// The token is bound, when it is kept, to the origin of the address the
+/// provider uses at that moment. The dialog names that origin, scheme and
+/// port included, before the reviewer hands the token over, so an address
+/// that is not the forge's own can be seen.
+#[gpui_kit::test]
+fn the_account_dialog_names_the_origin_the_token_is_kept_for_and_sent_to(cx: &mut TestAppContext) {
+    let github = GitHub::serving([pull_request()]).require_token(TOKEN, Hidden::AsNotFound);
+    let environment = Environment::new(github.url());
+    let (handle, _view) = open(cx, &environment);
+    cx.update_window(handle, |_, window, cx| {
+        open_pull_request(window, cx, PR_URL)
+    })
+    .unwrap();
+    settle_until(cx, handle, |window| {
+        window.try_find("proofread-forge-connect").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-forge-connect", cx);
+        window.render_frame(cx);
+        let explanation = window
+            .find("proofread-account-explanation")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        // The fixture answers on the loopback host, the one place `http` is
+        // allowed; its address is already an origin.
+        let origin = github.url();
+        assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
+        assert_eq!(
+            explanation,
+            format!(
+                "Proofread keeps this token for {origin} and sends it nowhere else. \
+                 The GitHub plugin never receives it."
+            ),
+        );
+        assert!(
+            visible_label(window, &explanation),
+            "the words are on screen, not only in the accessible name"
+        );
+    })
+    .unwrap();
+    assert!(
+        github
+            .received()
+            .iter()
+            .all(|request| request.authorization.is_none()),
+        "nothing was sent with a token before one was connected"
+    );
+}
+
 /// Keep `token` as the GitHub account directly through the host.
 fn connect_account(cx: &mut TestAppContext, view: &Entity<proofread::Proofread>, token: &str) {
     cx.update(|cx| {

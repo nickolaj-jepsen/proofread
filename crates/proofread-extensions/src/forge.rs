@@ -1047,6 +1047,14 @@ impl ForgeState {
         })
     }
 
+    /// The origin a token connected for `provider` now would be kept for and
+    /// sent to: that of the API address the provider uses now. Nothing when
+    /// that address is not one a token may be sent to.
+    pub(crate) fn account_origin(&self, provider: &str) -> Option<String> {
+        self.api_base(provider)
+            .and_then(|base| proofread_forge_transport::accounts::token_origin(&base))
+    }
+
     /// Whether the reviewer has connected an account for `provider` that the
     /// host would send to its API address now: one connected for that
     /// address's origin.

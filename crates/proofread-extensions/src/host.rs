@@ -986,9 +986,12 @@ impl ExtensionHost {
         self.forge.borrow().account_connected(provider)
     }
 
-    /// The API address the host sends the provider's requests to.
-    pub fn forge_api_base(&self, provider: &str) -> Option<String> {
-        self.forge.borrow().api_base(provider)
+    /// The origin (`scheme://host[:port]`) an access token connected for the
+    /// provider now would be kept for and sent to, and nowhere else: that of
+    /// the API address the provider uses now. Nothing when that address is not
+    /// one a token may be sent to.
+    pub fn forge_account_origin(&self, provider: &str) -> Option<String> {
+        self.forge.borrow().account_origin(provider)
     }
 
     /// Keep an access token as the provider's account.

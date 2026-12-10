@@ -84,7 +84,10 @@ pub(crate) fn is_loopback_http(base: &str) -> bool {
 /// The origin of `base` (`scheme://host[:port]`, the port only when it is not
 /// the scheme's default) when a token may be sent there: an `https` address,
 /// or an `http` one on the loopback host.
-fn token_origin(base: &str) -> Option<String> {
+///
+/// It is the address [`AccountStore::connect`] binds a token connected for
+/// `base` to, and so the one a reviewer is told the token will be sent to.
+pub fn token_origin(base: &str) -> Option<String> {
     let url = reqwest::Url::parse(base.trim()).ok()?;
     let secure = match url.scheme() {
         "https" => true,
