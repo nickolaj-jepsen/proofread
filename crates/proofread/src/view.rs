@@ -836,7 +836,7 @@ impl Proofread {
             opening_repository: None,
             account: None,
             remote: None,
-            sidebar: SidebarState::new(sidebar_focus),
+            sidebar: SidebarState::new(sidebar_focus, cx.focus_handle()),
             waiting: waiting::WaitingState::default(),
             history_scroll: VirtualListScrollHandle::new(),
             history_sizes: RefCell::default(),
@@ -5765,6 +5765,11 @@ impl Render for Proofread {
         }
         self.sync_narrow_list(window, cx);
         self.take_back_stray_keyboard(window, cx);
+        // The sidebar's "3 new" counts are read in the background.
+        if self.sidebar_shown() {
+            let this = cx.entity();
+            cx.defer(move |cx| this.update(cx, |this, cx| this.prepare_since(cx)));
+        }
         // Where the file list or the picker is the navigator, each file says
         // for itself that it has no text diff.
         let listed = self.files_navigator(cx);

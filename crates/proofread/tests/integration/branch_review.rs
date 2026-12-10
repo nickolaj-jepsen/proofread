@@ -2619,3 +2619,126 @@ fn a_review_without_work_does_not_count_as_your_last_review(cx: &mut TestAppCont
     })
     .expect("the item");
 }
+
+// ---------------------------------------------------------------------------
+// The sidebar's branch rows
+// ---------------------------------------------------------------------------
+
+const TOPIC_ROW: &str = "proofread-sidebar-ref/refs/heads/topic";
+
+#[gpui_kit::test]
+fn a_right_click_on_a_sidebar_branch_offers_only_that_branches_reviews(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let handle = open_branched(cx, &fixture);
+    open_until_listing(
+        cx,
+        handle,
+        "proofread-review-preset/branch",
+        |window, cx| window.right_click(TOPIC_ROW, cx),
+    );
+    let ids = menu_ids(cx, handle);
+    assert!(
+        !ids.iter().any(|id| id == "proofread-review-preset/commit"),
+        "the branch's items, and not a commit's own: {ids:?}"
+    );
+    assert!(
+        ids.iter().any(|id| id == "proofread-review-preset/branch"),
+        "{ids:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn shift_f10_on_the_branch_under_the_sidebar_cursor_opens_its_reviews(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let handle = open_branched(cx, &fixture);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Shift-Tab from the list column reaches the sidebar: main is first,
+        // then topic.
+        window.press("shift-tab", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+    })
+    .expect("put the cursor on topic");
+    open_until_listing(
+        cx,
+        handle,
+        "proofread-review-preset/branch",
+        |window, cx| window.press("shift-f10", cx),
+    );
+    let ids = menu_ids(cx, handle);
+    assert!(
+        !ids.iter().any(|id| id == "proofread-review-preset/commit"),
+        "{ids:?}"
+    );
+    press_key(cx, handle, "escape");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window.try_find("proofread-review-preset/branch").is_none(),
+            "Esc closes the menu"
+        );
+    })
+    .expect("the menu is closed");
+}
+
+#[gpui_kit::test]
+fn a_branch_row_counts_the_commits_added_past_a_review_with_work(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    review_topic_from_menu(cx, handle, &fixture, true);
+    let t3 = push_commit(
+        &fixture,
+        "refs/heads/topic",
+        fixture.t2,
+        "t3.txt",
+        "Topic three",
+    );
+    let t4 = push_commit(&fixture, "refs/heads/topic", t3, "t4.txt", "Topic four");
+    let (mut restarted, handle) = restart_on_repository(cx, root.path(), &t4);
+    settle_until(&mut restarted, handle, |window, _| {
+        label_of(window, TOPIC_ROW).as_deref() == Some("topic · 2 new")
+    });
+}
+
+#[gpui_kit::test]
+fn a_branch_row_says_nothing_new_for_a_review_without_work(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let root = state_root();
+    let handle = open_branched_with_state(cx, &fixture, root.path());
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t2,
+        "Topic two",
+        "proofread-review-preset/commit",
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/commit", cx);
+    })
+    .expect("review the commit alone");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-branch-title").is_some()
+    });
+    back_to_repository(cx, handle);
+    let t3 = push_commit(
+        &fixture,
+        "refs/heads/topic",
+        fixture.t2,
+        "t3.txt",
+        "Topic three",
+    );
+    let (mut restarted, handle) = restart_on_repository(cx, root.path(), &t3);
+    // The reads are in the background: give them time to be wrong.
+    for _ in 0..50 {
+        restarted.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    restarted
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(label_of(window, TOPIC_ROW).as_deref(), Some("topic"));
+        })
+        .expect("the row");
+}

@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, ShowContextMenu};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
     AnyElement, ClickEvent, Context, FocusHandle, InteractiveElement as _, IntoElement,
@@ -60,6 +61,9 @@ pub(super) struct SidebarState {
     pub(super) focus: FocusHandle,
     /// The row the keyboard cursor is on, by id.
     cursor: Option<String>,
+    /// Held by the cursor's branch row, so the menu key can put the keyboard
+    /// in the row and open its Review menu there.
+    menu_focus: FocusHandle,
     /// The remotes the reviewer opened to list their branches.
     opened_remotes: BTreeSet<String>,
     /// The folders the reviewer closed, by ref prefix, per repository identity.
@@ -68,7 +72,7 @@ pub(super) struct SidebarState {
 }
 
 impl SidebarState {
-    pub(super) fn new(focus: FocusHandle) -> Self {
+    pub(super) fn new(focus: FocusHandle, menu_focus: FocusHandle) -> Self {
         Self {
             collapsed: false,
             review_open: false,
@@ -76,6 +80,7 @@ impl SidebarState {
             width_rem: crate::SIDEBAR_INITIAL_WIDTH.0,
             focus,
             cursor: None,
+            menu_focus,
             opened_remotes: BTreeSet::new(),
             closed_folders: BTreeMap::new(),
         }
@@ -189,6 +194,9 @@ pub(super) struct Row {
     pub(super) action: RowAction,
     /// A second line, for a row that says more than a name.
     pub(super) second_line: Option<String>,
+    /// What the branch gained since the last review of it that holds work:
+    /// "3 new".
+    pub(super) new: Option<String>,
     /// The row's eye, for a row whose refs can be hidden.
     pub(super) eye: Option<Eye>,
 }
@@ -347,6 +355,7 @@ impl Proofread {
                 parent: None,
                 expanded: None,
                 second_line: None,
+                new: None,
                 eye: Some(Eye::new(
                     tip.name(),
                     tip.display(),
@@ -369,6 +378,7 @@ impl Proofread {
                 parent: None,
                 expanded: Some(open),
                 second_line: None,
+                new: None,
                 eye: Some(
                     Eye::new(
                         prefix,
@@ -395,6 +405,7 @@ impl Proofread {
                     parent: Some(group.clone()),
                     expanded: None,
                     second_line: None,
+                    new: None,
                     eye: Some(Eye::new(
                         tip.name(),
                         tip.display(),
@@ -462,6 +473,7 @@ impl Proofread {
                 parent: None,
                 expanded: Some(open),
                 second_line: None,
+                new: None,
                 eye: Some(
                     Eye::new(
                         format!("refs/remotes/{remote}/"),
@@ -488,6 +500,7 @@ impl Proofread {
                         parent: Some(Group::Remote(remote.clone())),
                         expanded: None,
                         second_line: None,
+                        new: None,
                         eye: Some(Eye::new(
                             tip.name(),
                             name.clone(),
@@ -518,6 +531,7 @@ impl Proofread {
                 parent: None,
                 expanded: Some(open),
                 second_line: None,
+                new: None,
                 eye: Some(
                     Eye::new(
                         "tags",
@@ -540,6 +554,7 @@ impl Proofread {
                         parent: Some(Group::Tags),
                         expanded: None,
                         second_line: None,
+                        new: None,
                         eye: Some(Eye::new(
                             tip.name(),
                             tip.display(),
@@ -581,12 +596,23 @@ impl Proofread {
                 parent: None,
                 expanded: None,
                 second_line: None,
+                new: None,
                 eye: None,
                 action: RowAction::Worktree {
                     path: entry.path().to_path_buf(),
                     name: entry.name().to_owned(),
                 },
             }));
+        }
+        for entry in &mut entries {
+            if let Entry::Row(row) = entry
+                && let RowAction::Branch(tip) = &row.action
+                && matches!(tip.kind(), RefKind::LocalBranch | RefKind::RemoteTracking)
+                && let Some(since) = self.since_of(tip.name())
+                && since.count > 0
+            {
+                row.new = Some(format!("{} new", since.count));
+            }
         }
         entries
     }
@@ -733,6 +759,9 @@ impl Proofread {
             .on_action(
                 cx.listener(|this, _: &crate::SidebarToggleEye, _, cx| this.toggle_cursor_eye(cx)),
             )
+            .on_action(cx.listener(|this, _: &crate::OpenReviewMenu, window, cx| {
+                this.open_sidebar_menu(window, cx)
+            }))
             .child(list)
             .into_any_element()
     }
@@ -772,10 +801,25 @@ impl Proofread {
             (None, Some(second)) => format!("{} · {second}", row.label),
             (None, None) => row.label.clone(),
         };
+        let label = match &row.new {
+            Some(new) => format!("{label} · {new}"),
+            None => label,
+        };
+        // A branch row opens its Review menu: the tip's own commit, restricted
+        // to this branch's items.
+        let menu = match &row.action {
+            RowAction::Branch(tip)
+                if matches!(tip.kind(), RefKind::LocalBranch | RefKind::RemoteTracking) =>
+            {
+                Some((tip.oid().to_owned(), tip.name().to_owned()))
+            }
+            _ => None,
+        };
         let two_lines = row.second_line.is_some();
         let action = row.action.clone();
         let id = row.id.clone();
-        div()
+        let menu_focus = self.sidebar.menu_focus.clone();
+        let row = div()
             .id(row.id.clone())
             .role(Role::TreeItem)
             .test_support()
@@ -849,12 +893,39 @@ impl Proofread {
                         .child(detail),
                 )
             })
+            .when_some(row.new, |this, new| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(proofread_theme::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .child(new),
+                )
+            })
             .children(eye)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.sidebar.cursor = Some(id.clone());
                 this.apply_sidebar_action(&action, cx);
-            }))
-            .into_any_element()
+            }));
+        let Some((commit, name)) = menu else {
+            return row.into_any_element();
+        };
+        let view = cx.entity();
+        let hover = (view.clone(), commit.clone());
+        row.on_hover(
+            move |hovered: &bool, _: &mut Window, cx: &mut gpui_kit::App| {
+                if *hovered {
+                    let (view, commit) = hover.clone();
+                    view.update(cx, |this, cx| this.prepare_review_menu(&commit, cx));
+                }
+            },
+        )
+        .when(is_cursor, |this| this.track_focus(&menu_focus))
+        .context_menu(move |menu, _, cx| {
+            let entries = view.update(cx, |this, cx| this.menu_entries(&commit, Some(&name), cx));
+            super::review_menu::fill_menu(menu, &entries, &view)
+        })
+        .into_any_element()
     }
 
     fn sidebar_rows(&self, cx: &gpui_kit::App) -> Vec<Row> {
@@ -917,6 +988,26 @@ impl Proofread {
         if let Some(row) = rows.iter().find(|row| row.id == id) {
             let action = row.action.clone();
             self.apply_sidebar_action(&action, cx);
+        }
+    }
+
+    /// Open the Review menu of the branch under the cursor, from the keyboard:
+    /// the keyboard goes into the row, which opens its context menu as
+    /// Shift+F10 asks for it. Other rows have no menu.
+    fn open_sidebar_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.sidebar_rows(cx);
+        let entries = self.sidebar_entries(cx);
+        let Some(id) = self.sidebar_cursor_id(&entries, cx) else {
+            return;
+        };
+        let on_branch = rows.iter().any(|row| {
+            row.id == id
+                && matches!(&row.action, RowAction::Branch(tip)
+                    if matches!(tip.kind(), RefKind::LocalBranch | RefKind::RemoteTracking))
+        });
+        if on_branch {
+            self.sidebar.menu_focus.focus(window, cx);
+            window.dispatch_action(Box::new(ShowContextMenu), cx);
         }
     }
 

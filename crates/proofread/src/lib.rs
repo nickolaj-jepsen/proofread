@@ -368,6 +368,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("right", SidebarExpand, Some(SIDEBAR_KEY_CONTEXT)),
         KeyBinding::new("left", SidebarCollapse, Some(SIDEBAR_KEY_CONTEXT)),
         KeyBinding::new("h", SidebarToggleEye, Some(SIDEBAR_KEY_CONTEXT)),
+        // Enter reveals a sidebar row; its Review menu is the menu key's.
+        KeyBinding::new("shift-f10", OpenReviewMenu, Some(SIDEBAR_KEY_CONTEXT)),
+        KeyBinding::new("menu", OpenReviewMenu, Some(SIDEBAR_KEY_CONTEXT)),
         KeyBinding::new("up", SelectPreviousCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("home", SelectFirstCommit, Some(HISTORY_KEY_CONTEXT)),
