@@ -62,29 +62,55 @@
           wayland
         ];
 
+      # The workspace's sources and their vendored crates.
+      workspaceSource = pkgs: {
+        version = "0.1.0";
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./Cargo.toml
+            ./Cargo.lock
+            ./crates
+            ./docs/plugins
+            ./fixtures
+            ./plugins
+          ];
+        };
+        # Keep the existing nixpkgs vendor cache as well as Crane's compiled cache.
+        cargoVendorDir =
+          let
+            # The vendoring runs the pinned toolchain's cargo: nixpkgs' older one
+            # refuses gpui-kit's manifests ("`default-features = false` cannot
+            # override workspace's `default-features`").
+            vendored =
+              (pkgs.makeRustPlatform {
+                cargo = rustToolchain pkgs;
+                rustc = rustToolchain pkgs;
+              }).importCargoLock
+                {
+                  lockFile = ./Cargo.lock;
+                  outputHashes."gpui-base-0.13.0" = "sha256-ipNM6nzZuZyM7771rKH322iIAp8eD5JLA4t281jAGt8=";
+                };
+          in
+          # Crane reads the source replacement from the folder's `config.toml`;
+          # nixpkgs writes it, git sources included, to `.cargo/config.toml`
+          # with a relative directory. Without it cargo fetches gpui-kit. The
+          # crates sit one folder down, where Crane looks for the sources whose
+          # paths it strips from the binaries.
+          pkgs.runCommand "cargo-vendor-config" { } ''
+            mkdir $out
+            ln -s ${vendored} $out/crates
+            sed "s|^directory = \"cargo-vendor-dir\"$|directory = \"$out/crates\"|" \
+              ${vendored}/.cargo/config.toml > $out/config.toml
+          '';
+      };
+
       proofread =
         pkgs:
         let
           craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
-          common = {
+          common = workspaceSource pkgs // {
             pname = "proofread";
-            version = "0.1.0";
-            src = pkgs.lib.fileset.toSource {
-              root = ./.;
-              fileset = pkgs.lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./crates
-                ./docs/plugins
-                ./fixtures
-                ./plugins
-              ];
-            };
-            # Keep the existing nixpkgs vendor cache as well as Crane's compiled cache.
-            cargoVendorDir = pkgs.rustPlatform.importCargoLock {
-              lockFile = ./Cargo.lock;
-              outputHashes."gpui-base-0.13.0" = "sha256-ipNM6nzZuZyM7771rKH322iIAp8eD5JLA4t281jAGt8=";
-            };
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = nativeLibraries pkgs ++ [ pkgs.wayland-protocols ];
           };
