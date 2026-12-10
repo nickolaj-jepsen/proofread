@@ -195,6 +195,19 @@
             ]
             ++ nativeLibraries pkgs;
 
+          # The development session (`just ui-start`): a private headless sway,
+          # and grim for its pictures. Tools only, so the build environment and
+          # Cargo's fingerprints stay as they are.
+          packages = with pkgs; [
+            grim
+            sway
+          ];
+
+          # Mesa's software Vulkan driver, which the session forces: the host's
+          # own may need a newer glibc than the shell's and fail to load, which
+          # leaves a hardware adapter that cannot draw to a headless sway.
+          PROOFREAD_SOFTWARE_VULKAN_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
+
           # GPUI loads Wayland and Vulkan by soname at runtime; a devShell does
           # not otherwise expose its build inputs to the dynamic loader.
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (nativeLibraries pkgs);
