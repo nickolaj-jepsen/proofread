@@ -24,6 +24,9 @@ Registered packages:
   (`proofread-review`). It reads comparisons from `proofread-comparison` and
   the review's identity from `proofread-review-id`, so a card or a provider's
   answer can hold a thread without linking drafts.
+* The leaf rules (`leaf_rule`) of the three crates above link no other workspace
+  crate than the foundations they name (`workspace_only`): the comparison
+  foundation and review identity link none, the discussion links those two.
 * `proofread-review-files` - the names of a review's files in a directory, from
   `proofread-review-id` alone: a per-review store can name its files without
   linking drafts or the review model.
@@ -352,12 +355,27 @@ UNGUARDED = frozenset(
     }
 )
 
+# The foundations a leaf crate may build on, and nothing else of the workspace:
+# the rule's `workspace_only` names every workspace crate its closure may hold,
+# so a crate added later is refused by default instead of needing a new line in
+# each leaf's forbidden list. The heavy packages, the token holder and the
+# window stay forbidden by name as well.
+def leaf_rule(*foundations: str) -> dict[str, frozenset[str]]:
+    rule: dict[str, frozenset[str]] = {
+        "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION,
+        "workspace_only": frozenset(foundations),
+    }
+    if foundations:
+        rule["required"] = frozenset(foundations)
+    return rule
+
+
 RULES: dict[str, dict[str, frozenset[str]]] = {
-    "proofread-comparison": {"forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION},
-    "proofread-review-id": {"forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION},
+    "proofread-comparison": leaf_rule(),
+    "proofread-review-id": leaf_rule(),
     "proofread-review-discussion": {
+        **leaf_rule("proofread-comparison", "proofread-review-id"),
         "forbidden": HEAVY_PACKAGES | TOKEN_HOLDER | WINDOW_COMPOSITION | {"proofread-review"},
-        "required": frozenset({"proofread-comparison", "proofread-review-id"}),
     },
     "proofread-review-files": {
         "forbidden": HEAVY_PACKAGES
@@ -626,6 +644,14 @@ def violations(
             for name, targets in required.items():
                 if targets and not any(target in reached for target in targets):
                     problems.append(f"{package}: normal dependency on {name} is missing")
+            only = rule.get("workspace_only")
+            if only is not None:
+                for package_id in sorted(reached & graph.members, key=graph.label):
+                    if graph.name(package_id) not in only:
+                        problems.append(
+                            f"{package}: normal dependency on {graph.label(package_id)}, "
+                            "a workspace crate it may not link"
+                        )
     return list(dict.fromkeys(problems))
 
 
@@ -1052,6 +1078,55 @@ def self_test() -> list[str]:
     forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-forge-protocol")
     forbidden("proofread-ui-discussion", DISCUSSION_RULE, "proofread-review")
     forbidden("proofread-review-discussion", RULES["proofread-review-discussion"], "proofread-review")
+    # The three leaf rules link only the workspace crates they name: every other
+    # member is planted in turn (the small headless crates by name, so a crate
+    # dropped from the list or a rule loosened to a forbidden list fails), and
+    # their own foundations pass.
+    others = (
+        "proofread-atomic-file",
+        "proofread-clock",
+        "proofread-comparison",
+        "proofread-coverage",
+        "proofread-extensions",
+        "proofread-forge-protocol",
+        "proofread-git",
+        "proofread-keys",
+        "proofread-repository-session",
+        "proofread-review",
+        "proofread-review-discussion",
+        "proofread-review-files",
+        "proofread-review-id",
+        "proofread-review-index",
+        "proofread-review-store",
+        "proofread-sample",
+        "proofread-text-diff",
+        "proofread-theme",
+        "proofread-ui-reader",
+        "proofread-workspace-store",
+        "proofread-a-crate-added-later",
+    )
+    for crate, own in (
+        ("proofread-comparison", ()),
+        ("proofread-review-id", ()),
+        ("proofread-review-discussion", ("proofread-comparison", "proofread-review-id")),
+    ):
+        if own:
+            real_rule(crate, RULES[crate], None, "none")
+        for name in others:
+            if name != crate and name not in own:
+                forbidden(crate, RULES[crate], name)
+    expect(
+        "a leaf rule's own foundations only",
+        metadata_for(
+            {
+                "leaf": [("base", None), ("other", None)],
+                "base": [],
+                "other": [],
+            }
+        ),
+        "leaf: normal dependency on other 0.1.0",
+        {"leaf": leaf_rule("base")},
+    )
     for name in (
         "proofread-forge-protocol",
         "proofread-git",
