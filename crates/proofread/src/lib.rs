@@ -98,6 +98,8 @@ gpui_kit::actions!(
         SelectPreviousCommit,
         /// Move the history selection to the next comparison.
         SelectNextCommit,
+        /// Open the Review menu of the selected commit in the history.
+        OpenReviewMenu,
         /// Move the history selection to the first comparison.
         SelectFirstCommit,
         /// Move the history selection to the last comparison.
@@ -361,6 +363,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNextCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("home", SelectFirstCommit, Some(HISTORY_KEY_CONTEXT)),
         KeyBinding::new("end", SelectLastCommit, Some(HISTORY_KEY_CONTEXT)),
+        // The keyboard's way to a context menu is the menu key and Shift+F10;
+        // Enter on a row opens the same menu, since a plain click only shows.
+        KeyBinding::new("enter", OpenReviewMenu, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("shift-f10", OpenReviewMenu, Some(HISTORY_KEY_CONTEXT)),
+        KeyBinding::new("menu", OpenReviewMenu, Some(HISTORY_KEY_CONTEXT)),
         // The diff's single keys stand only where no text field has the keyboard:
         // a composer is inside the diff, and typed there they are letters.
         KeyBinding::new("[", ShowPreviousFile, detail_single_keys),

@@ -7,6 +7,7 @@
 //! here creates a repository or forge command that cannot work yet.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -102,8 +103,8 @@ mod waiting;
 use crate::{
     APP_NAME, DETAIL_COMPARISON_MIN_HEIGHT, DETAIL_COMPARISON_SHARE, DETAIL_MIN_WIDTH,
     FILES_KEY_CONTEXT, HISTORY_INITIAL_WIDTH, HISTORY_KEY_CONTEXT, HISTORY_MIN_WIDTH,
-    SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup, SelectNextCommit,
-    SelectNextGroup, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
+    OpenReviewMenu, SelectFirstCommit, SelectFirstGroup, SelectLastCommit, SelectLastGroup,
+    SelectNextCommit, SelectNextGroup, SelectNextRefTip, SelectPreviousCommit, SelectPreviousGroup,
     SelectPreviousRefTip, ShowNextGroupMember, ShowPreviousGroupMember, ToggleReviewContext,
 };
 use crate::{FocusDiff, FocusFileList, ShowFirstFile, ShowLastFile};
@@ -482,7 +483,12 @@ pub struct Proofread {
     /// and any ordinary commit selection clears it.
     inspected_ref: Option<RefTip>,
     /// Which branches hold the commit the Review menu is for.
-    holding: Option<review_menu::HoldingRead>,
+    holding: Vec<review_menu::HoldingRead>,
+    /// What the selected history row holds, so the keyboard can be put inside
+    /// it to open its menu.
+    row_menu_focus: FocusHandle,
+    /// The focus handle of each branch pill drawn, by commit and reference.
+    pill_focus: HashMap<(String, String), FocusHandle>,
     /// A ref tip the user asked for whose row has not been read yet. Further
     /// pages are read until it arrives, so navigating to a cached ref never
     /// selects a different commit instead.
@@ -825,7 +831,9 @@ impl Proofread {
             name_filter: NameFilter::new(window, cx),
             files_revealed: std::cell::Cell::new(None),
             inspected_ref: None,
-            holding: None,
+            holding: Vec::new(),
+            row_menu_focus: cx.focus_handle(),
+            pill_focus: HashMap::new(),
             pending_ref_tip: None,
             sidebar_reveal: None,
             pending_head_reveal: false,
@@ -4768,6 +4776,7 @@ impl Proofread {
                     Rc::new(cx.listener(|this, id: &ComparisonId, _, cx| {
                         this.select_comparison(id.clone(), cx)
                     }));
+                this.keep_pill_focus(range.clone(), cx);
                 let local = this.local.read(cx);
                 let entries = local.history_entries();
                 let graph = local.graph_rows();
@@ -4776,6 +4785,8 @@ impl Proofread {
                     .summary()
                     .and_then(|summary| crate::local_git::checked_out_ref(summary.head()));
                 let selected = this.selected.clone();
+                let keyboard = this.row_menu_focus.clone();
+                let view = cx.entity();
                 let now = proofread_clock::Clock::now(cx);
                 let mut built = Vec::with_capacity(range.len());
                 for index in range {
@@ -4792,6 +4803,12 @@ impl Proofread {
                         selected.as_ref() == Some(&entry.comparison_id()),
                         now,
                         on_select.clone(),
+                        &review_menu::row_menus(
+                            &view,
+                            entry.oid(),
+                            &keyboard,
+                            this.pill_focus_of(entry),
+                        ),
                         window,
                         cx,
                     ));
@@ -5012,6 +5029,9 @@ impl Proofread {
             cx.listener(|this, _: &SelectPreviousCommit, _, cx| this.select_previous_commit(cx)),
         )
         .on_action(cx.listener(|this, _: &SelectNextCommit, _, cx| this.select_next_commit(cx)))
+        .on_action(
+            cx.listener(|this, _: &OpenReviewMenu, window, cx| this.open_review_menu(window, cx)),
+        )
         .on_action(cx.listener(|this, _: &SelectFirstCommit, _, cx| this.select_first_commit(cx)))
         .on_action(cx.listener(|this, _: &SelectLastCommit, _, cx| this.select_last_commit(cx)))
         .on_action(

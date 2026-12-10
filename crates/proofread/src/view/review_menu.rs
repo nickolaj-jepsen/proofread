@@ -25,9 +25,10 @@
 //! [`review_menu_button`] draws the header's button over those entries; the
 //! other ways of opening the menu call the same two steps.
 
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu};
 use proofread_comparison::{ReviewPreset, ReviewShape};
 use proofread_git::{CommitHolding, RefKind, RefTip};
+use proofread_ui_repositories::history::RowMenus;
 
 use super::*;
 
@@ -268,6 +269,43 @@ fn alone(commit: &str, first_parent: &Option<Option<String>>, on: Option<&str>) 
     }
 }
 
+/// Fill `menu` with `entries`: the one place entries become menu items, for
+/// the header's dropdown and for every context menu.
+pub(super) fn fill_menu(menu: PopupMenu, entries: &[Entry], view: &Entity<Proofread>) -> PopupMenu {
+    entries.iter().fold(menu, |menu, entry| match entry {
+        Entry::Separator => menu.separator(),
+        Entry::Note(words) => menu.item(PopupMenuItem::label(words.clone())),
+        Entry::Item(preset) => {
+            let id = preset.id();
+            let words = preset.words();
+            let item = PopupMenuItem::element({
+                let words = words.clone();
+                move |_, _| {
+                    div()
+                        .id(gpui_kit::ElementId::Name(id.clone().into()))
+                        .role(Role::MenuItem)
+                        .test_support()
+                        .aria_label(words.clone())
+                        .child(words.clone())
+                }
+            })
+            .accessibility_label(words);
+            let item = match &preset.action {
+                Ok(action) => {
+                    let action = action.clone();
+                    let view = view.clone();
+                    item.on_click(move |_, window, cx| {
+                        let action = action.clone();
+                        view.update(cx, |this, cx| this.start_menu_review(action, window, cx));
+                    })
+                }
+                Err(_) => item.disabled(true),
+            };
+            menu.item(item)
+        }
+    })
+}
+
 /// A button that opens the menu for `entries`, which is built when it opens.
 pub(super) fn review_menu_button(entries: Vec<Entry>, view: Entity<Proofread>) -> AnyElement {
     let entries = Rc::new(entries);
@@ -278,43 +316,57 @@ pub(super) fn review_menu_button(entries: Vec<Entry>, view: Entity<Proofread>) -
         .label("Review")
         .dropdown_caret(true)
         .accessibility_label("Review this commit")
-        .dropdown_menu(move |menu, _, _| {
-            entries.iter().fold(menu, |menu, entry| match entry {
-                Entry::Separator => menu.separator(),
-                Entry::Note(words) => menu.item(PopupMenuItem::label(words.clone())),
-                Entry::Item(preset) => {
-                    let id = preset.id();
-                    let words = preset.words();
-                    let item = PopupMenuItem::element({
-                        let words = words.clone();
-                        move |_, _| {
-                            div()
-                                .id(gpui_kit::ElementId::Name(id.clone().into()))
-                                .role(Role::MenuItem)
-                                .test_support()
-                                .aria_label(words.clone())
-                                .child(words.clone())
-                        }
-                    })
-                    .accessibility_label(words);
-                    let item = match &preset.action {
-                        Ok(action) => {
-                            let action = action.clone();
-                            let view = view.clone();
-                            item.on_click(move |_, window, cx| {
-                                let action = action.clone();
-                                view.update(cx, |this, cx| {
-                                    this.start_menu_review(action, window, cx)
-                                });
-                            })
-                        }
-                        Err(_) => item.disabled(true),
-                    };
-                    menu.item(item)
-                }
-            })
-        })
+        .dropdown_menu(move |menu, _, _| fill_menu(menu, &entries, &view))
         .into_any_element()
+}
+
+/// The menus a history row opens for `commit`: its own from a right click,
+/// the keyboard's Shift+F10, Enter and the menu key, and one per branch pill.
+///
+/// Each is built when it opens, from what the window knows then, so a row that
+/// is not the commit on screen asks for its branches as the pointer reaches it
+/// and has them by the time it is asked. A selection (a range of rows) is
+/// another argument of [`Self::menu_entries`]; the menus here are built
+/// from it, not from the row alone.
+pub(super) fn row_menus(
+    view: &Entity<Proofread>,
+    commit: &str,
+    keyboard: &FocusHandle,
+    pill_focus: Vec<(String, FocusHandle)>,
+) -> RowMenus {
+    let entries = {
+        let view = view.clone();
+        let commit = commit.to_owned();
+        move |only: Option<&str>, cx: &mut App| {
+            view.update(cx, |this, cx| this.menu_entries(&commit, only, cx))
+        }
+    };
+    RowMenus {
+        row: {
+            let (view, entries) = (view.clone(), entries.clone());
+            Rc::new(move |menu, _, cx| fill_menu(menu, &entries(None, cx), &view))
+        },
+        pill: {
+            let view = view.clone();
+            let entries = entries.clone();
+            Rc::new(move |reference, menu, _, cx| {
+                fill_menu(menu, &entries(Some(reference), cx), &view)
+            })
+        },
+        hover: {
+            let view = view.clone();
+            let commit = commit.to_owned();
+            Rc::new(move |cx| {
+                view.update(cx, |this, cx| this.prepare_review_menu(&commit, cx));
+            })
+        },
+        keyboard: Some(keyboard.clone()),
+        pill_focus,
+    }
+}
+
+fn is_branch(kind: RefKind) -> bool {
+    matches!(kind, RefKind::LocalBranch | RefKind::RemoteTracking)
 }
 
 /// What was read about one commit, and what it was read from: a different
@@ -327,6 +379,9 @@ struct HoldingKey {
     default: Option<RefTip>,
 }
 
+/// How many commits' reads are kept.
+const HOLDING_KEPT: usize = 16;
+
 /// The read of which branches hold one commit.
 pub(super) struct HoldingRead {
     key: HoldingKey,
@@ -335,6 +390,48 @@ pub(super) struct HoldingRead {
 }
 
 impl Proofread {
+    /// Make sure every branch pill of the history rows in `range` has a focus
+    /// handle: a pill is redrawn every frame and its handle must not change.
+    pub(super) fn keep_pill_focus(&mut self, range: std::ops::Range<usize>, cx: &mut App) {
+        let wanted: Vec<(String, String)> = {
+            let entries = self.local.read(cx).history_entries();
+            range
+                .filter_map(|index| entries.get(index))
+                .flat_map(|entry| {
+                    entry
+                        .refs()
+                        .iter()
+                        .filter(|reference| is_branch(reference.kind()))
+                        .map(|reference| (entry.oid().to_owned(), reference.name().to_owned()))
+                })
+                .collect()
+        };
+        for key in wanted {
+            self.pill_focus
+                .entry(key)
+                .or_insert_with(|| cx.focus_handle());
+        }
+    }
+
+    /// The focus handles of one history entry's branch pills, by reference.
+    pub(super) fn pill_focus_of(
+        &self,
+        entry: &proofread_git::HistoryEntry,
+    ) -> Vec<(String, FocusHandle)> {
+        entry
+            .refs()
+            .iter()
+            .filter(|reference| is_branch(reference.kind()))
+            .filter_map(|reference| {
+                let key = (entry.oid().to_owned(), reference.name().to_owned());
+                Some((
+                    reference.name().to_owned(),
+                    self.pill_focus.get(&key)?.clone(),
+                ))
+            })
+            .collect()
+    }
+
     /// The menu for `commit`, from the state as it is now.
     ///
     /// It needs only the commit's id, so a row of the history can ask for it
@@ -360,8 +457,9 @@ impl Proofread {
         };
         let read = self
             .holding
-            .as_ref()
-            .filter(|read| read.key.commit == commit)
+            .iter()
+            .rev()
+            .find(|read| read.key.commit == commit)
             .and_then(|read| Some((&read.key, read.result.as_ref()?)));
         let holding = read.map(|(key, result)| match result {
             Ok(holding) => Holding {
@@ -400,6 +498,27 @@ impl Proofread {
         }
     }
 
+    /// The entries of the menu for `commit`, after making sure its branches
+    /// are being read. With `only`, the menu is for that branch alone.
+    pub(super) fn menu_entries(
+        &mut self,
+        commit: &str,
+        only: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Entry> {
+        self.prepare_review_menu(commit, cx);
+        review_items(&self.review_menu_state(commit, cx), only)
+    }
+
+    /// Open the menu of the selected commit's row, from the keyboard: the
+    /// keyboard goes into the row and the row's context menu is asked for as
+    /// Shift+F10 asks for it. The row is the one the list drew for the
+    /// selection, so a selection that is not on screen has no row to open.
+    pub(super) fn open_review_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.row_menu_focus.focus(window, cx);
+        window.dispatch_action(Box::new(ShowContextMenu), cx);
+    }
+
     /// Start working out which branches hold `commit`, unless that is known
     /// or under way. The graph is read on the background executor; the menu
     /// shows the commit's own item meanwhile.
@@ -426,10 +545,18 @@ impl Proofread {
                 .collect(),
             default,
         };
-        if self.holding.as_ref().is_some_and(|read| read.key == key) {
+        if self.holding.iter().any(|read| read.key == key) {
             return;
         }
+        // A commit read again (the branches moved) replaces its old read; the
+        // reads of the last few commits are kept, so pointing at other rows
+        // does not lose the commit on screen's.
+        self.holding.retain(|read| read.key.commit != key.commit);
+        while self.holding.len() >= HOLDING_KEPT {
+            self.holding.remove(0);
+        }
         let asked = key.clone();
+        let answered = key.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -443,7 +570,7 @@ impl Proofread {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if let Some(read) = this.holding.as_mut() {
+                if let Some(read) = this.holding.iter_mut().find(|read| read.key == answered) {
                     read.result = Some(result);
                     read.task = None;
                     cx.notify();
@@ -451,7 +578,7 @@ impl Proofread {
             })
             .ok();
         });
-        self.holding = Some(HoldingRead {
+        self.holding.push(HoldingRead {
             key,
             result: None,
             task: Some(task),
@@ -459,7 +586,12 @@ impl Proofread {
     }
 
     /// Carry out the item that was chosen.
-    fn start_menu_review(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_menu_review(
+        &mut self,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.picker = None;
         self.leave_resume(cx);
         match action {

@@ -17,12 +17,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, ShowContextMenu};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::{
-    AnyElement, App, BorderStyle, Bounds, ClickEvent, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathBuilder, Pixels, Point, Role, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, canvas, div, point, prelude::FluentBuilder as _, px,
-    quad, relative, rems, size,
+    AnyElement, App, BorderStyle, Bounds, ClickEvent, Context, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels, Point, Role,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas, div, point,
+    prelude::FluentBuilder as _, px, quad, relative, rems, size,
 };
 use proofread_comparison::ComparisonId;
 use proofread_git::{CommitRef, HistoryEntry, RefKind};
@@ -56,6 +57,36 @@ const META_MIN_REMS: f32 = 8.;
 
 /// The diameter of a commit's node, in rems.
 const DOT_REMS: f32 = 9. / 12.;
+
+/// What opens a menu: it fills the popup the way its owner needs.
+pub type MenuBuilder = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+/// What opens the menu for the branch named by a full reference name.
+pub type RefMenuBuilder =
+    Rc<dyn Fn(&str, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+/// The menus one commit row opens, built by the window that owns what they
+/// do: the row, which holds only where they open from.
+///
+/// The row's menu opens from a right click and from the keyboard (through
+/// `keyboard`, see below); a click on a branch pill opens the pill's own.
+#[derive(Clone)]
+pub struct RowMenus {
+    /// The menu for the commit, from a right click on its row.
+    pub row: MenuBuilder,
+    /// The menu for one branch pill, from a click on it.
+    pub pill: RefMenuBuilder,
+    /// Called as the pointer comes onto the row, so what the menu says can be
+    /// read before it is asked for.
+    pub hover: Rc<dyn Fn(&mut App)>,
+    /// A focus handle the *selected* row holds, so the window can put the
+    /// keyboard inside it and open the row's menu as Shift+F10 does there.
+    pub keyboard: Option<FocusHandle>,
+    /// A focus handle for each branch pill of the row, by the full reference
+    /// name, that outlives the frame: a click on the pill puts the keyboard in
+    /// it to open its menu.
+    pub pill_focus: Vec<(String, FocusHandle)>,
+}
 
 /// A request from a row to select one comparison.
 pub type SelectHandler = Rc<dyn Fn(&ComparisonId, &mut Window, &mut App)>;
@@ -538,8 +569,22 @@ fn ref_pill(
     pill: &Pill,
     lane: Hsla,
     theme: &gpui_kit::component::Theme,
+    menus: &RowMenus,
 ) -> AnyElement {
     let commit = entry.comparison_id();
+    // A branch's pill opens that branch's menu; a tag's and the detached
+    // head's have none.
+    let branch = match pill {
+        Pill::Ref { reference, .. }
+            if matches!(
+                reference.kind(),
+                RefKind::LocalBranch | RefKind::RemoteTracking
+            ) =>
+        {
+            Some(reference.name().to_owned())
+        }
+        _ => None,
+    };
     let (element_id, name, icon, text, twinned, solid, tooltip) = match pill {
         Pill::Ref {
             reference,
@@ -612,7 +657,7 @@ fn ref_pill(
             .flex_shrink_0()
             .text_color(icon_colour)
     };
-    div()
+    let pill = div()
         .id(element_id)
         .test_support()
         .aria_label(name)
@@ -642,8 +687,30 @@ fn ref_pill(
         .when(solid, |this| this.font_semibold())
         .children(icon.map(symbol))
         .child(div().min_w_0().truncate().child(text))
-        .when(twinned, |this| this.child(symbol(IconName::Cloud)))
-        .into_any_element()
+        .when(twinned, |this| this.child(symbol(IconName::Cloud)));
+    let focus = branch.as_ref().and_then(|reference| {
+        menus
+            .pill_focus
+            .iter()
+            .find(|(name, _)| name == reference)
+            .map(|(_, focus)| focus.clone())
+    });
+    match (branch, focus) {
+        (Some(reference), Some(focus)) => {
+            let menu = menus.pill.clone();
+            pill.track_focus(&focus)
+                // A click asks for the menu as Shift+F10 on the pill would: the
+                // keyboard goes into the pill, which opens the pill's menu below
+                // it. A right click opens the same menu where it lands.
+                .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    focus.focus(window, cx);
+                    window.dispatch_action(Box::new(ShowContextMenu), cx);
+                })
+                .context_menu(move |menu_view, window, cx| menu(&reference, menu_view, window, cx))
+                .into_any_element()
+        }
+        _ => pill.into_any_element(),
+    }
 }
 
 /// The narrowest a pill that is not the checkout's shrinks to: its symbol and
@@ -707,6 +774,7 @@ pub fn commit_row(
     selected: bool,
     now: i64,
     on_select: SelectHandler,
+    menus: &RowMenus,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -721,7 +789,7 @@ pub fn commit_row(
     let cell = graph_cell(entry, graph, gutter_lanes, here, cx, rem);
     let refs: Vec<AnyElement> = pills(entry.refs(), checked_out)
         .iter()
-        .map(|pill| ref_pill(entry, pill, lane, theme))
+        .map(|pill| ref_pill(entry, pill, lane, theme, menus))
         .collect();
     let id = entry.comparison_id();
     let age = proofread_clock::relative(now, entry.authored_seconds());
@@ -817,6 +885,22 @@ pub fn commit_row(
         )
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             on_select(&id, window, cx);
+        })
+        .on_hover({
+            let hover = menus.hover.clone();
+            move |hovered: &bool, _: &mut Window, cx: &mut App| {
+                if *hovered {
+                    hover(cx);
+                }
+            }
+        })
+        .when_some(
+            selected.then(|| menus.keyboard.clone()).flatten(),
+            |this, focus| this.track_focus(&focus),
+        )
+        .context_menu({
+            let row = menus.row.clone();
+            move |menu, window, cx| row(menu, window, cx)
         })
         .into_any_element()
 }

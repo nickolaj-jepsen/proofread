@@ -2167,3 +2167,153 @@ fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
     .expect("the base stayed");
     let _ = (fixture.root, fixture.main_tip);
 }
+
+/// Open a menu with `open` until it lists `expected`: the branches that hold
+/// the commit are read in the background, and a menu opened before they are in
+/// is built without them.
+fn open_until_listing(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    expected: &str,
+    open: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App),
+) {
+    for _ in 0..200 {
+        cx.update_window(handle, |_, window, cx| {
+            open(window, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .expect("open the menu");
+        let wanted = expected.to_owned();
+        let listed = cx
+            .update_window(handle, |_, window, _| window.try_find(wanted).is_some())
+            .expect("look at the menu");
+        if listed {
+            return;
+        }
+        press_key(cx, handle, "escape");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the menu never listed {expected}");
+}
+
+#[gpui_kit::test]
+fn a_right_click_on_a_commit_row_offers_that_commits_reviews(cx: &mut TestAppContext) {
+    let fixture = diverged();
+    let handle = open_branched_diverged(cx, &fixture);
+    // The commit on screen is another one: the menu is the row's.
+    click_commit(cx, handle, &fixture.main_tip, "Land unrelated work");
+    let row = commit_row(&fixture.topic_tip);
+    open_until_listing(
+        cx,
+        handle,
+        "proofread-review-preset/to-tip",
+        |window, cx| window.right_click(row.clone(), cx),
+    );
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            label_of(window, "proofread-review-preset/commit").as_deref(),
+            Some("This commit alone")
+        );
+    })
+    .expect("the row's menu");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-review-preset/commit", cx)
+    })
+    .expect("choose This commit alone");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-branch-title")
+            == Some(format!("{} on topic", short(&fixture.topic_tip)))
+    });
+}
+
+#[gpui_kit::test]
+fn the_keyboard_opens_the_selected_commits_menu(cx: &mut TestAppContext) {
+    let fixture = diverged();
+    let handle = open_branched_diverged(cx, &fixture);
+    click_commit(cx, handle, &fixture.topic_tip, "Propose the feature");
+    // Enter, Shift-F10 and the menu key are the same command.
+    for key in ["enter", "shift-f10", "menu"] {
+        open_until_listing(
+            cx,
+            handle,
+            "proofread-review-preset/to-tip",
+            |window, cx| window.press(key, cx),
+        );
+        press_key(cx, handle, "escape");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("proofread-review-preset/to-tip").is_none(),
+                "{key}: Esc closes the menu"
+            );
+        })
+        .expect("the menu is closed");
+    }
+    // The menu left the keyboard with the list: the arrows still move.
+    cx.update_window(handle, |_, window, cx| window.press("down", cx))
+        .expect("move the selection");
+}
+
+#[gpui_kit::test]
+fn the_palette_opens_the_selected_commits_menu_and_says_when_none_is(cx: &mut TestAppContext) {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        let label =
+            support::command_label(window, cx, "review the selected", "review-selected-commit")
+                .expect("the palette lists the command");
+        assert!(
+            label.contains("Select a commit in the history first."),
+            "{label}"
+        );
+    })
+    .expect("the command without a commit");
+
+    let fixture = diverged();
+    let handle = open_branched_diverged(cx, &fixture);
+    click_commit(cx, handle, &fixture.topic_tip, "Propose the feature");
+    cx.update_window(handle, |_, window, cx| {
+        support::run_command(window, cx, "review the selected")
+    })
+    .expect("run the command");
+    open_until_listing(cx, handle, "proofread-review-preset/to-tip", |_, _| {});
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_branch_pill_offers_only_that_branches_reviews(cx: &mut TestAppContext) {
+    let fixture = diverged();
+    let handle = open_branched_diverged(cx, &fixture);
+    let pill = format!(
+        "proofread-ref-label/{}/refs/heads/topic",
+        proofread_git::commit_comparison_id(&fixture.topic_tip.to_string())
+    );
+    open_until_listing(
+        cx,
+        handle,
+        "proofread-review-preset/to-tip",
+        |window, cx| window.click(pill.clone(), cx),
+    );
+    assert_eq!(
+        menu_ids(cx, handle),
+        [
+            "proofread-review-preset/to-tip",
+            "proofread-review-preset/up-to-here",
+            "proofread-review-preset/branch",
+        ],
+        "the branch's items, and not the commit's own"
+    );
+}
+
+/// Open the diverged repository and wait for its rows.
+fn open_branched_diverged(cx: &mut TestAppContext, fixture: &Diverged) -> AnyWindowHandle {
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.dir.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| {
+        window.find_all_by_role(Role::ListItem).len() >= 2
+    });
+    handle
+}

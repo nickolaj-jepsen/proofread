@@ -339,6 +339,12 @@ fn continues_a_review(this: &Proofread, cx: &App) -> Option<String> {
         .then(|| "The selected commit is not on a branch with a review in progress.".to_owned())
 }
 
+fn needs_a_selected_commit(this: &Proofread, _: &App) -> Option<String> {
+    this.local_description
+        .is_none()
+        .then(|| "Select a commit in the history first.".to_owned())
+}
+
 commands! {
     "open-repository", "Open repository…", [OpenRepository], ready,
         |this, window, cx| this.browse_for_repository(window, cx);
@@ -377,6 +383,8 @@ commands! {
         |this, window, cx| this.open_picker(PickerKind::Reviews, window, cx);
     "back-to-repository", "Back to the repository", [], in_a_review_beside_a_repository,
         |this, window, cx| this.back_to_repository(window, cx);
+    "review-selected-commit", "Review the selected commit…", [OpenReviewMenu], needs_a_selected_commit,
+        |this, window, cx| this.open_review_menu(window, cx);
     "continue-review", "Continue the review of this commit's branch", [], continues_a_review,
         |this, window, cx| this.continue_review(window, cx);
     "load-more-history", "Load more history", [LoadMoreHistory], more_history,
