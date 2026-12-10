@@ -55,8 +55,9 @@ pub(super) struct Branch {
 /// What the branches say about a commit, once they are read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Holding {
-    /// The commit's first parent, `None` for a root commit.
-    pub(super) first_parent: Option<String>,
+    /// The commit's first parent, `Some(None)` for a root commit, and `None`
+    /// when the read failed and the commit is not the one on screen.
+    pub(super) first_parent: Option<Option<String>>,
     /// Whether the default branch holds the commit.
     pub(super) on_default: bool,
     pub(super) branches: Vec<Branch>,
@@ -204,7 +205,12 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
     let first_parent = state
         .first_parent
         .clone()
-        .or_else(|| state.holding.as_ref().map(|held| held.first_parent.clone()));
+        .or_else(|| {
+            state
+                .holding
+                .as_ref()
+                .and_then(|held| held.first_parent.clone())
+        });
     let shown_on = |branch: Option<&str>| branch.map(str::to_owned);
     let mut entries = Vec::new();
     // A range selected in the history is what the reviewer chose last: its
@@ -226,7 +232,7 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
     let Some(holding) = &state.holding else {
         // The branches are still being read: the commit's own item is already
         // right, the rest follow when the answer is in.
-        entries.push(Entry::Item(alone(commit, &first_parent, None)));
+        entries.push(Entry::Item(alone(commit, &first_parent, None, "looking for its parent")));
         entries.push(Entry::Note("Looking for its branches…".to_owned()));
         entries.extend(looking);
         return entries;
@@ -248,7 +254,12 @@ pub(super) fn review_items(state: &MenuState, only: Option<&str>) -> Vec<Entry> 
                 .collect();
         }
     } else {
-        entries.push(Entry::Item(alone(commit, &first_parent, on)));
+        entries.push(Entry::Item(alone(
+            commit,
+            &first_parent,
+            on,
+            "its parent could not be read",
+        )));
     }
     let several = sections.len() > 1;
     let default = state.default.as_ref();
@@ -457,8 +468,14 @@ fn head_name(branch: &Branch) -> &str {
     }
 }
 
-/// *This commit alone*: its first parent to it, in merge-base mode.
-fn alone(commit: &str, first_parent: &Option<Option<String>>, on: Option<&str>) -> MenuItem {
+/// *This commit alone*: its first parent to it, in merge-base mode. While the
+/// parent is not known, the item says why: `unknown`.
+fn alone(
+    commit: &str,
+    first_parent: &Option<Option<String>>,
+    on: Option<&str>,
+    unknown: &str,
+) -> MenuItem {
     let pin = |id: &str| PinnedRevision::new(id, id);
     let action = match first_parent {
         Some(Some(parent)) => Ok(Action::Start(
@@ -467,8 +484,9 @@ fn alone(commit: &str, first_parent: &Option<Option<String>>, on: Option<&str>) 
                 .with_shape(Some(ReviewShape::new(ReviewPreset::Commit))),
         )),
         Some(None) => Err("it has no parent to compare with".to_owned()),
-        // Its parent is not read yet: the branches' answer brings it.
-        None => Err("looking for its parent".to_owned()),
+        // Its parent is not read yet (the branches' answer brings it), or the
+        // read failed.
+        None => Err(unknown.to_owned()),
     };
     MenuItem {
         kind: ReviewPreset::Commit,
@@ -752,7 +770,7 @@ impl Proofread {
             .and_then(|read| Some((&read.key, read.result.as_ref()?)));
         let holding = read.map(|(key, result)| match result {
             Ok(holding) => Holding {
-                first_parent: holding.first_parent().map(str::to_owned),
+                first_parent: Some(holding.first_parent().map(str::to_owned)),
                 on_default: holding.on_default(),
                 branches: holding
                     .holders()
@@ -764,9 +782,9 @@ impl Proofread {
                     .collect(),
             },
             // A read that failed leaves the commit's own item: no branch is
-            // claimed for it.
+            // claimed for it, and no parent unless the commit is on screen.
             Err(_) => Holding {
-                first_parent: described.clone().flatten(),
+                first_parent: described.clone(),
                 on_default: false,
                 branches: Vec::new(),
             },
@@ -1011,6 +1029,35 @@ impl Proofread {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed read of a commit that is not on screen does not know its
+    /// parent: the commit's own item does not claim it has none.
+    #[test]
+    fn a_failed_read_does_not_say_a_commit_has_no_parent() {
+        let state = MenuState {
+            commit: "c".repeat(40),
+            first_parent: None,
+            holding: Some(Holding {
+                first_parent: None,
+                on_default: false,
+                branches: Vec::new(),
+            }),
+            inspected: None,
+            checked_out: None,
+            default: None,
+            range: None,
+            since: Vec::new(),
+            pull: PullLook::Unasked,
+        };
+        let entries = review_items(&state, None);
+        let Some(Entry::Item(item)) = entries.first() else {
+            panic!("the commit's own item: {entries:?}");
+        };
+        assert_eq!(
+            item.action.as_ref().err().map(String::as_str),
+            Some("its parent could not be read")
+        );
+    }
 
     #[test]
     fn only_the_repositorys_own_pull_request_is_offered() {
