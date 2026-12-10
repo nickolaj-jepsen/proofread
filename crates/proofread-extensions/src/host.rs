@@ -22,9 +22,10 @@ use gpui_shell::{
     HostArguments, HostError, HostModule, HostResult, HostValue, ScriptView, ShellRuntime,
 };
 use proofread_forge_protocol::ProviderResponse;
+use proofread_forge_transport::accounts::AccountStore;
+use proofread_forge_transport::exchange;
 use proofread_review::{ArtifactInput, Comparison, ComparisonId, FileId, ReviewSet};
 
-use crate::accounts::AccountStore;
 use crate::action::{self, ActionState, ActionSubject, FindingAction};
 use crate::analyzer::{self, AnalysisEnd, AnalysisSubject, Analyzer};
 use crate::authority::{RequestedAuthority, read_manifests};
@@ -33,7 +34,6 @@ use crate::bridge::{
     HOST_MODULE, PluginComparisonError, PluginComparisonResult, REGISTER_FUNCTION,
 };
 use crate::catalog::PluginCatalog;
-use crate::exchange;
 use crate::filter::{self, FileFilter, FilterState, FilterSubject};
 use crate::forge::{
     DECLARE_HEADLESS_FUNCTION, FetchJob, ForgeBridge, ForgeCommits, ForgeFailure,
@@ -1073,7 +1073,12 @@ impl ExtensionHost {
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    exchange::perform(&job.base, job.token.as_ref(), &job.requests)
+                    exchange::perform(
+                        job.accounts.as_ref(),
+                        &job.provider,
+                        &job.base,
+                        &job.requests,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |host, cx| host.finish_fetch(generation, outcome, cx));
@@ -1102,7 +1107,12 @@ impl ExtensionHost {
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    exchange::perform(&job.base, job.token.as_ref(), &job.requests)
+                    exchange::perform(
+                        job.accounts.as_ref(),
+                        &job.provider,
+                        &job.base,
+                        &job.requests,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |host, cx| {
@@ -1343,7 +1353,12 @@ impl ExtensionHost {
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    exchange::perform_write(&job.base, job.token.as_ref(), &job.request)
+                    exchange::perform_write(
+                        job.accounts.as_ref(),
+                        &job.provider,
+                        &job.base,
+                        &job.request,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |host, cx| {
@@ -1434,7 +1449,12 @@ impl ExtensionHost {
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    exchange::perform_write(&job.base, job.token.as_ref(), &job.request)
+                    exchange::perform_write(
+                        job.accounts.as_ref(),
+                        &job.provider,
+                        &job.base,
+                        &job.request,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |host, cx| {

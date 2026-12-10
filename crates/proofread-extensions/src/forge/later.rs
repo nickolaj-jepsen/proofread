@@ -88,10 +88,6 @@ impl ForgeState {
             }
         };
         self.generation = self.generation.wrapping_add(1).max(1);
-        let token = self
-            .accounts
-            .as_ref()
-            .and_then(|accounts| accounts.token(&provider));
         self.file_reads.push(FileRead {
             generation: self.generation,
             comparison: comparison.clone(),
@@ -104,7 +100,8 @@ impl ForgeState {
         Some(FetchJob {
             generation: self.generation,
             base,
-            token,
+            accounts: self.accounts.clone(),
+            provider,
             requests,
         })
     }

@@ -14,7 +14,7 @@
 //! rules). It is plain text on disk: this is a deliberate, documented stand-in
 //! for the operating system's credential store, which a later change can
 //! replace behind this one type without touching a provider. The token is never
-//! written to the workspace state file or to a log, and [`Secret`] prints as
+//! written to the workspace state file or to a log, and `Secret` prints as
 //! redacted.
 
 use std::fmt;
@@ -52,7 +52,7 @@ impl fmt::Debug for Secret {
 
 /// The accounts the reviewer connected, keyed by provider id.
 #[derive(Clone, Debug)]
-pub(crate) struct AccountStore {
+pub struct AccountStore {
     directory: Option<PathBuf>,
 }
 
@@ -65,7 +65,7 @@ impl AccountStore {
 
     /// Keeps accounts under the data directory when the host has one. Without
     /// it nothing can be kept: no token is read and connecting says why.
-    pub(crate) fn in_data_home(data_home: Option<&Path>) -> Self {
+    pub fn in_data_home(data_home: Option<&Path>) -> Self {
         Self {
             directory: data_home.map(|home| home.join("accounts")),
         }
@@ -93,12 +93,12 @@ impl AccountStore {
     }
 
     /// Whether an account is connected for `provider`.
-    pub(crate) fn is_connected(&self, provider: &str) -> bool {
+    pub fn is_connected(&self, provider: &str) -> bool {
         self.token(provider).is_some()
     }
 
     /// Keeps `token` as the account for `provider`.
-    pub(crate) fn connect(&self, provider: &str, token: &str) -> Result<(), String> {
+    pub fn connect(&self, provider: &str, token: &str) -> Result<(), String> {
         let token = token.trim();
         if token.is_empty() {
             return Err("Enter an access token to connect an account.".to_owned());
@@ -119,7 +119,7 @@ impl AccountStore {
     }
 
     /// Forgets the account for `provider`.
-    pub(crate) fn disconnect(&self, provider: &str) -> Result<(), String> {
+    pub fn forget(&self, provider: &str) -> Result<(), String> {
         let Some(file) = self.file(provider) else {
             return Ok(());
         };
@@ -189,9 +189,9 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600, "only the current user may read it");
         }
 
-        store.disconnect("github").unwrap();
+        store.forget("github").unwrap();
         assert!(!store.is_connected("github"));
-        store.disconnect("github").unwrap();
+        store.forget("github").unwrap();
         let _ = fs::remove_dir_all(&directory);
     }
 
@@ -214,7 +214,7 @@ mod tests {
         let error = store.connect("github", "ghp_example").unwrap_err();
         assert!(error.contains("per-user data folder"), "{error}");
         assert!(!store.is_connected("github"));
-        assert!(store.disconnect("github").is_ok());
+        assert!(store.forget("github").is_ok());
     }
 
     #[test]

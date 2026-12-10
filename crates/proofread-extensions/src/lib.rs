@@ -55,9 +55,10 @@
 //! holds a credential. To get data it answers with a *fetch*: read-only
 //! requests by path, which the host resolves against the API address, performs
 //! with the connected account's token attached, and answers by calling the
-//! provider again with the responses (see the `exchange` and `accounts`
-//! modules). File content is referred to by response id and read by the host, so
-//! it never crosses the script runtime. A provider's answer is reviews, such a
+//! provider again with the responses (see `proofread-forge-transport`, the
+//! crate that holds the account tokens and makes those requests). File content
+//! is referred to by response id and read by the host, so it never crosses the
+//! script runtime. A provider's answer is reviews, such a
 //! fetch, or a typed failure (account required or rejected, not found,
 //! unavailable) that the workspace states to the reviewer in its own words.
 //!
@@ -219,7 +220,6 @@
 //! hostile script is not sandboxed from the host the way a separate process
 //! would be.
 
-mod accounts;
 mod action;
 mod action_surface;
 mod analyzer;
@@ -228,7 +228,6 @@ mod authority;
 mod bridge;
 mod catalog;
 mod directories;
-mod exchange;
 mod failure;
 mod filter;
 mod filter_surface;

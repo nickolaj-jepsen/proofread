@@ -8,6 +8,7 @@ members = [
     "crates/proofread-coverage",
     "crates/proofread-extensions",
     "crates/proofread-forge-protocol",
+    "crates/proofread-forge-transport",
     "crates/proofread-git",
     "crates/proofread-keys",
     "crates/proofread-repository-session",

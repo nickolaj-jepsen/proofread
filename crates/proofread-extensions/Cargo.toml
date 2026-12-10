@@ -11,12 +11,16 @@ license.workspace = true
 anyhow = "1"
 gpui-kit.workspace = true
 gpui-shell.workspace = true
-# The host makes a forge provider's requests so the account token never reaches
-# a plugin. This is the HTTP client gpui-shell already links for its own
-# `fetch`, with the same features, so it adds no new crate to the build.
+# Only for its URL type: a forge address is parsed with `reqwest::Url`. The
+# requests themselves, and the account token, are `proofread-forge-transport`'s.
+# This is the HTTP client gpui-shell already links for its own `fetch`, with the
+# same features, so it adds no new crate to the build.
 reqwest = { package = "gpui-pre-reqwest", version = "=0.12.15", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 proofread-comparison = { path = "../proofread-comparison" }
 proofread-forge-protocol = { path = "../proofread-forge-protocol" }
+# The account store and the host-made requests, outside this crate so the code
+# that holds a token cannot run a script.
+proofread-forge-transport = { path = "../proofread-forge-transport" }
 proofread-review = { path = "../proofread-review" }
 proofread-review-discussion = { path = "../proofread-review-discussion" }
 proofread-review-id = { path = "../proofread-review-id" }

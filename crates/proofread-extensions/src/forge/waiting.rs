@@ -123,7 +123,7 @@ mod tests {
     use proofread_forge_protocol::WAITING_SCHEMA;
 
     use super::*;
-    use crate::accounts::AccountStore;
+    use proofread_forge_transport::accounts::AccountStore;
 
     fn string(value: &str) -> ComponentDataValue {
         ComponentDataValue::String(value.to_owned())
@@ -203,7 +203,10 @@ mod tests {
             std::process::id(),
             std::thread::current().id()
         ));
-        state.configure(AccountStore::at(&directory), BTreeMap::new());
+        state.configure(
+            AccountStore::in_data_home(Some(&directory)),
+            BTreeMap::new(),
+        );
         state.begin_load("dev.proofread.github");
         let token = state
             .register_provider(

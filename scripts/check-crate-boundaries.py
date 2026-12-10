@@ -105,6 +105,13 @@ Registered packages:
   against the request they answer. It may not reach GPUI, the script runtime,
   Git or an HTTP client (a URL parser is fine), nor the extension host or the
   window: an answer read there cannot gain an account, the network or a view.
+* `proofread-forge-transport` - the connected accounts' tokens and the
+  requests the host makes with them (the `TRANSPORT_RULE`). It links the HTTP
+  client and must take its requests and responses from
+  `proofread-forge-protocol` (so the edge runs transport to protocol, never
+  back), but it may not reach GPUI, the Kit, the shell, the script runtime,
+  Git, the extension host or the window: the code that holds a token can
+  neither run a script nor draw.
 * `proofread-review` - the review contracts. They own review data, not the
   coverage record or the window: reaching `proofread-coverage` would rebuild
   the review model whenever coverage changed and would make the coverage edit
@@ -248,6 +255,34 @@ FINDINGS_RULE = {
     "required": frozenset({"proofread-keys", "proofread-review", "proofread-theme"}),
 }
 
+# The forge transport holds the account tokens and makes the host's requests
+# with them. Its HTTP client is published beside GPUI as `gpui-pre-reqwest` and
+# reaches no other `gpui*` package, so the `gpui*` family cannot be forbidden
+# whole; GPUI is forbidden by the packages every drawing crate links
+# (`gpui-pre`, `gpui-fast`, `gpui-base`, the Kit and its components), and the
+# script runtime by the shell and the `quickjs*` family. Neither the extension
+# host that runs plugins nor the window may be reached, nor Git.
+TRANSPORT_RULE = {
+    "forbidden": frozenset(
+        {
+            "gpui",
+            "gpui-base",
+            "gpui-component*",
+            "gpui-fast*",
+            "gpui-kit*",
+            "gpui-pre",
+            "gpui-shell",
+            "quickjs*",
+            "git2",
+            "libgit2*",
+            "proofread-extensions",
+            "proofread-git",
+        }
+    )
+    | WINDOW_COMPOSITION,
+    "required": frozenset({"proofread-forge-protocol"}),
+}
+
 # Workspace members deliberately without a rule: the window composition, the
 # app, and the adapters that own the heavy dependencies.
 UNGUARDED = frozenset(
@@ -337,6 +372,7 @@ RULES: dict[str, dict[str, frozenset[str]]] = {
     "proofread-forge-protocol": {
         "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-extensions"},
     },
+    "proofread-forge-transport": TRANSPORT_RULE,
     "proofread-review": {
         "forbidden": HEAVY_PACKAGES | WINDOW_COMPOSITION | {"proofread-coverage"},
         "required": frozenset({"proofread-comparison", "proofread-review-id"}),
@@ -854,6 +890,42 @@ def self_test() -> list[str]:
         forbidden("proofread-ui-reader", READER_RULE, name)
     for name in ("proofread-forge-protocol", "proofread-git", "proofread-ui-reader"):
         forbidden("proofread-ui-findings", FINDINGS_RULE, name)
+    # The transport links its HTTP client and nothing that draws, runs a script,
+    # hosts plugins or reads Git; `TRANSPORT_RULE` is not in the UI loop above,
+    # so each family is planted here.
+    real_rule("proofread-forge-transport", RULES["proofread-forge-transport"], None, "none")
+    real_rule(
+        "proofread-forge-transport", RULES["proofread-forge-transport"], "gpui-pre-reqwest", "none"
+    )
+    for name in (
+        "gpui",
+        "gpui-base",
+        "gpui-component",
+        "gpui-fast",
+        "gpui-kit",
+        "gpui-pre",
+        "gpui-shell",
+        "quickjs-jit",
+        "quickjs-jit-runtime",
+        "git2",
+        "libgit2-sys",
+        "proofread",
+        "proofread-extensions",
+        "proofread-git",
+    ):
+        forbidden("proofread-forge-transport", RULES["proofread-forge-transport"], name)
+    expect(
+        "proofread-forge-transport without the forge protocol",
+        metadata_for(
+            {
+                "proofread-forge-transport": [("gpui-pre-reqwest", None)],
+                "gpui-pre-reqwest": [],
+                "proofread-forge-protocol": [],
+            }
+        ),
+        "proofread-forge-transport: normal dependency on proofread-forge-protocol is missing",
+        {"proofread-forge-transport": RULES["proofread-forge-transport"]},
+    )
     broken = metadata_for({"tool": [("foundation", None)], "foundation": []})
     broken["packages"] = [package for package in broken["packages"] if package["name"] == "tool"]
     expect("undeclared resolved package", broken, "guard error:", synthetic)

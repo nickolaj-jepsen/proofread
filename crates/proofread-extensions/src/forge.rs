@@ -35,6 +35,8 @@ use gpui_shell::ComponentDataValue;
 use proofread_forge_protocol::{
     BodyUse, MAX_REVISION_ID, ProviderRequest, ProviderResponse, is_identity,
 };
+use proofread_forge_transport::accounts::AccountStore;
+use proofread_forge_transport::exchange;
 use proofread_review::{ComparisonId, FileId, FileSide, ReviewId, ReviewSet, Submission, Verdict};
 
 mod commits;
@@ -58,8 +60,6 @@ pub use submission::{
 };
 pub use waiting::{ForgeWaiting, WaitingRead};
 
-use crate::accounts::{AccountStore, Secret};
-use crate::exchange;
 pub(crate) use discussion::SendJob;
 pub(crate) use proofread_forge_protocol::Answer;
 
@@ -77,6 +77,16 @@ pub const COMPONENT: &str = "ForgeReviews";
 
 /// The most forge providers one plugin load may declare.
 const MAX_PROVIDERS: usize = 2;
+
+/// The most fetch rounds one open may take before the host gives up.
+pub(crate) const MAX_ROUNDS: u32 = 6;
+
+/// The most bytes of text responses handed back to the script in one call.
+///
+/// The runtime marshals strings under its own allowance, so file content does
+/// not cross it at all: a provider refers to a content response by id and the
+/// host reads the bytes itself.
+pub(crate) const MAX_TEXT_BYTES: usize = 768 * 1024;
 
 /// The longest provider identity this contract carries.
 const MAX_PROVIDER_ID: usize = 64;
@@ -375,7 +385,10 @@ pub(crate) enum ForgeStep {
 pub(crate) struct FetchJob {
     pub(crate) generation: u64,
     pub(crate) base: String,
-    pub(crate) token: Option<Secret>,
+    /// Where the host reads the token of `provider`'s account from, when it
+    /// performs the requests.
+    pub(crate) accounts: Option<AccountStore>,
+    pub(crate) provider: String,
     pub(crate) requests: Vec<ProviderRequest>,
 }
 
@@ -805,7 +818,7 @@ impl ForgeState {
                 "pinned": {"base": pinned.base, "head": pinned.head},
             }),
         };
-        let mut text_budget = exchange::MAX_TEXT_BYTES;
+        let mut text_budget = MAX_TEXT_BYTES;
         let responses: Vec<serde_json::Value> = self
             .responses_of(request.generation)
             .iter()
@@ -938,11 +951,10 @@ impl ForgeState {
         {
             return None;
         }
-        if self.round >= exchange::MAX_ROUNDS {
+        if self.round >= MAX_ROUNDS {
             self.fail(format!(
                 "{} did not finish after {} rounds of requests.",
-                declared.title,
-                exchange::MAX_ROUNDS
+                declared.title, MAX_ROUNDS
             ));
             return None;
         }
@@ -965,15 +977,12 @@ impl ForgeState {
             ));
             return None;
         };
-        let token = self
-            .accounts
-            .as_ref()
-            .and_then(|accounts| accounts.token(provider));
         self.fetching = true;
         Some(FetchJob {
             generation,
             base,
-            token,
+            accounts: self.accounts.clone(),
+            provider: provider.to_owned(),
             requests,
         })
     }
@@ -1044,7 +1053,7 @@ impl ForgeState {
     /// Forgets `provider`'s account.
     pub(crate) fn disconnect_account(&self, provider: &str) -> Result<(), String> {
         match &self.accounts {
-            Some(accounts) => accounts.disconnect(provider),
+            Some(accounts) => accounts.forget(provider),
             None => Ok(()),
         }
     }
@@ -1429,7 +1438,10 @@ mod tests {
             std::process::id(),
             std::thread::current().id()
         ));
-        state.configure(AccountStore::at(&directory), BTreeMap::new());
+        state.configure(
+            AccountStore::in_data_home(Some(&directory)),
+            BTreeMap::new(),
+        );
         state.begin_load("dev.proofread.github");
         let token = state
             .register_provider(
@@ -1511,9 +1523,12 @@ mod tests {
             )
             .expect("the current request may fetch");
         assert_eq!(job.base, "https://api.github.com");
-        assert_eq!(
-            job.token.as_ref().map(Secret::expose),
-            Some("ghp_hostsecret")
+        assert_eq!(job.provider, "github");
+        assert!(
+            job.accounts
+                .as_ref()
+                .is_some_and(|accounts| accounts.is_connected("github")),
+            "the host attaches the connected account's token when it performs the job"
         );
         assert!(
             state
@@ -1630,7 +1645,7 @@ mod tests {
                 .is_none(),
             "another load's token is refused"
         );
-        for round in 0..exchange::MAX_ROUNDS {
+        for round in 0..MAX_ROUNDS {
             if round > 0 {
                 state
                     .begin_fetch(

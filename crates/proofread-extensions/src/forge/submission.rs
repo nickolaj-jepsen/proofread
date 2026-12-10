@@ -623,15 +623,15 @@ impl ForgeState {
             self.submit.job = None;
             return;
         };
-        let token = self
-            .accounts
-            .as_ref()
-            .and_then(|accounts| accounts.token(&request.provider));
         self.submit.state = Some(ForgeSubmission::Sending);
+        // The job holds the account store, not the token: the token is read at
+        // send time. Spawn this job in the same step it is built, so no account
+        // can change between the reviewer's confirmation and the send.
         self.submit.send = Some(SendJob {
             generation: request.generation,
             base,
-            token,
+            accounts: self.accounts.clone(),
+            provider: request.provider.clone(),
             request: exchange::WriteRequest {
                 path: prepared.path.clone(),
                 body: prepared.body.clone(),
@@ -799,9 +799,9 @@ impl ForgeState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::AccountStore;
     use proofread_comparison::Side;
     use proofread_forge_protocol::SUBMITTED_SCHEMA;
+    use proofread_forge_transport::accounts::AccountStore;
     use proofread_review::{
         ChangedFile, Comparison, ComparisonContext, ComparisonId, Content, Destination, FileId,
         FileSide, FindingTarget, ReviewDraft, ReviewId, ReviewSourceId, Snapshot, SnapshotId,
@@ -1011,7 +1011,10 @@ mod tests {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        state.configure(AccountStore::at(&directory), BTreeMap::new());
+        state.configure(
+            AccountStore::in_data_home(Some(&directory)),
+            BTreeMap::new(),
+        );
         state.begin_load("dev.proofread.github");
         state
             .register_provider(
@@ -1175,7 +1178,13 @@ mod tests {
         assert_eq!(attempt.prepared().commit_id(), HEAD);
         assert_eq!(send.request.path, PATH);
         assert_eq!(send.base, "https://api.github.com");
-        assert!(send.token.is_some(), "the host attaches the credential");
+        assert_eq!(send.provider, "github");
+        assert!(
+            send.accounts
+                .as_ref()
+                .is_some_and(|accounts| accounts.is_connected("github")),
+            "the host attaches the credential"
+        );
         assert!(state.take_pending_send().is_none(), "once");
         let body: serde_json::Value = serde_json::from_str(&send.request.body).unwrap();
         assert_eq!(body["commit_id"], HEAD);

@@ -47,7 +47,11 @@ fn all_docs() -> String {
 /// The crates whose source is the host's: this one, and those it delegates the
 /// reading of answer families to. A crate that is not there fails the scan
 /// rather than leaving its names out.
-const HOST_CRATES: &[&str] = &[".", "../proofread-forge-protocol"];
+const HOST_CRATES: &[&str] = &[
+    ".",
+    "../proofread-forge-protocol",
+    "../proofread-forge-transport",
+];
 
 /// The host's non-test source: every file of each host crate's `src`, each cut
 /// at its unit tests.

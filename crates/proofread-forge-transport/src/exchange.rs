@@ -35,20 +35,10 @@ use std::time::Duration;
 
 use proofread_forge_protocol::{ProviderRequest, ProviderResponse};
 
-use crate::accounts::Secret;
-
-/// The most fetch rounds one open may take before the host gives up.
-pub(crate) const MAX_ROUNDS: u32 = 6;
+use crate::accounts::{AccountStore, Secret};
 
 /// The most bytes of one response the host reads.
 pub(crate) const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
-
-/// The most bytes of text responses handed back to the script in one call.
-///
-/// The runtime marshals strings under its own allowance, so file content does
-/// not cross it at all: a provider refers to a content response by id and the
-/// host reads the bytes itself.
-pub(crate) const MAX_TEXT_BYTES: usize = 768 * 1024;
 
 const MAX_LINK: usize = 2048;
 const WORKERS: usize = 8;
@@ -56,17 +46,26 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Why a round of requests produced no responses at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Unreachable(pub(crate) String);
+pub struct Unreachable(pub String);
 
-/// Performs one round of requests against `base`, attaching `token` to each.
+/// Performs one round of requests against `base`, attaching the token of
+/// `provider`'s connected account in `accounts`, when there is one, to each.
 ///
 /// This runs on a background thread. The one place the credential becomes a
 /// header is here; the response carries only whether it was attached.
-pub(crate) fn perform(
+///
+/// The token is read when the requests are sent, not when the job was built,
+/// so the account used is the one connected at that moment. A caller must
+/// therefore build the job and spawn it in one step; otherwise an account
+/// could change between the reviewer's confirmation and the send.
+pub fn perform(
+    accounts: Option<&AccountStore>,
+    provider: &str,
     base: &str,
-    token: Option<&Secret>,
     requests: &[ProviderRequest],
 ) -> Result<Vec<ProviderResponse>, Unreachable> {
+    let token = accounts.and_then(|accounts| accounts.token(provider));
+    let token = token.as_ref();
     let client = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(3))
@@ -147,37 +146,46 @@ fn one(
 
 /// One write a provider prepared and the reviewer confirmed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WriteRequest {
+pub struct WriteRequest {
     /// An origin-relative path, resolved against the provider's API base.
-    pub(crate) path: String,
+    pub path: String,
     /// The JSON text of the body, exactly as the reviewer was shown it.
-    pub(crate) body: String,
-    pub(crate) accept: Option<String>,
+    pub body: String,
+    pub accept: Option<String>,
 }
 
 /// What the forge answered to a write.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WriteResponse {
-    pub(crate) status: u16,
-    pub(crate) body: Option<Vec<u8>>,
+pub struct WriteResponse {
+    pub status: u16,
+    pub body: Option<Vec<u8>>,
 }
 
 /// Why a write ended without any answer. The forge may or may not have acted.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct NoAnswer(pub(crate) String);
+pub struct NoAnswer(pub String);
 
-/// Sends one write with `token`, once.
+/// Sends one write with the token of `provider`'s connected account in
+/// `accounts`, when there is one, once.
 ///
 /// There are no retries and no redirects: a redirected `POST` could be turned
 /// into a different request, and a retry could post twice. This runs on a
 /// background thread and is the one place a credential is attached to a write.
-pub(crate) fn perform_write(
+///
+/// The token is read when the write is sent, not when the job was built, so the
+/// account used is the one connected at that moment. A caller must therefore
+/// build the job and spawn it in one step; otherwise an account could change
+/// between the reviewer's confirmation and the send.
+pub fn perform_write(
+    accounts: Option<&AccountStore>,
+    provider: &str,
     base: &str,
-    token: Option<&Secret>,
     request: &WriteRequest,
 ) -> Result<WriteResponse, NoAnswer> {
     use std::io::Read as _;
 
+    let token = accounts.and_then(|accounts| accounts.token(provider));
+    let token = token.as_ref();
     let client = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -228,6 +236,7 @@ fn describe(error: reqwest::Error) -> Unreachable {
 mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::path::PathBuf;
     use std::thread::JoinHandle;
 
     use proofread_forge_protocol::BodyUse;
@@ -235,6 +244,32 @@ mod tests {
     use super::*;
 
     const TOKEN: &str = "made-up-token-not-a-credential";
+    const PROVIDER: &str = "fake";
+
+    /// An account store in a throwaway directory with `TOKEN` connected for
+    /// `PROVIDER`, the way the host keeps a reviewer's account. The directory
+    /// is removed when the store is dropped.
+    struct Connected {
+        store: AccountStore,
+        directory: PathBuf,
+    }
+
+    impl Connected {
+        fn new(line: u32) -> Self {
+            let directory = std::env::temp_dir()
+                .join(format!("proofread-exchange-{}-{line}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&directory);
+            let store = AccountStore::at(&directory);
+            store.connect(PROVIDER, TOKEN).unwrap();
+            Self { store, directory }
+        }
+    }
+
+    impl Drop for Connected {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
 
     /// A one-shot fake server: it answers each connection with the next
     /// scripted response and returns the raw request heads it saw.
@@ -272,6 +307,31 @@ mod tests {
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned()
     }
 
+    const OTHER_PROVIDER: &str = "other";
+    const OTHER_TOKEN: &str = "second-fake-value-not-a-credential";
+    const UNCONNECTED: &str = "unconnected";
+
+    /// The `Authorization` header a raw request head carried, if any.
+    fn authorization(head: &str) -> Option<&str> {
+        head.lines()
+            .find_map(|line| line.strip_prefix("authorization: "))
+    }
+
+    fn a_write() -> WriteRequest {
+        WriteRequest {
+            path: "/reply".to_owned(),
+            body: "{}".to_owned(),
+            accept: None,
+        }
+    }
+
+    /// Two providers with different tokens in one store.
+    fn two_accounts(line: u32) -> Connected {
+        let account = Connected::new(line);
+        account.store.connect(OTHER_PROVIDER, OTHER_TOKEN).unwrap();
+        account
+    }
+
     fn carries_token(head: &str) -> bool {
         head.contains(&format!("authorization: bearer {TOKEN}"))
     }
@@ -283,9 +343,9 @@ mod tests {
     #[test]
     fn a_redirect_within_the_host_keeps_the_token() {
         let (port, seen) = fake(vec![redirect("/elsewhere"), ok()]);
-        let token = Secret::new(TOKEN);
+        let account = Connected::new(line!());
         let base = format!("http://127.0.0.1:{port}");
-        let answers = perform(&base, Some(&token), &[request()]).unwrap();
+        let answers = perform(Some(&account.store), PROVIDER, &base, &[request()]).unwrap();
         assert_eq!(answers[0].status, 200);
         let heads = seen.join().unwrap();
         assert!(heads[0].starts_with("get /start "));
@@ -301,9 +361,9 @@ mod tests {
         let (port, seen) = fake(vec![redirect(&format!(
             "http://localhost:{other_port}/stolen"
         ))]);
-        let token = Secret::new(TOKEN);
+        let account = Connected::new(line!());
         let base = format!("http://127.0.0.1:{port}");
-        let answers = perform(&base, Some(&token), &[request()]).unwrap();
+        let answers = perform(Some(&account.store), PROVIDER, &base, &[request()]).unwrap();
         assert_eq!(answers[0].status, 200, "the redirect was followed");
         assert!(carries_token(&seen.join().unwrap()[0]));
         let heads = other_seen.join().unwrap();
@@ -318,15 +378,83 @@ mod tests {
     #[test]
     fn a_write_is_not_redirected() {
         let (port, seen) = fake(vec![redirect("/elsewhere")]);
-        let token = Secret::new(TOKEN);
+        let account = Connected::new(line!());
         let write = WriteRequest {
             path: "/reply".to_owned(),
             body: "{}".to_owned(),
             accept: None,
         };
-        let answer =
-            perform_write(&format!("http://127.0.0.1:{port}"), Some(&token), &write).unwrap();
+        let answer = perform_write(
+            Some(&account.store),
+            PROVIDER,
+            &format!("http://127.0.0.1:{port}"),
+            &write,
+        )
+        .unwrap();
         assert_eq!(answer.status, 302);
         assert_eq!(seen.join().unwrap().len(), 1, "no second request was made");
+    }
+
+    #[test]
+    fn each_provider_sends_its_own_token_and_never_anothers() {
+        let account = two_accounts(line!());
+        for (provider, own, other) in [
+            (PROVIDER, TOKEN, OTHER_TOKEN),
+            (OTHER_PROVIDER, OTHER_TOKEN, TOKEN),
+        ] {
+            let (port, seen) = fake(vec![ok()]);
+            let base = format!("http://127.0.0.1:{port}");
+            let answers = perform(Some(&account.store), provider, &base, &[request()]).unwrap();
+            assert!(answers[0].authenticated);
+            let heads = seen.join().unwrap();
+            assert_eq!(
+                authorization(&heads[0]),
+                Some(format!("bearer {own}").as_str())
+            );
+            assert!(
+                !heads[0].contains(other),
+                "another provider's token was sent"
+            );
+        }
+    }
+
+    #[test]
+    fn a_write_carries_its_providers_token() {
+        let account = two_accounts(line!());
+        for (provider, own, other) in [
+            (PROVIDER, TOKEN, OTHER_TOKEN),
+            (OTHER_PROVIDER, OTHER_TOKEN, TOKEN),
+        ] {
+            let (port, seen) = fake(vec![ok()]);
+            let base = format!("http://127.0.0.1:{port}");
+            let answer = perform_write(Some(&account.store), provider, &base, &a_write()).unwrap();
+            assert_eq!(answer.status, 200);
+            let heads = seen.join().unwrap();
+            assert!(heads[0].starts_with("post /reply "));
+            assert_eq!(
+                authorization(&heads[0]),
+                Some(format!("bearer {own}").as_str())
+            );
+            assert!(
+                !heads[0].contains(other),
+                "another provider's token was sent"
+            );
+        }
+    }
+
+    #[test]
+    fn a_provider_with_no_account_sends_no_token() {
+        let account = two_accounts(line!());
+        let (port, seen) = fake(vec![ok(), ok()]);
+        let base = format!("http://127.0.0.1:{port}");
+        let answers = perform(Some(&account.store), UNCONNECTED, &base, &[request()]).unwrap();
+        assert!(!answers[0].authenticated);
+        perform_write(Some(&account.store), UNCONNECTED, &base, &a_write()).unwrap();
+        let heads = seen.join().unwrap();
+        assert_eq!(heads.len(), 2);
+        for head in &heads {
+            assert_eq!(authorization(head), None, "a token was sent: {head}");
+            assert!(!head.contains(TOKEN) && !head.contains(OTHER_TOKEN));
+        }
     }
 }

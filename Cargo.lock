@@ -6661,6 +6661,7 @@ dependencies = [
  "gpui-shell",
  "proofread-comparison",
  "proofread-forge-protocol",
+ "proofread-forge-transport",
  "proofread-review",
  "proofread-review-discussion",
  "proofread-review-id",
@@ -6677,6 +6678,14 @@ dependencies = [
  "proofread-review-id",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "proofread-forge-transport"
+version = "0.1.0"
+dependencies = [
+ "gpui-pre-reqwest",
+ "proofread-forge-protocol",
 ]
 
 [[package]]

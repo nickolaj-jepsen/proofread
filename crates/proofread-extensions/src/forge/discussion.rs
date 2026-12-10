@@ -177,7 +177,10 @@ impl Job {
 pub(crate) struct SendJob {
     pub(crate) generation: u64,
     pub(crate) base: String,
-    pub(crate) token: Option<Secret>,
+    /// Where the host reads the token of `provider`'s account from, when it
+    /// sends the write.
+    pub(crate) accounts: Option<AccountStore>,
+    pub(crate) provider: String,
     pub(crate) request: exchange::WriteRequest,
 }
 
@@ -515,10 +518,10 @@ impl ForgeState {
         if job.request.provider != provider || job.fetching {
             return None;
         }
-        let problem = if job.round >= exchange::MAX_ROUNDS {
+        let problem = if job.round >= MAX_ROUNDS {
             Some(format!(
                 "{title} did not finish after {} rounds of requests.",
-                exchange::MAX_ROUNDS
+                MAX_ROUNDS
             ))
         } else if requests
             .iter()
@@ -539,15 +542,12 @@ impl ForgeState {
             );
             return None;
         }
-        let token = self
-            .accounts
-            .as_ref()
-            .and_then(|accounts| accounts.token(provider));
         self.job_mut(slot)?.fetching = true;
         Some(FetchJob {
             generation,
             base: base?,
-            token,
+            accounts: self.accounts.clone(),
+            provider: provider.to_owned(),
             requests,
         })
     }
@@ -735,10 +735,6 @@ impl ForgeState {
         let provider = job.request.provider.clone();
         let generation = job.request.generation;
         let base = self.api_base(&provider)?;
-        let token = self
-            .accounts
-            .as_ref()
-            .and_then(|accounts| accounts.token(&provider));
         self.write = Some(ForgeWrite::Sending {
             thread: prepared.thread.clone(),
         });
@@ -746,10 +742,14 @@ impl ForgeState {
             .as_mut()
             .expect("the job was just read")
             .answered = true;
+        // The job holds the account store, not the token: the token is read at
+        // send time. Spawn this job in the same step it is built, so no account
+        // can change between the reviewer's confirmation and the send.
         Some(SendJob {
             generation,
             base,
-            token,
+            accounts: self.accounts.clone(),
+            provider,
             request: exchange::WriteRequest {
                 path: prepared.path,
                 body: prepared.body,
@@ -944,7 +944,10 @@ mod tests {
             std::process::id(),
             std::thread::current().id()
         ));
-        state.configure(AccountStore::at(&directory), BTreeMap::new());
+        state.configure(
+            AccountStore::in_data_home(Some(&directory)),
+            BTreeMap::new(),
+        );
         state.begin_load("dev.proofread.github");
         let token = state
             .register_provider(
