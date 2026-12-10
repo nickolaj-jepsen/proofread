@@ -64,7 +64,7 @@ ui-test module:
 prune:
     scripts/dev-recipes.py prune
 
-# Start a development session: this checkout's app, built with the Kit's driver, in a private headless sway that never reaches your desktop. `just ui-start sample` opens the built-in sample review. One session per checkout; it builds the app first.
+# Start a development session: this checkout's app, built with the Kit's driver, in a private headless sway that never reaches your desktop. `just ui-start sample` opens the built-in sample review; `just ui-start branch` restores into a generated branch review. One session per checkout; it builds the app first.
 [no-exit-message]
 [positional-arguments]
 ui-start scenario:

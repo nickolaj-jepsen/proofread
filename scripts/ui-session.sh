@@ -7,7 +7,8 @@
 #   ui-session.sh shot <file.png>    take a picture of the app's window with grim
 #   ui-session.sh stop               stop the session, also one whose processes died
 #
-# Scenarios: sample (the built-in sample review).
+# Scenarios: sample (the built-in sample review); branch (a generated repository
+# restored straight into its branch review, `review-keyed-store` into `main`).
 #
 # One session per checkout. Its folder, under $XDG_RUNTIME_DIR/proofread-ui/, holds
 # sway's runtime folder, the app's throwaway home, state, config and data folders,
@@ -35,6 +36,31 @@ socket=$session/driver.sock
 prepare_sample() { :; }
 open_sample() {
   send 'click label:"Open sample review"' >/dev/null || die "the sample review did not open"
+}
+
+
+# A generated repository (scripts/make-repo.sh) in the session's folder, and a workspace
+# document that restores into its branch review, as a restart does.
+prepare_branch() {
+  local repo=$session/repo git_dir main feature
+  "$worktree/scripts/make-repo.sh" "$repo" >/dev/null || die "the repository could not be generated"
+  git_dir=$(cd "$repo/.git" && pwd -P)
+  main=$(git -C "$repo" rev-parse main)
+  feature=$(git -C "$repo" rev-parse review-keyed-store)
+  mkdir -p "$session/state/proofread"
+  cat >"$session/state/proofread/workspace.json" <<JSON
+{"version":2,"recent_repositories":[{"repository":"$git_dir","name":"proofread","worktree":"$repo"}],
+ "active":{"repository":"$git_dir","worktree":"$repo"},
+ "review":{"branch":{"repository":"$git_dir","target":{"name":"main","id":"$main"},"feature":{"name":"review-keyed-store","id":"$feature"},"mode":"merge-base"},"tab":"files"}}
+JSON
+}
+# The app restores into the review by itself; wait for the review header.
+open_branch() {
+  for _ in $(seq 60); do
+    send 'find label:"review-keyed-store into main"' 2>/dev/null | grep -q '"count":[1-9]' && return 0
+    sleep 0.5
+  done
+  die "the app did not restore into the branch review"
 }
 
 scenarios() { declare -F | sed -n 's/^declare -f open_//p' | tr '\n' ' ' | sed 's/ $//'; }
