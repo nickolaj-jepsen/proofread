@@ -218,3 +218,37 @@ impl RepositoryHost {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A saved path is opened on the machine its identity names, or nowhere.
+    #[test]
+    fn a_saved_path_is_only_opened_on_the_host_its_identity_names() {
+        let path = Path::new("/srv/app");
+        assert_eq!(
+            RepositoryLocation::saved("/srv/app/.git", None, path),
+            Some(RepositoryLocation::Local(path.to_path_buf()))
+        );
+        let remote = RepositoryLocation::saved("ssh://dev/srv/app/.git", Some("dev"), path)
+            .expect("a remote location");
+        assert_eq!(remote.host(), Some("dev"));
+        assert_eq!(remote.display(), "ssh://dev/srv/app");
+        for (repository, host) in [
+            ("ssh://dev/srv/app/.git", None),
+            ("/srv/app/.git", Some("dev")),
+            ("ssh://dev/srv/app/.git", Some("other")),
+            (
+                "ssh://-oProxyCommand=x/srv/app/.git",
+                Some("-oProxyCommand=x"),
+            ),
+        ] {
+            assert_eq!(
+                RepositoryLocation::saved(repository, host, path),
+                None,
+                "{repository} on {host:?}"
+            );
+        }
+    }
+}
