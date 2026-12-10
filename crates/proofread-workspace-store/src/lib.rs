@@ -16,6 +16,7 @@
 //! by design — a missing, unreadable, oversized, malformed, or newer-versioned
 //! file means "nothing saved", never a failed start.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use proofread_atomic_file::{read_bounded, replace_atomically};
@@ -55,6 +56,13 @@ const MAX_STATE_TEXT: usize = 4096;
 /// It matches the in-memory navigation list: a picker that remembers more than
 /// the workspace can show would have entries nothing ever selects.
 const MAX_RECENT_REPOSITORIES: usize = 8;
+
+/// How many hidden refs one repository keeps. The rest are shown again after a
+/// restart rather than letting one repository's refs outgrow the file's bound.
+const MAX_HIDDEN_REFS: usize = 256;
+
+/// How many hidden prefixes (a whole group of refs each) one repository keeps.
+const MAX_HIDDEN_PREFIXES: usize = 64;
 
 /// The narrowest saved width, in rems, worth restoring.
 const MIN_SANE_HISTORY_WIDTH_REM: f32 = 1.;
@@ -265,14 +273,20 @@ impl SavedWorkspace {
     }
 }
 
-/// One visited repository: the shared identity, its name, and the checkout the
-/// reviewer was last in.
+/// One visited repository: the shared identity, its name, the checkout the
+/// reviewer was last in, and the refs hidden from its sidebar's graph.
+///
+/// What the sidebar remembers lives here, on the recents entry, so it is kept
+/// exactly as long as the repository is: a repository that falls off the
+/// recents list forgets its eyes with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedRepository {
     repository: String,
     name: String,
     worktree: PathBuf,
     host: Option<String>,
+    hidden_refs: BTreeSet<String>,
+    hidden_prefixes: BTreeSet<String>,
 }
 
 impl SavedRepository {
@@ -286,6 +300,8 @@ impl SavedRepository {
             name: name.into(),
             worktree: absolute_checkout(worktree.into()),
             host: None,
+            hidden_refs: BTreeSet::new(),
+            hidden_prefixes: BTreeSet::new(),
         }
     }
 
@@ -300,6 +316,39 @@ impl SavedRepository {
     /// The host the checkout is on, when it is not this machine.
     pub fn host(&self) -> Option<&str> {
         self.host.as_deref()
+    }
+
+    /// The same repository with these refs, by full name, hidden from its
+    /// graph. Names past the bound are not remembered.
+    pub fn with_hidden_refs(mut self, hidden: impl IntoIterator<Item = String>) -> Self {
+        self.hidden_refs = hidden
+            .into_iter()
+            .filter(|name| bounded(name))
+            .take(MAX_HIDDEN_REFS)
+            .collect();
+        self
+    }
+
+    /// The same repository with every ref under these prefixes (`refs/remotes/`,
+    /// `refs/heads/claude/`) hidden from its graph, now and when created later.
+    /// Prefixes past the bound are not remembered.
+    pub fn with_hidden_prefixes(mut self, prefixes: impl IntoIterator<Item = String>) -> Self {
+        self.hidden_prefixes = prefixes
+            .into_iter()
+            .filter(|prefix| bounded(prefix))
+            .take(MAX_HIDDEN_PREFIXES)
+            .collect();
+        self
+    }
+
+    /// The prefixes that hide every ref under them.
+    pub fn hidden_prefixes(&self) -> &BTreeSet<String> {
+        &self.hidden_prefixes
+    }
+
+    /// The refs hidden from this repository's graph, by full name.
+    pub fn hidden_refs(&self) -> &BTreeSet<String> {
+        &self.hidden_refs
     }
 
     /// The canonical shared-repository identity.
@@ -716,6 +765,12 @@ struct RepositoryField {
     worktree: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host: Option<String>,
+    /// Full ref names hidden from the sidebar's graph. Absent means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden_refs: Vec<String>,
+    /// Ref prefixes whose every ref is hidden. Absent means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden_prefixes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -766,6 +821,8 @@ impl Document {
                     name: entry.name.clone(),
                     worktree: entry.worktree.to_string_lossy().into_owned(),
                     host: entry.host.clone(),
+                    hidden_refs: entry.hidden_refs.iter().cloned().collect(),
+                    hidden_prefixes: entry.hidden_prefixes.iter().cloned().collect(),
                 })
                 .collect(),
             active: saved.active.as_ref().map(|active| WorktreeField {
@@ -802,11 +859,9 @@ impl Document {
                     && entry.host.as_deref().is_none_or(bounded)
             })
             .map(|entry| {
-                let saved = SavedRepository::new(
-                    entry.repository,
-                    entry.name,
-                    PathBuf::from(entry.worktree),
-                );
+                let saved = SavedRepository::new(entry.repository, entry.name, PathBuf::from(entry.worktree))
+                    .with_hidden_refs(entry.hidden_refs)
+                    .with_hidden_prefixes(entry.hidden_prefixes);
                 match entry.host {
                     Some(host) => saved.on_host(host),
                     None => saved,
@@ -1228,6 +1283,51 @@ mod tests {
             store.save(&state).expect("the state is written");
             assert_eq!(store.load(), state);
         }
+    }
+
+    /// The refs hidden in a repository's sidebar are kept with that
+    /// repository, are not written when none are hidden, and a file written
+    /// before they existed still loads.
+    #[test]
+    fn hidden_refs_stay_with_their_repository_and_a_file_without_them_loads() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let store = WorkspaceStore::at(directory.path().join("workspace.json"));
+        let hidden: BTreeSet<String> = ["refs/heads/topic", "refs/remotes/origin/old"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let state = SavedWorkspace::new(
+            vec![
+                SavedRepository::new("/work/project/.git", "project", "/work/project")
+                    .with_hidden_refs(hidden.clone())
+                    .with_hidden_prefixes(["refs/remotes/".to_owned()]),
+                SavedRepository::new("/work/other/.git", "other", "/work/other"),
+            ],
+            None,
+            None,
+        );
+        store.save(&state).expect("the state is written");
+        let loaded = store.load();
+        assert_eq!(loaded, state);
+        assert_eq!(loaded.recents()[0].hidden_refs(), &hidden);
+        assert!(
+            loaded.recents()[0]
+                .hidden_prefixes()
+                .contains("refs/remotes/")
+        );
+        assert!(loaded.recents()[1].hidden_prefixes().is_empty());
+        assert!(loaded.recents()[1].hidden_refs().is_empty());
+
+        store.save(&saved()).expect("saved");
+        let text = std::fs::read_to_string(store.path()).expect("the file");
+        assert!(!text.contains("hidden_refs"), "{text}");
+        assert!(!text.contains("hidden_prefixes"), "{text}");
+        std::fs::write(
+            store.path(),
+            "{\"version\":1,\"recent_repositories\":[{\"repository\":\"/r/.git\",\"name\":\"r\",\"worktree\":\"/r\"}]}",
+        )
+        .expect("an older file");
+        assert_eq!(store.load().recents().len(), 1, "an older file still loads");
     }
 
     /// The branch a commit was chosen on is kept, is not written when there is
