@@ -17,6 +17,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::{
     AnyElement, App, BorderStyle, Bounds, ClickEvent, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, PathBuilder, Pixels, Point, Role, StatefulInteractiveElement as _,
@@ -648,6 +649,40 @@ fn ref_pill(
 /// The narrowest a pill that is not the checkout's shrinks to: its symbol and
 /// a few letters of its name.
 const PILL_MIN_REMS: f32 = 3.5;
+
+/// The row at `index` of a history whose commit there has not been read yet.
+///
+/// The list is as long as the whole history, so a reader can scroll or drag
+/// past what was read. Such a row holds the place of the commit while it is
+/// read: a commit row's height and the shape of its two lines, with nothing
+/// to choose.
+pub fn unread_row(index: usize, window: &Window) -> AnyElement {
+    let row_height = window.rem_size() * ROW_HEIGHT_REMS;
+    div()
+        .id(identity::unread_row(index))
+        .role(Role::ListItem)
+        .test_support()
+        .aria_label("Reading this commit…")
+        .flex_shrink_0()
+        .w_full()
+        .h(row_height)
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(rems(6. / 12.))
+        // A one-lane graph gutter's place, so the bars start where a subject
+        // usually does.
+        .pl(rems(37. / 12.))
+        .pr(rems(10. / 12.))
+        .child(Skeleton::new().h(rems(10. / 12.)).w(relative(0.7)))
+        .child(
+            Skeleton::new()
+                .secondary()
+                .h(rems(8. / 12.))
+                .w(relative(0.4)),
+        )
+        .into_any_element()
+}
 
 /// One commit of the open repository: its graph cell, refs, and metadata.
 ///

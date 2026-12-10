@@ -30,7 +30,11 @@ use crate::time::format_timestamp;
 pub const HISTORY_PAGE_SIZE: usize = 50;
 
 /// The most commits one request may ask for.
-const MAX_PAGE: usize = 500;
+///
+/// A reader who drags the history's scrollbar far down asks for every commit
+/// above the rows in view in one read, so the bound is generous: one walk of
+/// that many commits, rather than one walk per page.
+const MAX_PAGE: usize = 20_000;
 
 /// What kind of reference names a commit.
 ///
@@ -213,6 +217,7 @@ impl HistoryEntry {
 pub struct HistoryPage {
     entries: Vec<HistoryEntry>,
     has_more: bool,
+    total: usize,
     ref_tips: Vec<RefTip>,
 }
 
@@ -225,6 +230,16 @@ impl HistoryPage {
     /// Whether commits remain after this page.
     pub fn has_more(&self) -> bool {
         self.has_more
+    }
+
+    /// How many commits the history holds in all: those above this page, on
+    /// it, and below it.
+    ///
+    /// The sorted walk visits every reachable commit before it yields the
+    /// first, so the count costs no commit reads; it is what lets a list be as
+    /// long as the history before every row has been read.
+    pub fn total(&self) -> usize {
+        self.total
     }
 
     /// Every reference the repository holds and the commit it names.
@@ -240,6 +255,7 @@ impl HistoryPage {
         Self {
             entries: Vec::new(),
             has_more: false,
+            total: 0,
             ref_tips: Vec::new(),
         }
     }
@@ -376,6 +392,7 @@ pub fn read_history_at(
                 return Ok(HistoryPage {
                     entries: Vec::new(),
                     has_more: false,
+                    total: 0,
                     ref_tips,
                 });
             }
@@ -388,13 +405,19 @@ pub fn read_history_at(
             }
         }
     }
-    let mut entries = Vec::with_capacity(limit);
+    let mut entries = Vec::with_capacity(limit.min(HISTORY_PAGE_SIZE));
     let mut passed_cursor = after.is_none();
     let mut cursor_seen = after.is_none();
     let mut has_more = false;
+    let mut total = 0;
     for next in walk {
         let oid =
             next.map_err(|error| Problem::new(format!("A commit could not be read: {error}")))?;
+        total += 1;
+        // Below the page only the count is wanted: no commit is looked up.
+        if has_more {
+            continue;
+        }
         let id = oid.to_string();
         if !passed_cursor {
             if after == Some(id.as_str()) {
@@ -405,7 +428,7 @@ pub fn read_history_at(
         }
         if entries.len() == limit {
             has_more = true;
-            break;
+            continue;
         }
         let commit = repository
             .find_commit(oid)
@@ -442,6 +465,7 @@ pub fn read_history_at(
     Ok(HistoryPage {
         entries,
         has_more,
+        total,
         ref_tips,
     })
 }

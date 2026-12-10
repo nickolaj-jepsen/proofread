@@ -97,6 +97,9 @@ pub(crate) enum LocalRepositoryState {
         ref_tips: Vec<RefTip>,
         /// Whether more commits remain on disk.
         has_more: bool,
+        /// How many commits the history holds, read or not, as the last page
+        /// counted them.
+        total: usize,
         /// Why the next page could not be read, when it could not.
         problem: Option<String>,
     },
@@ -465,6 +468,7 @@ impl LocalGit {
             lanes,
             ref_tips,
             has_more,
+            total,
             problem,
             ..
         } = &mut self.state
@@ -474,6 +478,7 @@ impl LocalGit {
             *lanes = proofread_ui_repositories::graph::GraphLanes::new();
             ref_tips.clear();
             *has_more = true;
+            *total = 0;
             *problem = None;
         }
         // The ref scope changed, but the repository and checkout did not: an
@@ -845,7 +850,7 @@ impl LocalGit {
             cx.notify();
             return;
         }
-        let (history, graph, lanes, ref_tips, has_more, problem) = match page {
+        let (history, graph, lanes, ref_tips, has_more, total, problem) = match page {
             Some(Ok(page)) => {
                 let mut history = Vec::new();
                 let mut graph = Vec::new();
@@ -860,6 +865,7 @@ impl LocalGit {
                     lanes,
                     page.ref_tips().to_vec(),
                     page.has_more(),
+                    page.total(),
                     None,
                 )
             }
@@ -869,6 +875,7 @@ impl LocalGit {
                 GraphLanes::new(),
                 Vec::new(),
                 false,
+                0,
                 Some(failure.message().to_owned()),
             ),
             None => (
@@ -877,6 +884,7 @@ impl LocalGit {
                 GraphLanes::new(),
                 Vec::new(),
                 false,
+                0,
                 None,
             ),
         };
@@ -887,6 +895,7 @@ impl LocalGit {
             lanes,
             ref_tips,
             has_more,
+            total,
             problem,
         };
         // The checkout list describes this checkout's own `HEAD` too, so it is
@@ -1209,6 +1218,7 @@ impl LocalGit {
                 lanes: GraphLanes::new(),
                 ref_tips: Vec::new(),
                 has_more: true,
+                total: 0,
                 problem: None,
             },
             // A checkout whose `HEAD` is unborn is still opened: its other refs
@@ -1220,6 +1230,7 @@ impl LocalGit {
                 lanes: GraphLanes::new(),
                 ref_tips: Vec::new(),
                 has_more: true,
+                total: 0,
                 problem: None,
             },
             RepositoryOpen::Unusable { path, problem } => {
@@ -1369,10 +1380,18 @@ impl LocalGit {
 
     /// Read the next bounded page of history.
     pub(crate) fn load_more(&mut self, cx: &mut Context<Self>) {
+        let through = self.history_entries().len() + HISTORY_PAGE_SIZE;
+        self.read_through(through, cx);
+    }
+
+    /// Read on until the first `rows` commits of the history are read, in one
+    /// read: a reader who jumps far down the list waits for one walk, not for
+    /// one walk per page. At least a page is read.
+    pub(crate) fn read_through(&mut self, rows: usize, cx: &mut Context<Self>) {
         if self.page_in_flight {
             return;
         }
-        let (path, after, target) = match &self.state {
+        let (path, after, target, limit) = match &self.state {
             LocalRepositoryState::Open {
                 summary,
                 history,
@@ -1386,6 +1405,7 @@ impl LocalGit {
                     summary.path().to_path_buf(),
                     history.last().map(|entry| entry.oid().to_owned()),
                     self.target.clone(),
+                    rows.saturating_sub(history.len()).max(HISTORY_PAGE_SIZE),
                 )
             }
             _ => return,
@@ -1399,7 +1419,7 @@ impl LocalGit {
                         &path,
                         target.as_deref(),
                         after.as_deref(),
-                        HISTORY_PAGE_SIZE,
+                        limit,
                     )
                 })
                 .await;
@@ -1427,6 +1447,7 @@ impl LocalGit {
             lanes,
             ref_tips,
             has_more,
+            total,
             problem,
         } = &mut self.state
         else {
@@ -1446,6 +1467,7 @@ impl LocalGit {
                 }
                 *ref_tips = page.ref_tips().to_vec();
                 *has_more = page.has_more();
+                *total = page.total();
                 *problem = None;
             }
             Err(failure) => {
@@ -1481,6 +1503,7 @@ impl LocalGit {
                     lanes,
                     ref_tips,
                     has_more,
+                    total,
                     problem,
                     ..
                 } = &mut self.state
@@ -1497,6 +1520,7 @@ impl LocalGit {
                 }
                 *ref_tips = page.ref_tips().to_vec();
                 *has_more = page.has_more();
+                *total = page.total();
                 *problem = None;
                 self.notice = None;
             }
@@ -1645,6 +1669,22 @@ impl LocalGit {
         match &self.state {
             LocalRepositoryState::Open { has_more, .. } => *has_more,
             _ => false,
+        }
+    }
+
+    /// How many rows the history list holds: every commit the history has,
+    /// whether or not it has been read yet.
+    pub(crate) fn history_rows(&self) -> usize {
+        match &self.state {
+            // A failed read ends the history at what was read.
+            LocalRepositoryState::Open {
+                history,
+                total,
+                has_more: true,
+                ..
+            } => (*total).max(history.len()),
+            LocalRepositoryState::Open { history, .. } => history.len(),
+            _ => 0,
         }
     }
 

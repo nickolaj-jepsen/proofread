@@ -191,6 +191,14 @@ fn history_is_read_newest_first_and_one_page_at_a_time() {
     assert_eq!(second.entries()[0].subject(), "Open the workspace");
     assert!(!second.has_more());
 
+    // Every page counts the whole history, the commits above and below it
+    // included, so a list can be as long as the history before it is read.
+    assert_eq!(first.total(), 3);
+    assert_eq!(second.total(), 3);
+    let one = read_history(fixture.path(), None, 1).expect("a one-commit page");
+    assert_eq!(one.total(), 3);
+    assert!(one.has_more());
+
     // Every row's comparison identity is derived from the commit id, so it
     // survives re-reading the history.
     let again = read_history(fixture.path(), None, 2).expect("the first page again");

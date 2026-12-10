@@ -14,6 +14,14 @@ pub fn commit_row(id: &ComparisonId) -> ElementId {
     ElementId::Name(format!("proofread-commit-row/{}", id.as_str()).into())
 }
 
+/// The identity of the history row at `index` whose commit is not read yet.
+///
+/// An unread row has no commit to name it by, so its place is its identity;
+/// once its commit is read it becomes that commit's row.
+pub fn unread_row(index: usize) -> ElementId {
+    ElementId::Name(format!("proofread-commit-unread/{index}").into())
+}
+
 /// The identity of one review's group in the history list.
 pub fn review_group(key: &str) -> ElementId {
     ElementId::Name(format!("proofread-review-group/{key}").into())

@@ -6,6 +6,7 @@
 //! approved plugin draws in one bounded band below that comparison. Nothing
 //! here creates a repository or forge command that cannot work yet.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -437,6 +438,10 @@ pub struct Proofread {
     /// only the rows in view, so keyboard selection must be able to scroll to a
     /// row that does not exist yet.
     history_scroll: VirtualListScrollHandle,
+    /// The history list's row sizes, one per commit of the whole history. Kept
+    /// between frames because a long history makes the list long: it is built
+    /// again only when the history's length or the row height changes.
+    history_sizes: RefCell<Rc<Vec<Size<Pixels>>>>,
     /// The changed-file list's retained scroll position: the same need as the
     /// history list's, for the list that is the navigator of a branch review.
     files_scroll: VirtualListScrollHandle,
@@ -770,6 +775,7 @@ impl Proofread {
             sidebar: SidebarState::new(sidebar_focus),
             waiting: waiting::WaitingState::default(),
             history_scroll: VirtualListScrollHandle::new(),
+            history_sizes: RefCell::default(),
             files_scroll: VirtualListScrollHandle::new(),
             name_filter: NameFilter::new(window, cx),
             files_revealed: std::cell::Cell::new(None),
@@ -4441,8 +4447,16 @@ impl Proofread {
             .map(proofread_ui_repositories::graph::GraphRow::lanes)
             .max()
             .unwrap_or(1);
-        let sizes: Rc<Vec<Size<Pixels>>> =
-            Rc::new(vec![size(gpui_kit::Pixels::ZERO, row_height); rows]);
+        // The list is as long as the whole history, read or not, so its
+        // scrollbar measures all of it and can be dragged past what was read.
+        let length = self.local.read(cx).history_rows().max(rows);
+        let sizes = {
+            let mut kept = self.history_sizes.borrow_mut();
+            if kept.len() != length || kept.first().is_some_and(|row| row.height != row_height) {
+                *kept = Rc::new(vec![size(gpui_kit::Pixels::ZERO, row_height); length]);
+            }
+            kept.clone()
+        };
         let scroll = self.history_scroll.clone();
         let entity = cx.entity();
         let list = v_virtual_list(
@@ -4452,15 +4466,17 @@ impl Proofread {
             move |this, range, window, cx| {
                 // The history is read ahead of the reader: once the rows in
                 // view come within half a page of the last commit read, the
-                // next page is asked for, so scrolling reaches the end of the
-                // history without a control to press, and a list taller than
-                // what was read keeps reading until it is full. The read starts
+                // history is read through half a page past them. Scrolling
+                // reads a page at a time; a jump down the scrollbar reads
+                // everything above where it lands in one read, because each
+                // row's graph is decided by the rows above it. The read starts
                 // after this frame because a frame only lays rows out.
-                if range.end + HISTORY_PAGE_SIZE / 2 >= rows
-                    && this.local.read(cx).ready_for_next_page()
-                {
-                    cx.defer_in(window, |this, _, cx| {
-                        this.local.update(cx, |local, cx| local.load_more(cx))
+                let through = range.end + HISTORY_PAGE_SIZE / 2;
+                let read = this.local.read(cx);
+                if through >= read.history_entries().len() && read.ready_for_next_page() {
+                    cx.defer_in(window, move |this, _, cx| {
+                        this.local
+                            .update(cx, |local, cx| local.read_through(through, cx))
                     });
                 }
                 let on_select: history::SelectHandler =
@@ -4480,6 +4496,7 @@ impl Proofread {
                 for index in range {
                     let (Some(entry), Some(graph_row)) = (entries.get(index), graph.get(index))
                     else {
+                        built.push(history::unread_row(index, window));
                         continue;
                     };
                     built.push(history::commit_row(

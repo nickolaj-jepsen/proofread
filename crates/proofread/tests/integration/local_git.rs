@@ -2260,6 +2260,63 @@ fn history_is_read_a_page_at_a_time_as_the_list_is_scrolled(cx: &mut TestAppCont
     .expect("the whole history");
 }
 
+#[gpui_kit::test]
+fn the_list_is_as_long_as_the_history_and_a_jump_reads_through_to_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    for index in 0..175 {
+        fixture.commit(
+            &format!("Commit {index}"),
+            &[("log.txt", &format!("{index}\n"))],
+        );
+    }
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| first_page_shown(window, &fixture));
+    let root = fixture
+        .repository
+        .revparse_single("HEAD~174")
+        .expect("the root commit")
+        .id();
+
+    // One long scroll lands at the end of the list: it is as long as the whole
+    // history, not as what was read, and the four pages above the root are
+    // read without scrolling on.
+    cx.update_window(handle, |_, window, cx| {
+        window.scroll(
+            "proofread-list-column",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-100_000.))),
+            cx,
+        );
+    })
+    .expect("scroll to the end of the list");
+    settle_until(cx, handle, |window, _| {
+        window
+            .try_find(history_identity::commit_row(&proofread_git_comparison(
+                &root,
+            )))
+            .is_some_and(|row| row.visible())
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            window
+                .find(history_identity::graph_cell(&proofread_git_comparison(
+                    &root
+                )))
+                .label()
+                .is_some_and(|label| label.contains("root commit")),
+            "the root's graph was carried down through every page above it"
+        );
+        assert!(
+            window.try_find(history_identity::unread_row(174)).is_none(),
+            "a row whose commit was read is that commit's row"
+        );
+    })
+    .expect("the end of the history");
+}
+
 /// The repository opened and its first page of history is listed.
 fn first_page_shown(window: &Window, fixture: &Fixture) -> bool {
     window
