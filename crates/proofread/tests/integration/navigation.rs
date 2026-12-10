@@ -2732,6 +2732,61 @@ fn an_eye_toggled_while_a_reveal_is_paging_keeps_the_reveal_on_the_new_graph(
     .expect("the reveal landed on the new graph");
 }
 
+#[gpui_kit::test]
+fn hiding_the_ref_whose_reveal_is_paging_leaves_nothing_marked(cx: &mut TestAppContext) {
+    let fixture = Fixture::empty();
+    let root = fixture.commit("Root", &[("log.txt", "0\n")]);
+    fixture
+        .repository
+        .reference("refs/heads/legacy", root, true, "fixture ref")
+        .expect("legacy");
+    let mut tip = root;
+    for index in 1..60 {
+        tip = commit_on(
+            &fixture,
+            "refs/heads/main",
+            tip,
+            &format!("Commit {index}"),
+            1_709_543_520 + index * 60,
+        );
+    }
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path())
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window| {
+        window
+            .try_find("proofread-sidebar-ref/refs/heads/legacy")
+            .is_some()
+            && commit_listed(window, tip)
+    });
+
+    // The reveal needs a second page; its own ref is hidden before it lands.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-sidebar-ref/refs/heads/legacy", cx);
+        window.click("proofread-sidebar-eye/refs/heads/legacy", cx);
+    })
+    .expect("reveal legacy, then hide it");
+    settle_until(cx, handle, |window| {
+        eye_label(window, "refs/heads/legacy").as_deref() == Some("Show legacy")
+    });
+    for _ in 0..20 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("settle");
+    }
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            !support::is_inspecting(window, "refs/heads/legacy"),
+            "a reveal that was given up marks nothing"
+        );
+        assert!(!commit_selected(window, root));
+    })
+    .expect("nothing marked");
+}
+
 /// `main` with three commits, `topic`, and two branches under `claude/`, each
 /// with a commit of its own, and a tag on the root.
 fn folder_fixture() -> (Fixture, git2::Oid, git2::Oid) {

@@ -1179,14 +1179,17 @@ impl Proofread {
 
     /// Hide exactly `hidden`, read the graph again and save it with the
     /// repository. A reveal still paging carries on in the new graph unless
-    /// its own ref is now hidden.
+    /// its own ref is now hidden: then it is given up, with its mark and the
+    /// note that showed the ref again.
     fn set_hidden_refs(&mut self, hidden: HiddenRefs, cx: &mut Context<Self>) {
-        if self
+        if let Some(tip) = self
             .pending_ref_tip
-            .as_ref()
-            .is_some_and(|tip| hidden.contains(tip.name()))
+            .take_if(|tip| hidden.contains(tip.name()))
         {
-            self.pending_ref_tip = None;
+            if self.sidebar_reveal.as_deref() == Some(tip.name()) {
+                self.sidebar_reveal = None;
+            }
+            self.eye_note = None;
         }
         self.local
             .update(cx, |local, cx| local.set_hidden_refs(hidden, cx));
