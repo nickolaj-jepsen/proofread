@@ -24,7 +24,10 @@ use crate::{MAX_TEXT_SIDE_BYTES, commit_comparison_id};
 ///
 /// The fields mirror the sample review's metadata, so one detail band presents
 /// either source.
+///
+/// Its abbreviated id is derived again from the full one when it is read.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "CommitMetadataFields")]
 pub struct CommitMetadata {
     id: String,
     short_id: String,
@@ -32,6 +35,29 @@ pub struct CommitMetadata {
     authored_at: String,
     subject: String,
     body: String,
+}
+
+/// A [`CommitMetadata`]'s fields as they are read.
+#[derive(serde::Deserialize)]
+struct CommitMetadataFields {
+    id: String,
+    author: String,
+    authored_at: String,
+    subject: String,
+    body: String,
+}
+
+impl From<CommitMetadataFields> for CommitMetadata {
+    fn from(fields: CommitMetadataFields) -> Self {
+        Self {
+            short_id: short(&fields.id),
+            id: fields.id,
+            author: fields.author,
+            authored_at: fields.authored_at,
+            subject: fields.subject,
+            body: fields.body,
+        }
+    }
 }
 
 impl CommitMetadata {

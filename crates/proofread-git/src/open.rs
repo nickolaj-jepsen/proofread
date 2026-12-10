@@ -32,7 +32,11 @@ pub enum HeadState {
 }
 
 /// An opened repository and the checkout it was opened from.
+///
+/// A detached `HEAD`'s abbreviated id must agree with the full id beside it
+/// when the summary is read; a summary that disagrees is refused.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "RepositorySummaryFields")]
 pub struct RepositorySummary {
     id: RepositoryId,
     #[serde(with = "crate::wire_path")]
@@ -41,6 +45,39 @@ pub struct RepositorySummary {
     workdir: Option<PathBuf>,
     head: HeadState,
     head_oid: Option<String>,
+}
+
+/// A [`RepositorySummary`]'s fields as they are read, before they are checked.
+#[derive(serde::Deserialize)]
+struct RepositorySummaryFields {
+    id: RepositoryId,
+    #[serde(with = "crate::wire_path")]
+    path: PathBuf,
+    #[serde(with = "crate::wire_path::optional")]
+    workdir: Option<PathBuf>,
+    head: HeadState,
+    head_oid: Option<String>,
+}
+
+impl TryFrom<RepositorySummaryFields> for RepositorySummary {
+    type Error = String;
+
+    fn try_from(fields: RepositorySummaryFields) -> Result<Self, Self::Error> {
+        if let HeadState::Detached { short_oid } = &fields.head
+            && fields.head_oid.as_deref().map(short).as_ref() != Some(short_oid)
+        {
+            return Err(format!(
+                "the detached HEAD `{short_oid}` does not abbreviate the commit it names"
+            ));
+        }
+        Ok(Self {
+            id: fields.id,
+            path: fields.path,
+            workdir: fields.workdir,
+            head: fields.head,
+            head_oid: fields.head_oid,
+        })
+    }
 }
 
 impl RepositorySummary {

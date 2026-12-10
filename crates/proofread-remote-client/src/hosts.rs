@@ -9,6 +9,10 @@ use proofread_remote_protocol::{Answer, Request};
 
 use crate::{Alias, Connection, Connector};
 
+/// The most commits a host may claim its history holds: the total sizes a
+/// list, so a peer's made-up count must not size it.
+const MAX_HISTORY_TOTAL: usize = 10_000_000;
+
 /// One connection per host, started on the first read and shared by every
 /// read after it. A connection that has closed is started again by the next
 /// read.
@@ -78,7 +82,7 @@ impl RemoteHosts {
             limit,
         };
         match self.call(alias, request)? {
-            Answer::History(page) => page,
+            Answer::History(page) => page.map(|page| page.with_total_at_most(MAX_HISTORY_TOTAL)),
             other => Err(unexpected(alias, other)),
         }
     }

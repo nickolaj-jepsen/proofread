@@ -13,11 +13,11 @@ use proofread_comparison::{
 use proofread_git::{
     BranchRequest, BranchTips, CommitDescription, CommitReview, ComparisonBase, ComparisonParent,
     FileHistoryPage, FileHistoryPath, HistoryPage, NavigationCatalog, Nearby, Problem,
-    RemoteAddress,
+    RemoteAddress, RepositoryOpen,
 };
 use proofread_remote_protocol::{
     Answer, AnswerFrame, FrameError, FrameId, MAX_FRAME_BYTES, Request, RequestFrame, encode_frame,
-    read_frame,
+    read_frame, write_frame,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -309,6 +309,41 @@ fn a_history_entry_derives_its_short_id_again() {
 }
 
 #[test]
+fn a_history_page_counting_fewer_commits_than_it_carries_is_refused() {
+    let entry = json!({
+        "oid": OID, "subject": "Add b", "author": "Ada",
+        "authored_at": "2026-12-10 23:00 +0100", "authored_seconds": 1_765_400_000,
+        "parents": [], "refs": []
+    });
+    let error = serde_json::from_value::<HistoryPage>(json!({
+        "entries": [entry], "has_more": false, "total": 0, "ref_tips": [],
+    }))
+    .expect_err("a total below the page is refused");
+    assert!(error.to_string().contains("in all"), "{error}");
+}
+
+#[test]
+fn a_commit_description_derives_its_short_id_again() {
+    let mut json = description_json();
+    json["metadata"]["short_id"] = json!("spoofed");
+    let description: CommitDescription = value(json);
+    assert_eq!(description.metadata().short_id(), "0123456");
+}
+
+#[test]
+fn a_detached_head_that_does_not_abbreviate_its_commit_is_refused() {
+    let summary = |short_oid: &str| {
+        serde_json::from_value::<RepositoryOpen>(json!({"Ready": {
+            "id": "/srv/repo/.git", "path": "/srv/repo", "workdir": "/srv/repo",
+            "head": {"Detached": {"short_oid": short_oid}}, "head_oid": OID,
+        }}))
+    };
+    assert!(summary("0123456").is_ok());
+    let error = summary("spoofed").expect_err("a disagreeing short id is refused");
+    assert!(error.to_string().contains("abbreviate"), "{error}");
+}
+
+#[test]
 fn a_text_side_at_the_bound_fits_one_frame() {
     let text = "a".repeat(MAX_TEXT_SIDE_BYTES);
     let file = ChangedFile::new(
@@ -424,6 +459,9 @@ fn a_frame_over_the_cap_is_refused_before_it_is_read_or_sent() {
         answer: Answer::Refused("x".repeat(MAX_FRAME_BYTES)),
     };
     assert!(matches!(encode_frame(&answer), Err(FrameError::TooLarge)));
+    let mut sent = Vec::new();
+    assert!(write_frame(&mut sent, &answer).is_err());
+    assert!(sent.is_empty(), "nothing of an over-cap message is written");
 }
 
 #[test]

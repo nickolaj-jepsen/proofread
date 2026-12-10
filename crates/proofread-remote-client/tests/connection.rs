@@ -68,6 +68,44 @@ fn a_helper_on_a_thread_opens_the_repository_and_reads_its_history() {
     );
 }
 
+/// A helper that answers every history read with a page claiming `usize::MAX`
+/// commits in all.
+fn boasting() -> Arc<dyn Connector> {
+    use proofread_remote_protocol::{
+        Answer, AnswerFrame, Hello, RequestFrame, read_frame, write_frame,
+    };
+    Arc::new(|_: &Alias| {
+        let (helper_input, app_output) = std::io::pipe().map_err(problem)?;
+        let (app_input, mut helper_output) = std::io::pipe().map_err(problem)?;
+        std::thread::spawn(move || {
+            let mut input = std::io::BufReader::new(helper_input);
+            write_frame(&mut helper_output, &Hello::current()).expect("hello");
+            read_frame::<Hello>(&mut input).expect("hello back");
+            while let Ok(Some(RequestFrame { id, .. })) = read_frame(&mut input) {
+                let page = serde_json::from_value(serde_json::json!({
+                    "entries": [], "has_more": true, "total": usize::MAX, "ref_tips": []
+                }))
+                .expect("a page");
+                let answer = Answer::History(Ok(page));
+                if write_frame(&mut helper_output, &AnswerFrame { id, answer }).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Channel::new(app_input, app_output))
+    })
+}
+
+#[test]
+fn a_host_cannot_size_a_list_with_a_made_up_total() {
+    let hosts = RemoteHosts::new(boasting());
+    let alias = Alias::new("test").expect("an alias");
+    let page = hosts
+        .read_history_at(&alias, Path::new("/srv/repo"), None, None, 50)
+        .expect("a history page");
+    assert!(page.total() <= 10_000_000, "{}", page.total());
+}
+
 /// The helper binary this checkout builds, built now so it is current.
 fn built_helper() -> PathBuf {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

@@ -270,8 +270,10 @@ pub fn encode_frame(message: &impl Serialize) -> Result<Vec<u8>, FrameError> {
 
 /// Write one message as a line, and flush it.
 pub fn write_frame(writer: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
-    let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
-    line.push(b'\n');
+    let line = encode_frame(message).map_err(|error| match error {
+        FrameError::Io(error) => error,
+        other => io::Error::new(io::ErrorKind::InvalidInput, other.to_string()),
+    })?;
     writer.write_all(&line)?;
     writer.flush()
 }

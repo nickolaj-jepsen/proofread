@@ -247,12 +247,45 @@ impl HistoryEntry {
 }
 
 /// One bounded page of history, newest first.
+///
+/// A serialized page that counts fewer commits in all than it carries is
+/// refused when it is read.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "HistoryPageFields")]
 pub struct HistoryPage {
     entries: Vec<HistoryEntry>,
     has_more: bool,
     total: usize,
     ref_tips: Vec<RefTip>,
+}
+
+/// A [`HistoryPage`]'s fields as they are read, before they are checked.
+#[derive(serde::Deserialize)]
+struct HistoryPageFields {
+    entries: Vec<HistoryEntry>,
+    has_more: bool,
+    total: usize,
+    ref_tips: Vec<RefTip>,
+}
+
+impl TryFrom<HistoryPageFields> for HistoryPage {
+    type Error = String;
+
+    fn try_from(fields: HistoryPageFields) -> Result<Self, Self::Error> {
+        if fields.total < fields.entries.len() {
+            return Err(format!(
+                "a history page of {} commits claims {} in all",
+                fields.entries.len(),
+                fields.total
+            ));
+        }
+        Ok(Self {
+            entries: fields.entries,
+            has_more: fields.has_more,
+            total: fields.total,
+            ref_tips: fields.ref_tips,
+        })
+    }
 }
 
 impl HistoryPage {
@@ -282,6 +315,14 @@ impl HistoryPage {
     /// carries the current answer rather than the one the first page saw.
     pub fn ref_tips(&self) -> &[RefTip] {
         &self.ref_tips
+    }
+
+    /// The page with its total held to at most `most` (never below the
+    /// commits the page carries), for a count a peer made up.
+    #[must_use]
+    pub fn with_total_at_most(mut self, most: usize) -> Self {
+        self.total = self.total.min(most).max(self.entries.len());
+        self
     }
 
     /// A page with no commits.
