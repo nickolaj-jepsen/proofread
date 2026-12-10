@@ -42,10 +42,11 @@ const MAX_SAVED_CHANGE: usize = 1_000_000;
 
 /// The most bytes this owner will read or write.
 ///
-/// The largest document the field bounds below allow is under three quarters of
-/// this, so everything this build writes can be read back; the cap exists so a corrupted
-/// or hostile file is refused before it is parsed, not so that normal state can
-/// approach it.
+/// The field bounds below keep each field small, and [`WorkspaceStore::save`]
+/// forgets the least recent repositories' eyes and folders when all of them
+/// together would not fit, so everything this build writes can be read back;
+/// the cap exists so a corrupted or hostile file is refused before it is
+/// parsed.
 const MAX_STATE_BYTES: usize = 256 * 1024;
 
 /// The longest path, repository identity, or name kept.
@@ -128,8 +129,26 @@ impl WorkspaceStore {
     /// this off the UI thread and treat an error as "this change was not
     /// remembered"; nothing in the session depends on it.
     pub fn save(&self, saved: &SavedWorkspace) -> std::io::Result<()> {
-        let text = serde_json::to_string_pretty(&Document::from_saved(saved))
-            .map_err(std::io::Error::other)?;
+        let mut document = Document::from_saved(saved);
+        let mut text = serde_json::to_string_pretty(&document).map_err(std::io::Error::other)?;
+        // Each repository's eyes and folders are bounded, but all of them
+        // together may not fit: the least recent repositories forget theirs
+        // first, so the rest of the document is still remembered.
+        let mut forgetting = document.recent_repositories.len();
+        while text.len() > MAX_STATE_BYTES && forgetting > 0 {
+            forgetting -= 1;
+            let entry = &mut document.recent_repositories[forgetting];
+            if entry.hidden_refs.is_empty()
+                && entry.hidden_prefixes.is_empty()
+                && entry.closed_folders.is_empty()
+            {
+                continue;
+            }
+            entry.hidden_refs.clear();
+            entry.hidden_prefixes.clear();
+            entry.closed_folders.clear();
+            text = serde_json::to_string_pretty(&document).map_err(std::io::Error::other)?;
+        }
         if text.len() > MAX_STATE_BYTES {
             return Err(std::io::Error::other(
                 "the workspace state exceeded its own read bound",
@@ -1363,6 +1382,49 @@ mod tests {
         )
         .expect("an older file");
         assert_eq!(store.load().recents().len(), 1, "an older file still loads");
+    }
+
+    /// Every recent repository may hide as many refs as one may, and the file
+    /// still fits its bound: the least recent repositories forget their eyes
+    /// and folders first, and the most recent keeps its own.
+    #[test]
+    fn eyes_too_large_for_the_file_are_forgotten_from_the_least_recent_first() {
+        let directory = TempDir::new().expect("a temporary directory");
+        let store = WorkspaceStore::at(directory.path().join("workspace.json"));
+        let long = "x".repeat(200);
+        let recents: Vec<SavedRepository> = (0..MAX_RECENT_REPOSITORIES)
+            .map(|index| {
+                SavedRepository::new(
+                    format!("/work/r{index}/.git"),
+                    format!("r{index}"),
+                    format!("/work/r{index}"),
+                )
+                .with_hidden_refs(
+                    (0..MAX_HIDDEN_REFS).map(|name| format!("refs/heads/{long}/{name}")),
+                )
+                .with_closed_folders(
+                    (0..MAX_CLOSED_FOLDERS).map(|name| format!("refs/heads/{long}/{name}/")),
+                )
+            })
+            .collect();
+        let state = SavedWorkspace::new(recents, None, None);
+        store.save(&state).expect("the state is written");
+        let loaded = store.load();
+        assert_eq!(loaded.recents().len(), MAX_RECENT_REPOSITORIES);
+        assert_eq!(
+            loaded.recents()[0].hidden_refs().len(),
+            MAX_HIDDEN_REFS,
+            "the most recent repository keeps its eyes"
+        );
+        assert_eq!(
+            loaded.recents()[0].closed_folders().len(),
+            MAX_CLOSED_FOLDERS
+        );
+        let last = &loaded.recents()[MAX_RECENT_REPOSITORIES - 1];
+        assert!(
+            last.hidden_refs().is_empty() && last.closed_folders().is_empty(),
+            "the least recent forgets them"
+        );
     }
 
     /// The branch a commit was chosen on is kept, is not written when there is
