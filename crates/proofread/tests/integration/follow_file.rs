@@ -578,6 +578,56 @@ fn keyboard_navigation_reads_another_commit_and_returns_to_the_review_position(
 }
 
 #[gpui_kit::test]
+fn the_review_menu_keys_leave_a_followed_files_list_with_the_keyboard(cx: &mut TestAppContext) {
+    let (fixture, _history) = history_fixture();
+    let handle = opened_at(cx, &fixture, 4);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("proofread-main-area", cx);
+        window.press("]", cx);
+        window.press("]", cx);
+    })
+    .expect("go to the third file");
+    cx.update_window(handle, |_, window, cx| window.press("ctrl-shift-f", cx))
+        .expect("follow the displayed file");
+    settle_until(cx, handle, |window| {
+        band(window).summary.as_deref() == Some("3 commits changed this file · newest first")
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find("proofread-list-column").focused(),
+            Some(true),
+            "following hands the keyboard to the list it opened"
+        );
+    })
+    .expect("the list has the keyboard");
+    // The file's rows have no menu of their own: the keys open nothing and
+    // the keyboard stays with the list.
+    for key in ["enter", "shift-f10", "menu"] {
+        cx.update_window(handle, |_, window, cx| {
+            window.press(key, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("proofread-list-column").focused(),
+                Some(true),
+                "{key} leaves the keyboard with the list"
+            );
+        })
+        .expect("press the key");
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.press("down", cx);
+        window.press("down", cx);
+    })
+    .expect("step through the file's history");
+    settle_until(cx, handle, |window| {
+        window
+            .find("proofread-commit-subject")
+            .label()
+            .is_some_and(|subject| subject == "Add the workspace")
+    });
+}
+
+#[gpui_kit::test]
 fn the_keyboard_returns_to_the_review_as_well(cx: &mut TestAppContext) {
     let (fixture, _history) = history_fixture();
     let handle = opened_at(cx, &fixture, 4);

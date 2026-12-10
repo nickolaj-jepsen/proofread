@@ -861,8 +861,16 @@ impl Proofread {
     /// Open the menu of the selected commit's row, from the keyboard: the
     /// keyboard goes into the row and the row's context menu is asked for as
     /// Shift+F10 asks for it. The row is the one the list drew for the
-    /// selection, so a selection that is not on screen has no row to open.
+    /// selection, so a selection that is not on screen has no row to open,
+    /// and the keyboard stays with the list.
     pub(super) fn open_review_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.row_menu_focus.is_rendered(window) {
+            // No row holds the selection's menu: it scrolled away, or the
+            // list follows a file, whose rows have none. The keyboard stays
+            // with the list instead of going into a row that is not drawn.
+            self.history_focus.focus(window, cx);
+            return;
+        }
         self.row_menu_focus.focus(window, cx);
         window.dispatch_action(Box::new(ShowContextMenu), cx);
     }

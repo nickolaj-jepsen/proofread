@@ -2289,6 +2289,10 @@ fn the_keyboard_opens_the_selected_commits_menu(cx: &mut TestAppContext) {
     // The menu left the keyboard with the list: the arrows still move.
     cx.update_window(handle, |_, window, cx| window.press("down", cx))
         .expect("move the selection");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-commit-subject")
+            .is_some_and(|subject| subject != "Propose the feature")
+    });
 }
 
 #[gpui_kit::test]

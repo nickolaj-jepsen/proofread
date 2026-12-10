@@ -2374,6 +2374,67 @@ fn scroll_history_until(
 }
 
 #[gpui_kit::test]
+fn the_arrows_still_move_after_the_row_menu_closes_and_its_row_scrolls_away(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::empty();
+    for index in 0..55 {
+        fixture.commit(
+            &format!("Commit {index}"),
+            &[("log.txt", &format!("{index}\n"))],
+        );
+    }
+    let handle = open_proofread(cx);
+    cx.update_window(handle, |_, window, cx| {
+        open_repository(window, cx, fixture.path());
+    })
+    .expect("open the repository dialog");
+    settle_until(cx, handle, |window, _| first_page_shown(window, &fixture));
+    let head = history_identity::commit_row(&proofread_git_comparison(&fixture.head()));
+    cx.update_window(handle, |_, window, cx| window.click(head.clone(), cx))
+        .expect("select the newest commit");
+    settle_until(cx, handle, |window, _| {
+        window.find("proofread-commit-subject").label() == Some("Commit 54")
+    });
+    // The row's menu opens from the keyboard and closes again.
+    for _ in 0..200 {
+        let open = cx
+            .update_window(handle, |_, window, cx| {
+                window.press("enter", cx);
+                window.render_frame(cx);
+                window.render_frame(cx);
+                window.try_find("proofread-review-preset/commit").is_some()
+            })
+            .expect("open the row's menu");
+        if open {
+            break;
+        }
+        cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+            .expect("close a menu opened too early");
+        cx.run_until_parked();
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("proofread-review-preset/commit").is_none());
+    })
+    .expect("close the row's menu");
+    // The selected row scrolls out of view, and the arrows still move.
+    scroll_history_until(cx, handle, 200., "the selected row out of view", |window| {
+        window.try_find(head.clone()).is_none_or(|row| !row.visible())
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+    })
+    .expect("move the selection");
+    settle_until(cx, handle, |window, _| {
+        window.find("proofread-commit-subject").label() == Some("Commit 53")
+    });
+}
+
+#[gpui_kit::test]
 fn a_corrupt_head_is_reported_and_the_workspace_recovers(cx: &mut TestAppContext) {
     let (fixture, _commits) = history_fixture();
     std::fs::write(fixture.repository.path().join("HEAD"), "not a ref\n")
