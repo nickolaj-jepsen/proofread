@@ -754,7 +754,7 @@ impl Proofread {
             range: None,
             pull: PullLook::Unasked,
             holding,
-            inspected: self.inspected_ref().map(|tip| tip.name().to_owned()),
+            inspected: self.revealed_ref().map(|tip| tip.name().to_owned()),
             checked_out: local
                 .summary()
                 .and_then(|summary| crate::local_git::checked_out_ref(summary.head())),

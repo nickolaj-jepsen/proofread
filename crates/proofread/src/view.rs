@@ -485,6 +485,12 @@ pub struct Proofread {
     /// ref the moment the repository opened. Only ref-tip navigation sets this,
     /// and any ordinary commit selection clears it.
     inspected_ref: Option<RefTip>,
+    /// The ref last revealed (from the sidebar or by stepping through tips).
+    /// Unlike [`Self::inspected_ref`] it outlives a plain click on a commit,
+    /// so the Review menu of a commit clicked after a reveal still uses that
+    /// ref's branch first (D6). The next reveal replaces it and another
+    /// repository or checkout forgets it.
+    revealed_ref: Option<RefTip>,
     /// Which branches hold the commit the Review menu is for.
     holding: Vec<review_menu::HoldingRead>,
     /// The pull request found for a branch this session, by provider,
@@ -844,6 +850,7 @@ impl Proofread {
             name_filter: NameFilter::new(window, cx),
             files_revealed: std::cell::Cell::new(None),
             inspected_ref: None,
+            revealed_ref: None,
             holding: Vec::new(),
             pull_answers: HashMap::new(),
             range_anchor: None,
@@ -1518,6 +1525,7 @@ impl Proofread {
         // A ref tip belongs to the repository that was showing; another source
         // must not inherit a reveal or an inspection requested for it.
         self.inspected_ref = None;
+        self.revealed_ref = None;
         self.pending_ref_tip = None;
         self.pending_head_reveal = false;
         self.sidebar_reveal = None;
@@ -1558,6 +1566,7 @@ impl Proofread {
         self.pending_head_reveal = false;
         self.pending_ref_tip = None;
         self.sidebar_reveal = None;
+        self.revealed_ref = None;
         self.eye_note = None;
         self.local
             .update(cx, |local, cx| local.open_location(location, cx));
@@ -1580,6 +1589,7 @@ impl Proofread {
         // the review they were reading, not losing it.
         self.leave_follow_scope();
         let target = tip.as_ref().map(|tip| tip.name().to_owned());
+        self.revealed_ref = tip.clone();
         self.inspected_ref = tip;
         match self
             .local
@@ -1600,6 +1610,7 @@ impl Proofread {
         self.leave_resume(cx);
         self.drop_branch_review(cx);
         self.inspected_ref = None;
+        self.revealed_ref = None;
         self.pending_ref_tip = None;
         self.pending_head_reveal = false;
         self.history_notice = None;
@@ -3219,6 +3230,7 @@ impl Proofread {
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
             // The selection above is an ordinary one and clears the intent, so
             // the requested ref is recorded after it.
+            self.revealed_ref = inspected.clone();
             self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
             cx.notify();
@@ -3266,6 +3278,7 @@ impl Proofread {
             self.pending_ref_tip = None;
             self.history_notice = None;
             self.select_comparison(commit_comparison_id(tip.oid()), cx);
+            self.revealed_ref = inspected.clone();
             self.inspected_ref = inspected;
             self.reveal_selected_row(cx);
         } else if self.local.read(cx).has_more() {
@@ -3287,6 +3300,11 @@ impl Proofread {
     /// same commit, and opening such a repository inspects neither.
     fn inspected_ref(&self) -> Option<&RefTip> {
         self.inspected_ref.as_ref()
+    }
+
+    /// The ref last revealed, while the repository stays open.
+    fn revealed_ref(&self) -> Option<&RefTip> {
+        self.revealed_ref.as_ref()
     }
 
     /// Whether `tip` is the branch this checkout has checked out.

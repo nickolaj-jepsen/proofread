@@ -2107,6 +2107,41 @@ fn a_commit_on_two_branches_gets_a_section_for_each(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_branch_last_revealed_names_the_menu_of_a_commit_clicked_after(cx: &mut TestAppContext) {
+    let fixture = branched();
+    let handle = open_branched(cx, &fixture);
+    // Reveal `other`, then click an older commit that `topic` holds too.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("proofread-sidebar-ref/refs/heads/other", cx);
+    })
+    .expect("reveal other");
+    settle_until(cx, handle, |window, _| {
+        label_of(window, "proofread-commit-subject").as_deref() == Some("Other one")
+    });
+    open_menu_listing(
+        cx,
+        handle,
+        &fixture.t1,
+        "Topic one",
+        "proofread-review-preset/to-tip",
+    );
+    let ids = menu_ids(cx, handle);
+    assert!(
+        !ids.iter().any(|id| id.ends_with("/topic") || id.ends_with("/other")),
+        "one section, for the branch revealed: {ids:?}"
+    );
+    choose_and_expect(
+        cx,
+        handle,
+        "proofread-review-preset/to-tip",
+        &format!("{}..tip on other", short(&fixture.root)),
+        &format!("Target {} · {}", short(&fixture.root), short(&fixture.root)),
+        &format!("Feature other · {}", short(&fixture.o1)),
+    );
+}
+
+#[gpui_kit::test]
 fn updating_a_from_here_review_moves_only_its_head(cx: &mut TestAppContext) {
     let fixture = branched();
     let handle = open_branched(cx, &fixture);
