@@ -25,9 +25,9 @@
 //!   another host.
 //! - A provider chooses only the `Accept` header, from plain media-type
 //!   characters; it cannot set `Authorization` or any other header.
-//! - Requests per round, rounds per request, and bytes per response are
-//!   bounded, and redirects are followed only a few times (and never carry the
-//!   credential to another host).
+//! - Requests per round and bytes per response are bounded (rounds per
+//!   request are bounded by the extension host), and redirects are followed
+//!   only a few times (and never carry the credential to another host).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};

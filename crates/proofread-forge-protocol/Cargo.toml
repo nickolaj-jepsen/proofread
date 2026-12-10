@@ -8,9 +8,10 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-# The review records a discussion answer is read into: headless, one owner.
 proofread-comparison = { path = "../proofread-comparison" }
+# The review model a prepared submission is read against.
 proofread-review = { path = "../proofread-review" }
+# The records a discussion answer is read into: headless, one owner.
 proofread-review-discussion = { path = "../proofread-review-discussion" }
 proofread-review-id = { path = "../proofread-review-id" }
 # A prepared write's body is checked as the JSON the host will send.

@@ -5,13 +5,15 @@
 //! identity of the request it must answer ([`Request`]). What is read here is
 //! only that data: no account, credential, network or window is reachable, so
 //! an answer cannot gain any of them by being read. A discussion answer is
-//! read into the review's own headless records (`proofread-review`), so a
-//! comment or thread has one owner and is not copied across this edge.
+//! read into the shared discussion's own headless records
+//! (`proofread-review-discussion`), so a comment or thread has one owner and is
+//! not copied across this edge.
 //!
 //! Every answer family is read here: [`translate_answer`] reads an answer by
 //! its schema, so the host converts each answer once, at its edge, and makes
-//! one call. The host keeps what acts on an answer: the fetch transport with
-//! the reviewer's account, approval, a plugin's lifecycle and the window.
+//! one call. The host keeps what acts on an answer: approval, a plugin's
+//! lifecycle and the window; the fetch transport with the reviewer's account
+//! belongs to `proofread-forge-transport`.
 
 mod answer;
 mod comment;
