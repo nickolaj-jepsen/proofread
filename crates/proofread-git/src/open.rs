@@ -11,7 +11,7 @@ use crate::problem::Problem;
 /// The checked-out branch is a fact about the checkout, not about a ref being
 /// inspected, so it is reported separately from the history the workspace
 /// reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum HeadState {
     /// `HEAD` is attached to this local branch.
@@ -32,10 +32,12 @@ pub enum HeadState {
 }
 
 /// An opened repository and the checkout it was opened from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RepositorySummary {
     id: RepositoryId,
+    #[serde(with = "crate::wire_path")]
     path: PathBuf,
+    #[serde(with = "crate::wire_path::optional")]
     workdir: Option<PathBuf>,
     head: HeadState,
     head_oid: Option<String>,
@@ -117,7 +119,7 @@ impl RepositorySummary {
 }
 
 /// The result of opening a path as a local repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum RepositoryOpen {
     /// A readable repository whose `HEAD` has at least one commit.
@@ -127,6 +129,7 @@ pub enum RepositoryOpen {
     /// The path is not a repository Proofread can read.
     Unusable {
         /// The path the user asked to open.
+        #[serde(with = "crate::wire_path")]
         path: PathBuf,
         /// Why it could not be opened, in the user's terms.
         problem: String,

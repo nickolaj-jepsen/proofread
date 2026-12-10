@@ -102,6 +102,7 @@ mod open;
 mod problem;
 mod remotes;
 mod time;
+pub mod wire_path;
 
 pub use branch::{
     BranchRequest, BranchTips, TipMove, check_branch_tips, pin_revision, read_branch_comparison,
@@ -144,7 +145,8 @@ pub const MAX_TEXT_SIDE_BYTES: usize = 512 * 1024;
 /// `commondir/worktrees/` — so two checkouts of one repository report one
 /// repository identity, while [`RepositorySummary::path`] and
 /// [`RepositorySummary::workdir`] name the checkout that was actually opened.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct RepositoryId(String);
 
 impl RepositoryId {

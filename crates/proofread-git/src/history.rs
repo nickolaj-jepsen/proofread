@@ -42,7 +42,9 @@ const MAX_PAGE: usize = 20_000;
 /// still different facts: only the checked-out branch can be checked out here,
 /// and a remote-tracking ref is review-only. `HEAD` appears as its own kind when
 /// it points at a commit directly, because then no branch names that commit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[non_exhaustive]
 pub enum RefKind {
     /// `HEAD` itself, when it points at a commit rather than at a branch.
@@ -60,7 +62,9 @@ pub enum RefKind {
 /// The name is the full reference name — `refs/heads/main`,
 /// `refs/remotes/origin/release`, `refs/tags/v1.0` — because that is the
 /// reference's identity. [`Self::display`] is the shortened form a row shows.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct CommitRef {
     name: String,
     kind: RefKind,
@@ -95,7 +99,7 @@ impl CommitRef {
 ///
 /// The list is read with the history, so the workspace can navigate to a tip
 /// whose own row has not been read yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RefTip {
     name: String,
     kind: RefKind,
@@ -149,7 +153,7 @@ fn display_name(name: &str, kind: RefKind) -> String {
 
 /// One commit row: its identity, its message's first line, its author, the
 /// parents the graph draws edges to, and the refs whose tip it is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryEntry {
     oid: String,
     short_oid: String,
@@ -213,7 +217,7 @@ impl HistoryEntry {
 }
 
 /// One bounded page of history, newest first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryPage {
     entries: Vec<HistoryEntry>,
     has_more: bool,

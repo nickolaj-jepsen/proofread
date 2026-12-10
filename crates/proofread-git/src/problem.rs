@@ -7,11 +7,15 @@ use std::fmt;
 /// The message names what failed in Git's own terms and never claims a state
 /// the repository is not in; the workspace shows it beside the history or
 /// comparison it belongs to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Problem(String);
 
 impl Problem {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
+    /// A problem in the user's terms. Callers that read on this adapter's
+    /// behalf, such as a helper on another host, state their own failures
+    /// through it.
+    pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 
