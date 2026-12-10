@@ -40,6 +40,7 @@ use crate::words::plural;
 use proofread_review_discussion::short_revision;
 use proofread_ui_findings::words as finding_words;
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -65,6 +66,7 @@ use proofread_review::{
     SubmittedPlace, Verdict,
 };
 
+use super::finish_history::{HistoryView, Settle, SettleHandler, finish_history};
 use super::*;
 use crate::publications::Outcome;
 use crate::scope::ReviewScope;
@@ -193,6 +195,73 @@ fn side_words(side: Side) -> &'static str {
 }
 
 impl Proofread {
+    /// Show the publication history: open the panel on the GitHub review and
+    /// scroll it to the history section.
+    pub(super) fn open_finish_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_findings(cx);
+        if !self.is_forge_review() || self.review.findings.draft().is_none() {
+            self.review.findings.say(
+                "The publication history belongs to a pull request. Open one first; a local \
+                 branch review sends nothing.",
+            );
+            cx.notify();
+            return;
+        }
+        // The history is GitHub's: a branch review has none, so the command
+        // says so there instead of opening the handoff side.
+        self.open_finish_panel_on(FinishDestination::GitHub, window, cx);
+        self.review.submission.show_history.set(true);
+        cx.notify();
+    }
+
+    /// What the history section calls when the reviewer settles a record: the
+    /// window applies it at once, inside the click.
+    fn settle_handler(&self, cx: &mut Context<Self>) -> SettleHandler {
+        let this = cx.weak_entity();
+        Rc::new(move |settle, window, cx| {
+            this.update(cx, |this, cx| this.settle_by_reviewer(settle, window, cx))
+                .ok();
+        })
+    }
+
+    /// The reviewer checked the pull request and says what is there.
+    fn settle_by_reviewer(&mut self, settle: Settle, window: &mut Window, cx: &mut Context<Self>) {
+        let Settle { id, on_forge } = settle;
+        let id = id.as_str();
+        let provider = self.opened_provider_title(cx);
+        match self
+            .review
+            .findings
+            .ledger_mut()
+            .settle_by_reviewer(id, on_forge)
+        {
+            Ok(ids) => {
+                if on_forge {
+                    // It is there, so its findings are sent, and are no longer
+                    // chosen for a second submission.
+                    self.review.findings.settle_send_again(&ids);
+                    self.review.findings.say(format!(
+                        "Recorded as sent, by you: Proofread could not confirm it with \
+                         {provider}. Its findings are no longer selected."
+                    ));
+                } else {
+                    self.review.findings.say(
+                        "Recorded as not submitted, by you. Its findings stay private and \
+                         selected as they were.",
+                    );
+                }
+                // What is prepared no longer matches what is decided.
+                self.review.submission.hold = false;
+                self.review.submission.accepted = None;
+                self.push_findings(cx);
+            }
+            Err(why) => self.review.findings.say(why),
+        }
+        // The button that was pressed is gone: the keyboard stays in the panel.
+        self.review.submit_focus.focus(window, cx);
+        cx.notify();
+    }
+
     /// Whether the review on screen is a pull request, whose forge a review can
     /// be submitted to.
     pub(super) fn is_forge_review(&self) -> bool {
@@ -1672,7 +1741,17 @@ impl Proofread {
 
         // What was sent before, below what is about to be sent.
         let history_at = body.len();
-        body.push(self.finish_history(cx));
+        let provider = self.opened_provider_title(cx);
+        let ledger = self.review.findings.ledger();
+        body.push(finish_history(
+            &HistoryView {
+                records: ledger.records(),
+                problem: ledger.problem(),
+                provider_title: &provider,
+            },
+            &self.settle_handler(cx),
+            cx,
+        ));
         if state.show_history.take() {
             state.scroll.scroll_to_item(history_at);
         }
