@@ -48,6 +48,32 @@ gpui-shell = { version = "=0.11.0", default-features = false, features = ["quick
 # machinery is compiled in. Proofread reads local objects only.
 git2 = { version = "=0.21.0", default-features = false }
 
+# Line tables only: file and line in backtraces, a fraction of full debug info
+# (the debugger-grade `dbg` profile below has all of it).
+[profile.dev]
+debug = "line-tables-only"
+# Median edit-to-test rebuild 17.35 s off, 5.8 s on (-67 %); build directory 5.4 GiB after 17 edits.
+incremental = true
+
+# Dependencies at opt-level 1: the trio (the 96 integration tests of `navigation::`,
+# `coverage::` and `plugin_lifecycle::`) at 8 threads takes 14.5 s against 69.8 s
+# at opt-level 0, for +2.7 min on a cold build (335 s against ~172 s).
+# Build scripts and proc macros compile at opt-level 1 too (Cargo ranks
+# `package."*"` above `build-override`); the cold-build numbers include that.
+# No debug info for dependencies keeps the build directory in budget.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+# `cargo build --profile dbg`: the dev profile with full debug info for a
+# debugger, dependencies included. Not built by `just check` or `just gate`.
+[profile.dbg]
+inherits = "dev"
+debug = "full"
+
+[profile.dbg.package."*"]
+debug = "full"
+
 # Keep the native script interpreter optimized in development and test builds.
 # The fixture's full-size exchange still has the runtime's fixed 2 s budget;
 # compiling QuickJS at -O0 needlessly spends that margin in the interpreter.
